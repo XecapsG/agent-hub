@@ -18,8 +18,10 @@ import time
 
 WINDOWS = sys.platform == "win32"
 if WINDOWS:
-    import ctypes  # noqa: F401  Loaded early: it asks Windows for functions, which the guard of the demo refuses later.
+    import ctypes  # It asks Windows for functions here and not later, because the guard of the demo refuses that.
     import msvcrt
+    TICKS = ctypes.WinDLL("kernel32").GetTickCount64
+    TICKS.restype, TICKS.argtypes = ctypes.c_ulonglong, ()
 else:
     import fcntl
     import pwd
@@ -30,6 +32,11 @@ def started():
     """Ends a program that was started without UTF-8. Windows would read and write every file in the code page of the computer."""
     if WINDOWS and not sys.flags.utf8_mode:
         raise SystemExit("Start the Hub with bin\\hub.cmd, or with python -X utf8")
+
+
+def up():
+    """Seconds since the computer started, with the time it slept. The same for every process, and nobody can set this clock."""
+    return TICKS()/1000 if WINDOWS else time.clock_gettime(time.CLOCK_BOOTTIME)
 
 
 # ---- files
@@ -63,6 +70,16 @@ def plain(link, root):
     return text[len(base):] if text.lower().startswith(base.lower()) else text
 
 
+DEVICES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", *(port+digit for port in ("COM", "LPT") for digit in "0123456789\u00b9\u00b2\u00b3")}
+
+
+def reserved(name):
+    """Whether Windows reads one part of a path as something else than a file of that name: a device such as NUL, also as nul.txt, another
+    file, or a pattern. Python knows this by itself from 3.13 on, and both are asked."""
+    return (name.partition(".")[0].rstrip(" ").upper() in DEVICES or name[-1:] in (".", " ") or any(sign in '<>:"/\\|?*' or sign < " " for sign in name)
+            or getattr(os.path, "isreserved", lambda _: False)(name))
+
+
 def beneath(root, path):
     """Open one file below a folder for reading, without following a link at any step. Returns its number."""
     if WINDOWS:
@@ -70,7 +87,7 @@ def beneath(root, path):
         # write a name there, which a check of the name would not have seen: SECRET~1.TXT, "name.txt." and name.txt:stream.
         whole = os.path.join(os.path.realpath(root), *path.parts)
         def straight():
-            return ":" not in str(path) and os.path.normcase(os.path.realpath(whole)) == os.path.normcase(whole)
+            return not any(map(reserved, path.parts)) and os.path.normcase(os.path.realpath(whole)) == os.path.normcase(whole)
         if not straight():
             raise OSError(errno.ELOOP, "not a plain name")
         fd = os.open(whole, os.O_RDONLY | OURS)

@@ -279,7 +279,7 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(result["seen"], [])
         self.assertEqual(said, "")
         self.assertEqual(result["code"], 0)
-        # The hook did see the work.
+        # The hook did see the work. The smallest count is three times os.listdir under tests/like_windows.py, where /proc is not listed.
         for event in ("open", "stat", "sqlite3.connect", "os.listdir"):
             self.assertGreater(result["count"].get(event, 0), 2, event)
         self.assertEqual([p.name for p in self.folder.iterdir()], ["errors"])

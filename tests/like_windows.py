@@ -18,12 +18,13 @@ import socket
 import socketserver
 import subprocess
 import sys
+import time
 from types import ModuleType, SimpleNamespace
 
 # These look at the system once, when they are loaded.
 import asyncio  # noqa: F401
 import concurrent.futures  # noqa: F401
-import ctypes.util  # noqa: F401
+import ctypes.util
 import http.server  # noqa: F401
 import sqlite3  # noqa: F401
 import ssl  # noqa: F401
@@ -36,6 +37,8 @@ import webbrowser  # noqa: F401
 import fcntl
 
 GONE = ("fcntl", "grp", "pty", "pwd", "resource", "termios", "tty", "syslog", "posix_ipc")
+
+
 def two_ends():
     """Two connected ones over 127.0.0.1, as Python makes them where the system has no such call."""
     with socket.create_server(("127.0.0.1", 0)) as server:
@@ -47,8 +50,20 @@ MISSING = {
     os: "O_CLOEXEC O_DIRECTORY O_NOFOLLOW O_NONBLOCK chown fchown fchmod fork forkpty getegid geteuid getgid getgroups getloadavg getpgid "
         "getpriority getsid getuid killpg lchown major memfd_create minor mkfifo nice openpty pread pwrite sched_getaffinity sched_setaffinity setgid "
         "setpriority setsid setuid statvfs sysconf wait3 wait4",
+    time: "clock_gettime CLOCK_BOOTTIME CLOCK_MONOTONIC CLOCK_REALTIME",
     socket: "AF_UNIX SO_PEERCRED SO_REUSEPORT", socketserver: "UnixStreamServer UnixDatagramServer ThreadingUnixStreamServer",
     signal: "SIGHUP SIGQUIT SIGUSR2 SIGSTOP SIGCONT SIGPIPE pidfd_send_signal pthread_kill alarm setitimer"}
+
+
+def library(name, **more):
+    """A few functions of Windows itself, called through ctypes."""
+    def ticks():
+        return int(clock(BOOT)*1000)
+    clock, BOOT = CLOCK
+    return SimpleNamespace(GetTickCount64=ticks)
+
+
+CLOCK = time.clock_gettime, time.CLOCK_BOOTTIME
 
 
 def locking(fd, mode, count, lock=fcntl.flock):
@@ -122,6 +137,7 @@ def sockets_only(real):
 
 
 def become():
+    ctypes.WinDLL = library
     msvcrt = ModuleType("msvcrt")
     msvcrt.LK_NBLCK, msvcrt.locking = 2, locking
     sys.modules["msvcrt"] = msvcrt

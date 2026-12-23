@@ -14,6 +14,7 @@ import hmac
 import secrets
 import time
 
+from . import machine
 from .store import Problem, require
 
 LETTERS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # Without I, L, O and U, which are read as something else.
@@ -62,7 +63,7 @@ def digest(text):
 
 def up():
     """Seconds since the computer started, the same for every process. Nobody can set this clock."""
-    return time.clock_gettime(time.CLOCK_BOOTTIME)
+    return machine.up()
 
 
 def fresh(code):

@@ -135,7 +135,7 @@ class QuotaTests(unittest.TestCase):
         answer = subprocess.CompletedProcess([], 0, stdout=b'{"usedPercent":7,"resetsAt":1797923000}')
         with patch.object(metering.subprocess, "run", return_value=answer) as run:
             self.assertEqual(metering.cli_limits(Path("/home/nobody"), "grok-xai")[0]["used"], 7)
-            self.assertEqual(run.call_args.args[0], ["/home/nobody/.grok-xai/bin/grok-xai", "usage", "--json"])
+            self.assertEqual(run.call_args.args[0], [str(Path("/home/nobody/.grok-xai/bin/grok-xai")), "usage", "--json"])
             self.assertLessEqual(run.call_args.kwargs["timeout"], 12)
             with self.assertRaises(KeyError):
                 metering.cli_limits(Path("/home/nobody"), "grok")

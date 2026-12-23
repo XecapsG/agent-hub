@@ -86,6 +86,7 @@ export default [{
 "Best answered by {0}":"最好在 {0} 前回答",
 "Why you need to decide":"为什么要你定",
 "Until you answer":"没回答时",
+"Paste into a terminal":"贴进终端运行",
 "You asked":"你问的",
 "Note from the controller":"总控的说明",
 "Your words go to the chat. This stays open until the explanation arrives.":"你的话会送到对话里，这一项先开着，等说明。",

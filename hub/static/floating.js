@@ -77,8 +77,8 @@ export function startFloating({prepare,portrait,quote,go,toast}){
     const low=Math.min(innerHeight,...bars.filter(b=>b.bottom>innerHeight-100&&b.left<r&&b.right>l).map(b=>b.top))-GAP;
     return {left:GAP,top,width:innerWidth-2*GAP,height:low-top,low};
   }
-  // What she must not cover: the buttons of the top bar and the fields with their microphones.
-  const kept=()=>seenAt(document,"body>header :is(button,a),"+BARS).map(({left:l,top:t,right:r,bottom:b})=>({l,t,r,b,weight:1e9}));
+  // What she must not cover: the buttons of the top bar, the fields with their microphones, and the row that sends a decision.
+  const kept=()=>seenAt(document,"body>header :is(button,a),#view .dc-acts,"+BARS).map(({left:l,top:t,right:r,bottom:b})=>({l,t,r,b,weight:1e9}));
   // Of the window, its bar and its field count as much. The text between them only gives way if nothing else is free.
   function pane({l,t,r,b}){
     const field=live.line?0:part(".composer").offsetHeight+18;
@@ -345,6 +345,12 @@ export function startFloating({prepare,portrait,quote,go,toast}){
   }
   new MutationObserver(()=>{drawn||=requestAnimationFrame(follow);}).observe(view,{childList:true,subtree:true});
   addEventListener("resize",()=>fit());
+  // The rows of the decisions move with the page. She looks once it rests.
+  let rolled=0;
+  addEventListener("scroll",()=>{
+    clearTimeout(rolled);
+    rolled=setTimeout(()=>{if(view.querySelector(".dc-acts"))fit();},140);
+  },{capture:true,passive:true});
   narrow.addEventListener("change",place);
 
   return {talk,settings:helper.settings,fresh:id=>fresh.has(id),head:helper.head,

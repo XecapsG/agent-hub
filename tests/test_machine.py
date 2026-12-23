@@ -114,10 +114,23 @@ class Files(unittest.TestCase):
         if machine.WINDOWS:
             # Other spellings of the same file, and a junction, which anybody can make.
             subprocess.run(["cmd", "/c", "mklink", "/J", str(self.folder/"docs/join"), str(self.folder/"docs/inner")], check=True, capture_output=True)
-            wrong += ["docs/join/letter.txt", "docs/inner/letter.txt.", "docs/inner/letter.txt ", "docs/inner/letter.txt::$DATA", "docs/../secret.txt", "docs/inner/NUL"]
+            wrong += ["docs/join/letter.txt", "docs/inner/letter.txt.", "docs/inner/letter.txt ", "docs/inner/letter.txt::$DATA", "docs/../secret.txt", "docs/inner/NUL", "docs/inner/nul.txt", "docs/CON/letter.txt"]
         for name in wrong:
             with self.subTest(name), self.assertRaises(OSError):
                 os.close(machine.beneath(self.folder, Path(name)))
+
+    def test_names_that_mean_something_else_there(self):
+        for name in ("NUL", "con", "Aux.txt", "COM1", "com1.tar.gz", "LPT\u00b2", "CONIN$", "nul .txt", "a.", "a ", "a:b", "a*", "a\nb"):
+            self.assertTrue(machine.reserved(name), name)
+        for name in ("null", "console.txt", "COM", "COM10", "a.nul", ".env", "a b.txt", "\u9879\u76ee.md"):
+            self.assertFalse(machine.reserved(name), name)
+
+    def test_the_clock_that_nobody_can_set(self):
+        first = machine.up()
+        time.sleep(.05)
+        self.assertTrue(0 < machine.up()-first < 5)
+        done = subprocess.run([*ground.PYTHON, "-B", "-c", "from hub import machine; print(machine.up())"], cwd=ROOT, capture_output=True, text=True, timeout=30)
+        self.assertTrue(0 < float(done.stdout)-first < 30, done.stderr)
 
     def test_a_program_ends_with_what_it_has_started(self):
         code = "import subprocess, sys, time\nchild = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], stdout=sys.stdout)\nprint('begun', flush=True)\ntime.sleep(60)"

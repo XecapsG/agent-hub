@@ -56,6 +56,7 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
       ${item.waits?`<p class="dc-waits"><span class="ta-how">${tr`What is waiting`}</span>${esc(item.waits)}</p>`:""}
       ${item.until?`<p class="dc-until" data-late="${!!late}">${late?tr`Wanted by ${esc(when(item.until))}, which has passed. Nothing was decided for you. It is still waiting.`:tr`Best answered by ${esc(when(item.until))}`}</p>`:""}
       ${item.why?`<p><span class="ta-how">${tr`Why you need to decide`}</span>${esc(item.why)}</p>`:""}
+      ${item.runs?.length?`<div class="dc-runs"><span class="ta-how">${tr`Paste into a terminal`}</span>${item.runs.map(run=>`<div><code>${esc(run)}</code><button type="button" class="soft" data-copy>${tr`Copy`}</button></div>`).join("")}</div>`:""}
       ${item.meanwhile?`<p><span class="ta-how">${tr`Until you answer`}</span>${esc(item.meanwhile)}</p>`:""}
       ${item.notes.map(n=>`<p class="dc-note"><span class="ta-how">${n.owner?tr`You asked`:tr`Note from the controller`} · ${esc(age(n.at))}</span>${esc(n.text)}</p>`).join("")}
       ${item.notes.at(-1)?.owner?`<p class="dc-until">${tr`Your words go to the chat. This stays open until the explanation arrives.`}</p>`:""}
@@ -146,7 +147,14 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
     document.activeElement?.blur?.();
     await load().catch(err=>toast(err.message));
   }
+  async function copy(button){
+    const code=button.previousElementSibling;
+    try{await navigator.clipboard.writeText(code.textContent);button.textContent=tr`Copied`;}
+    catch{getSelection().selectAllChildren(code);button.textContent=tr`Please copy it by hand`;}
+    setTimeout(()=>{button.textContent=tr`Copy`;},2500);
+  }
   body.addEventListener("click",e=>{
+    if(e.target.closest("[data-copy]"))return copy(e.target.closest("[data-copy]"));
     const node=e.target.closest("[data-key]"),pick=e.target.closest("[data-choice]");
     const mic=e.target.closest(".dc-mic");
     if(mic)speak(node.querySelector("textarea"),mic,words=>{node.querySelector(".dc-hint").textContent=words;});

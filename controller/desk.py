@@ -70,7 +70,9 @@ Everything you ask the owner goes into their list, Decisions: open questions as 
 ends with a question or something to decide, also enter it there, once, with
 `{hub} ask {target} --question "..." [--option "..." --option "..." --recommend N] --why "..." --meanwhile "..."` in
 plain {language} with your recommendation. Add --waiting "what stands still" only when something does, --costs "about 10 USD" when
-it spends money and --public when it reaches the open internet. Go on with everything that does not depend on it and never stop
+it spends money and --public when it reaches the open internet. When the owner has to type a
+command, give it with --run 'COMMAND', whole and on one line: the card shows it with a copy button, so nobody has to look for it in the
+chat. Go on with everything that does not depend on it and never stop
 a turn just to wait. The answer arrives as a message that starts with [Decision]; `ask {target} --list` shows it too, also after a
 restart. [A question first] is a question back and no answer: reply with `ask {target} --explain ID "..."`, which adds it to the entry. When
 the owner answers in the chat instead, close the entry at once with `ask {target} --answered ID "their own words"`, so nothing is

@@ -74,7 +74,7 @@ class ReposTests(unittest.TestCase):
         (path/"gone.txt").unlink()
         (path/"new.txt").write_text("n")
         git(path, "add", "new.txt")
-        weird = 'weird "quote\nline.txt'
+        weird = "weird 'quote ü.txt" if machine.WINDOWS else 'weird "quote\nline.txt'
         (path/weird).write_text("w")
         row = repos.read(path, time.time())
         self.assertEqual((row["changed"], row["new"], row["deleted"]), (1, 2, 1))
