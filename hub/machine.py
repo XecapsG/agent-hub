@@ -225,7 +225,7 @@ def free(port):
 TICK, PAGE = (100, 4096) if WINDOWS else (os.sysconf("SC_CLK_TCK"), os.sysconf("SC_PAGE_SIZE"))
 
 # Without these no program starts there, and Python opens no connection.
-NEEDED = ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT") if WINDOWS else ()
+NEEDED = ("OS", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT") if WINDOWS else ()
 # So that a small program does not flash a black window.
 QUIET = {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}
 # What asks a program to end in an orderly way, besides Ctrl+C. On Windows SIGBREAK also comes when somebody closes the window.

@@ -90,3 +90,6 @@ To come (C): `processes`, `load`, `memory`, `disks` for the numbers. Until then 
   supervisor was ended by force, on 3.12 and 3.14. Red: the start from the startup file, called by the test without the quotes that `cmd.exe` needs.
 - Run 5 (7ba887e): everything passed on 3.12 and 3.14, now also the start from the startup file, `stop` and `remove`. Not covered: a real sign-in to Windows,
   a real Claude, a terminal without administrator rights, Ctrl+C.
+- Run 6 (d5b3e21): the first one with the commands of the AIs. Red only there: `bin/hub` did not know Git Bash when the variable `OS` was missing, and Git Bash
+  starts a `.cmd` in a folder with a `&` in its name in a way that `cmd.exe` cuts. `bin/hub` now calls it by its short name. Typed there, `bin/hub.cmd`
+  still fails in such a folder, `bin/hub` does not.

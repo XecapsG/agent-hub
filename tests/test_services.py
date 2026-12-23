@@ -44,6 +44,8 @@ def work():
     shells, orders = json.loads((home/"orders").read_text(encoding="utf-8"))
     for number, shell in enumerate(shells):
         for order in orders["host" if "todo add" in seat else "star-game"]:
+            if "HUB.cmd" in order and "bash" in shell[0]:
+                continue  # Git Bash cannot start it in a folder with this name.
             order = order.replace("HUB", re.search(r"`(\S*bin/hub) ", seat)[1]).replace("SHELL", str(number))
             done = subprocess.run([*shell, order], capture_output=True, stdin=subprocess.DEVNULL)
             with (home/"worked").open("a", encoding="utf-8") as notes:
@@ -225,9 +227,10 @@ class Life(unittest.TestCase):
             self.env |= dict(zip(("HOMEDRIVE", "HOMEPATH"), os.path.splitdrive(self.home)))
         else:
             # bin/hub goes the way that it goes in Git Bash. These two stand for what Windows has.
-            self.env["OS"] = "Windows_NT"
+            self.env |= {"OS": "Windows_NT", "COMSPEC": str(self.home/".local/bin/cmd")}
             code = f"import runpy; runpy.run_path({str(self.hub/'bin/start.py')!r}, run_name='__main__')"
-            for path, line in ((self.hub/"bin/hub.cmd", f'exec {shlex.join([*PYTHON, "-c", code])} "$@"'), (self.home/".local/bin/cygpath", "printf %s \"$2\"")):
+            for path, line in ((self.hub/"bin/hub.cmd", f'exec {shlex.join([*PYTHON, "-c", code])} "$@"'), (self.home/".local/bin/cygpath", "printf %s \"$2\""),
+                               (self.home/".local/bin/cmd", 'test "$1 $2 $3" = "//d //c bin\\hub.cmd" && shift 3 && exec bin/hub.cmd "$@"')):
                 path.write_text("#!/bin/sh\n"+line+"\n")
                 path.chmod(0o755)
         self.services = self.hub/".work/services"
@@ -297,10 +300,12 @@ class Life(unittest.TestCase):
         (self.home/"orders").write_text(json.dumps([shells(self.hub), ORDERS]))
         for chat in ORDERS:
             self.ask("To work", chat)
-        done, count = self.home/"worked", len(shells(self.hub))
+        done, names = self.home/"worked", [shell[0] for shell in shells(self.hub)]
+        count, plain = len(names), [number for number, name in enumerate(names) if "bash" not in name]
         lines = lambda: done.read_text().splitlines() if done.exists() else []
-        self.assertTrue(services.until(lambda: len(lines()) == 4*count, 240), "\n".join(lines())+self.everything())
-        self.assertEqual([line for line in map(json.loads, lines()) if line[2]], [])
+        self.assertTrue(services.until(lambda: len(lines()) == 3*count+len(plain), 240), "\n".join(lines())+self.everything())
+        wrong = [f"{shell[0].split(os.sep)[-1]} {len(shell)}: {order[:30]} -> {code} {(said+problem)[-500:]}" for shell, order, code, said, problem in map(json.loads, lines()) if code]
+        self.assertFalse(wrong, "\n".join(wrong))
         code = self.run_hub("-c", "from controller import seat\nfrom hub import devices\nprint(devices.make_code(seat.hub_store()))").stdout.strip()
         cookie = {"Cookie": self.page("/login", {"code": code})[1]["Set-Cookie"].partition(";")[0]}
         titles = {TITLE.replace("SHELL", str(number)) for number in range(count)}
@@ -312,7 +317,7 @@ class Life(unittest.TestCase):
                                                                                                          "services", "queue", "speech", "previews", "helpers"})
         self.assertIn("Windows", json.loads(self.page("/api/health/sessions", **cookie)[0])["lacks"])
         tasks = {row["title"] for row in json.loads(self.page("/api/overview/host", **cookie)[0])["tasks"]}
-        self.assertEqual(tasks, titles | {f"Quite plain \u4fee {number}" for number in range(count)})
+        self.assertEqual(tasks, titles | {f"Quite plain \u4fee {number}" for number in plain})
 
     def waiting(self):
         """The chats whose session runs."""
