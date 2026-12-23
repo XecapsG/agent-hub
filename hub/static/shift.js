@@ -33,7 +33,7 @@ function words({holder,state,suggest}){
 }
 
 // One line over the input of a chat where the duty can change. It stays when no controller answers.
-export function dutyLine(target,before,report,changed){
+export function dutyLine(target,before,report,changed,named){
   const el=document.createElement("div");
   let shown=null;
   el.className="duty";
@@ -43,7 +43,7 @@ export function dutyLine(target,before,report,changed){
   const [,label,button]=el.children;
   function show(duty){
     if(!duty)return;
-    const moved=shown&&shown.holder!==duty.holder;
+    const moved=shown&&shown.holder!==duty.holder,first=duty.offered&&!shown?.offered;
     shown=duty;
     el.hidden=!duty.offered;
     el.dataset.holder=duty.holder;
@@ -51,6 +51,7 @@ export function dutyLine(target,before,report,changed){
     const [text,act]=words(duty);
     if(label.textContent!==text)label.textContent=text;
     button.textContent=act;
+    if(first)named?.();
     if(moved)changed();
   }
   button.onclick=async()=>{

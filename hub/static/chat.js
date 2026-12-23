@@ -107,7 +107,7 @@ const app=()=>agentFor(target)==="Claude"?tr`the Claude app`:tr`the Codex app`;
 const offline = agentFor(target)==="Claude"||ai?tr`No reply, so it is unclear whether it arrived. Just send again. It will not arrive twice.`:tr`Could not confirm that it was sent. Please check in ${app()}, so it is not sent twice.`;
 const earlier=$("#earlier"), small=thumbs(log,bring,(file,label)=>attachment(file,()=>openFile(file,[{file,label}]),label)), feed=timeline(log,earlier,openFile,by=>writer(by,name,duty.offered()),small);
 // Another controller has other models and another state, so the page asks for all of it again.
-const duty=dutyLine(target,$("form"),hint,()=>{disconnect();check();});
+const duty=dutyLine(target,$("form"),hint,()=>{disconnect();check();},()=>feed.rename());
 function identify(){
   const before=panel.dataset.agent;
   panel.dataset.agent=agentFor(target);

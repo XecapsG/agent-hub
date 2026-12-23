@@ -134,7 +134,12 @@ export function thumbs(log,ask,pill){
     if(!file.src)return mute(name,file.gone?tr`This file is gone`:tr`This file cannot be played here: wrong format, or larger than 400 MB.`);
     const known=players.get(file.id);
     if(known?.src===file.src)return known.el;
-    const media=document.createElement(file.play),el=make("span","chat-player "+file.play,make("span","cp-play",media),make("span","cp-name",name));
+    const media=document.createElement(file.play),el=make("span","chat-player "+file.play,make("span","cp-play",media),make("span","cp-line",make("span","cp-name",name)));
+    const save=make("a","cp-save",tr`Download`);
+    save.href=file.src;
+    save.download=file.name;
+    save.setAttribute("aria-label",tr`Download`+" "+file.name);
+    el.lastChild.append(save);
     let tries=0;
     el.dataset.file=file.id;
     media.controls=true;

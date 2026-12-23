@@ -644,6 +644,31 @@
    }
   },
   {
+   "id": "book-sea-2",
+   "title": "Sea of books \u00b7 barefoot",
+   "who": [
+    "Claude"
+   ],
+   "p": {
+    "v": "968919c1",
+    "x": 70,
+    "y": 25,
+    "ratio": 0.562,
+    "dim": 0.47
+   },
+   "l": {
+    "v": "b81ba6f6",
+    "x": 72,
+    "y": 38,
+    "ratio": 1.778,
+    "dim": 0.57
+   },
+   "palette": {
+    "surface": "#111931",
+    "glow": "#f57247"
+   }
+  },
+  {
    "id": "dragon-throne-6-full",
    "title": "A galaxy in hand \u00b7 full view",
    "who": [

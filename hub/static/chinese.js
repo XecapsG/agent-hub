@@ -2088,6 +2088,7 @@ export default [{
 "Dragon holding a galaxy":"抱着星系的龙",
 "A hand from the zodiac gate":"从星座门伸出手",
 "Meeting the cloud dragon · starlight":"云龙相会 · 一线星光",
+"Sea of books · barefoot":"书海 · 光脚",
 "Off":"关闭",
 "This file has no small picture.":"这个文件没有小图。",
 "This project’s controller is not connected, or its name is not unique. No other session was used.":"这个项目的总控未连接或名称不唯一，未切换到其他会话。",
