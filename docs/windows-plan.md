@@ -37,8 +37,8 @@ at the place that calls it now. "Tried" below means on Linux with `tests/like_wi
   there is no moment in between. It has a hidden console, and `stop` reaches the others over it as Ctrl+Break. After 30 seconds they are ended by force.
 - **After the sign-in.** One `.cmd` file in the startup folder of the account, shown before it is written. A black window appears for a moment.
 - **Administrator.** `setup` refuses a terminal that was opened as administrator. Where user account control is off there is no other one, and it goes on.
-- **`bin/hub` for the AIs.** The text about their seat names `~/agent-hub/bin/hub`, and that works in both tools of Claude: Git Bash starts `bin/hub`,
-  PowerShell finds `bin/hub.ps1` behind the same name. Both hand the words over in one variable (base64, each word ends with a zero) and `bin/hub.cmd`
+- **`bin/hub` for the AIs.** The text about their seat names `~/agent-hub/bin/hub`, which Git Bash starts, and says once that it is `bin/hub.ps1` in the
+  PowerShell tool. There a file without an ending is opened like a document, with nothing done and no error. Both hand the words over in one variable (base64, each word ends with a zero) and `bin/hub.cmd`
   finds Python. So no shell in between reads `&`, `%`, quotation marks, line breaks or `/words` as its own. Git Bash turns the name of a picture that
   exists into one of Windows. A person types `bin\hub.cmd`, because Windows does not let everybody start a `.ps1`. Claude starts PowerShell so that it may.
 - **AI programs.** Only an `.exe` counts, in the folders of the installers or on the PATH, and never one of the Store.
@@ -93,3 +93,6 @@ To come (C): `processes`, `load`, `memory`, `disks` for the numbers. Until then 
 - Run 6 (d5b3e21): the first one with the commands of the AIs. Red only there: `bin/hub` did not know Git Bash when the variable `OS` was missing, and Git Bash
   starts a `.cmd` in a folder with a `&` in its name in a way that `cmd.exe` cuts. `bin/hub` now calls it by its short name. Typed there, `bin/hub.cmd`
   still fails in such a folder, `bin/hub` does not.
+- Run 7 (c786705): the commands work in Git Bash. In PowerShell `~/agent-hub/bin/hub ask` ended with 0 and had done nothing, so the AIs now write `bin/hub.ps1` there.
+  Red as well, for the first time in seven runs: `test_nothing_is_lost_or_doubled`, where not every chat came back within 15 seconds after a connection
+  had gone silent. Nothing of this round touches it.

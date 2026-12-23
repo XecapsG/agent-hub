@@ -327,6 +327,9 @@ LACKS = {
 } if WINDOWS else {}
 # How somebody types a command of the Hub.
 HUB = "bin\\hub.cmd" if WINDOWS else "bin/hub"
+# For the AIs. There PowerShell opens a file without an ending like a document, which does nothing and reports no error.
+SHELLS = ("\nIn the PowerShell tool write bin/hub.ps1 wherever a text of the Hub says bin/hub. There bin/hub does nothing and reports no error. In the Bash "
+          "tool bin/hub works as it is written.") if WINDOWS else ""
 EXE = ".exe" if WINDOWS else ""
 # Where the installers of Windows put programs, from the home folder. In front of its programs npm puts files for cmd.exe, which would read a
 # text that is handed over as commands. So only the real program counts: https://docs.python.org/3/library/subprocess.html

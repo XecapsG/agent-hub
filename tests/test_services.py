@@ -46,6 +46,8 @@ def work():
         for order in orders["host" if "todo add" in seat else "star-game"]:
             if "HUB.cmd" in order and "bash" in shell[0]:
                 continue  # Git Bash cannot start it in a folder with this name.
+            if "powershell" in shell[0].lower() or "pwsh" in shell[0].lower():
+                order = order.replace("HUB ", re.search(r"PowerShell tool write bin/(hub\S+) wherever", seat) and "HUB.ps1 ")
             order = order.replace("HUB", re.search(r"`(\S*bin/hub) ", seat)[1]).replace("SHELL", str(number))
             done = subprocess.run([*shell, order], capture_output=True, stdin=subprocess.DEVNULL)
             with (home/"worked").open("a", encoding="utf-8") as notes:

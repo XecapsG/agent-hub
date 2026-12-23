@@ -121,7 +121,7 @@ def role(target):
         text = (HERE/own["role"]).read_text().rstrip("\n")
     else:
         text = AGENT if row.kind == "agent" else HOST if target == "host" else ROLE
-    return text.format(**said)
+    return text.format(**said)+machine.SHELLS
 
 
 def folder(root):
