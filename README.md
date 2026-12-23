@@ -140,7 +140,8 @@ its own. "New agent" asks a controller for another worker.
 
 ### Your own look
 
-55 wallpapers, for the whole Hub, one project or a single chat, or a new one each day, 20 faces for the chats, and a small helper for each AI. How bright they are and how much of them shows through
+55 wallpapers, for the whole Hub, one project or a single chat, or a new one each day, 20 faces for the chats, and a small helper for each AI. The button beside “Landscapes” adds pictures of your own: the browser
+draws each one anew first, so where a photo was taken does not come along. Every picture can be saved. How bright they are and how much of them shows through
 the page is up to you. The pictures were made with AI for this project, some of them after the characters of other authors. They have [a licence of their own](LICENSE-PICTURES.md),
 which does not allow commercial use. The page is in English, and one click in the settings switches it to Chinese.
 

@@ -98,6 +98,8 @@ class Handler(OwnerHandler):
             # The service starts it again, with a new story.
             self.reply(200, {"ok": True})
             return threading.Thread(target=self.server.shutdown).start()
+        if self.path == "/controller/wallpaper":
+            return self.reply(403, {"error": "Pictures cannot be uploaded in the demo."})
         if self.path != "/login/devices":
             return super().do_POST()
         # Names can be changed and the others removed. The demo has no sign-in that a new device could use.

@@ -21,7 +21,7 @@ from . import media as attachments
 from .lanes import MARK, Lanes
 from hub.names import HOST, ORIGIN
 from hub.server import Handler
-from hub import asks, collaboration, shifts, thumbnails
+from hub import asks, collaboration, shifts, thumbnails, wallpapers
 from hub.extras import extra
 from hub.store import Problem, locked, require
 from hub.targets import BUILT_IN, TARGETS, agent, bridged
@@ -343,6 +343,25 @@ class OwnerHandler(Handler):
         except (OSError, sqlite3.Error):
             self.reply(503, {"error": "The file was not saved. Please try again."})
 
+    def wallpaper(self):
+        """One picture for the gallery, made ready by the page. It is larger than any other request in JSON, so it has a limit of its own."""
+        try:
+            self.trust()
+            h = self.headers
+            lengths = h.get_all("Content-Length", [])
+            require(h.get_all("Content-Type") == ["application/json"] and not h.get_all("Transfer-Encoding") and len(lengths) == 1 and
+                    re.fullmatch(r"[0-9]{1,12}", lengths[0]))
+            if int(lengths[0]) > wallpapers.BODY:
+                raise Problem(413, "This picture is too large.")
+            self.connection.settimeout(60)
+            self.reply(200, wallpapers.add(self.server.store, json.loads(self.rfile.read(int(lengths[0])))))
+        except Problem as exc:
+            self.reply(exc.status, {"error": str(exc)})
+        except (ValueError, RecursionError):
+            self.reply(400, {"error": "Invalid input"})
+        except (OSError, sqlite3.Error):
+            self.reply(503, {"error": "The file was not saved. Please try again."})
+
     def trust(self):
         if (self.connection.family != socket.AF_UNIX or
                 struct.unpack("3i", self.connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
@@ -400,6 +419,8 @@ class OwnerHandler(Handler):
     def do_POST(self):
         if self.path == "/controller/upload":
             return self.upload()
+        if self.path == "/controller/wallpaper":
+            return self.wallpaper()
         if self.path == "/controller/watch" and "X-Lane" in self.headers:
             # The same checks and the same answer as without a lane, only on another way out.
             try:

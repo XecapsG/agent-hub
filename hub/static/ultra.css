@@ -1738,11 +1738,17 @@ dialog #backgrounds label small {flex-basis:100%}
 .art-tile .art-drop {position:absolute;left:0;top:0;display:grid;place-items:start;width:44px;height:44px;min-height:0;padding:5px 0 0 5px;border:0;background:none;box-shadow:none;color:white}
 .art-tile .art-drop .i {box-sizing:border-box;width:29px;height:29px;padding:6px;border-radius:99px;background:#0007}
 @media(hover:hover) {.art-tile .art-drop:hover .i {background:#b3362b}}
-/* The picture comes first: until somebody means this one, both are only a breath on it. */
-.art-tile :is(.art-open,.art-drop) {transition:opacity .18s}
-.art-tile:not(:hover,:has(:focus-visible)) :is(.art-open,.art-drop) {opacity:.26}
-.art-tile:not(:hover,:has(:focus-visible)) :is(.art-open,.art-drop .i) {background:none;box-shadow:none}
-@media(hover:none) {.art-tile.art-tile :is(.art-open,.art-drop) {opacity:.55}}
+/* In the lower right corner of the picture. A margin in percent goes by the width of the tile, as the height of the picture does. */
+.art-tile .art-save {position:absolute;right:0;top:0;margin-top:calc(166.67% - 44px);display:grid;place-items:end;width:44px;height:44px;min-height:0;padding:0 5px 5px 0;border:0;background:none;box-shadow:none;color:white}
+.art-wide .art-tile .art-save {margin-top:calc(66.67% - 44px)}
+.art-tile .art-save .i {box-sizing:border-box;width:29px;height:29px;padding:6px;border-radius:99px;background:#0007}
+#backgrounds h3:has(.art-add) {display:flex;align-items:center;gap:10px}
+#backgrounds .art-add {min-height:32px;padding:3px 13px;font-size:var(--t-2)}
+/* The picture comes first: until somebody means this one, the marks are only a breath on it. */
+.art-tile :is(.art-open,.art-drop,.art-save) {transition:opacity .18s}
+.art-tile:not(:hover,:has(:focus-visible)) :is(.art-open,.art-drop,.art-save) {opacity:.26}
+.art-tile:not(:hover,:has(:focus-visible)) :is(.art-open,.art-drop .i,.art-save .i) {background:none;box-shadow:none}
+@media(hover:none) {.art-tile.art-tile :is(.art-open,.art-drop,.art-save) {opacity:.55}}
 .art-gone .art-grid {grid-template-columns:repeat(auto-fill,minmax(76px,1fr));margin-top:10px}
 .art-gone .art-tile img {aspect-ratio:1}
 .art-gone .art-tile {display:grid;gap:5px;align-content:start}

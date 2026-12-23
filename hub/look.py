@@ -1,15 +1,14 @@
 """What the owner chose for backgrounds and avatars. Kept here so every browser shows the same."""
 import json
-from pathlib import Path
 import re
 import threading
 import time
 
 from .store import require
 from .targets import AIS, IDENT
+from .wallpapers import walls
 
 MODELS = set(AIS)
-INDEX = Path(__file__).parent/"static/img/bg/index.json"
 SEATS = 500  # Agents that keep their own face.
 FACE = re.compile("("+"|".join(sorted(MODELS))+")_[0-9]{1,2}")
 PICTURE = re.compile(r"[a-z0-9-]{1,30}")
@@ -55,14 +54,14 @@ def check(change):
         require(all(value is None or valid(key, value) for key, value in table.items()))
 
 
-def gallery():
-    return {p["id"]: p["title"] for p in json.loads(INDEX.read_text())["pictures"]}
+def gallery(store):
+    return {p["id"]: p["title"] for p in walls(store)["pictures"]}
 
 
 def deleted(store, owners):
     """What the owners took out of the gallery, for the agent that draws new pictures."""
     ids = {key for owner in owners for key in (store.cache("look/"+owner)[1] or {}).get("gone", {})}
-    names = gallery() if ids else {}
+    names = gallery(store) if ids else {}
     return [{"id": key, "title": names.get(key, "")} for key in sorted(ids)]
 
 
@@ -76,7 +75,7 @@ def route(store, actor, method, body):
     with lock:
         choice = store.cache(name)[1] or {}
         if "gone" in body:
-            ids, gone = set(gallery()), set(choice.get("gone", {}))
+            ids, gone = set(gallery(store)), set(choice.get("gone", {}))
             require(set(body["gone"]) <= ids | gone, "There is no such wallpaper.")
             more = {key for key, value in body["gone"].items() if value}
             require(not more or ids-(gone-set(body["gone"]) | more), "This is the last one, so it cannot be deleted.")

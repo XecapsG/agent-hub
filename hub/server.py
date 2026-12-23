@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
-from . import alignment, asks, client, collaboration, contexts, engines, health, look, pictures, reports, rules, targets, usage
+from . import alignment, asks, client, collaboration, contexts, engines, health, look, pictures, reports, rules, targets, usage, wallpapers
 from .dashboard import Sampler, mark_boot, web_dashboard
 from .extras import coded
 from .names import BRAND, HOSTNAME, RUN, SETTINGS, SLUG
@@ -364,12 +364,17 @@ class Handler(BaseHTTPRequestHandler):
                 return
             # Workspace backgrounds and the list of avatars.
             if self.command == "GET" and path == "/img/bg/index.json":
-                self.reply(200, json.loads((STATIC/"img/bg/index.json").read_text()))
+                self.reply(200, wallpapers.walls(self.server.store))
                 return
             wallpaper = re.fullmatch(r"/img/bg/([a-z0-9-]{1,30}-[pl](?:-small)?)\.webp", path)
             if self.command == "GET" and wallpaper and (STATIC/"img/bg"/(wallpaper[1]+".webp")).is_file():
                 self.cacheable = True
                 self.reply(200, (STATIC/"img/bg"/(wallpaper[1]+".webp")).read_bytes(), "image/webp")
+                return
+            # The owner's own ones lie beside the database.
+            if self.command == "GET" and wallpaper and wallpaper[1].startswith("own-") and (file := wallpapers.file(self.server.store, wallpaper[1])):
+                self.cacheable = True
+                self.reply(200, file.read_bytes(), "image/webp")
                 return
             # The drawn movements of the helper. Each file carries the time of its last change, so a browser may keep it.
             if self.command == "GET" and path == "/img/pet/pet.json":
