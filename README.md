@@ -17,8 +17,8 @@ to decide. So with several projects running at once you can see:
 
 ## Try it in one minute
 
-You need Linux and Python 3.12 or newer (we test with 3.12). [On Windows](#on-windows) the demo is being tried without WSL. There is nothing to
-install, and no account is asked for.
+You need Linux and Python 3.12 or newer (we test with 3.12). [On Windows](#on-windows) it is being tried. There is nothing to install, and no
+account is asked for.
 
 ```
 git clone https://github.com/XecapsG/agent-hub.git
@@ -54,10 +54,10 @@ Pages, and no server is needed.
 
 ## On Windows
 
-### The demo, without WSL (being tried)
+### Without WSL (being tried)
 
 For Windows 10 and 11. Install [Python 3.12 or newer](https://www.python.org/downloads/windows/) and [Git for Windows](https://git-scm.com/downloads/win),
-then type in PowerShell:
+then type in PowerShell, opened in the usual way and not as administrator:
 
 ```
 git clone https://github.com/XecapsG/agent-hub.git
@@ -65,13 +65,20 @@ cd agent-hub
 bin\hub.cmd demo
 ```
 
-It needs no administrator. Open the address that it prints, and end it with Ctrl+C. **This is new:** we try it on
-the Windows computers that GitHub lends for tests, and nobody has used it on a computer of their own yet. If it does not start, please open an
-issue with what it said.
+Open the address that it prints, and end the demo with Ctrl+C. For your own projects, install
+[Claude Code](https://code.claude.com/docs/en/setup) and run `bin\hub.cmd setup`. It asks a few questions, makes the first project and starts the page
+and the chats in the background, now and after each sign-in to Windows. For that it puts one small file into the startup folder of your account.
+`bin\hub.cmd stop` ends everything until the next sign-in, `bin\hub.cmd start` starts it again, and `bin\hub.cmd remove` ends it and takes that file
+away. Then you can delete the folder.
 
-### Your own projects, with WSL 2
+- **This is new.** We try it on the Windows computers that GitHub lends for tests, with a stand-in for Claude. Nobody has used it on a computer of
+  their own yet. If something does not work, please open an issue with what it said.
+- **Some things are missing there:** the numbers of the computer, small previews of pictures, speech, and Codex as a stand-in for Claude.
+- **Clone it into your own user folder.** Other accounts of the computer may be able to read other places.
 
-Everything after the demo needs Linux for now. On Windows that is WSL 2, which Microsoft provides for Windows 10 (version 2004 or newer) and 11.
+### With WSL 2
+
+WSL 2 is the Linux that Microsoft provides for Windows 10 (version 2004 or newer) and 11. In it the Hub has everything that it has on Linux.
 
 1. [Install WSL](https://learn.microsoft.com/windows/wsl/install): `wsl --install` in PowerShell as administrator, then restart. That sets up Ubuntu
    with WSL 2.
@@ -255,7 +262,7 @@ Read [docs/security.md](docs/security.md) before you do that. It also says what 
 - **Voice input.** The page can record and has the button, but the speech recognition that belongs to it is not part of this version.
 - **More people.** It is made for one person per server.
 - **Drawn characters.** Every AI has one simple face for now.
-- **Other systems.** It has been tried on one Linux server, with Chrome. [On Windows](#on-windows) only the demo runs without WSL, and that is being tried.
+- **Other systems.** It has been tried on one Linux server, with Chrome. [On Windows](#on-windows) it is being tried.
 
 ## Language
 

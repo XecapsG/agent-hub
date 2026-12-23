@@ -11,7 +11,8 @@ from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
-from .config import WAYS, installed
+from . import machine
+from .config import ROOT, WAYS, installed
 
 SETTINGS = installed()
 BRAND, SLUG = SETTINGS["brand"], SETTINGS["slug"]
@@ -41,5 +42,18 @@ HEAVY = RUN.with_name(SLUG+"-hub-heavy")  # The queue of bin/heavy.
 SEAT = SLUG+"-seat"  # The user service of a chat is SEAT@<id>.service, its window lies on the tmux socket SEAT-<id>.
 
 
+LOGS = ROOT/".work/services"  # Where controller/services.py keeps what the page and the chats print. systemd has the journal.
+
+
 def unit(ident):
     return f"{SEAT}@{ident}.service"
+
+
+def starts(ident):
+    """The command that starts a chat, for somebody at the computer."""
+    return f"systemctl --user enable --now {unit(ident).removesuffix('.service')}" if machine.SYSTEMD else machine.HUB+" setup"
+
+
+def reason(service):
+    """Where somebody finds out why a service has ended: a command or a file."""
+    return "systemctl --user status "+service if machine.SYSTEMD else str(LOGS/(service.removesuffix(".service")+".log"))

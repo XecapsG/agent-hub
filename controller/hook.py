@@ -265,7 +265,8 @@ def spool(path, target):
     except ValueError:
         SLUG = "hub"  # The settings are broken. Keep the words all the same.
     database = hashlib.sha256(str(Path(path).resolve()).encode()).hexdigest()[:12]
-    return Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")/(SLUG+"-unsaid")/database/target
+    from hub import machine
+    return machine.passing()/(SLUG+"-unsaid")/database/target
 
 
 def relieved(db, target, shift, now):

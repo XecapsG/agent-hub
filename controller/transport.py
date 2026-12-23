@@ -12,6 +12,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from hub import machine
 from hub.names import SLUG
 
 SOCKET = Path.home()/".codex/app-server-control/app-server-control.sock"
@@ -20,6 +21,8 @@ LIMIT = 16 * 1024 * 1024
 
 @contextmanager
 def connect(*, experimental=False):
+    if not machine.SOCKETS:
+        raise FileNotFoundError("no app-server here")
     with socket.socket(socket.AF_UNIX) as sock:
         sock.settimeout(5)
         sock.connect(str(SOCKET))

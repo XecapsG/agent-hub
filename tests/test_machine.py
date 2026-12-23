@@ -236,9 +236,9 @@ class Start(unittest.TestCase):
 
     def test_what_it_says_when_it_cannot_start(self):
         run = lambda *args, **more: subprocess.run([str(self.hub/"bin/hub.cmd"), *args], capture_output=True, text=True, encoding="utf-8", timeout=60, **more)
-        setup = run("setup")
-        self.assertEqual((setup.returncode, setup.stdout), (1, ""))
-        self.assertIn("only the demo runs so far", setup.stderr)
+        setup = run("setup", input="")
+        self.assertEqual((setup.returncode, setup.stderr), (1, ""))
+        self.assertIn("so it needs a terminal. To see only what is missing: bin\\hub.cmd setup --check", setup.stdout)
         system = os.path.join(os.environ["SYSTEMROOT"], "System32")
         nothing = run("demo", env={**machine.needed(), "PATH": system})
         self.assertEqual((nothing.returncode, nothing.stdout), (1, ""))

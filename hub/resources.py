@@ -37,7 +37,7 @@ def edge(comm):
 
 
 def small(path):
-    file = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    file = os.open(path, os.O_RDONLY | machine.OURS)
     try:
         return os.read(file, 4096)
     finally:
@@ -231,7 +231,7 @@ class Reader:
 
     def scan(self):
         found = {}
-        for entry in os.scandir(self.proc):
+        for entry in os.scandir(self.proc) if os.path.isdir(self.proc) else ():  # Windows has no such folder.
             if not entry.name.isdigit():
                 continue
             pid = int(entry.name)

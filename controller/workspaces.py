@@ -142,6 +142,9 @@ def route(store, cfg, actor, body):
 # Everything below runs in the host controller's command only.
 
 def systemctl(*args):
+    if not machine.SYSTEMD:
+        from . import services
+        return services.systemctl(*args)
     return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, timeout=120).returncode
 
 
@@ -209,12 +212,12 @@ def put(path, text):
         with os.fdopen(fd, "w") as out:
             out.write(text)
         os.chmod(draft, 0o644)
-        os.link(draft, path)
+        machine.place(draft, path)
         return True
     except FileExistsError:
         return False
     finally:
-        os.unlink(draft)
+        Path(draft).unlink(missing_ok=True)
 
 
 def starter(row, now):
@@ -304,7 +307,7 @@ def said(store, ident, after=0):
 def start(ident, say, run):
     # A unit that failed before would otherwise refuse to start for a while.
     run("reset-failed", unit(ident))
-    require(run("enable", "--now", unit(ident)) == 0, f"The service {unit(ident)} did not start. See why with systemctl --user status.")
+    require(run("enable", "--now", unit(ident)) == 0, f"The service {unit(ident)} did not start. The reason: {names.reason(unit(ident))}")
     say(f"Started, and set to start with the computer: {unit(ident)}")
 
 
@@ -333,7 +336,7 @@ def quietly(ident, say, run, patience=30):
         start(ident, say, run)
     deadline = time.monotonic()+patience
     while not seat.alive(ident):
-        require(time.monotonic() < deadline, f"The service {unit(ident)} started but did not keep running. systemctl --user status shows why.")
+        require(time.monotonic() < deadline, f"The service {unit(ident)} started but did not keep running. The reason: {names.reason(unit(ident))}")
         time.sleep(.2)
 
 
@@ -410,7 +413,7 @@ def close_project(store, ident, say=print, run=None):
             say("It was closed already. Nothing was changed")
             return
         if row["state"] != "submitted":
-            require(stop(ident, run), f"The service {unit(ident)} did not stop, so the workspace stays as it was. See systemctl --user status for the reason.")
+            require(stop(ident, run), f"The service {unit(ident)} did not stop, so the workspace stays as it was. The reason: {names.reason(unit(ident))}")
             say(f"Stopped, and no longer starts with the computer: {unit(ident)}")
         mark(store, ident, state="closed", note="")
         say(f"“{row['title']}” is hidden from the page. The folder {row['folder']}, the task board and the chat are still there. Run open to go on with it")

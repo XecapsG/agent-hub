@@ -16,7 +16,7 @@
 
 ## 一分钟先看看
 
-有 Linux 和 Python 3.12 或更新的版本就够了（我们用 3.12 测试）。[在 Windows 上](#在-windows-上)，不用 WSL 的演示正在试用。什么都不用装，也不需要任何账号。
+有 Linux 和 Python 3.12 或更新的版本就够了（我们用 3.12 测试）。[在 Windows 上](#在-windows-上)正在试用。什么都不用装，也不需要任何账号。
 
 ```
 git clone https://github.com/XecapsG/agent-hub.git
@@ -46,9 +46,9 @@ Agent Hub 演示已打开：http://127.0.0.1:8190/
 
 ## 在 Windows 上
 
-### 只看演示，不用 WSL（试用中）
+### 不用 WSL（试用中）
 
-Windows 10 和 11 都可以。先装 [Python 3.12 或更新的版本](https://www.python.org/downloads/windows/)和 [Git for Windows](https://git-scm.com/downloads/win)，再在 PowerShell 里输入：
+Windows 10 和 11 都可以。先装 [Python 3.12 或更新的版本](https://www.python.org/downloads/windows/)和 [Git for Windows](https://git-scm.com/downloads/win)，再用平常的方式打开 PowerShell（不要“以管理员身份运行”），输入：
 
 ```
 git clone https://github.com/XecapsG/agent-hub.git
@@ -56,11 +56,15 @@ cd agent-hub
 bin\hub.cmd demo --lang zh
 ```
 
-不需要管理员。在浏览器里打开它打印的地址，按 Ctrl+C 结束。**这一部分是新的：** 我们在 GitHub 借出的 Windows 测试电脑上试它，还没有人在自己的电脑上用过。如果打不开，请把它说的话写进 issue 告诉我们。
+在浏览器里打开它打印的地址，按 Ctrl+C 结束演示。想用在自己的项目上，先装 [Claude Code](https://code.claude.com/docs/zh-CN/setup)，再运行 `bin\hub.cmd setup`。它问几个问题，建好第一个项目，然后在后台启动页面和对话，以后每次登录 Windows 也会自动启动。为此它在你账号的“启动”文件夹里放一个小文件。`bin\hub.cmd stop` 全部停下，到下次登录为止；`bin\hub.cmd start` 再启动；`bin\hub.cmd remove` 停下并拿走那个小文件，之后就可以删掉整个文件夹。
 
-### 用在自己的项目上，要 WSL 2
+- **这一部分是新的。** 我们在 GitHub 借出的 Windows 测试电脑上试它，Claude 用的是替身，还没有人在自己的电脑上用过。如果哪里不对，请把它说的话写进 issue 告诉我们。
+- **那里还缺几样：** 电脑的各种数字、图片的小预览、语音，还有 Codex 代班。
+- **请克隆到自己的用户文件夹里。** 放在别处，这台电脑的别的账号也许能读到。
 
-演示以外的部分暂时都要 Linux。在 Windows 上就是 WSL 2，微软给 Windows 10（2004 或更新的版本）和 11 提供的 Linux。
+### 用 WSL 2
+
+WSL 2 是微软给 Windows 10（2004 或更新的版本）和 11 提供的 Linux。在里面，Hub 和在 Linux 上一样齐全。
 
 1. [安装 WSL](https://learn.microsoft.com/zh-cn/windows/wsl/install)：用管理员身份打开 PowerShell，运行 `wsl --install`，然后重启。装好的是 Ubuntu 和 WSL 2。
 2. 打开 Ubuntu，在里面克隆和运行 Hub。放在自己的 Linux 主目录里，不要放在 `/mnt/c` 下面：从 Linux 读写 Windows 盘上的文件[比较慢](https://learn.microsoft.com/zh-cn/windows/wsl/filesystems)。
@@ -214,7 +218,7 @@ AI 给你写字用的语言由 `config/hub.json` 里的 `language` 决定，和�
 - **语音输入。** 页面能录音，也有按钮，但配套的语音识别不在这个版本里。
 - **多人使用。** 一台服务器只给一个人用。
 - **画好的角色。** 现在每个 AI 只有一张简单的脸。
-- **别的系统。** 只在一台 Linux 服务器上用 Chrome 试过，[Windows](#在-windows-上) 上不用 WSL 的只有演示，正在试用。
+- **别的系统。** 只在一台 Linux 服务器上用 Chrome 试过，[Windows](#在-windows-上) 上正在试用。
 
 ## 语言
 

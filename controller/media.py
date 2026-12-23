@@ -18,6 +18,10 @@ MAX_FILE = 8 * MIB
 MAX_MODEL = 384 * MIB
 HEAD = 128 * 1024
 RASTER = {".png":"image/png", ".jpg":"image/jpeg", ".jpeg":"image/jpeg", ".webp":"image/webp"}
+# Sound and film in an answer. The kind that is sent comes from this table, and the file only has to fit it.
+PLAYED = {".mp3":("audio","audio/mpeg"), ".m4a":("audio","audio/mp4"), ".wav":("audio","audio/wav"),
+          ".mp4":("video","video/mp4"), ".webm":("video","video/webm")}
+MAX_PLAYED = 400 * MIB
 TEXT = {".txt",".md",".html",".htm"}
 PUBLIC_DIRS = {"docs","out","art","artifacts","reports","public","assets","screenshots",
                "references","test-results","dist","prototypes","concept"}
@@ -71,11 +75,43 @@ def measured(info, head):
     return {**info, "width": found[0], "height": found[1]} if found and min(found) > 0 else info
 
 
+def begins(head, ext):
+    """Whether these first bytes belong to a sound or film with this ending."""
+    if ext == ".mp3":
+        # The last bits: a known version and layer, and neither a bit rate nor a sampling rate that does not exist.
+        return head[:3] == b"ID3" or (len(head) > 2 and head[0] == 0xff and head[1] >> 5 == 7 and head[1] >> 3 & 3 != 1
+                                      and head[1] >> 1 & 3 != 0 and head[2] >> 4 != 15 and head[2] >> 2 & 3 != 3)
+    if ext == ".wav":
+        return head[:4] == b"RIFF" and head[8:12] == b"WAVE"
+    if ext == ".webm":
+        return head[:4] == b"\x1a\x45\xdf\xa3"
+    return ext in (".m4a", ".mp4") and head[4:8] == b"ftyp"
+
+
+def played(root, path):
+    """An open sound or film, its type, and a mark that changes with the file. It can be 400 MB, so it is never held in memory."""
+    f = opened(root, path, MAX_PLAYED)
+    try:
+        ext = path.suffix.lower()
+        if not begins(f.read(12), ext):
+            raise ValueError("not a sound or film")
+        f.seek(0)
+        info = os.fstat(f.fileno())
+        return f, PLAYED[ext][1], f"{info.st_size:x}-{info.st_mtime_ns:x}"
+    except BaseException:
+        f.close()
+        raise
+
+
 def described(info, source, root):
-    """One file of a message. A picture that is no longer there says so at once."""
-    if not info.get("image") or not isinstance(source, Path):
+    """One file of a message. One that is no longer there says so at once. Sound and film get a mark if they can be played."""
+    if not (info.get("image") or info.get("play")) or not isinstance(source, Path):
         return info
     try:
+        if info.get("play"):
+            f, _, mark = played(root, source)
+            f.close()
+            return {**info, "mark": mark}
         with opened(root, source) as f:
             return measured(info, f.read(HEAD))
     except FileNotFoundError:
@@ -109,7 +145,7 @@ def validate(images):
         raise Problem(413,"The pictures are over 3 MiB together. Please send fewer.")
 
 
-def relative(link,root, *, model=False):
+def relative(link,root, *, model=False, play=False):
     link=machine.plain(link or "",root)
     if not link or "\\" in link or "?" in link or "://" in link:
         return None
@@ -128,7 +164,7 @@ def relative(link,root, *, model=False):
         return None
     if path.parts[0] not in PUBLIC_DIRS and not (len(path.parts)==1 and path.name=="README.md"):
         return None
-    if path.suffix.lower() not in ({".glb"} if model else RASTER.keys() | TEXT):
+    if path.suffix.lower() not in ({".glb"} if model else RASTER.keys() | TEXT | (PLAYED.keys() if play else set())):
         return None
     return path
 
@@ -187,13 +223,15 @@ def local_file(root,path):
     return mime(data),data
 
 
-def sources(item,root):
+def sources(item,root,play=False):
+    """The files of a message. `play`: also sound and film, for a chat whose messages the Hub itself keeps."""
     kind=item.get("type")
     if kind=="agentMessage":
         for link in dict.fromkeys(LINK.findall(item.get("text",""))):
-            path=relative(link,root)
+            path=relative(link,root,play=play)
             if path:
-                yield {"link":link,"name":path.name,"image":path.suffix.lower() in RASTER},path
+                ext=path.suffix.lower()
+                yield {"link":link,"name":path.name,"image":ext in RASTER,**({"play":PLAYED[ext][0]} if ext in PLAYED else {})},path
     elif kind=="userMessage":
         for part in item.get("content",[]):
             url=part.get("url")

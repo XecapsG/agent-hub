@@ -8,6 +8,7 @@ controller/stand_in.py says what the one on duty may do.
 from contextlib import contextmanager
 import time
 
+from . import machine
 from .closed import closed
 from .names import SETTINGS
 from .store import Problem, Store, require
@@ -38,7 +39,7 @@ class Relieved(Exception):
 
 def offered(seat):
     """Which chats can change their duty: only where config/stand-in.json says what stays closed to Codex."""
-    return seat in TARGETS and seat not in KEPT and not agent(seat) and closed(seat) is not None
+    return machine.STANDS_IN and seat in TARGETS and seat not in KEPT and not agent(seat) and closed(seat) is not None
 
 
 def able(store, seat):

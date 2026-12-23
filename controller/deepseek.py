@@ -16,7 +16,7 @@ import tempfile
 import time
 from urllib import error, request
 
-from hub import usage
+from hub import machine, usage
 from hub.names import SLUG
 
 KEY = Path.home()/".config"/(SLUG+"-hub")/"deepseek.key"
@@ -64,7 +64,7 @@ def put(path, text):
     try:
         with os.fdopen(fd, "w") as out:
             out.write(text)
-        os.replace(draft, path)
+        machine.replace(draft, path)
     except BaseException:
         Path(draft).unlink(missing_ok=True)
         raise
@@ -84,9 +84,9 @@ def kept():
 
 
 def read():
-    with open(os.open(KEY, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)) as file:
+    with open(os.open(KEY, os.O_RDONLY | machine.OURS)) as file:
         info = os.fstat(file.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        if not stat.S_ISREG(info.st_mode) or not machine.private(info):
             raise PermissionError("others can read the key")
         key = file.read(300).strip()
     if not SHAPE.fullmatch(key):

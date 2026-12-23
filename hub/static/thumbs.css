@@ -15,10 +15,22 @@
 .chat-picture:is(:hover,:focus-visible) .cp-box {filter:brightness(1.08)}
 .conversation .chat-picture:hover {background:none}
 .conversation .chat-picture:focus-visible {outline:2px solid color-mix(in srgb,var(--space) 70%,white);outline-offset:3px}
+/* Sound and film. The shape of a film is known once the browser has read its beginning. */
+.chat-player {display:block;width:min(100%,440px);margin:1em 0}
+.chat-player.video {width:min(100%,620px,60dvh*var(--ratio,1.7778))}
+.cp-play {display:block;position:relative;border-radius:14px;overflow:hidden;background:#000}
+.cp-play::after {content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:var(--rim);pointer-events:none}
+.cp-play>* {display:block;width:100%;color-scheme:dark}
+.cp-play>video {aspect-ratio:var(--ratio,16/9);max-height:60dvh}
+.chat-player.audio>.cp-play {border-radius:27px;background:var(--light),var(--ground,#0008)}
+.cp-play>audio {height:54px}
+.cp-play>audio::-webkit-media-controls-enclosure {background:none}
+.cp-play>:focus-visible {outline:2px solid color-mix(in srgb,var(--space) 70%,white);outline-offset:-2px}
 /* Inside a sentence, an item or a table. */
 .conversation .chat-picture:not(.chat-pictures>*) {width:min(var(--wide),220px);max-width:100%;margin:6px 0}
 .cp-lost {display:inline-flex;flex-wrap:wrap;align-items:center;gap:2px 8px;max-width:100%}
 .chat-pictures>:is(.linked-file,.cp-lost) {justify-self:start}
+.cp-lost>.cp-name {margin:0}
 .cp-why {font-size:var(--t-1,12px);line-height:1.5;color:#dcdfe6;background:var(--ground);box-shadow:0 0 6px 4px var(--ground);border-radius:5px}
 .conversation .bubble.owner .cp-why {background:none;box-shadow:none}
 #view :is(.bubble,.note) li>.words~.words::before {content:none}

@@ -20,7 +20,7 @@ import time
 
 from hub.deliveries import fingerprint
 from hub import contexts, engines, machine, shifts
-from hub.names import BRAND, LANGUAGE, LOGIN, RUN, SLUG, unit
+from hub.names import BRAND, LANGUAGE, LOGIN, RUN, SLUG, starts
 from hub.store import Problem, Store, locked, string
 from hub.targets import BUILT_IN, TARGETS, bridged
 from . import media, uploads
@@ -87,7 +87,7 @@ def shelf(target):
 
 
 def offline(target):
-    return TARGETS[target].called+OFFLINE+f"If that does not help, run systemctl --user enable --now {unit(target).removesuffix('.service')} in a terminal on the server."
+    return TARGETS[target].called+OFFLINE+f"If that does not help, run {starts(target)} in a terminal on the server."
 
 
 def identity(target="host"):
@@ -95,10 +95,13 @@ def identity(target="host"):
     return fingerprint(["opus-seat", *([] if target == "host" else [target]), pin(target).read_text().strip()])
 
 
-@contextmanager
 def exclusive(target="host", patience=5):
     """Hold the seat for the life of its process. The kernel releases it on exit."""
-    path = lock(target)
+    return keeping(lock(target), patience)
+
+
+@contextmanager
+def keeping(path, patience):
     path.parent.mkdir(mode=0o711, parents=True, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT | machine.OURS, 0o600)
     try:
@@ -118,8 +121,12 @@ def exclusive(target="host", patience=5):
 
 
 def alive(target="host"):
+    return kept(lock(target))
+
+
+def kept(path):
     try:
-        fd = os.open(lock(target), os.O_RDWR | machine.OURS)
+        fd = os.open(path, os.O_RDWR | machine.OURS)
     except FileNotFoundError:
         return False
     try:
@@ -274,8 +281,10 @@ class Log:
                 message["duty"] = True
         files = [media.measured({"name": "Picture", "image": True}, head) for head in self.heads(number)] if row["files"] else []
         if row["role"] == "agent":
-            root = shelf(self.target)
-            files += [media.described(info, path, root) for info, path in media.sources({"type": "agentMessage", "text": row["text"]}, root)][:24]
+            files += [media.described(info, path, shelf(self.target)) for info, path in linked(self.target, row)]
+            for n, info in enumerate(files):
+                if mark := info.pop("mark", None):
+                    info["src"] = f"/plays/{self.target}/{number}/{n}/{mark}"
         files += [uploads.shown(self.store, item) for item in attached]
         if files:
             message["files"] = files
@@ -398,6 +407,28 @@ def follow(log, seat, poll=1, lifetime=600):
             yield {**state[0], **log.more(), "syncedAt": int(time.time()*1000)}
 
 
+def linked(target, row):
+    """The files that an answer links, in the order in which the page counts them."""
+    return list(media.sources({"type": "agentMessage", "text": row["text"]}, shelf(target), play=True))[:24]
+
+
+def played(store, target, number, position, mark):
+    """An open sound or film of one answer and its type. The answer says which file it is, and the database is closed before
+    anybody reads it. Every reason against it sounds the same."""
+    try:
+        row, = Log(store, target).rows("m.id=? AND m.role='agent'", (number,), "ASC", 1)
+        info, path = linked(target, row)[position-row["files"]] if position >= row["files"] else ({}, None)
+        if not info.get("play"):
+            raise ValueError("nothing to play")
+        file, kind, now = media.played(shelf(target), path)
+        if now != mark:
+            file.close()
+            raise ValueError("file has changed")
+        return file, kind
+    except (KeyError, IndexError, ValueError, OSError):
+        raise Problem(404, "This file is gone or has changed. Please refresh the page and try again.") from None
+
+
 def asset(log, reference):
     turn, ident, index = reference
     if turn != "m"+ident or not ident.isdigit():
@@ -414,7 +445,7 @@ def asset(log, reference):
         except Problem as problem:
             return {"error": str(problem)}
         return {"mime": kind, "content": base64.b64encode(data).decode()}
-    _, path = list(media.sources({"type": "agentMessage", "text": row["text"]}, shelf(log.target)))[index-row["files"]]
+    _, path = linked(log.target, row)[index-row["files"]]
     kind, data = media.local_file(shelf(log.target), path)
     return {"mime": kind, "content": base64.b64encode(data).decode()}
 

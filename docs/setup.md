@@ -11,8 +11,9 @@ It looks at the computer, asks for your name, the language and the folder of you
 and prints the link that lets your browser in. It asks before each change and shows what it will write. It installs nothing. Stop it with Ctrl+C
 whenever you like: the next run does what is still missing. `bin/hub setup claude` connects one AI only, `bin/hub setup --check` changes nothing.
 
-On Windows, run it inside WSL 2: `bin\hub.cmd` starts only the demo so far. The check then also says when systemd is off there, and when the folder lies on a Windows drive.
-Services do not keep WSL running: [the README](../README.md#on-windows) says what that means.
+On Windows it is `bin\hub.cmd setup`, and it is being tried. There is no systemd, so [a small supervisor](../controller/services.py) keeps the page and the chats running,
+and a file in the startup folder of your account starts it after the sign-in. What they print lies in `.work\services`. Inside of WSL 2 it is the same as on Linux. The check
+then also says when systemd is off there, and when the folder lies on a Windows drive. Services do not keep WSL running: [the README](../README.md#on-windows) says what that means.
 
 You still do by hand:
 

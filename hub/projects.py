@@ -6,6 +6,7 @@ import sqlite3
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
+from . import machine
 from .readonly import read_rows
 from .system import command, fresh, read_text, timestamp
 
@@ -52,7 +53,7 @@ def processes(projects, now, proc=Path("/proc")):
     unmatched = []
     uptime = read_text(proc/"uptime").split()
     boot = now-float(uptime[0]) if uptime else None
-    hz = os.sysconf("SC_CLK_TCK")
+    hz = machine.TICK
     parents = {}
 
     def lineage(pid):

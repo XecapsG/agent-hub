@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 from controller import door
 from controller.gateway import OwnerHandler
-from hub import devices, qr, server
+from hub import devices, machine, qr, server
 from hub.store import Problem, Store
 import ground
 
@@ -380,7 +380,8 @@ class DeviceTests(Base):
         key = self.sign_in()
         lane = self.link("POST", "/controller/lane", {"lane": "c"*32}, key).makefile("rb")
         self.assertIn(b"200", lane.readline())
-        with patch.object(door, "STRANGERS", 5):
+        # On Windows a thread that waits for a silent browser does not notice that its connection was cut. It goes when its time is over.
+        with patch.object(door, "STRANGERS", 5), patch.object(self.web.RequestHandlerClass, "timeout", 4 if machine.WINDOWS else 60):
             crowd = []
             for _ in range(20):
                 link = ground.connect(self.web)

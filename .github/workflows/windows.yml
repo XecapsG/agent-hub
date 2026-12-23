@@ -19,11 +19,11 @@ jobs:
       fail-fast: false
       matrix:
         python: ["3.12"]
-        tests: [machine, demo, login, fresh, export, chinese, lanes media speech, dashboard glass quota repos rules sync heavy]
+        tests: [machine, demo, services, login, fresh, export, chinese, lanes media speech, dashboard glass quota repos rules sync heavy]
         include:
           # The newest one, which somebody who installs Python today gets.
           - python: "3.14"
-            tests: machine demo
+            tests: machine demo services
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

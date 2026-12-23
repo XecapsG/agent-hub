@@ -87,7 +87,7 @@ export function timeline(log, older, open, speaker, thumbs){
     }else if(complete){
       // The key of a file changes with the connection. Its place in the conversation does not.
       const files=(message.files||[]).map((f,i)=>({...f,id:id+"/"+i+"/"+f.name}));
-      const keys=files.map(f=>f.key).join(",");
+      const keys=files.map(f=>f.key+(f.src||"")).join(",");
       if(!row.complete || row.source!==message.text || row.keys!==keys){
         richText(row.body,message.text,files,open,role==="agent",thumbs);
         row.help?.remove();

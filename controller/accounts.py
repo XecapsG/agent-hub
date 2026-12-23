@@ -5,7 +5,7 @@ import subprocess
 import time
 
 from hub import usage
-from hub.names import unit
+from hub.names import starts
 from hub.providers import CONTROLLER, PROVIDERS, BY_ID, find, typed
 from hub.targets import shown
 from . import deepseek
@@ -74,7 +74,7 @@ def card(row, binary, state, stands, there=True, until=None):
 
 def start():
     """The command for each chat, for somebody who sets the Hub up. Nothing here runs it."""
-    return ["systemctl --user enable --now "+unit(t.id).removesuffix(".service") for t in shown() if t.kind=="controller"]
+    return list(dict.fromkeys(starts(t.id) for t in shown() if t.kind=="controller"))
 
 
 def catalog(verify=False, store=None):

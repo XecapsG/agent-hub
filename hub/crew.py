@@ -15,7 +15,7 @@ import sqlite3
 import time
 import tomllib
 
-from . import health, load
+from . import health, load, machine
 from .engines import MODELS
 from .extras import coded
 from .projects import cgroup_unit
@@ -82,7 +82,7 @@ def processes(proc=Path("/proc")):
     """Running AIs of this user, the parent of every process on the way up, and the services of jobs() with what their AI's line tells."""
     boot = re.search(r"^btime (\d+)$", read_text(proc/"stat"), re.M)
     parents, found, ais, services = {}, [], {}, {}
-    for place in proc.iterdir():
+    for place in proc.iterdir() if proc.is_dir() else ():  # Windows has no such folder.
         if not place.name.isdigit():
             continue
         try:
@@ -91,7 +91,7 @@ def processes(proc=Path("/proc")):
             fields = read_text(place/"stat").rsplit(")", 1)[-1].split()
             parents[int(place.name)] = int(fields[1])
             ai, unit = AIS.get(read_text(place/"comm").strip()), cgroup_unit(place/"cgroup") or ""
-            since = int(boot[1])+int(fields[19])/os.sysconf("SC_CLK_TCK") if boot else None
+            since = int(boot[1])+int(fields[19])/machine.TICK if boot else None
             job = services.setdefault(unit, {"since": since, "model": None, "effort": None}) if run_of(unit) else None
             if job and since:
                 job["since"] = min(since, job["since"])

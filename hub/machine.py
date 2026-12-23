@@ -20,8 +20,14 @@ WINDOWS = sys.platform == "win32"
 if WINDOWS:
     import ctypes  # It asks Windows for functions here and not later, because the guard of the demo refuses that.
     import msvcrt
-    TICKS = ctypes.WinDLL("kernel32").GetTickCount64
-    TICKS.restype, TICKS.argtypes = ctypes.c_ulonglong, ()
+
+    def of(library, name, gives, *takes):
+        """One function of Windows. Its types are written out, because a handle or an address would be cut to 32 bits otherwise."""
+        function = getattr(ctypes.WinDLL(library, use_last_error=True), name)
+        function.restype, function.argtypes = gives, takes
+        return function
+    TICKS = of("kernel32", "GetTickCount64", ctypes.c_ulonglong)
+    SPOKEN = of("kernel32", "GetUserDefaultUILanguage", ctypes.c_ushort)
 else:
     import fcntl
     import pwd
@@ -39,6 +45,25 @@ def up():
     return TICKS()/1000 if WINDOWS else time.clock_gettime(time.CLOCK_BOOTTIME)
 
 
+def tongue():
+    """The language of the desktop, "zh" or nothing. On Linux the variables of the terminal say it."""
+    return "zh" if WINDOWS and SPOKEN() & 0x3ff == 4 else ""  # The low ten bits are the language without the country, 4 is Chinese.
+
+
+def administrator():
+    """Whether programs started from here could change the whole computer, although this person can work without that. On Windows: a terminal
+    that was opened "as administrator". Where Windows asks nobody for that (user account control is off), there is no other terminal."""
+    if not WINDOWS:
+        return os.getuid() == 0
+    handle, size, kind = ctypes.c_void_p(), ctypes.c_ulong(), ctypes.c_ulong()
+    of("advapi32", "OpenProcessToken", ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p)(
+        of("kernel32", "GetCurrentProcess", ctypes.c_void_p)(), 8, ctypes.byref(handle))  # TOKEN_QUERY
+    of("advapi32", "GetTokenInformation", ctypes.c_int, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p)(
+        handle, 18, ctypes.byref(kind), 4, ctypes.byref(size))  # TokenElevationType: 1 there is only this one, 2 raised, 3 not raised
+    of("kernel32", "CloseHandle", ctypes.c_int, ctypes.c_void_p)(handle)
+    return kind.value == 2
+
+
 # ---- files
 
 # For os.open() on a file that is ours alone: never through a link, and no program started from here gets it. Windows has no such flag
@@ -49,6 +74,21 @@ OURS = os.O_NOINHERIT | os.O_BINARY if WINDOWS else os.O_NOFOLLOW | os.O_CLOEXEC
 def mine(info):
     """Whether a file belongs to this account. Windows gives no number for that. There the rights of the folder decide."""
     return WINDOWS or info.st_uid == os.getuid()
+
+
+def private(info):
+    """Whether only this account can read a file, as far as the file itself says it."""
+    return WINDOWS or info.st_uid == os.getuid() and not info.st_mode & 0o077
+
+
+def place(draft, path):
+    """Give a finished file its name, but only when nobody has that name: FileExistsError otherwise. The draft may still be there after it."""
+    (os.rename if WINDOWS else os.link)(draft, path)  # Windows never puts one in the place of another here, and some of its disks know no links.
+
+
+def passing():
+    """The folder for what may be gone after a restart of the computer. Only this account can read it."""
+    return Path.home()/".local/run" if WINDOWS else Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
 
 
 def replace(draft, path):
@@ -162,6 +202,17 @@ class Loopback:
 # ---- programs
 
 # Steps of the processor's clock in a second and bytes in a page of memory, as /proc counts them. Windows has no /proc.
+def free(port):
+    """Whether nobody listens on this port of 127.0.0.1."""
+    with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE if WINDOWS else socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind(("127.0.0.1", port))
+            return True
+        except OSError:
+            return False
+
+
 TICK, PAGE = (100, 4096) if WINDOWS else (os.sysconf("SC_CLK_TCK"), os.sysconf("SC_PAGE_SIZE"))
 
 # Without these no program starts there, and Python opens no connection.
@@ -170,6 +221,55 @@ NEEDED = ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT") if WINDOW
 QUIET = {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}
 # What asks a program to end in an orderly way, besides Ctrl+C. On Windows SIGBREAK also comes when somebody closes the window.
 ENDINGS = (signal.SIGTERM, signal.SIGBREAK) if WINDOWS else (signal.SIGTERM,)
+# What starts a program in a group of its own, for ask_to_end(). On Windows it has to share the console of this one, which may be a hidden one.
+GROUP = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS else {"start_new_session": True}
+# What starts a program that goes on when this one ends and its terminal is closed.
+ALONE = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS else {"start_new_session": True}
+# How Python starts a part of the Hub.
+PYTHON = (sys.executable, "-X", "utf8", "-B") if WINDOWS else ("/usr/bin/python3", "-B")
+# In front of a program that has to end with the process that starts it, however that ends. On Windows gather() does this for all of them.
+TIED = () if WINDOWS else ("/usr/bin/setpriv", "--pdeathsig", "KILL", "--")
+JOB = None  # Open as long as this process lives, which is all that it does.
+
+
+def gather():
+    """On Windows: from here on, whatever this process starts ends with it, also when somebody ends it by force. It joins a job object that
+    ends all its processes as soon as nobody holds it open, and only this process does. What it starts joins by itself, so there is no moment
+    in between. Jobs may lie in each other: https://learn.microsoft.com/windows/win32/procthread/nested-jobs"""
+    global JOB
+    if not WINDOWS or JOB:
+        return
+
+    class Basic(ctypes.Structure):  # JOBOBJECT_BASIC_LIMIT_INFORMATION
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_longlong), ("PerJobUserTimeLimit", ctypes.c_longlong), ("LimitFlags", ctypes.c_ulong),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t), ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", ctypes.c_ulong),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", ctypes.c_ulong), ("SchedulingClass", ctypes.c_ulong)]
+
+    class Extended(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        _fields_ = [("BasicLimitInformation", Basic), ("IoInfo", ctypes.c_ulonglong*6), ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+    limits = Extended()
+    limits.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    job = of("kernel32", "CreateJobObjectW", ctypes.c_void_p, ctypes.c_void_p, ctypes.c_wchar_p)(None, None)
+    if not (job and of("kernel32", "SetInformationJobObject", ctypes.c_int, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong)(
+                job, 9, ctypes.byref(limits), ctypes.sizeof(limits))  # JobObjectExtendedLimitInformation
+            and of("kernel32", "AssignProcessToJobObject", ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)(
+                job, of("kernel32", "GetCurrentProcess", ctypes.c_void_p)())):
+        raise ctypes.WinError(ctypes.get_last_error())
+    JOB = job
+
+
+def ask_to_end(process):
+    """Ask a program that was started with GROUP, and what it has started, to end in an orderly way."""
+    try:
+        if WINDOWS:
+            process.send_signal(signal.CTRL_BREAK_EVENT)
+        else:
+            os.killpg(process.pid, signal.SIGTERM)
+    except OSError:
+        pass  # It has ended by itself.
+
+
 # What starts a program apart from this one, for end_all().
 APART = QUIET if WINDOWS else {"start_new_session": True}
 
@@ -188,6 +288,58 @@ def end_all(process):
     except (OSError, subprocess.SubprocessError):
         pass
     process.kill()
+
+
+# ---- where programs lie, and how they are kept running
+
+SYSTEMD = not WINDOWS  # Whether systemd keeps the page and the chats running. Otherwise controller/services.py does.
+# What a chat may not run besides sudo and its like, as rules of Claude Code. There the Bash tool is Git Bash, and PowerShell is another tool with
+# rules of its own: matched without regard to capitals, for each command of a line, and for the short names of a command as well. They stop a
+# plain try and are no wall: https://code.claude.com/docs/en/permissions#powershell. Windows itself asks a person before it gives more rights.
+DENIED = (*(f"{tool}({name}{end} *)" for tool in ("PowerShell", "Bash") for name in ("sudo", "gsudo", "runas") for end in ("", ".exe")
+            if (tool, name, end) != ("Bash", "sudo", "")),
+          "PowerShell(Start-Process *-Verb*RunAs*)", "Bash(*Start-Process*-Verb*RunAs*)") if WINDOWS else ()
+# Whether Codex may take over a chat: only where it can be kept from reading what the project keeps closed. Of its sandboxes for Windows one cannot
+# do that, one needs an administrator, and one needs a new Windows 11: https://learn.chatgpt.com/docs/windows/windows-sandbox
+STANDS_IN = not WINDOWS
+# How somebody types a command of the Hub.
+HUB = "bin\\hub.cmd" if WINDOWS else "bin/hub"
+EXE = ".exe" if WINDOWS else ""
+# Where the installers of Windows put programs, from the home folder. In front of its programs npm puts files for cmd.exe, which would read a
+# text that is handed over as commands. So only the real program counts: https://docs.python.org/3/library/subprocess.html
+PROGRAMS = (".local/bin", "AppData/Local/Programs/OpenAI/Codex/bin", "AppData/Local/Microsoft/WinGet/Links",
+            "AppData/Roaming/npm/node_modules/@anthropic-ai/claude-code/bin",
+            *(f"AppData/Roaming/npm/node_modules/@openai/codex/node_modules/@openai/codex-win32-{kind}/vendor/{name}-pc-windows-msvc/bin"
+              for kind, name in (("x64", "x86_64"), ("arm64", "aarch64")))) if WINDOWS else ()
+
+
+def which(name):
+    """A program by the PATH. On Windows not the ones of the Store: an older Claude there is the desktop app and answers to the same name."""
+    import shutil
+    found = shutil.which(name+EXE)
+    return None if WINDOWS and found and "windowsapps" in found.lower().split(os.sep) else found
+
+
+def typed(path):
+    """How somebody types a program that no shell finds by its name."""
+    if WINDOWS:
+        return f'& "{path}"'
+    return "~/"+str(path.relative_to(Path.home())) if path.is_relative_to(Path.home()) else str(path)
+
+
+def startup():
+    """The folder of this account whose programs Windows starts after the sign-in. The Task Manager shows and stops them too."""
+    class Name(ctypes.Structure):  # GUID
+        _fields_ = [("a", ctypes.c_ulong), ("b", ctypes.c_ushort), ("c", ctypes.c_ushort), ("d", ctypes.c_ubyte*8)]
+    # FOLDERID_Startup, {B97D20BB-F46A-4C97-BA10-5E3608430854}
+    name, path = Name(0xB97D20BB, 0xF46A, 0x4C97, (ctypes.c_ubyte*8)(0xBA, 0x10, 0x5E, 0x36, 0x08, 0x43, 0x08, 0x54)), ctypes.c_wchar_p()
+    failed = of("shell32", "SHGetKnownFolderPath", ctypes.c_long, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p)(
+        ctypes.byref(name), 0, None, ctypes.byref(path))
+    found = path.value
+    of("ole32", "CoTaskMemFree", None, ctypes.c_void_p)(path)
+    if failed or not found:
+        raise OSError(f"no startup folder: {failed & 0xffffffff:#x}")
+    return Path(found)
 
 
 def user():

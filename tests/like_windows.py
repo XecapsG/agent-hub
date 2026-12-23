@@ -59,8 +59,30 @@ def library(name, **more):
     """A few functions of Windows itself, called through ctypes."""
     def ticks():
         return int(clock(BOOT)*1000)
+
+    def token(handle, what, into, size, needed):
+        into._obj.value = 3  # An ordinary terminal.
+        return 1
+
+    def join(job, process):
+        """The job object: from now on, what this process starts is ended with it."""
+        def tie():
+            ctypes.CDLL(None).prctl(1, 9)  # PR_SET_PDEATHSIG, SIGKILL
+
+        class Tied(subprocess.Popen):
+            def __init__(self, *args, **more):
+                super().__init__(*args, **{"preexec_fn": tie, **more})
+        subprocess.Popen = Tied
+        return 1
+
+    def known(name, flags, account, into):
+        into._obj.value = os.path.expanduser("~/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup")
+        return 0
     clock, BOOT = CLOCK
-    return SimpleNamespace(GetTickCount64=ticks)
+    functions = {"GetTickCount64": ticks, "GetUserDefaultUILanguage": lambda: 0x409, "OpenProcessToken": lambda *_: 1, "GetTokenInformation": token,
+                 "GetCurrentProcess": lambda: -1, "CloseHandle": lambda handle: 1, "CreateJobObjectW": lambda *_: 1, "SetInformationJobObject": lambda *_: 1,
+                 "AssignProcessToJobObject": join, "SHGetKnownFolderPath": known, "CoTaskMemFree": lambda path: None}
+    return SimpleNamespace(**functions)
 
 
 CLOCK = time.clock_gettime, time.CLOCK_BOOTTIME
@@ -148,9 +170,9 @@ def become():
             if hasattr(module, name):
                 delattr(module, name)
     os.O_BINARY, os.O_NOINHERIT = 0, 0
-    socket.SO_EXCLUSIVEADDRUSE = socket.SO_KEEPALIVE  # A harmless one. What it does cannot be tried here.
+    socket.SO_EXCLUSIVEADDRUSE = socket.SO_REUSEADDR  # What it does cannot be tried here. This one, as there, gives a port back at once.
     subprocess.CREATE_NO_WINDOW, subprocess.CREATE_NEW_PROCESS_GROUP = 0, 0
-    signal.SIGBREAK, signal.CTRL_BREAK_EVENT = signal.SIGUSR1, signal.SIGINT
+    signal.SIGBREAK = signal.CTRL_BREAK_EVENT = signal.SIGUSR1
     shutil._use_fd_functions = False
     shutil.sys = ssl.sys = SimpleNamespace(**vars(sys))  # These go on with what is really here.
     os.replace, os.rename = stubborn(os.replace, 1), stubborn(stubborn(os.rename, 1), 0)
@@ -169,6 +191,11 @@ if __name__ == "__main__":
         raise SystemExit(__doc__)
     become()
     sys.path[0] = os.getcwd()
+    try:
+        from hub import machine
+        machine.PYTHON = (sys.executable, "-X", "utf8", "-B", os.path.abspath(__file__))  # What the Hub starts from here is no Linux either.
+    except ImportError:
+        pass  # Not the folder of a Hub.
     _, kind, what, *rest = sys.argv
     sys.argv = [what if kind == "-m" else "-c", *rest]
     if kind == "-m":

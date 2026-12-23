@@ -11,7 +11,7 @@ at the place that calls it now. "Tried" below means on Linux with `tests/like_wi
 | UNIX sockets in Python on Windows | none: Python defines `AF_UNIX` only with `sys/un.h`, also in 3.14 | `Modules/socketmodule.h` of CPython |
 | A port on 127.0.0.1 | any program and account of the computer reaches it. `SO_REUSEADDR` lets another program take the same port, `SO_EXCLUSIVEADDRUSE` prevents it. `http.server` sets the first one by default | [Microsoft](https://learn.microsoft.com/windows/win32/winsock/using-so-reuseaddr-and-so-exclusiveaddruse) |
 | Claude Code | native: `%USERPROFILE%\.local\bin\claude.exe`; npm: `%APPDATA%\npm\claude.cmd` in front of a real `claude.exe`; WinGet. Windows 10 1809 or newer, no administrator. Without Git for Windows it uses PowerShell only. No sandbox there | [setup](https://code.claude.com/docs/en/setup) |
-| Its rules | `Bash(sudo *)` does not restrict the PowerShell tool. With Git Bash such a rule switches that tool off, without Git Bash `PowerShell(...)` rules are needed as well | [tools](https://code.claude.com/docs/en/tools-reference#powershell-tool) |
+| Its rules | `Bash(sudo *)` does not restrict the PowerShell tool. With Git Bash such a rule switches that tool off, without Git Bash `PowerShell(...)` rules are needed as well. Those match without regard to capitals, for each command of a line, and for the short names of a command. A star may stand anywhere. They are no wall | [tools](https://code.claude.com/docs/en/tools-reference#powershell-tool), [rules](https://code.claude.com/docs/en/permissions#powershell) |
 | Its update | renames the running `claude.exe` for a moment, so a start may find none | [troubleshooting](https://code.claude.com/docs/en/troubleshoot-install) |
 | Codex | script: `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe`; npm: `codex.cmd` starts Node. Settings in `%USERPROFILE%\.codex`. Its sandboxes: `mxc` (new Windows 11), `elevated` (an administrator sets it up), `unelevated` (cannot refuse reading) | [installer](https://github.com/openai/codex/blob/main/scripts/install/install.ps1), [sandbox](https://learn.chatgpt.com/docs/windows/windows-sandbox) |
 | `.cmd` as a chat program | Windows runs it through `cmd.exe`, which reads `&`, `%` and line breaks in our texts as its own. Only an `.exe` may be started with them | [Python](https://docs.python.org/3/library/subprocess.html) |
@@ -27,43 +27,54 @@ at the place that calls it now. "Tried" below means on Linux with `tests/like_wi
   `local_peer()` is always no. `device` works as on Linux, also behind Tailscale Serve, with its key and the checks of Host and Origin.
 - **Locks.** The first byte of the lock file (`msvcrt.locking`). Windows frees it when the process ends.
 - **Files of the projects.** No descriptor-by-descriptor walk there. Instead the true name of the file has to equal the name asked for, before
-  and after opening. That refuses links, junctions, `SECRET~1.TXT`, a dot at the end and `name:stream`.
-- **Private files.** The folder of the account keeps other accounts out. Modes do nothing. B checks that `data` lies below the home folder or
-  asks, because a folder like `C:\hub` can be read by every account of the computer.
-- **Chats (B, C).** One supervisor starts the page and one process per chat, waits longer after each crash, and holds the job object. Each
-  `controller.desk` holds a job of its own for its AI program, so no session outlives its seat.
+  and after opening. That refuses links, junctions, `SECRET~1.TXT`, a dot at the end and `name:stream`. Names of devices (`NUL`, `nul.txt`) are refused first.
+- **Private files.** The folder of the account keeps other accounts out. Modes do nothing. `setup` says so when the Hub lies elsewhere, because a
+  folder like `C:\hub` can be read by every account of the computer.
+- **Codes to sign in.** Their age is counted by `GetTickCount64`, which nobody can set and which is the same for every process.
+- **Running (`controller/services.py`).** One supervisor for each account and Hub, held to one by a lock. It starts the page and one process per chat, and
+  starts what has ended again after 5 or 15 seconds, then twice as long each time up to two minutes. Before it starts anything it joins a job object
+  that ends all its processes with it, and each `controller.desk` does the same for its AI program. So nothing outlives the one that started it, and
+  there is no moment in between. It has a hidden console, and `stop` reaches the others over it as Ctrl+Break. After 30 seconds they are ended by force.
+- **After the sign-in.** One `.cmd` file in the startup folder of the account, shown before it is written. A black window appears for a moment.
+- **Administrator.** `setup` refuses a terminal that was opened as administrator. Where user account control is off there is no other one, and it goes on.
+- **AI programs.** Only an `.exe` counts, in the folders of the installers or on the PATH, and never one of the Store.
 
 ## Left out there
 
 tmux windows, systemd, the journal, temperatures and fans, `bin/heavy`, speech, small pictures (the page shows the large ones), and Landlock (C
 opens foreign databases read-only and copies one that is in use). Codex as a stand-in stays off: its proof that closed files cannot be read needs a
-sandbox that refuses reading, which `unelevated` cannot. DeepSeek and Gemini run in `bwrap` here and are not offered there.
+sandbox that refuses reading, which `unelevated` cannot. DeepSeek and Gemini as
+workers run in `bwrap` here and are not offered there.
 
 ## hub/machine.py
 
-`started` refuse a start without UTF-8 · `OURS`, `mine`, `replace`, `plain`, `beneath` files · `hold` locks · `SOCKETS`, `local_peer`, `Loopback` who asks and
-where the page listens · `NEEDED`, `needed`, `environment`, `nest`, `QUIET` variables and windows of a program · `APART`, `end_all`, `ENDINGS` starting and
-ending · `user`, `library`, `limit`, `TICK`, `PAGE`.
-To come: `tied(command)` and `Job` (B), `services` with start, stop, state and "after sign-in" for `setup.py` and `workspaces.py` (B), `processes`, `load`,
-`memory`, `disks` for the numbers (C). Then `os.getuid`, `/proc`, `setpriv` and `systemctl` leave `crew`, `projects`, `system`, `signs`, `health`, `desk`.
+`started` refuse a start without UTF-8 · `up`, `tongue`, `administrator` · `OURS`, `mine`, `private`, `place`, `replace`, `passing`, `plain`, `reserved`, `beneath` files ·
+`hold` locks · `SOCKETS`, `local_peer`, `free`, `Loopback` who asks and where the page listens · `NEEDED`, `needed`, `environment`, `nest`, `QUIET` variables and
+windows of a program · `GROUP`, `ALONE`, `APART`, `TIED`, `gather`, `ask_to_end`, `end_all`, `ENDINGS` starting and ending · `SYSTEMD`, `startup`, `PROGRAMS`, `EXE`, `which`,
+`typed`, `HUB`, `PYTHON`, `DENIED`, `STANDS_IN` services and programs · `user`, `library`, `limit`, `TICK`, `PAGE`.
+To come (C): `processes`, `load`, `memory`, `disks` for the numbers. Until then the places that read `/proc` find nothing.
 
 ## Rounds
 
 1. **A.** `.github/workflows/windows.yml` on GitHub: the tests of the public copy in nine parts, and `bin\hub.cmd demo` from cmd and PowerShell, from a folder with
    a difficult name, with a look at four addresses, Ctrl+Break, and no file left. Done when all parts pass on 3.12 and 3.14.
-2. **B.** `setup --check` first, then the supervisor with stand-ins for the AI programs: crash, end by force, a second supervisor, sign-in entry
-   written and taken away. Checked: no process is left after the supervisor was killed.
+2. **B.** `tests/test_services.py` is one life with a made-up Claude, from a folder with a difficult name: `setup` with prepared answers, the page answers, a second
+   supervisor is refused, a message and its answer, a crash in the middle and the start after it, the supervisor ended by force and nothing left, the file of the
+   startup folder, `stop`, `remove`. The same test runs on Linux under the imitation.
 3. **C.** The numbers against `Get-CimInstance`, Git page, projects, reports with `C:\` paths, `bin/hub` in Git Bash for the AIs. A real chat needs an account, so the
    last step is a person with a Windows computer: one message to Claude, one restart in the middle, one night.
 
 ## Risks
 
 - A GitHub runner is an administrator, is Windows Server, and has no virus scanner like a private computer. Rights and slow file access show only at a real person.
-- Between the start of a program and its entry into the job there is a moment. The seat lock still allows one session per chat.
+- A connection that the Hub cuts is over for the browser at once, but the thread that waits for a silent one stays for up to 60 seconds.
+- `SO_EXCLUSIVEADDRUSE` may keep the port for a while after the page was ended by force with open connections. The supervisor tries again.
+- Some programs that offer a terminal end everything that was started in it, also the supervisor. Then the next sign-in or `start` brings it back.
 - `beneath` compares names and cannot lock the way there. Somebody who can change that folder can already do what the Hub can.
 - Tailscale's header could be trusted if the Hub asked the `tailscaled` of the computer who is behind the address (`whois` of its local interface), and
   if nobody but Serve could reach the port. The second is not given on Windows, so this is not built.
 
 ## Runs on GitHub
 
-None yet.
+- Run 1 (51278175349): the demo on 3.12, the export, the language and three more groups passed at once. Red: the clock for sign-in codes, `NUL`, two tests with paths of Linux.
+- Run 2 (81a13fb): everything passed on 3.12 and 3.14, with the demo from cmd and PowerShell, but one test about threads of silent connections.

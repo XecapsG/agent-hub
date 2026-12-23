@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import re
 
+from . import machine
+
 ROOT = Path(__file__).resolve().parent.parent
 # Where this program finds its settings. The demo names a folder of its own before it loads anything else of the Hub.
 FOLDER = ROOT/"config"
@@ -26,7 +28,7 @@ spoken = ""  # "zh" or "en" once somebody has chosen it in `bin/hub setup`. Unti
 
 
 def tongue():
-    return spoken or ("zh" if next(filter(None, map(os.environ.get, ("LC_ALL", "LC_MESSAGES", "LANG"))), "").lower().startswith("zh") else "en")
+    return spoken or ("zh" if next(filter(None, map(os.environ.get, ("LC_ALL", "LC_MESSAGES", "LANG"))), machine.tongue()).lower().startswith("zh") else "en")
 
 
 def either(chinese, english):

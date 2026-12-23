@@ -6,10 +6,14 @@ an exit code. This file reads no settings, because setup needs it before there a
 from dataclasses import dataclass
 import os
 from pathlib import Path
-import shutil
+
+from . import machine
 
 # Where installers put programs. The services of the Hub get the same folders as their PATH.
 USUAL = (".local/bin", "/usr/local/bin", "/usr/bin")
+USUAL = machine.PROGRAMS or USUAL
+# A key in the terminal of `bin/hub setup` would count as signed in there, but the services never see it. Its value is not looked at.
+HIDDEN = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_ACCESS_TOKEN")
 CONTROLLER, STAND_IN, HELPER = "controller", "stand-in", "helper"
 
 
@@ -38,9 +42,11 @@ class Provider:
 PROVIDERS = (
     Provider("codex", "codex", "OpenAI", "Codex", "Codex", ("codex",), "ChatGPT subscription or API",
              "https://github.com/openai/codex", "login --device-auth",
-             "https://learn.chatgpt.com/docs/auth", ("ChatGPT", "https://chatgpt.com/"), STAND_IN,
+             "https://learn.chatgpt.com/docs/auth", ("ChatGPT", "https://chatgpt.com/"), STAND_IN if machine.STANDS_IN else HELPER,
              "Cannot be a controller for good. In projects listed in config/stand-in.json it can stand in while Claude is away. Otherwise a "
-             "controller gives it work as a helper.",
+             "controller gives it work as a helper." if machine.STANDS_IN else
+             "A helper, never a controller. On Windows it cannot stand in for one either, because nothing there reliably keeps it from reading the "
+             "files that a project keeps closed.",
              "Start the device sign-in in a terminal on the server and confirm it on the official page. All controllers share this background "
              "service, so another sign-in can affect them.",
              status=("login", "status"), reading="codex"),
@@ -84,10 +90,10 @@ def find(row, home=None):
     """The program of a provider, or None. A name counts more than a folder. A PATH with more folders is asked last."""
     for name in row.programs:
         for folder in folders(row, home):
-            path = folder/name
+            path = folder/(name+machine.EXE)
             if path.is_file() and os.access(path, os.X_OK):
                 return path
-        if home is None and (other := shutil.which(name)):
+        if home is None and (other := machine.which(name)):
             return Path(other)
     return None
 
@@ -95,15 +101,14 @@ def find(row, home=None):
 def place(ident, home=None):
     """Where the program is, or where its installer would put it."""
     row = BY_ID[ident]
-    return find(row, home) or (home or Path.home())/(row.places or USUAL)[0]/row.programs[0]
+    return find(row, home) or (home or Path.home())/(row.places or USUAL)[0]/(row.programs[0]+machine.EXE)
 
 
 def typed(row, path):
     """How somebody types the program: by its name where a shell finds it."""
-    home = Path.home()
-    if path is None or path.parent in folders(row)[:len(USUAL)]:
-        return path.name if path else row.programs[-1]
-    return "~/"+str(path.relative_to(home)) if path.is_relative_to(home) else str(path)
+    if path is None or path.parent in folders(row)[:len(USUAL)] and (machine.SYSTEMD or machine.which(path.stem) == str(path)):
+        return path.stem if path else row.programs[-1]
+    return machine.typed(path)
 
 
 def page():

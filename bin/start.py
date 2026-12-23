@@ -5,20 +5,20 @@ import runpy
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
-LATER = """On Windows only the demo runs so far: bin\\hub.cmd demo
-To use the Hub for your own projects, run it in WSL 2. README.md says how, under "On Windows"."""
+# These cannot go through `python -m hub`, which needs the settings before it can be loaded.
+MODULES = {"demo": "demo", "setup": "controller.setup", **dict.fromkeys(("start", "stop", "remove"), "controller.services")}
 
 
 def main():
     word = "".join(sys.argv[1:2]).lower()
-    if word == "setup":
-        raise SystemExit(LATER)
-    if word == "demo":
+    module = MODULES.get(word, "hub")
+    if module in ("demo", "controller.setup"):
         del sys.argv[1]
+    if word in MODULES:
         sys.dont_write_bytecode = True
     os.chdir(ROOT)
     sys.path[0] = str(ROOT)
-    runpy.run_module("demo" if word == "demo" else "hub", run_name="__main__", alter_sys=True)
+    runpy.run_module(module, run_name="__main__", alter_sys=True)
 
 
 if __name__ == "__main__":

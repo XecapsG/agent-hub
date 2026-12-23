@@ -21,14 +21,13 @@ import sys
 import tempfile
 import time
 
-from hub import config, providers
+from hub import config, machine, providers
 from hub.config import ROOT, either
+from hub.providers import HIDDEN
 
 SETTINGS = ROOT/"config/hub.json"
 UNITS = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home()/".config")/"systemd/user"
 PORT = 8190
-# A key in this terminal would count as signed in here, but the services never see it. Its value is not looked at.
-HIDDEN = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_ACCESS_TOKEN")
 LANGUAGES = {"1": ("en", "English"), "2": ("zh", "Simplified Chinese")}
 TEMPLATES = ROOT/"config/units"
 
@@ -38,7 +37,7 @@ class Stop(Exception):
 
 
 def say(text=""):
-    print(text, flush=True)
+    print(text.replace("bin/hub ", machine.HUB+" "), flush=True)
 
 
 def shown(text):
@@ -52,6 +51,7 @@ def head(number, title):
 
 def ask(question, default="", fits=None):
     """One line. Enter takes the default. `fits` returns the value, or raises ValueError with a sentence."""
+    question = question.replace("bin/hub ", machine.HUB+" ")
     while True:
         try:
             given = input(f"   {question}"+(f" [{default}]" if default else "")+": ").strip() or default
@@ -87,7 +87,9 @@ def translated(text):
 # ---- 1. this computer
 
 def managed():
-    """Whether user services work here."""
+    """Whether user services work here. Where there is no systemd at all, controller/services.py runs them."""
+    if not machine.SYSTEMD:
+        return True
     try:
         return subprocess.run(["systemctl", "--user", "show-environment"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, timeout=10).returncode == 0
@@ -111,14 +113,19 @@ def windows(release, booted, folder):
 
 def computer():
     head(1, "This computer")
-    if os.getuid() == 0:
-        raise Stop("Run this as your usual user, not as root: the AIs can do whatever this user can.")
+    if machine.administrator():
+        raise Stop("Run this as your usual user, not as root: the AIs can do whatever this user can." if machine.SYSTEMD else
+                   "This terminal was opened as administrator. Close it, open PowerShell in the usual way and run this again: the AIs can do whatever this terminal can.")
     services = managed()
     rows = [(True, "Python "+sys.version.split()[0], ""),
-            (bool(shutil.which("git")), "git", "the AIs keep their steps with it, and updates of the Hub need it: "+"https://git-scm.com/downloads/linux"),
-            (services, "systemd user services",
-             "without them you keep the page and the chats running in terminals yourself.")]
-    if services:
+            (bool(shutil.which("git")), "git", "the AIs keep their steps with it, and updates of the Hub need it: "+"https://git-scm.com/downloads/"+("linux" if machine.SYSTEMD else "win"))]
+    if machine.SYSTEMD:
+        rows.append((services, "systemd user services",
+             "without them you keep the page and the chats running in terminals yourself."))
+    else:
+        rows.append((ROOT.is_relative_to(Path.home()), "the Hub lies in your own user folder",
+                     "other accounts of this computer may be able to read the chats. Better clone it into your user folder."))
+    if services and machine.SYSTEMD:
         rows.append((lingers(), "keeps running after you log out", "if you want that, run: "+"loginctl enable-linger"))
     rows += windows(platform.release(), Path("/run/systemd/system").is_dir(), ROOT)
     for ok, name, hint in rows:
@@ -157,7 +164,7 @@ def write(path, text, mode=0o644):
         with os.fdopen(fd, "w") as out:
             out.write(text)
         os.chmod(draft, mode)
-        os.replace(draft, path)
+        machine.replace(draft, path)
     except BaseException:
         Path(draft).unlink(missing_ok=True)
         raise
@@ -165,16 +172,6 @@ def write(path, text, mode=0o644):
 
 def printed(data):
     return json.dumps(data, ensure_ascii=False, indent=2)+"\n"
-
-
-def free(port):
-    with socket.socket() as probe:
-        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        try:
-            probe.bind(("127.0.0.1", port))
-            return True
-        except OSError:
-            return False
 
 
 def known_language(text):
@@ -221,7 +218,7 @@ def settings():
         data.setdefault("page", page)
         config.spoken = data["page"]
     if not data.get("owners"):
-        data["owners"] = [ask("Your name", getpass.getuser(), a_name)]
+        data["owners"] = [ask("Your name", machine.user(), a_name)]
     if "project_root" not in data:
         home = Path.home()
         usual = next((home/name for name in ("projects", "Projects", "code", "src", "dev", "git") if (home/name).is_dir()), home)
@@ -229,7 +226,7 @@ def settings():
     if not data.get("sign_in"):
         data["sign_in"] = "device"
     if not data.get("address"):
-        port = next((port for port in range(PORT, PORT+50) if free(port)), PORT)
+        port = next((port for port in range(PORT, PORT+50) if machine.free(port)), PORT)
         say("   "+"The page opens on this computer only. For other computers see docs/security.md, or type its https address now.")
         data["address"] = ask("Address of the page", f"http://127.0.0.1:{port}", an_address)
     if data == before:
@@ -326,7 +323,7 @@ def connect(row):
         tell(row, stand)
     elif stand == "unknown":
         say("     "+"To sign in, run: "+providers.typed(row, program)+" "+row.login)
-    if program and program.parent not in providers.folders(row):
+    if machine.SYSTEMD and program and program.parent not in providers.folders(row):
         say("     "+f"It is {program}, where the services do not look. Please link it into ~/.local/bin.")
     return stand
 
@@ -418,8 +415,27 @@ def quoted(text):
     return str(text).replace("%", "%%")
 
 
+def entry():
+    """The file that starts everything after the sign-in to Windows, in the place of the services below. Returns the name of the page's service."""
+    from . import services
+    path, text = services.entry()
+    if not path.exists():
+        say("   "+"The page and the chats run in the background. To start them after your sign-in to Windows, this file is needed:")
+        say("   "+str(path))
+        shown(text)
+        if not yes("Write it?"):
+            return None
+        write(path, text)
+        say("   ✓ "+"written")
+    elif path.read_text() != text:
+        raise Stop(f"{path} belongs to a Hub in another folder. It was not touched. To use both, give this one another `slug` in config/hub.json.")
+    return services.PAGE+".service"
+
+
 def units():
     """The two user services from config/units. One that is there stays as it is. Returns the name of the page's, or None after a no."""
+    if not machine.SYSTEMD:
+        return entry()
     from hub.names import SEAT, SLUG
     from . import workspaces
     page, new = SLUG+"-hub.service", {}
@@ -454,7 +470,9 @@ def rules(store, chats, unfinished):
     for title, (model, effort) in [*((TARGETS[ident].title, engines.chosen(store, ident)) for ident in chats), *((row["title"], (row["model"], row["effort"])) for row in unfinished)]:
         say(f"     {title} · {engines.MODELS[model]} · {effort}")
     say("   "+"They run in the permission mode `auto` of Claude Code: they change files and run commands by themselves, Claude Code checks each step, and nobody asks you or approves for you. "
-                     "What the check refuses is not done. Administrator commands (sudo, su, pkexec, doas) are refused outright.")
+                     "What the check refuses is not done. "+
+                     ("Administrator commands (sudo, su, pkexec, doas) are refused outright." if machine.SYSTEMD else
+                      "Commands that ask for administrator rights (runas, sudo, Start-Process -Verb RunAs) are refused outright."))
 
 
 def answers(address):
@@ -485,6 +503,7 @@ def by_hand(store, cfg, chats, unfinished):
 def begin(store, cfg, services, ready):
     """The project, the services and the chats."""
     from hub.store import Problem
+    from hub.names import reason
     from hub.targets import BUILT_IN, TARGETS
     from . import seat, workspaces
     head(4, "Your first project")
@@ -520,12 +539,13 @@ def begin(store, cfg, services, ready):
         return
     if ready:
         rules(store, chats, unfinished)
-    say("   "+"This starts them, now and whenever this computer starts: "+", ".join(names))
+    say("   "+("This starts them, now and whenever this computer starts: " if machine.SYSTEMD else
+               "This starts them, now and after each sign-in to Windows: ")+", ".join(names))
     if not yes("Start?"):
         say("   – "+"Not started. Run bin/hub setup again when you want to.")
         return
     if down:
-        why = f"journalctl --user -u {page} -n 20"
+        why = f"journalctl --user -u {page} -n 20" if machine.SYSTEMD else reason(page)
         workspaces.systemctl("reset-failed", page)
         if workspaces.systemctl("enable", "--now", page):
             raise Stop(f"{page} did not start. The reason: "+why)

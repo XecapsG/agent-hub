@@ -21,7 +21,7 @@ import threading
 import time
 import uuid
 
-from hub import briefs, contexts, engines, health, providers, shifts, usage
+from hub import briefs, contexts, engines, health, machine, providers, shifts, usage
 from hub.config import either
 from hub.names import BRAND, LANGUAGE, LOGIN, SLUG, unit
 from hub.store import Problem
@@ -32,7 +32,7 @@ CLAUDE = providers.place("claude")
 HERE = Path(__file__).resolve().parents[1]
 BRIEFS = HERE/"controller/briefs"
 # Refused in every permission mode. The owner performs administrator steps personally.
-DENIED = ("Bash(sudo *)", "Bash(su *)", "Bash(pkexec *)", "Bash(doas *)")
+DENIED = ("Bash(sudo *)", "Bash(su *)", "Bash(pkexec *)", "Bash(doas *)", *machine.DENIED)
 ANSWERED = "This was answered before the restart, but the answer may not show here. Send “Say it again” to hear it once more."
 SILENT = 600
 RESTARTED = "Just restarted, and the last message may be unfinished. Send “Go on” to continue."
@@ -130,7 +130,7 @@ def folder(root):
 
 
 # A program that ends with the seat process, however that ends. Two sessions must never answer in one chat.
-TIED = ("/usr/bin/setpriv", "--pdeathsig", "KILL", "--")
+TIED = machine.TIED
 SHIFT = "shift"
 PAUSE = 1  # Seconds after a pass that the database refused.
 
@@ -528,7 +528,8 @@ def work(target, kind):
         stopping = True
         if desk:
             desk.stopping = True
-    signal.signal(signal.SIGTERM, stop)
+    for sign in machine.ENDINGS:
+        signal.signal(sign, stop)
     with seat.exclusive(target):
         with contexts.heartbeat():
             store.cache_put(shifts.ABLE+target, time.time(), shifts.WINDOW if kind.WINDOW else shifts.PIPES if target == "host" else True)
@@ -573,6 +574,7 @@ def main():
         print(lack, file=sys.stderr)
         return 1
     try:
+        machine.gather()
         work(target, kind)
         return 0
     except (OSError, ValueError, KeyError, sqlite3.Error, subprocess.SubprocessError, Problem) as exc:
