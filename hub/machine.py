@@ -334,7 +334,7 @@ def startup():
     # FOLDERID_Startup, {B97D20BB-F46A-4C97-BA10-5E3608430854}
     name, path = Name(0xB97D20BB, 0xF46A, 0x4C97, (ctypes.c_ubyte*8)(0xBA, 0x10, 0x5E, 0x36, 0x08, 0x43, 0x08, 0x54)), ctypes.c_wchar_p()
     failed = of("shell32", "SHGetKnownFolderPath", ctypes.c_long, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p)(
-        ctypes.byref(name), 0, None, ctypes.byref(path))
+        ctypes.byref(name), 0x4000, None, ctypes.byref(path))  # KF_FLAG_DONT_VERIFY: also when nobody has made it yet
     found = path.value
     of("ole32", "CoTaskMemFree", None, ctypes.c_void_p)(path)
     if failed or not found:

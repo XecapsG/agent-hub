@@ -78,3 +78,4 @@ To come (C): `processes`, `load`, `memory`, `disks` for the numbers. Until then 
 
 - Run 1 (51278175349): the demo on 3.12, the export, the language and three more groups passed at once. Red: the clock for sign-in codes, `NUL`, two tests with paths of Linux.
 - Run 2 (81a13fb): everything passed on 3.12 and 3.14, with the demo from cmd and PowerShell, but one test about threads of silent connections.
+- Run 3 (6afe252): the first one with `setup`. It stopped at the startup folder, which Windows looks for below `USERPROFILE` and refuses to name when it is not there.
