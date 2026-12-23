@@ -63,7 +63,7 @@ def words(text):
 def linked(store, cfg, space, now):
     """Tasks by message id. None collects the tasks that no message explains."""
     with store.db() as db:
-        sent = db.execute("SELECT at,id FROM seat_messages WHERE seat=? AND role='owner' ORDER BY at,id", (space,)).fetchall()
+        sent = db.execute("SELECT at,id FROM seat_messages WHERE seat=? AND role='owner' AND author IS NULL ORDER BY at,id", (space,)).fetchall()
         fixed = {r["task"]: r["message"] for r in db.execute("SELECT task,message FROM task_origins WHERE space=?", (space,))}
     times, placed = [row["at"] for row in sent], defaultdict(list)
     tasks = listed(store, cfg, space, now)
@@ -80,7 +80,7 @@ def linked(store, cfg, space, now):
 def messages(store, space, before, size):
     from controller.seat import Log
     log = Log(store, space)
-    rows = log.rows("m.role='owner' AND m.id<?", (before or 1 << 62,), "DESC", size+1)
+    rows = log.rows("m.role='owner' AND m.author IS NULL AND m.id<?", (before or 1 << 62,), "DESC", size+1)
     with store.db() as db:
         notes = {r["message"]: r["understood"] for r in db.execute("SELECT * FROM message_notes")}
     items = []

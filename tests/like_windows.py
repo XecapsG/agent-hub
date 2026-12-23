@@ -33,6 +33,7 @@ import unittest.mock  # noqa: F401
 import urllib.request  # noqa: F401
 import uuid  # noqa: F401
 import webbrowser  # noqa: F401
+import zoneinfo
 
 import fcntl
 
@@ -158,7 +159,18 @@ def sockets_only(real):
     return call
 
 
+def written(real):
+    """Windows knows none of the signs that only the C library of Linux has, such as %-d."""
+    def call(form, *args):
+        if "%-" in form:
+            raise ValueError("Invalid format string")
+        return real(form, *args)
+    return call
+
+
 def become():
+    zoneinfo.reset_tzpath(())  # No list of time zones, unless somebody has the package tzdata.
+    time.strftime = written(time.strftime)
     ctypes.WinDLL = library
     msvcrt = ModuleType("msvcrt")
     msvcrt.LK_NBLCK, msvcrt.locking = 2, locking

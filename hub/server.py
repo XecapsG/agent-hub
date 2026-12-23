@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
-from . import alignment, asks, client, collaboration, contexts, engines, health, look, machine, pictures, reports, rules, targets, usage
+from . import alignment, asks, client, collaboration, contexts, engines, health, look, machine, pictures, reports, rules, targets, usage, wallpapers
 from .config import either
 from .dashboard import Sampler, mark_boot, web_dashboard
 from .extras import coded
@@ -24,7 +24,7 @@ from .store import Problem, require
 # Addresses of pages that /ultra has replaced. The browser keeps the part after the #.
 MOVED = ("/", "/collaboration")
 ASSETS = {"/app.css": ("app.css", "text/css")}
-for module in ("ui.js", "views.js", "plan.js", "chat.js", "lane.js", "dictation.js", "recorder.js", "uploads.js", "timeline.js", "attention.js", "media.js", "rules.js", "accounts.js", "usage.js", "usage-sums.js", "contexts.js", "pictures.js", "newproject.js", "shift.js"):
+for module in ("ui.js", "views.js", "plan.js", "chat.js", "lane.js", "dictation.js", "hearing.js", "prompts.js", "recorder.js", "uploads.js", "timeline.js", "attention.js", "media.js", "rules.js", "accounts.js", "usage.js", "usage-sums.js", "contexts.js", "pictures.js", "newproject.js", "shift.js"):
     ASSETS["/"+module] = (module, "text/javascript")
 ASSETS["/ultra"] = ("ultra.html", "text/html")
 for module in ("boot.js", "putaway.js", "ultra.js", "ultra-host.js", "ultra-viewer.js", "look.js", "motion.js", "scenes.js", "backgrounds.js", "faces.js", "load.js", "repos.js", "projectcolours.js", "ultra.css", "load.css", "repos.css"):
@@ -68,6 +68,9 @@ def named(content):
     if SETTINGS["page"] in ("en", "zh"):
         # The language for a browser that has not chosen one, see boot.js.
         content = content.replace(b' data-hub="%SLUG%"', b' data-hub="%SLUG%" data-language="'+SETTINGS["page"].encode()+b'"', 1)
+    if SETTINGS["prompts"] in ("en", "as-said"):
+        # What is said or typed in Chinese can go out as an English prompt, see prompts.js.
+        content = content.replace(b' data-hub="%SLUG%"', b' data-hub="%SLUG%" data-prompts="'+SETTINGS["prompts"].encode()+b'"', 1)
     return content.replace(b"%HUB%", whole.encode()).replace(b"%BRAND%", BRAND.encode()).replace(b"%SLUG%", SLUG.encode())
 
 
@@ -364,12 +367,17 @@ class Handler(BaseHTTPRequestHandler):
                 return
             # Workspace backgrounds and the list of avatars.
             if self.command == "GET" and path == "/img/bg/index.json":
-                self.reply(200, json.loads((STATIC/"img/bg/index.json").read_text()))
+                self.reply(200, wallpapers.walls(self.server.store))
                 return
             wallpaper = re.fullmatch(r"/img/bg/([a-z0-9-]{1,30}-[pl](?:-small)?)\.webp", path)
             if self.command == "GET" and wallpaper and (STATIC/"img/bg"/(wallpaper[1]+".webp")).is_file():
                 self.cacheable = True
                 self.reply(200, (STATIC/"img/bg"/(wallpaper[1]+".webp")).read_bytes(), "image/webp")
+                return
+            # The owner's own ones lie beside the database.
+            if self.command == "GET" and wallpaper and wallpaper[1].startswith("own-") and (file := wallpapers.file(self.server.store, wallpaper[1])):
+                self.cacheable = True
+                self.reply(200, file.read_bytes(), "image/webp")
                 return
             # The drawn movements of the helper. Each file carries the time of its last change, so a browser may keep it.
             if self.command == "GET" and path == "/img/pet/pet.json":

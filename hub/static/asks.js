@@ -3,6 +3,7 @@
 import {english,many,say,tr} from "./lang.js";
 import {age,api,esc,when} from "./ui.js";
 import {dictation} from "./dictation.js";
+import * as prompts from "./prompts.js";
 import {gallery} from "./pictures.js";
 
 // Unsent answers survive another page, a refresh and a new version of this page.
@@ -15,19 +16,40 @@ function keep(key,draft){
 }
 const microphone='<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="8.8" y="2.8" width="6.4" height="11.6" rx="3.2" fill="currentColor" fill-opacity=".17"/><path d="M5.3 11.2a6.7 6.7 0 0 0 13.4 0M12 17.9V21M9 21h6"/></svg>';
 // The same dictation as in a chat, for one answer field. Its ticket comes from the host's gateway and only admits speech.
+// `about`: the chat that asks. What belongs to a chat for Claude alone is put into English by Claude too.
 let voice=null;
-function speak(text,mic,hint){
+function gate(about){
+  let ticket="";
+  const post=(action,data,signal)=>fetch("/controller/"+action,{method:"POST",mode:"same-origin",redirect:"error",cache:"no-store",signal,
+    headers:{"X-Hub":"1","Content-Type":"application/json"},body:JSON.stringify({...data,...data.text===undefined?{}:{about},target:"host"})});
+  const renew=async()=>{
+    try{const res=await post("status",{});ticket=res.ok?(await res.json()).ticket:"";}catch{ticket="";}
+  };
+  return {post,renew,ticket:()=>ticket};
+}
+// What the server wrote in English, and what the owner sends as it is after that failed once.
+const written=new Set(),asSaid=new Set();
+function speak(text,mic,hint,about){
   if(voice?.current()){const own=voice.mic===mic;voice.stop();if(own)return;hint(tr`The last recording is still finishing. Tap again to start.`);return;}
   if(!document.querySelector("#recording").hidden)return hint(tr`A chat is recording. Please finish that first.`);
-  let ticket="";
-  const call=(action,data,signal)=>fetch("/controller/"+action,{method:"POST",mode:"same-origin",redirect:"error",cache:"no-store",signal,
-    headers:{"X-Hub":"1","Content-Type":"application/json"},body:JSON.stringify({...data,target:"host"})});
-  const renew=async()=>{
-    try{const res=await call("status",{});ticket=res.ok?(await res.json()).ticket:"";}catch{ticket="";}
-  };
-  voice={mic,...dictation({text,mic,hint,controls(){},post:call,ticket:()=>ticket,renew})};
-  renew();
+  const way=gate(about);
+  voice={mic,...dictation({text,mic,hint,controls(){},...way,turned:(_,words)=>written.add(words.trim())})};
+  way.renew();
   voice.start();
+}
+// An answer that still holds Chinese goes out in English, as in a chat. A name in what is English already may stay Chinese.
+async function inEnglish(words,about){
+  if(asSaid.has(words)||!prompts.wanted([...written].reduce((rest,own)=>rest.replace(own,()=>""),words)))return words;
+  const way=gate(about);
+  try{
+    await way.renew();
+    const answer=await prompts.english(words,way.post,way.ticket());
+    written.add(answer.trim());
+    return answer;
+  }catch(err){
+    asSaid.add(words);
+    throw err.name==="Error"?err:new Error(tr`It could not be put into English, so the Chinese stays. Click send again to send it as it is.`);
+  }
 }
 const keyOf=item=>item.key||String(item.id);
 
@@ -64,7 +86,7 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
       ${item.key||item.options.length?`<div class="dc-options" role="group" aria-label="${tr`Pick one`}">${item.key?option(draft,0,tr`Never mind`):
         item.options.map((text,n)=>option(draft,n+1,text,item.recommend===n+1?tr`Recommended`:"")).join("")}</div>`:""}
       <div class="dc-words"><textarea rows="${item.options?.length?2:4}" maxlength="16000" aria-label="${tr`Write an answer or add something`}" placeholder="${item.options?.length?tr`Add a few words, or pick nothing and write your own answer`:tr`Write or say what you think. Several paragraphs are fine`}">${esc(draft?.words||"")}</textarea>
-        <button type="button" class="dc-mic" aria-pressed="false" aria-label="${tr`Voice input`}" title="${tr`Tap to start speaking, tap again to stop`}">${microphone}<span hidden></span></button></div>
+        <span class="dc-tongue"></span><button type="button" class="dc-mic" aria-pressed="false" aria-label="${tr`Voice input`}" title="${tr`Tap to start speaking, tap again to stop`}">${microphone}<span hidden></span></button></div>
       <small class="dc-hint" role="status"></small>
       <div class="rp-links">${item.tasks.map(t=>link(item.space,t)).join("")}<span class="dc-acts"><button type="button" class="dc-put">${item.later?tr`Move back up`:tr`Later`}</button><button type="button" class="dc-back" title="${tr`Send your words to the controller. This does not count as an answer`}">${tr`Ask first`}</button><button type="button" class="primary dc-send">${tr`Send this one`}</button></span></div></article>`;
   }
@@ -96,6 +118,7 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
       later.lastElementChild.innerHTML=put.map(card).join("");
       for(const item of [...asked,...put])if(item.pictures?.length)
         body.querySelector(`[data-key="${item.id}"] [data-gallery]`).replaceWith(gallery("/asks/"+item.id,item.question,item.space,item.pictures));
+      prompts.cardSwitches(body.querySelectorAll(".dc-tongue"));
     }
     marks();
     const settled=mine(data.decided),held=settled.filter(i=>i.state==="held");
@@ -118,6 +141,7 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
     // The last spoken words belong to the answer.
     if(voice?.current())await voice.stop();
     try{
+      for(const key of keys)await translate(key);
       const answers=keys.map(key=>{const {choice,words}=drafts.get(key),of=entryOf(key);return {[of===key?"key":"id"]:of,choice,words};});
       const {refused}=await post("host",{answers},"decide");
       for(const key of keys)keep(key,{choice:null,words:""});
@@ -132,12 +156,20 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
     keep(key,{choice:null,words:"",...drafts.get(key),...fields});marks();
   };
   const entryOf=key=>key.length===64?key:Number(key);
+  async function translate(key){
+    const draft=drafts.get(key),node=[...nodes()].find(n=>n.dataset.key===key);
+    if(!draft?.words.trim()||!node)return;
+    const words=await inEnglish(draft.words,node.dataset.space);
+    if(words===draft.words)return;
+    node.querySelector("textarea").value=words;
+    keep(key,{...draft,words});
+  }
   async function tell(key,fields,said){
     if(sending)return;
     sending=true;marks();
     try{
       if(voice?.current())await voice.stop();
-      if("question" in fields)fields.question=drafts.get(key)?.words||"";
+      if("question" in fields){await translate(key);fields.question=drafts.get(key)?.words||"";}
       await post("host",{entry:entryOf(key),...fields},"decide");
       // The words were a question, so they and the choice beside them are no answer any more.
       if("question" in fields)keep(key,{choice:null,words:""});
@@ -157,7 +189,7 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
     if(e.target.closest("[data-copy]"))return copy(e.target.closest("[data-copy]"));
     const node=e.target.closest("[data-key]"),pick=e.target.closest("[data-choice]");
     const mic=e.target.closest(".dc-mic");
-    if(mic)speak(node.querySelector("textarea"),mic,words=>{node.querySelector(".dc-hint").textContent=words;});
+    if(mic)speak(node.querySelector("textarea"),mic,words=>{node.querySelector(".dc-hint").textContent=words;},node.dataset.space);
     else if(pick)change(node,{choice:pick.getAttribute("aria-pressed")==="true"?null:Number(pick.dataset.choice)});
     else if(e.target.closest(".dc-send"))send([node.dataset.key]);
     else if(e.target.closest(".dc-back"))tell(node.dataset.key,{question:""},tr`Sent to the controller. This stays open, and the explanation will be added here.`);

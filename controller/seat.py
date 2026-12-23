@@ -149,14 +149,14 @@ class Log:
         # Messages this process has handed over, and marks a busy database has not taken yet.
         self.held, self.marks = set(), []
 
-    def add(self, role, text, images=(), final=True, attached=(), ref=None, answers=None):
+    def add(self, role, text, images=(), final=True, attached=(), ref=None, answers=None, said=None):
         """`answers`: the owner message that this text answers. In the same step it counts as arrived."""
         files, now = [image if isinstance(image, bytes) else media.inline(image) for image in images], time.time()
         with self.store.db(True) as db:
             if ref and (old := db.execute("SELECT id FROM seat_messages WHERE seat=? AND ref=?", (self.target, ref)).fetchone()):
                 return old["id"]
-            number = db.execute("INSERT INTO seat_messages(seat,role,text,at,final,ref) VALUES(?,?,?,?,?,?)",
-                                (self.target, role, text, now, int(final), ref)).lastrowid
+            number = db.execute("INSERT INTO seat_messages(seat,role,text,at,final,ref,said) VALUES(?,?,?,?,?,?,?)",
+                                (self.target, role, text, now, int(final), ref, said)).lastrowid
             db.executemany("INSERT INTO seat_files VALUES(?,?,?)",
                            [(number, i, data) for i, data in enumerate(files)])
             for i, ident in enumerate(attached):
@@ -274,6 +274,10 @@ class Log:
         # The paths are for the controller. The owner sees the file names.
         text, attached = self.words(number, row["text"]) if row["role"] == "owner" else (row["text"], [])
         message = {"id": str(number), "role": row["role"], "text": text, "at": int(row["at"]*1000), **progress(row)}
+        if row["said"]:
+            message["said"] = row["said"]
+        if row["role"] == "owner" and row["author"]:
+            message["by"] = row["author"]
         if row["role"] == "agent" and not bridged(self.target):
             message["by"] = row["author"] or "claude"
             if (row["ref"] or "").startswith("shift/"):
@@ -461,7 +465,8 @@ def serve(log, seat, payload, about):
         yield asset(log, payload["reference"])
     elif "text" in payload:
         number = log.add("owner", payload["text"].strip(), payload.get("images", []),
-                         attached=payload.get("files", []), ref=payload.get("request") and "send/"+payload["request"])
+                         attached=payload.get("files", []), ref=payload.get("request") and "send/"+payload["request"],
+                         said=payload.get("said", "").strip() or None)
         yield {"accepted": True, "turn": "m"+str(number), "steered": bool(payload.get("expectedTurn"))}
     else:
         yield {**log.state(), **log.more(), "createdAt": None, "thread": seat, **about}

@@ -28,6 +28,41 @@ const aim=(whole,part,at)=>(whole>part?100*Math.min(1,Math.max(0,(at/100*whole-p
 const group=p=>p.who.length>1?tr`Group pictures`:p.who[0]||tr`Landscapes`;
 
 const left=()=>index.pictures.filter(p=>!look.gone[p.id]);
+function download(p){
+  const a=document.createElement("a");
+  a.href=file(p,shape(p));
+  a.download=say(p.title).replace(/[\\/:*?"<>|]+/g," ").trim()+".webp";
+  a.click();
+}
+// A picture of the owner's own is made ready here. So nothing else of the original leaves the browser, such as where it was taken.
+const MOST=40*2**20,ONCE=10,LEAST=800;
+function painted(source,width,height){
+  const canvas=document.createElement("canvas"),pen=(canvas.width=width,canvas.height=height,canvas.getContext("2d"));
+  pen.imageSmoothingQuality="high";
+  pen.drawImage(source,0,0,width,height);
+  return canvas;
+}
+const text=bytes=>{let s="";for(let n=0;n<bytes.length;n+=8192)s+=String.fromCharCode(...bytes.subarray(n,n+8192));return btoa(s);};
+async function webp(source,long){
+  const by=Math.min(1,long/Math.max(source.width,source.height)),side=n=>Math.max(1,Math.round(n*by));
+  const blob=await new Promise(done=>painted(source,side(source.width),side(source.height)).toBlob(done,"image/webp",.86));
+  if(blob?.type!=="image/webp")throw new Error(tr`This browser cannot make WebP. Please upload with Chrome, Edge or Firefox.`);
+  return text(new Uint8Array(await blob.arrayBuffer()));
+}
+async function upload(picked){
+  if(picked.size>MOST)throw new Error(tr`larger than 40 MB`);
+  const source=await createImageBitmap(picked).catch(()=>null);
+  if(!source)throw new Error(tr`this picture does not open`);
+  try{
+    if(Math.max(source.width,source.height)<LEAST)throw new Error(tr`too small, the long side needs at least 800 pixels`);
+    const spots=painted(source,60,60).getContext("2d").getImageData(0,0,60,60).data.filter((_,n)=>n%4<3);
+    const body={title:picked.name.replace(/\.[^.]*$/,""),large:await webp(source,2560),small:await webp(source,480),raw:text(spots)};
+    const res=await fetch("/controller/wallpaper",{method:"POST",headers:{"Content-Type":"application/json","X-Hub":"1"},body:JSON.stringify(body)}).catch(()=>null);
+    const answer=await res?.json().catch(()=>null);
+    if(!res?.ok||!answer?.picture)throw new Error(say(answer?.error)||tr`it was not uploaded, please try again`);
+    return answer.picture;
+  }finally{source.close();}
+}
 // The picture at this place of the whole list, or the next one that is not deleted. So a deletion never moves the others.
 function next(at){
   const all=index.pictures;
@@ -137,7 +172,7 @@ function enlarge(id,use){
   let at=all.findIndex(p=>p.id===id);
   box.className="art-viewer";
   box.innerHTML=`<img alt=""><div class="row"><button type="button" data-step="-1">${tr`← Previous`}</button><strong></strong>
-    <button type="button" class="soft" data-use>${tr`Use this one`}</button><button type="button" data-step="1">${tr`Next →`}</button><button type="button" data-shut>${tr`Close`}</button></div>`;
+    <button type="button" class="soft" data-use>${tr`Use this one`}</button><button type="button" data-save>${tr`Download`}</button><button type="button" data-step="1">${tr`Next →`}</button><button type="button" data-shut>${tr`Close`}</button></div>`;
   const show=step=>{
     at=(at+step+all.length)%all.length;
     const p=all[at];
@@ -148,6 +183,7 @@ function enlarge(id,use){
     const b=e.target.closest("button");
     if(b?.dataset.step)show(Number(b.dataset.step));
     else if(b&&"use" in b.dataset){use(all[at].id);box.close();}
+    else if(b&&"save" in b.dataset)download(all[at]);
     else box.close();
   };
   box.onkeydown=e=>{
@@ -173,7 +209,11 @@ export function backgroundPanel(s,name){
   }
   const tile=p=>`<div class="art-tile"><button type="button" data-id="${esc(p.id)}" title="${tr`Use this one`}"><img loading="lazy" alt="" src="${file(p,shape(p),"-small")}"><span>${esc(say(p.title))}${word(p)}</span></button>
     <button type="button" class="art-open" data-open="${esc(p.id)}" aria-label="${tr`See full size: ${esc(say(p.title))}`}" title="${tr`See full size`}"><svg class="i" viewBox="0 0 24 24"><path d="M4.5 9.5v-3a2 2 0 0 1 2-2h3m5 0h3a2 2 0 0 1 2 2v3m0 5v3a2 2 0 0 1-2 2h-3m-5 0h-3a2 2 0 0 1-2-2v-3"/></svg></button>
-    <button type="button" class="art-drop" data-drop="${esc(p.id)}" aria-label="${tr`Delete: ${esc(say(p.title))}`}" title="${tr`Delete`}"><svg class="i" viewBox="0 0 24 24"><path d="M5 7.5h14m-9 0v-2h4v2m-7.5 0 .8 11h9.4l.8-11m-6 3.5v4.5m3-4.5v4.5"/></svg></button></div>`;
+    <button type="button" class="art-drop" data-drop="${esc(p.id)}" aria-label="${tr`Delete: ${esc(say(p.title))}`}" title="${tr`Delete`}"><svg class="i" viewBox="0 0 24 24"><path d="M5 7.5h14m-9 0v-2h4v2m-7.5 0 .8 11h9.4l.8-11m-6 3.5v4.5m3-4.5v4.5"/></svg></button>
+    <button type="button" class="art-save" data-save="${esc(p.id)}" aria-label="${tr`Download: ${esc(say(p.title))}`}" title="${tr`Download`}"><svg class="i" viewBox="0 0 24 24"><path d="M12 4.5v10m-4-3.8 4 4 4-4M5.5 19.5h13"/></svg></button></div>`;
+  // Own pictures stand first in their group, the newest before the others.
+  const sorted=list=>[...list.filter(p=>p.own).reverse(),...list.filter(p=>!p.own)];
+  const heading=g=>`<h3>${g}${g===groups[0]&&index.add?`<button type="button" class="soft art-add" data-act="add">${tr`Upload`}</button><input type="file" accept="image/png,image/jpeg,image/webp,image/avif" multiple hidden>`:""}</h3>`;
   root.innerHTML=`<div class="art-scope"><span>${tr`Use in`}</span><div class="look-tabs" role="group" aria-label="${tr`Use in`}">${at?`<button type="button" data-scope="here">${tr`This chat`}</button>`:""}<button type="button" data-scope="space">${tr`All of ${esc(name)}`}</button><button type="button" data-scope="all">${tr`Everywhere`}</button></div></div>
     <div class="row art-actions"><button type="button" class="soft" data-act="follow">${tr`Same as the project`}</button><button type="button" class="soft" data-act="other">${tr`Another one`}</button><button type="button" class="soft" data-act="open">${tr`See full size`}</button></div>
     <label class="art-daily"><input type="checkbox">${tr`New wallpaper every day`}<small>${tr`It never changes while you are working. One you pick yourself stays until the next day. One picked for a single chat stays for good.`}</small></label>
@@ -181,19 +221,20 @@ export function backgroundPanel(s,name){
     <label class="art-light"><span>${tr`Brightness`}</span><input type="range" min="0" max="100" step="5" data-part="shine" aria-label="${tr`Wallpaper brightness`}"></label>
     <label class="art-light"><span>${tr`Transparency`}</span><input type="range" min="0" max="100" data-part="open" aria-label="${tr`Interface transparency`}"><output></output><button type="button" class="soft" data-act="usual">${tr`Reset`}</button>
       <small>${tr`0 is solid, 100 leaves only the wallpaper. The default is ${usual.open}. Beyond that, text gets harder to read.`}</small></label>
-    ${groups.map(g=>[g,all.filter(p=>group(p)===g)]).filter(g=>g[1].length).map(([g,list])=>`<h3>${g}</h3><div class="art-grid">${list.map(tile).join("")}</div>`).join("")}
+    ${groups.map(g=>[g,all.filter(p=>group(p)===g)]).filter(([g,list])=>list.length||g===groups[0]&&index.add).map(([g,list])=>heading(g)+`<div class="art-grid">${sorted(list).map(tile).join("")}</div>`).join("")}
     <details class="art-gone"><summary></summary><div class="art-grid"></div></details><p class="art-note" role="status"></p>`;
-  for(const b of root.querySelectorAll(".art-tile [data-id]")){
+  const frame=b=>{
     const p=find(b.dataset.id),{x,y,ratio}=p[shape(p)],part=tall?3/5:3/2;
     b.firstElementChild.style.objectPosition=aim(ratio,part,x)+" "+aim(1/ratio,1/part,y);
-  }
+  };
+  root.querySelectorAll(".art-tile [data-id]").forEach(frame);
   const daily=root.querySelector(".art-daily input"),motion=root.querySelector(".art-motion input"),sliders=root.querySelectorAll("[type=range]"),number=root.querySelector("output"),back=root.querySelector("[data-act=usual]");
   const count=()=>{number.value=look.open;back.style.visibility=look.open===usual.open?"hidden":"";};
   const bin=root.querySelector(".art-gone"),note=root.querySelector(".art-note");
-  const tell=html=>{
+  const tell=(html,stays=9000)=>{
     clearTimeout(noted);
     note.innerHTML=html;
-    noted=setTimeout(()=>note.replaceChildren(),9000);
+    if(stays)noted=setTimeout(()=>note.replaceChildren(),stays);
   };
   // Tiles of deleted pictures stay in the page, hidden, so nothing jumps and an undo puts them back in their place.
   let binned=null;
@@ -202,7 +243,10 @@ export function backgroundPanel(s,name){
     if(binned===ids)return;
     binned=ids;
     for(const b of root.querySelectorAll("[data-drop]"))b.parentElement.hidden=!!look.gone[b.dataset.drop];
-    for(const g of root.querySelectorAll("h3"))g.hidden=g.nextElementSibling.hidden=!g.nextElementSibling.querySelector(".art-tile:not([hidden])");
+    for(const g of root.querySelectorAll("h3")){
+      const empty=g.nextElementSibling.hidden=!g.nextElementSibling.querySelector(".art-tile:not([hidden])");
+      g.hidden=empty&&!g.firstElementChild;
+    }
     bin.hidden=!gone.length;
     bin.firstElementChild.textContent=tr`${gone.length} deleted`;
     bin.lastElementChild.innerHTML=gone.map(p=>`<div class="art-tile"><img loading="lazy" alt="" src="${file(p,shape(p),"-small")}"><span>${esc(say(p.title))}</span><button type="button" class="soft" data-back="${esc(p.id)}" aria-label="${tr`Put back: ${esc(say(p.title))}`}">${tr`Put back`}</button></div>`).join("");
@@ -257,10 +301,36 @@ export function backgroundPanel(s,name){
     slider.ondblclick=()=>reset(part);
     slider.onchange=()=>save({[part]:Number(slider.value)});
   }
+  const picker=root.querySelector("[type=file]");
+  if(picker)picker.onchange=async()=>{
+    const chosen=[...picker.files],picked=chosen.slice(0,ONCE),button=picker.previousElementSibling,lost=[];
+    // One more picture in the list would change what the daily change picks for today, so today keeps what it has.
+    const kept=look.daily&&held(spaces,choice);
+    picker.value="";button.disabled=true;
+    let done=0;
+    for(const [n,one] of picked.entries()){
+      tell(esc(tr`Uploading ${n+1} of ${picked.length}: ${one.name}`),0);
+      try{
+        const p=await upload(one);
+        // Another tab may have told of it already.
+        for(const list of new Set([index.pictures,all]))if(!list.some(q=>q.id===p.id))list.push(p);
+        const grid=picker.parentElement.nextElementSibling;
+        grid.insertAdjacentHTML("afterbegin",tile(p));
+        frame(grid.querySelector("[data-id]"));
+        if(kept&&!done)save({picks:kept});
+        binned=null;sync();done++;
+      }catch(error){lost.push(tr`“${one.name}” was not added: ${error.message}`);}
+    }
+    button.disabled=false;
+    if(chosen.length>ONCE)lost.push(tr`At most 10 at once. The others were not uploaded.`);
+    tell(esc([done?tr`${done} added, first under “Landscapes”.`:"",...lost].filter(Boolean).join(" ")),lost.length?20000:9000);
+  };
   root.onclick=e=>{
     const b=e.target.closest("button");
     if(!b)return;
     if(b.dataset.id)use(b.dataset.id);
+    else if(b.dataset.save)download(find(b.dataset.save));
+    else if(b.dataset.act==="add")picker.click();
     else if(b.dataset.scope){scope=b.dataset.scope;sync();}
     else if(b.dataset.act==="follow"){save({rooms:{[at]:null}});sync();draw();}
     // The next tile moves under the finger, so the second half of a double tap does not count.

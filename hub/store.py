@@ -71,6 +71,8 @@ CREATE TABLE IF NOT EXISTS uploads (
  id TEXT PRIMARY KEY, seat TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL,
  at REAL NOT NULL, message INTEGER REFERENCES seat_messages(id), position INTEGER);
 CREATE INDEX IF NOT EXISTS upload_messages ON uploads(message);
+CREATE TABLE IF NOT EXISTS wallpapers (
+ id TEXT PRIMARY KEY, title TEXT NOT NULL, shape TEXT NOT NULL, ratio REAL NOT NULL, palette TEXT NOT NULL, size INTEGER NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS seat_parts (
  message TEXT NOT NULL, position INTEGER NOT NULL, text TEXT NOT NULL, last INTEGER NOT NULL, at REAL NOT NULL,
  PRIMARY KEY(message,position));
@@ -102,6 +104,10 @@ CREATE TABLE IF NOT EXISTS briefs (
  digest TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS brief_reminders (space TEXT PRIMARY KEY, at REAL NOT NULL, text TEXT NOT NULL, sent REAL);
 CREATE TABLE IF NOT EXISTS wait_reminders (space TEXT PRIMARY KEY, at REAL NOT NULL, text TEXT NOT NULL, sent REAL);
+CREATE TABLE IF NOT EXISTS prompt_calls (at REAL NOT NULL, kind TEXT NOT NULL, ai TEXT NOT NULL, cached INTEGER NOT NULL, fresh INTEGER NOT NULL, written INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS mornings (day TEXT NOT NULL, space TEXT NOT NULL, lines TEXT NOT NULL, at REAL NOT NULL, actor TEXT NOT NULL, PRIMARY KEY(day,space));
+CREATE TABLE IF NOT EXISTS morning_days (day TEXT PRIMARY KEY, asked REAL, report INTEGER REFERENCES reports(id));
+CREATE TABLE IF NOT EXISTS owed (id INTEGER PRIMARY KEY AUTOINCREMENT, space TEXT NOT NULL, title TEXT NOT NULL, ask INTEGER, at REAL NOT NULL, closed REAL);
 CREATE TABLE IF NOT EXISTS task_origins (
  space TEXT NOT NULL, task TEXT NOT NULL, message INTEGER REFERENCES seat_messages(id), at REAL NOT NULL,
  actor TEXT NOT NULL, PRIMARY KEY(space,task));
@@ -201,9 +207,10 @@ class Store:
             db.executescript(SCHEMA)
             columns = {row["name"] for row in db.execute("PRAGMA table_info(seat_messages)")}
             # `handed` and `steered`: how far an owner message got into the session. See Log in controller/seat.py.
-            # `author`: who wrote it, claude, codex or hub. Empty in older rows, which are all from Claude.
+            # `said`: the owner's words before the page put them into English. Only the owner sees them, and `hub todo read`.
+            # `author`: who wrote it, claude, codex or hub. An owner row of the hub is a note of its program to the controller. Empty in older rows, which are all from Claude.
             for name, kind in (("seat", "TEXT NOT NULL DEFAULT 'host'"), ("ref", "TEXT"), ("handed", "REAL"), ("steered", "INTEGER"),
-                               ("author", "TEXT")):
+                               ("author", "TEXT"), ("said", "TEXT")):
                 if name not in columns:
                     try:
                         db.execute(f"ALTER TABLE seat_messages ADD COLUMN {name} {kind}")

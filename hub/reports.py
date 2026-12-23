@@ -272,7 +272,7 @@ def listing(store, space=None, before=None):
         items = []
         for row in rows[:PAGE]:
             items.append({**{k: row[k] for k in ("id", "space", "title", "summary", "link", "at")},
-                          "links": linked(row), "fresh": row["seen"] is None, "tasks": json.loads(row["tasks"]),
+                          **({"morning": True} if row["actor"] == "hub" else {}), "links": linked(row), "fresh": row["seen"] is None, "tasks": json.loads(row["tasks"]),
                           "pictures": shown(db, "report_pictures", row["id"])})
     return {"items": items, "next": items[-1]["id"] if len(rows) > PAGE else None, "unread": unread(store)}
 

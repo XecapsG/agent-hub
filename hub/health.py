@@ -34,6 +34,7 @@ LEVELS = ("fresh", "watch", None, "fine")
 KEEP = 86400  # A session that ended stays in the answer for a day.
 GAP = 90  # Seconds between two readings after which something may have been missed.
 OLD = 600  # Seconds after which a busy session's reading counts as unknown.
+REST = 2*3600  # Codex never says that a worker's thread is over. After this silence it is: nothing is left to hand over.
 START = 60  # Seconds a new session may take until its first turn.
 PASS = "health/pass"
 SOURCES = "source NOT LIKE '%subagent%'"  # Codex's own approval helpers.
@@ -322,8 +323,9 @@ def sessions(hub, now=None, **wanted):
         # Claude Code's list is read again and again. A Codex thread tells only when it last did something.
         shown = current if claude else r["worked"] is not None and -30 <= now-r["changed"] <= OLD
         until = at if claude or shown else r["changed"]
+        over = r["ended"] is not None or not claude and not r["chat"] and now-r["changed"] > REST
         row = {"id": r["ref"], **{k: r[k] for k in ("space", "chat", "name", "role", "provider", "model", "task", "started")},
-               "state": "gone" if r["ended"] is not None else None if not shown else "busy" if busy else "idle",
+               "state": "gone" if over else None if not shown else "busy" if busy else "idle",
                "worked": None if r["worked"] is None else int(r["worked"]+(max(0, until-r["busy"]) if busy and until else 0)),
                "compactions": r["compactions"], "compacted": None if r["compactions"] is None else [t for t, _ in marks[-20:]],
                "before": marks[-1][1] if marks else None, "used": live and live["used"], "size": live and live["size"],

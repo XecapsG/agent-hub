@@ -33,6 +33,17 @@ function pace(w,now,account){
   const gap=w.used-passed;
   return '<small class="pace">'+tr`${Math.round(passed)}% of the week has passed. ${gap>8?tr`Going fast, assign with care`:gap<-8?tr`Going slowly, room for more work`:tr`On pace`}`+"</small>";
 }
+// First on the page: what speaking to the AIs costs before they have read a word.
+function prompts(q){
+  if(!q)return "";
+  const row=(name,part)=>[name,exact(part("day").calls),exact(part("day").tokens),exact(part("week").tokens),exact(part("all").tokens)];
+  const kinds=[row(tr`Chinese to English`,w=>q[w].english),row(tr`Polishing spoken English`,w=>q[w].polish)].filter(r=>r[4]!=="0");
+  const cents=n=>n>0&&n<.0001?tr`less than $0.0001`:"$"+n.toFixed(4);
+  return `<section class="prompt-use"><div class="section-head"><h2>${tr`Speaking and English prompts`}</h2><small>${tr`Counted since ${when(q.since)}`}</small></div>
+    <article class="card quota" data-tone="ok"><div class="row"><b>${exact(q.day.tokens)}</b><span>${tr`tokens in the last 24 hours`}</span><span class="push">${tr`about ${cents(q.day.dollars)}, last 7 days about ${cents(q.week.dollars)}`}</span></div>
+    ${table([tr`What`,tr`Times, last 24 hours`,tr`Tokens, last 24 hours`,tr`Last 7 days`,tr`All`],[...q.speech?[[tr`Speech to text`,"—","0","0","0"]]:[],...kinds],"")}
+    <small>${q.speech?tr`Speech becomes text on this server's own graphics card and uses no tokens. `:""}${tr`Each prompt carries about 700 tokens of instructions, which DeepSeek mostly reads from its cache at a much lower price. `}${q.all.claude?tr`Claude did ${exact(q.all.claude)} of these tokens. They are part of the subscription.`:""}</small></article></section>`;
+}
 function readings(data){
   const html=[];
   if(!data.limits["grok-xai"])html.push('<article class="card quota" data-tone="old"><div class="row"><h3>'+esc(say(data.accounts["grok-xai"]))+'</h3></div><div class="row"><b>—</b></div><small>'+tr`No reading yet`+"</small><small>"+GROK+"</small>"+GROK_BUTTON+"</article>");
@@ -253,7 +264,7 @@ export function usagePage(data,refresh){
     return root;
   }
   // What the owner opens this page for comes first: how much of each account is left, then who used it.
-  root.innerHTML=(readings(data)+'<section><div class="section-head"><h2>'+tr`Which project uses the most`+'</h2>\n    <div class="usage-toolbar" role="group" aria-label="'+tr`Time range`+'">'+Object.entries(ranges).map(([k,s])=>`<button type="button" data-period="${k}">${s}</button>`).join("")+'</div></div>\n    <div class="use-body"></div></section>'+context);
+  root.innerHTML=(prompts(data.prompts)+readings(data)+'<section><div class="section-head"><h2>'+tr`Which project uses the most`+'</h2>\n    <div class="usage-toolbar" role="group" aria-label="'+tr`Time range`+'">'+Object.entries(ranges).map(([k,s])=>`<button type="button" data-period="${k}">${s}</button>`).join("")+'</div></div>\n    <div class="use-body"></div></section>'+context);
   const body=root.querySelector(".use-body");
   function draw(){
     const p=period(data,state.period);

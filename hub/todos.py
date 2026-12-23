@@ -20,7 +20,7 @@ BOARD = {"todo": "queued", "doing": "active", "waiting": "blocked", "done": "don
 KINDS = {"todo": "assign", "doing": "start", "waiting": "blocked", "done": "done", "dropped": "drop", "": "progress"}
 TITLE, WHO, NOTE, MANY = 60, 40, 500, 40
 IDENT, GONE = re.compile("T[1-9][0-9]*"), " (dropped)"
-UNSORTED = """SELECT id,at FROM seat_messages WHERE seat='host' AND role='owner'
+UNSORTED = """SELECT id,at FROM seat_messages WHERE seat='host' AND role='owner' AND author IS NULL
  AND id NOT IN (SELECT message FROM task_origins WHERE space='host' AND message IS NOT NULL)
  AND id NOT IN (SELECT message FROM todo_log WHERE message IS NOT NULL) ORDER BY id"""
 
@@ -158,8 +158,8 @@ def read(store, messages):
     with store.db() as db:
         for number in numbers(messages):
             said(db, number)
-            row = db.execute("SELECT id,at,text FROM seat_messages WHERE id=?", (number,)).fetchone()
-            found.append({"id": row["id"], "at": clock(row["at"]), "text": row["text"]})
+            row = db.execute("SELECT id,at,text,said FROM seat_messages WHERE id=?", (number,)).fetchone()
+            found.append({"id": row["id"], "at": clock(row["at"]), "text": row["text"], **({"said": row["said"]} if row["said"] else {})})
     return found
 
 

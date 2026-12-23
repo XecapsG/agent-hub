@@ -85,6 +85,10 @@ class Sampler:
         remind(self.store, self.cfg)
         unasked(self.store, self.cfg)
 
+    def morning_pass(self):
+        from .morning import step
+        step(self.store, self.cfg)
+
     def backup_pass(self):
         self.store.backup()
 
@@ -108,7 +112,7 @@ class Sampler:
         from .repos import EVERY as REPOS_EVERY
         proof = Proof(self.store.path.parent.parent)
         for fn, interval in ((self.answers_pass, 2), (self.sample, 30), (self.size_pass, 300), (self.usage_pass, INTERVAL),
-                             (self.claude_pass, INTERVAL), (self.preview_pass, 300), (self.briefs_pass, 600), (self.backup_pass, 3600),
+                             (self.claude_pass, INTERVAL), (self.preview_pass, 300), (self.briefs_pass, 600), (self.morning_pass, 60), (self.backup_pass, 3600),
                              (self.health_pass, 20), (self.load_pass, resources.EVERY), (self.repos_pass, REPOS_EVERY), (proof.step, 60)):
             threading.Thread(target=self.loop, args=(fn, interval), daemon=True).start()
 

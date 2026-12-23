@@ -5,7 +5,7 @@ import {api,age,esc,when} from "./ui.js";
 import {targets} from "./targets.js";
 import {asksPage} from "./asks.js";
 import {gallery} from "./pictures.js";
-import {preview} from "./media.js";
+import {preview,richText} from "./media.js";
 import {sayThis} from "./floating.js";
 
 const clock=at=>formats.time.format(at*1000);
@@ -120,7 +120,7 @@ function reports(body,page,{projects,name,toast,count,space,issues}){
   }
   const card=r=>`<article class="rp-card" data-space="${r.space}" data-report="${r.id}">
     <div class="rp-where"><b>${esc(name(r.space))}</b>${r.fresh?('<i class="rp-new">'+tr`New`+"</i>"):""}<time title="${esc(when(r.at))}">${clock(r.at)} · ${age(r.at)}</time>${sayThis(r.space,tr`Report “${r.title}”${r.tasks.length?" · "+tr`Task ${r.tasks.map(t=>t.id).join(tr`, `)}`:""}: `)}</div>
-    <h3>${esc(r.title)}</h3>${reportLinks(r)}<p>${esc(r.summary)}</p>
+    <h3>${esc(r.title)}</h3>${reportLinks(r)}${r.morning?"<div class=\"rp-morning\"></div>":`<p>${esc(r.summary)}</p>`}
     ${r.pictures.length?"<div data-gallery></div>":""}
     ${r.tasks.length?`<div class="rp-links">${r.tasks.map(t=>taskLink(r.space,t)).join("")}</div>`:""}</article>`;
   function draw(){
@@ -132,6 +132,8 @@ function reports(body,page,{projects,name,toast,count,space,issues}){
     for(const node of list.querySelectorAll("[data-report]")){
       const item=items.find(i=>i.id===Number(node.dataset.report));
       if(item.fresh&&!item.read)watch.observe(node.querySelector("h3"));
+      const long=node.querySelector(".rp-morning");
+      if(long)richText(long,item.summary,[],()=>{});
       node.querySelector("[data-gallery]")?.replaceWith(gallery("/reports/"+item.id,item.title,item.space,item.pictures));
     }
   }

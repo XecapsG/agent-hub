@@ -18,6 +18,7 @@ here = unittest.skipUnless((ROOT/"tools/public_copy.py").is_file(), "only where 
 # What the page asks for by name. alone.js answers these. A new one has to be taught there first, and to alone_check.mjs.
 API = {"alignment", "asks", "brief", "briefing", "client", "contexts", "engine", "git", "health", "load", "look", "overview", "pictures", "plans", "reports", "requests", "rules", "ultra", "usage"}
 CONTROLLER = {"accounts", "answer", "asset", "consult", "decide", "history", "project", "send", "shift", "status", "task", "voice", "watch", "upload", ""}
+QUIET = {"wallpaper"}  # The page only asks where the list of pictures says "add", and the list of the demo does not.
 
 
 class Export(unittest.TestCase):
@@ -58,7 +59,7 @@ class Export(unittest.TestCase):
     def test_every_call_of_the_page_is_known(self):
         text = "\n".join(content.decode() for name, content in self.files.items() if name.endswith(".js") and name not in ("alone.js", "english.js", "chinese.js"))
         self.assertEqual({m.split("/")[0] for m in re.findall(r'\bapi\(\s*["`]([a-z/]+)', text)}-API, set())
-        self.assertEqual(set(re.findall(r'["`]/controller/([a-z]*)', text))-CONTROLLER, set())
+        self.assertEqual(set(re.findall(r'["`]/controller/([a-z]*)', text))-CONTROLLER-QUIET, set())
         # A file behind the link of a report is only on a server. The story has no such link, and alone.js says that the part is missing.
         self.assertEqual({m for m in re.findall(r'fetch\(["`]/([a-z]+)', text)}-{"api", "controller", "login", "reports"}, set())
         for now, _ in self.recordings.values():

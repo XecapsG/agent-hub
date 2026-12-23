@@ -129,7 +129,7 @@ def answered(store, seat, number, words):
         if not row:
             raise Problem(409, "No open question has this number. The owner may have answered on the page: see --list.")
         # What the Hub itself put into the chat for the owner says nothing about this question.
-        if not db.execute("SELECT 1 FROM seat_messages WHERE seat=? AND role='owner' AND at>? AND id NOT IN (SELECT message FROM asks "
+        if not db.execute("SELECT 1 FROM seat_messages WHERE seat=? AND role='owner' AND author IS NULL AND at>? AND id NOT IN (SELECT message FROM asks "
                           "WHERE message IS NOT NULL UNION SELECT message FROM ask_notes WHERE message IS NOT NULL)",
                           (seat, row["at"])).fetchone():
             raise Problem(409, "The owner has not said anything in this chat since the question, and nobody else may answer it.")

@@ -7,7 +7,7 @@ from pathlib import Path
 import stat
 import time
 
-from . import providers
+from . import prompting, providers
 from .names import SLUG
 from .store import Problem,dump,require
 from .targets import HOST_LEDGER, LEDGER as NAMES, SETTINGS, shown
@@ -227,7 +227,7 @@ def report(store,now=None):
                 total=sum(by_project.values())
                 if total:
                     w["estimated"]={k:round(pct*v/total,3) for k,v in by_project.items()}
-        return {**data,"projects":sorted(names),"periods":periods,"providers":PROVIDERS,"accounts":ACCOUNTS,"balance":balance(now=now),
+        return {**data,"projects":sorted(names),"periods":periods,"providers":PROVIDERS,"accounts":ACCOUNTS,"balance":balance(now=now),"prompts":prompting.view(store,now),
                 "interval":INTERVAL,"now":now,"spaces":spaces(),"notes":PAID["notes"],
                 "hours":slots(db,now-RETENTION,3600),"minutes":slots(db,now-2.5*3600,INTERVAL),"models":models(db,now-RETENTION)}
 
@@ -364,6 +364,8 @@ def quota(store, now=None):
     if total or money:
         # Paid per use, so there is no share to show but the money that is left. Recent receipts prove that the connection works.
         result["deepseek"] = {"tokens": total, "day": sum(day.values()), "at": data["sources"].get("deepseek", {}).get("at"), "balance": money}
+    if prompts := prompting.view(store, now):
+        result["prompts"] = {"since": prompts["since"], "speech": prompts["speech"], **prompts["day"]}
     for key, account in data["limits"].items():
         rows = [w for w in account["windows"] if key != "gemini" or w["label"].startswith("Gemini")]
         week = next((w for w in rows if "7 days" in w["label"]), rows[0] if rows else None)

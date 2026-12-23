@@ -14,6 +14,11 @@
 .rp-new {font-style:normal;font-size:var(--t-1);font-weight:700;line-height:1;padding:4px 8px;border-radius:99px;background:var(--red);color:#fff}
 .reports-page .rp-card h3 {font-size:var(--t-6);line-height:1.4;margin:8px 0 6px;color:var(--ink);font-weight:650}
 .reports-page .rp-card>p {font-size:var(--t-read);line-height:1.75;max-width:44em}
+/* The morning report: a part for each project. */
+.rp-morning {font-size:var(--t-read);line-height:1.65;max-width:48em;overflow-wrap:anywhere}
+.rp-morning :is(p,ul,ol) {margin:4px 0 10px}
+.rp-morning :is(h2,h3,h4) {margin:20px 0 6px;padding-top:14px;border-top:1px solid var(--fill-2);color:var(--ink);font-size:var(--t-4);font-weight:650}
+.rp-morning li {margin:3px 0}
 .rp-pictures {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:14px;align-items:start}
 .rp-pictures:has(>:nth-child(odd):last-child)>:first-child {grid-column:1/-1}
 .reports-page button.rp-picture {display:block;width:100%;padding:0;border:0;background:var(--well);border-radius:16px;overflow:hidden;aspect-ratio:var(--shape,16/10);max-height:min(68dvh,900px);cursor:zoom-in;color:var(--muted)}
@@ -107,6 +112,8 @@
 .dc-words {display:flex;align-items:flex-end;gap:8px;margin-top:12px}
 .reports-page button.dc-mic {width:46px;height:46px;padding:0;border-radius:50%;background:var(--drop);box-shadow:var(--rim);color:var(--ink)}
 .reports-page button.dc-mic[aria-pressed=true] {color:#ffbe8b;background:#ddb48024;box-shadow:0 0 0 calc(var(--level,0)*7px) #ffbe8b55}
+.reports-page .dc-words .tongue {flex:none;height:32px;min-height:0;margin-bottom:7px;padding:0 11px;border-radius:99px;font-size:var(--t-2);font-weight:600;white-space:nowrap;color:var(--soft);background:var(--drop);box-shadow:var(--rim)}
+.reports-page .dc-words .tongue[aria-pressed=true] {color:#10101c;background:var(--space)}
 .dc-hint {display:block;min-height:20px;margin-top:4px;font-size:var(--t-2)}
 .reports-page .dc-card textarea {flex:1;font-size:var(--t-4);line-height:1.6;min-height:52px;resize:vertical;field-sizing:content;max-height:46dvh}
 .reports-page .rp-links .dc-acts {display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-left:auto;padding:0;background:none;box-shadow:none}

@@ -1,4 +1,5 @@
 """Owner-only controller routes, mounted exclusively at the production UNIX entry."""
+from functools import partial
 import hashlib
 import base64
 import json
@@ -14,12 +15,12 @@ import time
 from urllib.parse import unquote
 
 from .temporary import Consultations
-from . import accounts, bridge, tasks, evidence, seat, session, speech, uploads, workspaces
+from . import accounts, bridge, english, tasks, evidence, seat, session, speech, uploads, workspaces
 from . import media as attachments
 from .lanes import MARK, Lanes
 from hub.names import HOST, ORIGIN
 from hub.server import Handler
-from hub import asks, collaboration, machine, shifts, thumbnails
+from hub import asks, collaboration, machine, prompting, shifts, thumbnails, wallpapers
 from hub.extras import extra
 from hub.store import Problem, locked, require
 from hub.targets import BUILT_IN, TARGETS, agent, bridged
@@ -166,8 +167,8 @@ class Gateway:
             raise Problem(409, f"Please connect to {self.whom} again.")
         return grant
 
-    def voice(self, actor, body):
-        """Words for the draft. The recording never reaches a controller and is not kept."""
+    def voice(self, actor, body, private=False, count=lambda *used: None):
+        """Words for the draft: of a recording, or the English of what the draft says. Neither reaches a controller or is kept."""
         if "sdp" in body:
             print("voice page needs a refresh", flush=True)
             raise Problem(409, "The page has been updated. Please refresh before you use voice input.")
@@ -175,9 +176,12 @@ class Gateway:
             require(set(body) == {"ticket", "report"})
             print("voice", speech.report(body["report"]), flush=True)
             return {}
-        require(set(body) == {"ticket", "audio"} and all(isinstance(v, str) for v in body.values()))
+        require(set(body) in ({"ticket", "audio"}, *({"ticket", "text", *more} for more in ((), ("about",), ("spoken",), ("about", "spoken")))) and all(isinstance(v, str) for v in body.values()))
         with self.lock:
             self.admit(actor, body["ticket"])
+        if "text" in body:
+            # An answer to a question comes by the host's gateway. `about` names the chat that asked it.
+            return english.prompt(body["text"], private or english.alone(body.get("about")), "spoken" in body, count)
         return {"text": speech.transcribe(body["audio"])}
 
     def stream(self, actor, action, body):
@@ -272,7 +276,8 @@ class Gateway:
 
     def send(self, actor, body, attached=(), note=""):
         fields = {"ticket", "text", "model", "effort"}
-        require(fields <= set(body) <= fields | {"expectedTurn","images","request"})
+        require(fields <= set(body) <= fields | {"expectedTurn","images","request","said"})
+        require(len(body.get("said", "")) <= 16000)
         require(all(isinstance(v, str) and "\x00" not in v for k,v in body.items() if k!="images"))
         attachments.validate(body.get("images",[]))
         if body.get("expectedTurn"):
@@ -341,6 +346,25 @@ class OwnerHandler(Handler):
         except (OSError, sqlite3.Error):
             self.reply(503, {"error": "The file was not saved. Please try again."})
 
+    def wallpaper(self):
+        """One picture for the gallery, made ready by the page. It is larger than any other request in JSON, so it has a limit of its own."""
+        try:
+            self.trust()
+            h = self.headers
+            lengths = h.get_all("Content-Length", [])
+            require(h.get_all("Content-Type") == ["application/json"] and not h.get_all("Transfer-Encoding") and len(lengths) == 1 and
+                    re.fullmatch(r"[0-9]{1,12}", lengths[0]))
+            if int(lengths[0]) > wallpapers.BODY:
+                raise Problem(413, "This picture is too large.")
+            self.connection.settimeout(60)
+            self.reply(200, wallpapers.add(self.server.store, json.loads(self.rfile.read(int(lengths[0])))))
+        except Problem as exc:
+            self.reply(exc.status, {"error": str(exc)})
+        except (ValueError, RecursionError):
+            self.reply(400, {"error": "Invalid input"})
+        except (OSError, sqlite3.Error):
+            self.reply(503, {"error": "The file was not saved. Please try again."})
+
     def trust(self):
         if not machine.local_peer(self.connection) or not owner_origin(self.headers):
             raise Problem(403, "Controllers can only be reached from the workbench.")
@@ -395,6 +419,8 @@ class OwnerHandler(Handler):
     def do_POST(self):
         if self.path == "/controller/upload":
             return self.upload()
+        if self.path == "/controller/wallpaper":
+            return self.wallpaper()
         if self.path == "/controller/watch" and "X-Lane" in self.headers:
             # The same checks and the same answer as without a lane, only on another way out.
             try:
@@ -475,7 +501,7 @@ class OwnerHandler(Handler):
                 result = tasks.forward(self.server.store, self.server.cfg, gateway, self.actor, target, body)
                 return self.reply(200, result)
             if self.path == "/controller/voice":
-                return self.reply(200, gateway.voice(self.actor, body))
+                return self.reply(200, gateway.voice(self.actor, body, english.alone(target), partial(prompting.add, self.server.store)))
             if self.path == "/controller/answer":
                 return self.reply(200,gateway.answer(self.actor,body))
             if self.path == "/controller/status":

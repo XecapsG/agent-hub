@@ -56,7 +56,7 @@ export function timeline(log, older, open, speaker, thumbs){
     work.note(turn,message,row.el);
     if(!row.label.textContent || at && row.at!==at){
       row.at=at;
-      const usual=role==="owner"?tr`You`:typeof speaker==="function"?speaker():speaker,name=role==="owner"||typeof speaker!=="function"?usual:speaker(message.by);
+      const usual=role==="owner"?message.by?"Hub":tr`You`:typeof speaker==="function"?speaker():speaker,name=role==="owner"||typeof speaker!=="function"?usual:speaker(message.by);
       // Who usually speaks here stands in the title and shows by the side and the face. Only another writer is named in sight.
       const who=document.createElement("span");
       who.className=name===usual?"who usual":"who";
@@ -93,6 +93,17 @@ export function timeline(log, older, open, speaker, thumbs){
         row.help?.remove();
         row.help=role==="agent" && !note?explainTerms(message.text):null;
         if(row.help)row.el.append(row.help);
+        row.said?.remove();
+        row.said=null;
+        if(message.said){  // Put into English before it was sent. The controller has only the English.
+          row.said=document.createElement("details");
+          row.said.className="as-said";
+          const head=document.createElement("summary"),own=document.createElement("p");
+          head.textContent=tr`My own words`;
+          own.textContent=message.said;
+          row.said.append(head,own);
+          row.el.append(row.said);
+        }
         row.source=message.text;
         row.keys=keys;
       }

@@ -103,8 +103,8 @@ def note(amount, currency, *others, now=None):
 def look(run=subprocess.run):
     """Ask in a process of its own and return its exit code. This one never holds the key."""
     try:
-        return run([sys.executable, "-B", "-m", "controller.deepseek"], cwd=Path(__file__).resolve().parents[1], stdin=subprocess.DEVNULL,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=14).returncode
+        return run([*machine.PYTHON, "-m", "controller.deepseek"], cwd=Path(__file__).resolve().parents[1], stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=14, **machine.QUIET).returncode
     except (OSError, subprocess.SubprocessError):
         return SILENT
 

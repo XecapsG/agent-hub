@@ -63,7 +63,7 @@ export async function healthPage({projects,agents}){
       <dl><div><dt>${tr`Worked`}</dt><dd>${s.worked==null?unknown:least(s,hours(s.worked))}</dd></div>
         <div title="${(s.compacted||[]).map(at=>esc(when(at))).join("\n")}"><dt>${tr`Compacted`}</dt><dd>${s.compactions==null?unknown:least(s,tr`${s.compactions} ${many(s.compactions,"time","times")}`)}</dd></div>
         <div><dt>${tr`Context`}</dt><dd>${part==null?s.used==null?unknown:tokens(s.used):`<meter min="0" max="1" value="${Math.min(1,part)}"></meter>${Math.round(100*part)}%`}</dd></div>
-        <div><dt>${tr`Active`}</dt><dd>${s.sign==null?unknown:`<time title="${esc(when(s.sign))}">${esc(age(s.sign))}</time>`}</dd></div></dl>
+        <div><dt>${tr`Last activity`}</dt><dd>${s.sign==null?unknown:`<time title="${esc(when(s.sign))}">${esc(age(s.sign))}</time>`}</dd></div></dl>
       <div class="hs-end"><i class="hs-level" title="${level?"":tr`Not enough records, which does not mean all is well`}">${level||tr`Not known yet`}</i>${s.state!=="gone"&&["fresh","watch"].includes(s.level)&&projects[s.space]?relieve(s):""}</div>
       ${why?`<p>${esc(why)}</p>`:""}</article>`;
   }

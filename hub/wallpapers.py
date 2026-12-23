@@ -1,0 +1,97 @@
+"""The gallery: the pictures that come with the Hub, and the owner's own ones. Every reader of the list asks walls().
+
+The page makes an own picture ready (hub/static/backgrounds.js) and sends two WebP files, so nothing else of the original gets here.
+They lie beside the database. Deleting one takes it out of the choice of its owner, as with every picture, and keeps the files."""
+import base64
+import json
+import os
+from pathlib import Path
+import secrets
+import time
+
+from . import machine
+from .colours import palette
+from .store import Problem, require
+
+INDEX = Path(__file__).parent/"static/img/bg/index.json"
+MOST, ROOM = 200, 2**30
+BODY = 12*2**20  # One request: both files and the small copy for the colours, as text.
+LEAST, LONG, SMALL = 800, 2560, 480  # The long side: what is too small for a wallpaper, and what the page makes of the rest.
+RAW = 60*60*3
+
+
+def own(store):
+    """The oldest first, so that a new one moves no other in the order of the daily change."""
+    with store.db() as db:
+        rows = db.execute("SELECT * FROM wallpapers ORDER BY at,id").fetchall()
+    return [entry(row) for row in rows]
+
+
+def entry(row):
+    return {"id": row["id"], "title": row["title"], "who": [], "own": True, "palette": json.loads(row["palette"]),
+            row["shape"]: {"v": 1, "x": 50, "y": 50, "ratio": row["ratio"]}}
+
+
+def walls(store):
+    index = json.loads(INDEX.read_text())
+    return {**index, "pictures": index["pictures"]+own(store), "add": True}
+
+
+def file(store, name):
+    """The file of an own picture, for a name such as own-0123456789ab-l-small. None when the list does not have it."""
+    ident, _, rest = name.removeprefix("own-").partition("-")
+    shape = rest.removesuffix("-small")
+    with store.db() as db:
+        known = db.execute("SELECT 1 FROM wallpapers WHERE id=? AND shape=?", ("own-"+ident, shape)).fetchone()
+    path = folder(store)/(name+".webp")
+    return path if known and path.is_file() else None
+
+
+def folder(store):
+    return store.path.parent/"wallpapers"
+
+
+def named(title):
+    """One line of at most 30 characters that is also a good name for a file."""
+    require(isinstance(title, str), "Invalid input")
+    kept = "".join(c if c.isprintable() and c not in '\\/:*?"<>|' else " " for c in title[:200])
+    return " ".join(kept.split())[:30].strip() or "My wallpaper"
+
+
+def webp(value, least, most):
+    """The bytes of one file and its size, which its own first bytes tell."""
+    from controller import media
+    require(isinstance(value, str), "Invalid input")
+    data = base64.b64decode(value, validate=True)
+    size = media.size(data) if media.mime(data) == "image/webp" else None
+    require(size and min(size) >= 16 and least <= max(size) <= most, "The format or the size of this picture is not right.")
+    return data, size
+
+
+def add(store, body):
+    require(isinstance(body, dict) and set(body) == {"title", "large", "small", "raw"} and isinstance(body["raw"], str), "Invalid input")
+    title, raw = named(body["title"]), base64.b64decode(body["raw"], validate=True)
+    large, (width, height) = webp(body["large"], LEAST, LONG)
+    small, (narrow, low) = webp(body["small"], 1, SMALL)
+    require(len(raw) == RAW and abs(narrow/low*height/width-1) < .05, "Invalid input")
+    row = {"id": "own-"+secrets.token_hex(6), "title": title, "shape": "l" if width >= height else "p", "ratio": round(width/height, 3),
+           "palette": json.dumps(palette(raw)), "size": len(large)+len(small), "at": time.time()}
+    place, made = folder(store), []
+    place.mkdir(mode=0o700, exist_ok=True)
+    try:
+        for end, data in (("", large), ("-small", small)):
+            path = place/f"{row['id']}-{row['shape']}{end}.webp"
+            made.append(path)
+            with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | machine.OURS, 0o600), "wb") as out:
+                out.write(data)
+        # Nobody asks for the files before the list names them.
+        with store.db(True) as db:
+            count, used = db.execute("SELECT count(*),coalesce(sum(size),0) FROM wallpapers").fetchone()
+            if count >= MOST or used+row["size"] > ROOM:
+                raise Problem(413, f"There is no room for more pictures of your own (at most {MOST}, 1 GB together).")
+            db.execute("INSERT INTO wallpapers VALUES(:id,:title,:shape,:ratio,:palette,:size,:at)", row)
+    except BaseException:
+        for path in made:
+            path.unlink(missing_ok=True)
+        raise
+    return {"picture": entry(row)}

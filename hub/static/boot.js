@@ -4,6 +4,9 @@
   let language;
   try{
     language=localStorage.getItem(key);
+    // A new language in the settings of the server counts once in every browser. What is chosen on the page afterwards stays.
+    const given=page.dataset.language;
+    if(given&&localStorage.getItem(key+"-given")!==given){localStorage.setItem(key+"-given",given);localStorage.setItem(key,language=given);}
     if(!["zh","en"].includes(language))language=page.dataset.language||"en";
   }catch{language=page.dataset.language||"en";}
   if(language==="zh"){page.lang="zh-CN";page.classList.add("translating");}

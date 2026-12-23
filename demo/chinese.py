@@ -25,6 +25,7 @@ WORDS = {
     "Write reports in plain words, with pictures": "汇报说人话，带上图",
     "One report for each big thing that is done: what works now, what it looks like, and what comes next. If it can be seen, show it.": "做完一件大事发一次汇报：做成了什么，现在是什么样，下一步是什么。能看见的东西放图。",
     "The demo does not recognize speech. Please type instead.": "演示里不识别语音，打字就行。",
+    "Pictures cannot be uploaded in the demo.": "演示里不能上传壁纸。",
     "Quick consults are not part of the demo.": "演示里不能开临时咨询。",
     "The demo has no such connection.": "演示里没有这个连接。",
     "Critic · Gemini": "审美 · Gemini",

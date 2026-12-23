@@ -131,6 +131,9 @@ header .tools #update:disabled {color:var(--soft);background:var(--fill-2);curso
 #floating .u-input button:hover {background:var(--fill-2);color:#fff}
 #floating .u-input .moreTools svg {width:23px;height:23px}
 #floating .u-input #mic svg {width:21px;height:21px}
+/* Lit while Chinese goes out as English. Away from the microphone, so that nobody hits it by accident. */
+#floating .u-input .tongue {width:auto;height:28px;align-self:center;padding:0 9px;margin-right:8px;border-radius:99px;font-size:var(--t-1);font-weight:600;color:var(--soft)}
+#floating .u-input .tongue[aria-pressed=true] {color:#10101c;background:var(--space)}
 #floating .u-input #mic {color:var(--space)}
 #floating .u-input #mic[aria-pressed=true] {color:#ffbe8b;background:#ddb48026;box-shadow:0 0 0 calc(var(--level,0)*6px) #ffbe8b55}
 #floating .u-input button.primary {background:var(--space);color:#10101c;font-size:0;gap:0}

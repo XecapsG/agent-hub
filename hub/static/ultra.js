@@ -11,6 +11,7 @@ import {newProject} from "./newproject.js";
 import {shiftDialog} from "./shift.js";
 import {picturesPage} from "./pictures.js";
 import {pushable} from "./putaway.js";
+import {promptSwitch} from "./prompts.js";
 import {background,startBackgrounds} from "./backgrounds.js";
 import {avatar,face,looksPanel,seat} from "./faces.js";
 import {briefCard,briefPage} from "./brief.js";
@@ -203,6 +204,9 @@ const money=q=>{
   const all=b?[b,...b.others||[]]:[],each=f=>all.map(m=>m.sign+f(m.total));
   return [b?each(n=>b.others||Math.abs(n)>=100?Math.round(n):n.toFixed(1)).join("+"):"—",(b?" · "+tr`balance ${each(n=>n.toFixed(2)).join(" + ")}, ${age(b.at)}${b.old?tr`, no newer balance`:""}`:(" · "+tr`balance not connected yet`))+used];
 };
+// What the English prompts of the last day took. The usage page has the parts.
+const few=n=>n<1000?String(n):large(n,v=>String(Number(v.toFixed(v>=100?0:1))));
+const prompted=q=>q?`<span class="signal prompts" title="${esc(tr`English prompts, last 24 hours: Chinese to English ${q.english.calls} ${many(q.english.calls,"time","times")}, ${few(q.english.tokens)} tokens; English polished ${q.polish.calls} ${many(q.polish.calls,"time","times")}, ${few(q.polish.tokens)} tokens; about $${q.dollars.toFixed(4)}`+(q.speech?tr`. Speech becomes text on this server and uses no tokens`:""))}">${tr`Prompts`}<b>${few(q.tokens)}</b></span>`:"";
 const permits=()=>Object.values(decisionCounts()).reduce((a,b)=>a+b,0);
 function status(){
   const hardware=dashboard?.hardware, sample=hardware?.monitor?.latest;
@@ -220,7 +224,7 @@ function status(){
     const state=providerState(key),q=quota[key==="neon"?"gemini":key];
     const [left,more,past]=key==="deepseek"?money(q):key==="grok"?grokPlan(q):plan(q,state),hint=name+" · "+say(state)+more;
     return `<span class="signal" title="${esc(hint)}" data-state="${/Signed in|Connected/.test(state)?"online":/Signed out|Not found/.test(state)?"wrong":"unknown"}">${name}<b${past?' class="past"':""}${/^\d+%$/.test(left)?` data-left="${parseInt(left)<15?"little":parseInt(left)<40?"some":"much"}"`:""}>${left}</b></span>`;
-  }).join("");
+  }).join("")+prompted(quota.prompts);
   for(const b of $("#connections").querySelectorAll("[data-left]"))b.style.setProperty("--left",parseInt(b.textContent));
   if($("#modelStates")){
     $("#modelStates").innerHTML=(Object.entries(accounts).map(([key,name])=>`<p>${name}&emsp;${esc(say(providerState(key)))}</p>`).join("")+"<small>"+tr`Sign-in checked: ${when(availability?.at)}`+" · "+tr`Being signed in says nothing about the quota left or the model that really runs.`+"</small>");
@@ -327,7 +331,15 @@ function fitBar(){
     const nav=Math.max(...[...bar.querySelectorAll("#switch,#recent>*")].map(e=>e.getBoundingClientRect().right)),mid=edge("#status"),end=edge(".tools");
     return mid.left-nav>=9&&end.left-mid.right>=9&&end.right<=innerWidth-8&&edge("#connections").right<=mid.right+1;
   };
-  if(!narrow.matches)for(const form of forms[upright.matches?"tall":"wide"]){bar.dataset.bar=form;if(fits())return;}
+  delete bar.dataset.prompts;
+  if(!narrow.matches)for(const form of forms[upright.matches?"tall":"wide"]){
+    bar.dataset.bar=form;
+    if(!fits())continue;
+    // The tokens of the English prompts have their place on the usage page. Here they stand only where nothing gets smaller for them.
+    bar.dataset.prompts="shown";
+    if(!fits())delete bar.dataset.prompts;
+    return;
+  }
   bar.dataset.bar="corner";
 }
 function fold(shut){
@@ -834,7 +846,7 @@ function decorateComposer(root,s){
     text.style.height=Math.max(36,text.scrollHeight)+"px";
     if(text.selectionStart===text.value.length)text.scrollTop=text.scrollHeight;
   });
-  row.append(text,mic,send);
+  row.append(text,...promptSwitch(),mic,send);
   form.prepend(extra);
   form.append(row);
   try{

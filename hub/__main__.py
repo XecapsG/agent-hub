@@ -51,6 +51,15 @@ def run(argv, root):
                         help=f"Up to five times: an https address, a workspace page such as pictures/{EXAMPLE}/head-1, or a file in a public "
                              "folder of the project. WHO is a short word on who can open it. A workspace page may stand without a name")
     report.add_argument("--add", type=int, metavar="ID", help="Add the --link to a report that exists. It does not become unread again")
+    dawn = subs.add_parser("morning", help="Your lines for the owner's next morning report. A part given again replaces the older one")
+    dawn.add_argument("space", metavar="WORKSPACE", nargs="?")
+    for part, about in (("done", "Finished and checked, with the evidence"), ("tried", "A trial or review and what came out"),
+                        ("stuck", "Late or stuck, and why"), ("today", "What comes next"), ("waits", "What waits for the owner besides the open questions")):
+        dawn.add_argument("--"+part, action="append", default=[], metavar="SENTENCE", help=about)
+    dawn.add_argument("--owe", metavar="RESULT", help="Name a result the owner was promised. It stays in every morning report until it is closed")
+    dawn.add_argument("--ask", type=int, metavar="ID", help="With --owe: the question in which the owner agreed")
+    dawn.add_argument("--paid", type=int, metavar="ID", help="The owner has this result now")
+    dawn.add_argument("--show", action="store_true", help="What the next one would say now")
     align = subs.add_parser("align", help="Correct which owner message led to which tasks. Without options: list recent messages")
     align.add_argument("space", metavar="WORKSPACE")
     align.add_argument("--message", type=int, metavar="ID", help="Message number, or 0 when no owner message led to the tasks")
@@ -205,6 +214,9 @@ def run(argv, root):
                 if not args.link:
                     # Beside the JSON, which programs read.
                     print(reports.HINT.format(result["id"]), file=sys.stderr)
+        elif args.cmd == "morning":
+            from . import morning
+            result = morning.run(store, cfg, actor, args)
         elif args.cmd == "ask":
             from . import asks
             asks.require(args.space in TARGETS, "There is no such chat.")

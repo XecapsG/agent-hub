@@ -6,7 +6,7 @@ takes their place and writes what they would have stored. guard.py refuses whate
 from pathlib import Path
 import time
 
-from controller import accounts, gateway, seat, session, speech, temporary
+from controller import accounts, english, gateway, seat, session, speech, temporary
 from hub import asks, crew, rules, signs, thumbnails
 from hub.store import Problem
 from hub.targets import BUILT_IN
@@ -77,6 +77,7 @@ def replace(store):
     crew.workers.look = tuple  # Nobody, until the story names its people.
     thumbnails.encode = preview
     speech.transcribe = spoken
+    english.WAYS = lambda private: ()  # Nothing leaves the demo.
     accounts.catalog, accounts.probe = catalog, lambda key, binary: "Signed in"
     # An answer can be taken back for this many seconds. In the real Hub it is twenty.
     asks.HOLD = 6

@@ -4,6 +4,7 @@ import {api} from "./ui.js";
 import {agentFor,linkFor,observeSession,paintSessions} from "./rules.js";
 import {timeline} from "./timeline.js";
 import {dictation} from "./dictation.js";
+import * as prompts from "./prompts.js";
 import {attachment,preview,picker} from "./media.js";
 import {showPictures,thumbs} from "./thumbs.js";
 import {sender} from "./uploads.js";
@@ -38,7 +39,7 @@ panel.innerHTML = `
   </div>
   <button id="latest" type="button" hidden>${tr`Back to latest ↓`}</button>
   <p class="chat-away" role="status" hidden></p>
-  <div class="chat-tip"><small class="voice-time" hidden></small><small class="chat-info" role="status"></small></div>
+  <div class="chat-tip"><small class="voice-time" hidden></small><small class="chat-info" role="status"></small><button type="button" class="chat-swap" hidden></button></div>
   <form class="composer">
     <div class="choices">
       <label>${tr`Model`}<select id="model"><option value="">${tr`Keep as is`}</option></select></label>
@@ -126,7 +127,25 @@ async function openFile(file,pictures){
   return preview(file,signal=>whole(file,signal));
 }
 const welcome=$(".welcome"), welcomeTitle=$(".welcome h2"), welcomeText=$(".welcome p");
-const voice=dictation({text,mic,hint,controls,post,ticket:()=>ticket,renew:()=>check()});
+// What this draft said before it was put into English, part by part: [Chinese, English, which of them the draft shows].
+let spoken=[],asSaid="";
+const swap=$(".chat-swap");
+function offer(){
+  const last=spoken.at(-1);
+  swap.hidden=!last||!text.value.includes(last[last[2]]);
+  if(last)swap.textContent=last[2]?tr`Back to my own words`:tr`Use the English`;
+}
+const turned=(said,words)=>{spoken.push([said.trim(),words.trim(),1]);offer();};
+swap.onclick=()=>{
+  const last=spoken.at(-1),old=last[last[2]],at=text.value.lastIndexOf(old);
+  if(at<0||text.readOnly)return;
+  last[2]=1-last[2];
+  text.setRangeText(last[last[2]],at,at+old.length,"end");
+  asSaid=last[2]?"":text.value;  // Taken back on purpose, so it goes out as it stands.
+  text.dispatchEvent(new Event("input"));
+  text.focus();
+};
+const voice=dictation({text,mic,hint,controls,post,ticket:()=>ticket,renew:()=>check(),turned});
 let models={}, ready=false, activeTurn="", sending=false, ticket="", binding, boot, timer, checking=false, checked=Promise.resolve(), queued=false;
 // A Claude seat keeps one saved choice. The Codex app takes a choice per message instead.
 let standing=false,waiting=false;
@@ -452,6 +471,23 @@ async function submit(e){
       hint(tr`The task has changed, so the message was not sent. Please check the draft.`);
       return;
     }
+    const own=text.value.trim();
+    // A name may stay Chinese in what is English already. Only what came after that counts.
+    if(prompts.wanted(spoken.reduce((rest,[,words])=>rest.replace(words,()=>""),own)) && text.value!==asSaid){
+      hint(tr`Putting it into English…`);
+      try{
+        const words=await prompts.english(own,post,ticket);
+        text.value=words;
+        text.dispatchEvent(new Event("input"));
+        turned(own,words);
+      }catch(err){
+        asSaid=text.value;  // The next click sends it as it is.
+        hint(err.message&&err.name==="Error"?err.message:tr`It could not be put into English, so the Chinese stays. Click send again to send it as it is.`);
+        return;
+      }
+      if(!visible() || !ticket || stale){hint(tr`The task has changed, so the message was not sent. Please check the draft.`);return;}
+    }
+    const said=spoken.filter(([,words,shown])=>shown&&text.value.includes(words)).map(([chinese])=>chinese).join("\n");
     const message=[text.value.trim(),...images.references()].filter(Boolean).join("\n");
     if(message.length>text.maxLength){hint(tr`Too long with the picture notes. Please shorten the draft.`);return;}
     if(!message && !images.has())return;
@@ -464,12 +500,13 @@ async function submit(e){
     // Negotiate the short acknowledgement only when advertised by the server.
     if(!canSteer)disconnect();
     let accepted=false, legacyTurn;
-    for await(const data of deliver({text:message,ticket,images:attachments.length?attachments:undefined,files:files.length?files:undefined,expectedTurn:canSteer?expectedTurn:undefined,
+    for await(const data of deliver({text:message,ticket,said:said?said.slice(0,16000):undefined,images:attachments.length?attachments:undefined,files:files.length?files:undefined,expectedTurn:canSteer?expectedTurn:undefined,
       model:override?model.value:"",effort:override?effort.value:""})){
       if(data.error){hint(say(data.error));return;}
       if(data.accepted){
         accepted=true;
-        text.value="";
+        text.value=asSaid="";
+        spoken=[];
         text.dispatchEvent(new Event("input"));  // The field gets low again.
         images.accepted();
         customized=false;
@@ -511,6 +548,8 @@ model.onchange=()=>{if(standing)choose();else{customized=true;updateLevels();}};
 effort.onchange=()=>{if(standing)choose();else customized=true;};
 text.oninput=()=>{
   if(!voice.current() && !sending)hint("");
+  if(!text.value)spoken=[];
+  offer();
   controls();
 };
 text.onkeydown=e=>{

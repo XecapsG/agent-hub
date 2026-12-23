@@ -36,7 +36,7 @@ function draw(){
   box.hidden=linked;
   button.textContent=linked?tr`Remember this device and sign in`:tr`Sign in`;
   words.innerHTML=linked?tr`Press the button and this device is remembered.<br>From then on this address opens the Hub straight away.`:
-    tr`Signed in on another device? Get a link or code there: <b>Settings → Devices → Add a device</b>.<br>Not yet? Run <b>bin/hub login</b> in a terminal on the server and open its link.`;
+    tr`Signed in on another device? Get a link or code there: <b>Settings → Devices → Add a device</b>.<br>Not yet? Run <b>bin/hub login</b> in a terminal on the server (on Windows <b>bin&#92;hub.cmd login</b>) and open its link.`;
   said.textContent=say(wrong);
   for(const one of tongues)one.setAttribute("aria-pressed",one.value===language);
 }

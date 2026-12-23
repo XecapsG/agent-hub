@@ -9,7 +9,7 @@ import socket
 import struct
 
 from hub import machine
-from hub.names import BRAND, RUN
+from hub.names import BRAND, RUN, SETTINGS
 from hub.store import Problem, require
 from hub.targets import BUILT_IN
 
@@ -24,13 +24,34 @@ TERMS = (", ".join(NAMES)+", Claude, Opus, Codex, Gemini, Agent, Tailscale, "
 PROMPT = "This is a dictation with product names and technical terms, for example: "+TERMS+". Such terms keep their usual spelling."
 FRAME = [part for part in re.split("[,.:] ?", PROMPT.replace(TERMS, "")) if len(part) > 3]
 
+# Words that the recognizer keeps hearing wrong here, from `heard` in config/hub.json: a pattern and what was meant.
+MEANT = [(re.compile(heard), word) for heard, word in SETTINGS.get("heard", [])]
+
+
+# A hesitation in English speech comes back as a Chinese sound, with Chinese marks around it.
+HUM = re.compile("[\u55ef\u5443\u554a\u54e6\u5662\u5509\u8bf6]+[\uff0c\u3002\u3001,.]?\\s*")
+# By number, because the public copy turns every string that is one Chinese mark into an English one.
+MARKS = {0xff0c: ", ", 0x3002: ". ", 0xff1f: "? ", 0xff01: "! ", 0xff1b: "; ", 0xff1a: ": "}
+
+
+def english(text):
+    """English speech without those sounds, with English marks. Everything else stays as it is."""
+    bare = HUM.sub("", text)
+    if re.search(r"[\u3400-\u9fff]", bare) or len(re.findall("[A-Za-z]+", bare)) < 3:
+        return text
+    return re.sub(r"\s+", " ", bare.translate(MARKS)).strip()
+
 
 def spoken(text):
     """Drop the instruction when the recognizer repeats it. It does that for silence and for bare noise."""
     text = "".join(s for s in re.split(r"(?<=\.)(?= )", text) if not any(part in s for part in FRAME)).strip()
     found = [t for t in re.split(r"[,.\s]*,[,.\s]*", text) if t]
     listed = [t for t in found if t in TERMS.split(", ")]
-    return "" if len(listed) >= 6 and len(listed) >= .8*len(found) else text
+    if len(listed) >= 6 and len(listed) >= .8*len(found):
+        return ""
+    for heard, word in MEANT:
+        text = re.sub(r" (?=\W|$)", "", heard.sub(word, text)) if heard.search(text) else text
+    return english(text)
 
 
 def decode(audio):
@@ -65,16 +86,18 @@ def transcribe(audio, path=None):
 
 
 REPORT = {"outcome": str, "device": str, "seconds": (int, float), "peak": (int, float), "frames": int, "pieces": int,
-          "inputs": int, "muted": bool, "switched": bool, "known": bool, "held": int}
+          "inputs": int, "muted": bool, "switched": bool, "known": bool, "held": int, "english": str}
 
 
 def report(fields):
     """One log line about a recording: numbers and the microphone's name, never words or sound."""
-    require(isinstance(fields, dict) and fields.keys() == REPORT.keys())
+    require(isinstance(fields, dict))
+    fields = {"english": "unknown", **fields}  # A page that was opened before this field came.
+    require(fields.keys() == REPORT.keys())
     for key, kind in REPORT.items():
         value = fields[key]
         require(isinstance(value, kind) and (kind is bool or not isinstance(value, bool)))
         require(isinstance(value, str) or math.isfinite(value) and 0 <= value < 100000)
-    require(re.fullmatch(r"[a-zA-Z-]{1,40}", fields["outcome"]) and len(fields["device"]) <= 80)
+    require(all(re.fullmatch(r"[a-zA-Z-]{1,40}", fields[key]) for key in ("outcome", "english")) and len(fields["device"]) <= 80)
     device = "".join(c if c.isprintable() else " " for c in fields["device"])
     return json.dumps({**fields, "device": device}, ensure_ascii=False, sort_keys=True)

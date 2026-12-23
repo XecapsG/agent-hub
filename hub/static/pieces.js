@@ -1,5 +1,6 @@
-// Pieces of work in the chat of a controller. A piece is everything after one answer up to the next answer. Its notes
-// stand together in one fold, so none of them looks like the reply to a question the owner asked in the meantime.
+// Pieces of work in the chat of a controller. A piece is everything after one answer up to the next answer. Its notes stand
+// in folds, so none of them looks like the reply to a question. When the owner writes meanwhile, the notes from then on get
+// a fold of their own below that message: the work goes on where the owner looks.
 import {formats,many,tr} from "./lang.js";
 const clock=formats.time;
 const SHOWN=3,MOST=4,SOON=8000,LONG=60000;
@@ -8,6 +9,8 @@ const say=(el,text)=>{if(el.textContent!==text)el.textContent=text;};
 const flat=text=>text.replace(/[*`#>]+/g,"").replace(/\s+/g," ").trim().slice(0,240);
 // Tells that somebody else is on duty now. It answers nobody, and the work before it is over.
 const isDuty=turn=>turn.message.duty===true;
+// Whether the session could know this message of the owner at that time. Sent alone is not enough, unless it was typed into the work.
+const knew=({message:{role,step,during,since}},at)=>role==="owner"&&(step==="seen"||during)&&since<=at;
 const isNote=turn=>turn.message.final===false,isAnswer=turn=>turn.message.final===true&&!isDuty(turn);
 
 function lasted(ms){
@@ -54,20 +57,23 @@ export function pieces(log){
     const el=make("details","piece",make("summary","",name,now,tag),body);
     return {el,name,now,tag,body,state:""};
   }
-  function paint(piece,notes,answer,used,held,over){
-    const f=fold(notes,used),state=answer?"done":busy&&!over?"busy":"left",who=notes[0].message.by==="codex"?"Codex ":"",last=flat(notes.at(-1).message.text);
+  // `more`: the work goes on in another fold further down. `from` and `till`: how long the session was at this part.
+  function paint(notes,{answer,over,more,from,till,above},used,held){
+    const f=fold(notes,used),state=answer||more?"done":busy&&!over?"busy":"left",who=notes[0].message.by==="codex"?"Codex ":"",last=flat(notes.at(-1).message.text);
+    const quiet=state==="done";
+    // Whoever has the notes open reads on in the next fold.
+    if(!f.state&&above?.open&&!answer)f.el.open=true;
     used.add(f);
     for(const note of notes)note.fold=f;
     place(f.body,notes.map(t=>t.block),f.body.firstChild);
-    say(f.name,who+(state==="busy"?tr`Busy`:tr`Steps`+" · "+tr`${notes.length} ${many(notes.length,"step","steps")}${answer?" · "+lasted(answer.at-piece[0].at):""}`));
-    say(f.now,answer?"":last);
-    f.now.title=answer?"":last;
-    say(f.tag,{busy:tr`Progress, not an answer`,left:tr`No answer yet`,done:""}[state]);
-    if(f.state!==state){
-      // Someone who reads in the middle of the notes keeps them open.
-      if(answer&&f.el!==held)f.el.open=false;
-      f.el.dataset.state=f.state=state;
-    }
+    say(f.name,who+(state==="busy"?tr`Busy`:tr`Steps`+" · "+tr`${notes.length} ${many(notes.length,"step","steps")}${quiet?" · "+lasted(till-from):""}`));
+    say(f.now,quiet?"":last);
+    f.now.title=quiet?"":last;
+    say(f.tag,more?tr`goes on below ↓`:{busy:tr`Progress, not an answer`,left:tr`No answer yet`,done:""}[state]);
+    // Someone who reads in the middle of the notes keeps them open.
+    if(answer&&!f.answered&&f.el!==held)f.el.open=false;
+    f.answered=!!answer;
+    if(f.state!==state)f.el.dataset.state=f.state=state;
     return f.el;
   }
 
@@ -77,7 +83,7 @@ export function pieces(log){
     let text="";
     if(answer)text=named?tr`See the answer ↓`:"";
     else if(step==="stored")text=during||age>SOON?tr`Not delivered yet, saved`:"";
-    else if(busy&&passed&&step==="seen")text=(tr`Seen`+" · "+tr`Working`);
+    else if(busy&&step==="seen"&&(passed||during&&turn.followed))text=(tr`Seen`+" · "+tr`Working`);
     else if(busy)text=during?(step==="seen"?tr`Seen`:tr`Delivered`)+" · "+tr`will answer after the current work`:"";
     else if(age>LONG)text=((step==="seen"?tr`Seen`:tr`Delivered`)+" · "+tr`No answer yet`);
     if(turn.said===text)return;
@@ -133,11 +139,24 @@ export function pieces(log){
     const line=[],used=new Set(),waiting=[];
     let piece=[],above=null,unsure=false;
     const close=(answer,over=false)=>{
-      const notes=piece.filter(isNote),talk=piece.filter(t=>!isNote(t)).map(t=>t.block);
-      // The fold stands below the message that began the work, and above everything written while it went on.
-      const lead=isNote(piece[0])||isAnswer(piece[0])||piece[0].message.during?0:1;
-      if(notes.length)talk.splice(lead,0,paint(piece,notes,answer,used,held,over));
-      line.push(...talk);
+      const talk=piece.filter(t=>!isNote(t)),parts=[];
+      // A note stands below the message that began the work, or below the latest one that the session knew when it wrote the note.
+      let below=isNote(piece[0])||isAnswer(piece[0])||piece[0].message.during?0:1,from=piece[0].at,upper=null;
+      for(const note of piece.filter(isNote)){
+        for(let n=below;n<talk.length;n++)if(knew(talk[n],note.at))below=n+1;
+        if(parts.at(-1)?.below!==below)parts.push({below,notes:[]});
+        parts.at(-1).notes.push(note);
+      }
+      for(let n=0;n<=talk.length;n++){
+        if(parts[0]?.below===n){
+          const {notes}=parts.shift(),more=parts.length>0,till=more?talk[parts[0].below-1].message.since:answer?.at;
+          line.push(upper=paint(notes,{answer,over,more,from,till,above:upper},used,held));
+          from=till;
+        }
+        if(n===talk.length)break;
+        talk[n].followed=parts.length>0;
+        line.push(talk[n].block);
+      }
       piece=[];
     };
     for(const turn of all){

@@ -1,5 +1,6 @@
 """hub/machine.py holds every difference between Linux and Windows. Here it is tried as Linux and, as far as that goes, as Windows."""
 import ast
+from datetime import datetime
 import errno
 import json
 import os
@@ -11,7 +12,9 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from urllib import request
+from zoneinfo import ZoneInfoNotFoundError
 
 from hub import machine
 import ground
@@ -131,6 +134,25 @@ class Files(unittest.TestCase):
         self.assertTrue(0 < machine.up()-first < 5)
         done = subprocess.run([*ground.PYTHON, "-B", "-c", "from hub import machine; print(machine.up())"], cwd=ROOT, capture_output=True, text=True, timeout=30)
         self.assertTrue(0 < float(done.stdout)-first < 30, done.stderr)
+
+    def test_the_morning_report_without_a_list_of_time_zones(self):
+        from hub import morning
+        with patch.dict(morning.SETTINGS, morning={"at": "08:00", "zone": "America/Los_Angeles"}), patch.object(machine, "WINDOWS", True), patch("zoneinfo.ZoneInfo", side_effect=ZoneInfoNotFoundError):
+            self.assertIsNone(machine.zone("America/Los_Angeles"))
+            for day in ("2026-07-01", "2026-12-04"):
+                # The clock of this computer, whatever it shows, and no sign in the date that only Linux knows.
+                due, name = morning.hour(datetime.fromisoformat(day+"T03:00").timestamp())
+                self.assertEqual((due, name), (datetime.fromisoformat(day+"T08:00").timestamp(), day))
+                self.assertRegex(morning.clock(due), " [14], 08:00$")
+        with patch.object(machine, "WINDOWS", False), self.assertRaises(ZoneInfoNotFoundError):
+            machine.zone("Nowhere/Land")
+
+    def test_chinese_reaches_the_program_that_puts_it_into_english(self):
+        from controller import english
+        # In the place of the real one, which would need a key.
+        echo = "import json, sys\nprint(json.dumps({'text': ascii(sys.stdin.read()), 'used': [0, 0, 0]}))"
+        with patch.object(machine, "PYTHON", (*ground.PYTHON, "-c", echo)):
+            self.assertEqual(english.by_deepseek("\u4e2d\u6587", 20), (ascii("\u4e2d\u6587"), [0, 0, 0]))
 
     def test_a_program_ends_with_what_it_has_started(self):
         code = "import subprocess, sys, time\nchild = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], stdout=sys.stdout)\nprint('begun', flush=True)\ntime.sleep(60)"

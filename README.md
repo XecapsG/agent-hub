@@ -101,8 +101,9 @@ Two things to know first:
 
 ### Chats that stay
 
-Every project has one lasting chat with its controller. You can send files and pictures, and add something while it is still working. The
-helpers it has started are listed under it. Click the face beside the message box to change the model and the reasoning effort.
+Every project has one lasting chat with its controller. You can send files and pictures, and add something while it is still working: the
+steps after that stand below your latest message. A sound or a film that it links plays in the chat and can be downloaded. The helpers
+it has started are listed under it. Click the face beside the message box to change the model and the reasoning effort.
 
 Controllers run on Claude Code. A project can also show sessions of other AIs that it runs itself, such as a reviewer on Gemini or Grok:
 [docs/session-bridge.md](docs/session-bridge.md).
@@ -117,7 +118,8 @@ working, each with task, model, effort and start time. When there is no sign of 
 ### Decisions in one list
 
 Questions from the AIs do not get lost in a chat. Each one says why it matters, what it costs, what goes on until you answer, and which option
-the controller recommends. Pick one, write your own answer, ask something back, or put it off. An unanswered question never counts as a yes.
+the controller recommends. Pick one, write your own answer, ask something back, or put it off. A command
+that you have to type yourself stands on the same card, with a button to copy it. An unanswered question never counts as a yes.
 
 ![A question with two options, one of them recommended, and a note that the other one costs money](docs/pictures/decisions.webp)
 
@@ -163,7 +165,8 @@ its own. "New agent" asks a controller for another worker.
 
 ### Your own look
 
-55 wallpapers, for the whole Hub, one project or a single chat, or a new one each day, 20 faces for the chats, and a small helper for each AI. How bright they are and how much of them shows through
+55 wallpapers, for the whole Hub, one project or a single chat, or a new one each day, 20 faces for the chats, and a small helper for each AI. The button beside “Landscapes” adds pictures of your own: the browser
+draws each one anew first, so where a photo was taken does not come along. Every picture can be saved. How bright they are and how much of them shows through
 the page is up to you. The pictures were made with AI for this project, some of them after the characters of other authors. They have [a licence of their own](LICENSE-PICTURES.md),
 which does not allow commercial use. The page is in English, and one click in the settings switches it to Chinese.
 
@@ -262,7 +265,7 @@ Read [docs/security.md](docs/security.md) before you do that. It also says what 
 
 - **Voice input.** The page can record and has the button, but the speech recognition that belongs to it is not part of this version.
 - **More people.** It is made for one person per server.
-- **Drawn characters.** Every AI has one simple face for now.
+- **Moving characters.** The small figure of each AI is a few still pictures for now, one for each state.
 - **Other systems.** It has been tried on one Linux server, with Chrome. [On Windows](#on-windows) it is being tried.
 
 ## Language

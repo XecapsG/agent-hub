@@ -13,6 +13,10 @@ the choice stays in that browser (`SLUG-language`, with the `slug` of the settin
 - `bin/hub demo --lang zh` tells the story of the demo in Chinese, with the words in `demo/chinese.py`, `demo/config/zh` and `demo/pictures/zh`.
 - The terminal speaks English.
 
+**Speaking Chinese to AIs that read English.** `"prompts": "en"` in `config/hub.json` puts a switch beside the microphone: what you say or type in
+Chinese goes out as an English prompt, and your own words stay with the message. DeepSeek's API writes it if there is a key, or else Claude. Projects in
+`claude_only` never go to DeepSeek. `terms` holds how names of your place are called in English.
+
 **The language of the AIs** is a setting of its own: `"language": "English"` in `config/hub.json`. The AIs write to you in it, on the page
 and in every report, question and brief. What they write to each other, code and their own instructions stay in English.
 

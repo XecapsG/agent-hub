@@ -51,6 +51,20 @@ def tongue():
     return "zh" if WINDOWS and SPOKEN() & 0x3ff == 4 else ""  # The low ten bits are the language without the country, 4 is Chinese.
 
 
+def zone(name):
+    """A time zone by its name, or None for the clock of this computer. Windows has no list of those names, and Python brings none along:
+    https://docs.python.org/3/library/zoneinfo.html#data-sources. The package tzdata would be one, and is used where somebody has it."""
+    if not name:
+        return None
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    try:
+        return ZoneInfo(name)
+    except ZoneInfoNotFoundError:
+        if WINDOWS:
+            return None
+        raise
+
+
 def administrator():
     """Whether programs started from here could change the whole computer, although this person can work without that. On Windows: a terminal
     that was opened "as administrator". Where Windows asks nobody for that (user account control is off), there is no other terminal."""

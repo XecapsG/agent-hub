@@ -41,6 +41,8 @@ at the place that calls it now. "Tried" below means on Linux with `tests/like_wi
   PowerShell tool. There a file without an ending is opened like a document, with nothing done and no error. Both hand the words over in one variable (base64, each word ends with a zero) and `bin/hub.cmd`
   finds Python. So no shell in between reads `&`, `%`, quotation marks, line breaks or `/words` as its own. Git Bash turns the name of a picture that
   exists into one of Windows. A person types `bin\hub.cmd`, because Windows does not let everybody start a `.ps1`. Claude starts PowerShell so that it may.
+- **Morning report.** Python on Windows has no list of time zones. Without the package `tzdata` the report follows the clock of the computer, and `zone` in the settings has no effect.
+- **English prompts.** They work as on Linux: a process of its own with UTF-8 and no window, then Claude as the spare.
 - **AI programs.** Only an `.exe` counts, in the folders of the installers or on the PATH, and never one of the Store.
 
 ## Left out there
@@ -53,7 +55,7 @@ empty numbers (hardware, storage, projects, sessions, accounts, the microphone) 
 
 ## hub/machine.py
 
-`started` refuse a start without UTF-8 · `up`, `tongue`, `administrator` · `OURS`, `mine`, `private`, `place`, `replace`, `passing`, `plain`, `reserved`, `beneath`, `aside` files ·
+`started` refuse a start without UTF-8 · `up`, `tongue`, `zone`, `administrator` · `OURS`, `mine`, `private`, `place`, `replace`, `passing`, `plain`, `reserved`, `beneath`, `aside` files ·
 `hold` locks · `SOCKETS`, `local_peer`, `free`, `Loopback` who asks and where the page listens · `NEEDED`, `needed`, `environment`, `nest`, `QUIET` variables and
 windows of a program · `GROUP`, `ALONE`, `APART`, `TIED`, `gather`, `ask_to_end`, `end_all`, `ENDINGS` starting and ending · `SYSTEMD`, `startup`, `PROGRAMS`, `EXE`, `which`,
 `typed`, `HUB`, `PYTHON`, `DENIED`, `STANDS_IN`, `LACKS` services and programs · `user`, `library`, `limit`, `TICK`, `PAGE`.
@@ -67,8 +69,15 @@ To come (C): `processes`, `load`, `memory`, `disks` for the numbers. Until then 
    supervisor is refused, a message and its answer, a crash in the middle and the start after it, the supervisor ended by force and nothing left, the file of the
    startup folder, `stop`, `remove`. The same test runs on Linux under the imitation. The made-up Claude also files questions with a picture and tasks, in
    Windows PowerShell, PowerShell 7 and Git Bash, with a title full of difficult signs, and the page shows them.
-3. **C.** The numbers against `Get-CimInstance`, Git page, projects. A real chat needs an account, so the
+3. **C.** `bin/hub` for the AIs is done (run 8). Left: the numbers against `Get-CimInstance`, Git page, projects. A real chat needs an account, so the
    last step is a person with a Windows computer: one message to Claude, one restart in the middle, one night.
+
+## Since run 8, not yet on a real Windows
+
+The branch has everything of 2026-12-23 from the main line. Tried on Linux and under the imitation only: English prompts, the morning report, own wallpapers and the
+token counter. The next run covers own wallpapers (`test_wallpapers`), and in `test_machine` the report without time zones and Chinese text on its way to the other process.
+Found and repaired: DeepSeek's balance and the English prompts started Python without UTF-8, so settings with Chinese in them could not be read there; the
+morning report used a zone and a date sign that Windows does not have; the usage page spoke of a graphics card for speech; the sign-in page named only `bin/hub login`.
 
 ## Risks
 
@@ -95,4 +104,6 @@ To come (C): `processes`, `load`, `memory`, `disks` for the numbers. Until then 
   still fails in such a folder, `bin/hub` does not.
 - Run 7 (c786705): the commands work in Git Bash. In PowerShell `~/agent-hub/bin/hub ask` ended with 0 and had done nothing, so the AIs now write `bin/hub.ps1` there.
   Red as well, for the first time in seven runs: `test_nothing_is_lost_or_doubled`, where not every chat came back within 15 seconds after a connection
-  had gone silent. Nothing of this round touches it.
+  had gone silent. Seen once and not explained: nothing of this round touches it, and run 8 passed. If it comes again, find the cause before the limit is touched.
+- Run 8 (eefcf2c): everything passed on 3.12 and 3.14, now also questions with a picture and tasks from Windows PowerShell and Git Bash, and PowerShell 7
+  where the computer has it. Not covered: the same as after run 5.

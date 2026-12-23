@@ -238,10 +238,9 @@ export function tasksPage(asked,icon){
       const last=s.items?.[0];
       return last?`<p class="ov-now">${esc(last.title)}</p>${last.kind==="mark"?"":reportLinks(last)}<p class="ov-by">${last.kind==="mark"?tr`Latest mark by the controller`:tr`Latest report`} · ${ago(last.at)}</p>`:`<p class="ov-now none">${tr`No reports or marks in the last 7 days.`}</p>`;
     }
-    if(!s.now)return `<p class="ov-now none">${tr`The controller has not written an update on the task board yet.`}</p>`;
-    const aged=seconds()-s.now.at>86400;
+    if(!s.now)return `<p class="ov-now none">${tr`The controller has written no update in the last day.`}</p>`;
     return `<p class="ov-now">${esc(starter(s.now.text)||say(s.now.next))}</p>${s.now.text&&s.now.next?`<p class="ov-next"><b>${tr`Next steps`}</b>${esc(say(starter(s.now.next)))}</p>`:""}
-      <p class="ov-by${aged?" gold":""}">${tr`Update from the controller`} · ${ago(s.now.at)}${aged?tr`, may be out of date`:""}</p>`;
+      <p class="ov-by">${tr`Update from the controller`} · ${ago(s.now.at)}</p>`;
   }
   // The colour follows the state. Every number is written out below the bar.
   function bar(s,jump){
