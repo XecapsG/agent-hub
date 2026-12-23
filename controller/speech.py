@@ -8,7 +8,7 @@ import re
 import socket
 import struct
 
-from hub.names import BRAND, RUN
+from hub.names import BRAND, RUN, SETTINGS
 from hub.store import Problem, require
 from hub.targets import BUILT_IN
 
@@ -23,13 +23,20 @@ TERMS = (", ".join(NAMES)+", Claude, Opus, Codex, Gemini, Agent, Tailscale, "
 PROMPT = "This is a dictation with product names and technical terms, for example: "+TERMS+". Such terms keep their usual spelling."
 FRAME = [part for part in re.split("[,.:] ?", PROMPT.replace(TERMS, "")) if len(part) > 3]
 
+# Words that the recognizer keeps hearing wrong here, from `heard` in config/hub.json: a pattern and what was meant.
+MEANT = [(re.compile(heard), word) for heard, word in SETTINGS.get("heard", [])]
+
 
 def spoken(text):
     """Drop the instruction when the recognizer repeats it. It does that for silence and for bare noise."""
     text = "".join(s for s in re.split(r"(?<=\.)(?= )", text) if not any(part in s for part in FRAME)).strip()
     found = [t for t in re.split(r"[,.\s]*,[,.\s]*", text) if t]
     listed = [t for t in found if t in TERMS.split(", ")]
-    return "" if len(listed) >= 6 and len(listed) >= .8*len(found) else text
+    if len(listed) >= 6 and len(listed) >= .8*len(found):
+        return ""
+    for heard, word in MEANT:
+        text = re.sub(r" (?=\W|$)", "", heard.sub(word, text)) if heard.search(text) else text
+    return text
 
 
 def decode(audio):

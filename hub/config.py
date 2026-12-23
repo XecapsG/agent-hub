@@ -65,7 +65,7 @@ def installed():
     except FileNotFoundError:
         given = {}
     return {"brand": given.get("brand", "Agent Hub"), "slug": given.get("slug", "agents"), "address": given.get("address", ""),
-            "sign_in": given.get("sign_in"), "project_root": given.get("project_root", ""), "page": given.get("page", ""), "language": given.get("language", "English"), "claude_only": given.get("claude_only", []), "rules": given.get("rules", ""),
+            "sign_in": given.get("sign_in"), "project_root": given.get("project_root", ""), "heard": given.get("heard", []), "page": given.get("page", ""), "language": given.get("language", "English"), "claude_only": given.get("claude_only", []), "rules": given.get("rules", ""),
             "workspaces": given.get("workspaces", ALONE), "ledger": given.get("ledger", {}),
             "usage": {"skip": ["backups"], "balance": "", "payer": "", "notes": {}, **given.get("usage", {})}}
 

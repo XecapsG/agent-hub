@@ -768,6 +768,7 @@ export default [{
 "Steps":"过程",
 "{0} {1:step|steps}{2}":"{0} 步{2}",
 "Progress, not an answer":"进度，不是回答",
+"goes on below ↓":"接着见下面 ↓",
 "No answer yet":"还没有回答",
 "See the answer ↓":"看回答 ↓",
 "Not delivered yet, saved":"还没送到，先存着",
