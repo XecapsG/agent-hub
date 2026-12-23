@@ -1,9 +1,11 @@
 """controller/services.py, which keeps the page and the chats running on Windows: its rules in one process, and then a whole life with stand-ins
 for the AI programs. On Linux that life runs under tests/like_windows.py."""
+import base64
 import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import sqlite3
@@ -24,8 +26,9 @@ import ground
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = ground.PYTHON if machine.WINDOWS else [sys.executable, "-B", "-X", "utf8", str(ROOT/"tests/like_windows.py")]
 # As Claude Code answers over its pipes: an echo of the message, then a turn. It notes its process, and ends in the middle when it is told to.
+# Told to work, it runs commands in the shells that Claude uses there, with the name of the Hub that the text about its seat gives.
 CLAUDE = r'''
-import json, os, sys
+import json, os, re, subprocess, sys
 from pathlib import Path
 home = Path.home()
 if sys.argv[1:] == ["auth", "status"]:
@@ -36,6 +39,15 @@ with (home/"claudes").open("a") as notes:
     notes.write(f"{os.getpid()}\n")
 def tell(**event):
     print(json.dumps(event), flush=True)
+def work():
+    seat = sys.argv[sys.argv.index("--append-system-prompt")+1]
+    shells, orders = json.loads((home/"orders").read_text(encoding="utf-8"))
+    for number, shell in enumerate(shells):
+        for order in orders["host" if "todo add" in seat else "star-game"]:
+            order = order.replace("HUB", re.search(r"`(\S*bin/hub) ", seat)[1]).replace("SHELL", str(number))
+            done = subprocess.run([*shell, order], capture_output=True, stdin=subprocess.DEVNULL)
+            with (home/"worked").open("a", encoding="utf-8") as notes:
+                notes.write(json.dumps([shell, order, done.returncode, done.stdout.decode(errors="replace"), done.stderr.decode(errors="replace")])+"\n")
 for line in sys.stdin:
     event = json.loads(line)
     text = event["message"]["content"][-1]["text"]
@@ -44,6 +56,8 @@ for line in sys.stdin:
         os._exit(3)
     tell(type="system", subtype="init")
     tell(**{**event, "isReplay": True})
+    if text == "To work":
+        work()
     tell(type="assistant", message={"content": [{"type": "text", "text": "Heard: "+text[:40]}], "usage": {"input_tokens": 5}})
     tell(type="result", is_error=False, result="Heard: "+text[:40])
 '''
@@ -57,7 +71,23 @@ sys.stdin = Person(sys.argv.pop(1))
 from controller import setup
 sys.exit(setup.main([]))
 """
-WRITE = "import sys\nfrom controller import seat\nprint(seat.Log(seat.hub_store(), 'host').add('owner', sys.argv[1]))"
+WRITE = "import sys\nfrom controller import seat\nprint(seat.Log(seat.hub_store(), sys.argv[2]).add('owner', sys.argv[1]))"
+
+# What cmd.exe, PowerShell or Git Bash would each read in their own way.
+TITLE = 'Fish & chips 100% "now" ^R&D \u4fee\u597d\u4e86 \U0001f40b SHELL'
+WHY = '%PATH% /login! "a\\\\" $HOME `x`\nsecond line  (two)'
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+ORDERS = {"host": [f"HUB todo add '{TITLE}' --from 0 --who 'A & B'", "HUB todo list", "HUB.cmd todo add 'Quite plain \u4fee SHELL' --from 0"],
+          "star-game": [f"HUB ask star-game --question '{TITLE}' --option 'Yes & now' --option 'No' --why '{WHY}' --meanwhile '' --picture \"$HOME/star-game/docs/shot.png\""]}
+
+
+def shells(hub):
+    """The shells in which Claude runs a command on this system, each with what it starts them with."""
+    if os.name != "nt":
+        return [["/bin/sh", "-c"]]
+    found = [[path, *("-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command".split())] for path in ("powershell", shutil.which("pwsh")) if path]
+    bash = Path(os.environ["PROGRAMFILES"], "Git/bin/bash.exe")
+    return [*found, *([[str(bash), "-c"], [str(bash), "-l", "-c"]] if bash.exists() else [])]
 
 
 class Rules(unittest.TestCase):
@@ -189,6 +219,17 @@ class Life(unittest.TestCase):
         (self.hub/"config/hub.json").write_text(json.dumps({"slug": self.slug}))
         program(self.home/".local/bin/claude.exe", CLAUDE)
         self.env = ground.surroundings(self.home)
+        if os.name == "nt":
+            # Where Windows PowerShell looks for the home folder.
+            del self.env["HOME"]
+            self.env |= dict(zip(("HOMEDRIVE", "HOMEPATH"), os.path.splitdrive(self.home)))
+        else:
+            # bin/hub goes the way that it goes in Git Bash. These two stand for what Windows has.
+            self.env["OS"] = "Windows_NT"
+            code = f"import runpy; runpy.run_path({str(self.hub/'bin/start.py')!r}, run_name='__main__')"
+            for path, line in ((self.hub/"bin/hub.cmd", f'exec {shlex.join([*PYTHON, "-c", code])} "$@"'), (self.home/".local/bin/cygpath", "printf %s \"$2\"")):
+                path.write_text("#!/bin/sh\n"+line+"\n")
+                path.chmod(0o755)
         self.services = self.hub/".work/services"
         self.addCleanup(self.last)
 
@@ -238,9 +279,40 @@ class Life(unittest.TestCase):
         db.close()
         return [text for text, in rows]
 
-    def ask(self, text):
-        done = self.run_hub("-c", WRITE, text)
+    def ask(self, text, chat="host"):
+        done = self.run_hub("-c", WRITE, text, chat)
         self.assertEqual(done.returncode, 0, done.stderr)
+
+    def page(self, path, body=None, **heads):
+        """What the page of the owner gets."""
+        ask = request.Request(self.address+path, None if body is None else json.dumps(body).encode(),
+                              {"Origin": self.address, "X-Hub": "1", "Content-Type": "application/json", **heads})
+        with request.urlopen(ask, timeout=20) as answer:
+            return answer.read(), answer.headers
+
+    def work(self):
+        """Both chats file something with bin/hub, as their Claude would, and the owner sees it."""
+        (self.home/"star-game/docs").mkdir(exist_ok=True)
+        (self.home/"star-game/docs/shot.png").write_bytes(PNG)
+        (self.home/"orders").write_text(json.dumps([shells(self.hub), ORDERS]))
+        for chat in ORDERS:
+            self.ask("To work", chat)
+        done, count = self.home/"worked", len(shells(self.hub))
+        lines = lambda: done.read_text().splitlines() if done.exists() else []
+        self.assertTrue(services.until(lambda: len(lines()) == 4*count, 240), "\n".join(lines())+self.everything())
+        self.assertEqual([line for line in map(json.loads, lines()) if line[2]], [])
+        code = self.run_hub("-c", "from controller import seat\nfrom hub import devices\nprint(devices.make_code(seat.hub_store()))").stdout.strip()
+        cookie = {"Cookie": self.page("/login", {"code": code})[1]["Set-Cookie"].partition(";")[0]}
+        titles = {TITLE.replace("SHELL", str(number)) for number in range(count)}
+        asked = [row for row in json.loads(self.page("/api/asks", **cookie)[0])["asked"] if row["space"] == "star-game"]
+        self.assertEqual({(row["question"], row["why"], len(row["pictures"])) for row in asked}, {(title, WHY, 1) for title in titles})
+        self.assertEqual(self.page(f"/asks/{asked[0]['id']}/0", **cookie)[0], PNG)
+        # What is missing there is said instead of shown as empty numbers.
+        self.assertEqual(json.loads(self.page("/api/ultra/host/dashboard", **cookie)[0])["lacks"].keys(), {"numbers", "processes", "sessions", "storage",
+                                                                                                         "services", "queue", "speech", "previews", "helpers"})
+        self.assertIn("Windows", json.loads(self.page("/api/health/sessions", **cookie)[0])["lacks"])
+        tasks = {row["title"] for row in json.loads(self.page("/api/overview/host", **cookie)[0])["tasks"]}
+        self.assertEqual(tasks, titles | {f"Quite plain \u4fee {number}" for number in range(count)})
 
     def waiting(self):
         """The chats whose session runs."""
@@ -274,6 +346,7 @@ class Life(unittest.TestCase):
         # A message goes to the program and its answer comes back, whatever its letters are.
         self.ask("Hello \u4f60\u597d \U0001f40b")
         self.until(lambda: any("\u4f60\u597d \U0001f40b" in text for text in self.texts()), "the answer")
+        self.work()
         # The program ends in the middle. The chat is started again and the message arrives.
         (self.home/"crash").touch()
         self.ask("After the crash")

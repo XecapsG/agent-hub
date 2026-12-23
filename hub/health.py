@@ -16,6 +16,7 @@ import sqlite3
 import stat
 import time
 
+from . import machine
 from .extras import extra
 from .projects import cgroup_unit
 from .readonly import read_rows
@@ -335,7 +336,7 @@ def sessions(hub, now=None, **wanted):
         if all(row[k] == v for k, v in wanted.items()):
             rows.append(row)
     rows.sort(key=lambda r: (LEVELS.index(r["level"]), r["state"] == "gone", -(r["compactions"] or 0), -(r["worked"] or 0), r["id"]))
-    return {"at": at, "limits": LIMITS, "sessions": rows}
+    return {"at": at, "limits": LIMITS, "sessions": rows, "lacks": machine.LACKS.get("sessions", "")}
 
 
 CHOICES = {"space": None, "role": ("controller", "agent", "worker", "reviewer"), "provider": ("claude", "codex"),

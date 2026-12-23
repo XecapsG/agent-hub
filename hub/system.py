@@ -209,7 +209,7 @@ def discover(cfg):
     base = Path(cfg["project_root"])
     try:
         dirs = sorted(p for p in base.iterdir() if not p.name.startswith(".") and p.name not in cfg["exclude"]
-                      and not p.is_symlink() and p.is_dir())
+                      and not p.is_symlink() and p.is_dir() and not machine.aside(p))
     except OSError:
         dirs = []
     return [{"name": p.name, "path": str(p), "title": p.name, "group": "Projects", "note": "", "hub_url": "",

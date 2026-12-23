@@ -53,10 +53,14 @@ class SpeechTests(unittest.TestCase):
             self.assertEqual(speech.spoken(said), said)
 
     def test_stopped_or_broken_recognizer_is_explained(self):
+        if not machine.SOCKETS:
+            # At once and with what helps there. The page would wait for a recognizer that is only restarting.
+            with self.assertRaisesRegex(Problem, r"Win \+ H") as refused:
+                speech.transcribe(SOUND)
+            self.assertEqual(refused.exception.status, 400)
+            return
         with self.assertRaisesRegex(Problem, "does not respond"):
             speech.transcribe(SOUND)
-        if not machine.SOCKETS:
-            return
         self.serve(b"")
         with self.assertRaisesRegex(Problem, "does not respond"):
             speech.transcribe(SOUND)

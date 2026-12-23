@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -108,6 +109,14 @@ def plain(link, root):
         return link
     text, base = re.sub(r"^/([a-zA-Z])/", r"\1:/", link.replace("\\", "/")), Path(root).as_posix().rstrip("/")+"/"
     return text[len(base):] if text.lower().startswith(base.lower()) else text
+
+
+def aside(path):
+    """Whether Windows hides this folder from its owner, such as AppData. Linux does that by a dot in front of the name."""
+    try:
+        return WINDOWS and bool(getattr(os.stat(path), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_HIDDEN)
+    except OSError:
+        return True
 
 
 DEVICES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", *(port+digit for port in ("COM", "LPT") for digit in "0123456789\u00b9\u00b2\u00b3")}
@@ -302,6 +311,20 @@ DENIED = (*(f"{tool}({name}{end} *)" for tool in ("PowerShell", "Bash") for name
 # Whether Codex may take over a chat: only where it can be kept from reading what the project keeps closed. Of its sandboxes for Windows one cannot
 # do that, one needs an administrator, and one needs a new Windows 11: https://learn.chatgpt.com/docs/windows/windows-sandbox
 STANDS_IN = not WINDOWS
+# What the page says where something of Linux is missing: docs/windows-plan.md. The page of the hardware shows all of them.
+LACKS = {
+    "numbers": "The numbers of the computer (processor, memory, graphics card, temperatures, starts and stops): not read on Windows yet. Look at the Task Manager for now.",
+    "processes": "Which project uses how much processor and memory, and which programs run: not shown on Windows yet. There are no tmux windows "
+                 "either, every chat is on this page.",
+    "sessions": "How long a session has worked and how often it was compacted: not shown on Windows yet. The chats themselves work as usual.",
+    "storage": "How much space is left and what each project takes: not read on Windows yet. Look at Storage in the settings of Windows for now.",
+    "services": "The list of services: Windows has no systemd. The Hub itself keeps the page and the chats running in the background. bin\\hub.cmd "
+                "stop stops them, and bin\\hub.cmd start starts them.",
+    "queue": "The queue for heavy jobs, bin/heavy: not on Windows, so several of them run at the same time.",
+    "speech": "Voice input: not on Windows yet. Win + H starts the dictation of Windows itself.",
+    "previews": "Small previews of pictures: not made on Windows. The page shows the pictures themselves, which takes a little longer when there are many.",
+    "helpers": "Work for Gemini and DeepSeek, and Codex as a stand-in: not on Windows, because nothing there can keep them inside a box of their own.",
+} if WINDOWS else {}
 # How somebody types a command of the Hub.
 HUB = "bin\\hub.cmd" if WINDOWS else "bin/hub"
 EXE = ".exe" if WINDOWS else ""

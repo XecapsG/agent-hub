@@ -73,7 +73,8 @@ away. Then you can delete the folder.
 
 - **This is new.** We try it on the Windows computers that GitHub lends for tests, with a stand-in for Claude. Nobody has used it on a computer of
   their own yet. If something does not work, please open an issue with what it said.
-- **Some things are missing there:** the numbers of the computer, small previews of pictures, speech, and Codex as a stand-in for Claude.
+- **Some things are missing there:** the numbers of the computer and of the sessions, small previews of pictures, speech, the queue for heavy jobs, work for
+  Gemini and DeepSeek, and Codex as a stand-in for Claude. The page says so in these places, and all of it under Hardware and services.
 - **Clone it into your own user folder.** Other accounts of the computer may be able to read other places.
 
 ### With WSL 2
@@ -162,7 +163,7 @@ its own. "New agent" asks a controller for another worker.
 
 ### Your own look
 
-54 wallpapers, for the whole Hub, one project or a single chat, or a new one each day, 20 faces for the chats, and a small helper for each AI. How bright they are and how much of them shows through
+55 wallpapers, for the whole Hub, one project or a single chat, or a new one each day, 20 faces for the chats, and a small helper for each AI. How bright they are and how much of them shows through
 the page is up to you. The pictures were made with AI for this project, some of them after the characters of other authors. They have [a licence of their own](LICENSE-PICTURES.md),
 which does not allow commercial use. The page is in English, and one click in the settings switches it to Chinese.
 

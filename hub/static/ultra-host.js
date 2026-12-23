@@ -29,11 +29,11 @@ export async function hostView(key,id,reload,toast,propose){
       page=id?planEditor(await api("plans/"+id),data):planList(data,reload);
     }
     if(key==="server")page={html:server(data)};
-    if(key==="storage")page={html:data.hardware?storage(data):empty(tr`Waiting for a storage reading`)};
+    if(key==="storage")page={html:data.hardware||data.lacks?.storage?storage(data):empty(tr`Waiting for a storage reading`)};
     if(key==="projects")page=projects(data,decodeURIComponent(id||""));
     if(key==="requests")page={html:requests(data),wire:()=>wireRequests(reload)};
     if(page)root.innerHTML=page.html;
-    if(key==="server")root.prepend(await loadPanel(propose));
+    if(key==="server"&&!data.lacks?.numbers)root.prepend(await loadPanel(propose));
   }
   return {root,wire:page?.wire,editor:page?.flush?page:null};
 }

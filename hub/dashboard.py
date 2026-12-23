@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import projects as agents
 from . import resources, work
-from . import system
+from . import machine, system
 from .markdown import progress
 from .store import dump, require, string
 from .words import many
@@ -239,7 +239,7 @@ def web_dashboard(store, cfg, actor):
     _, seen = store.cache(boot_cursor(actor))
     from .server import build
     from .usage import PAID, quota
-    return {**dashboard(store, cfg, boots_seen=seen or 0), "quota": quota(store), "payer": PAID["payer"], "build": build(), "opening": waiting(store)}
+    return {**dashboard(store, cfg, boots_seen=seen or 0), "quota": quota(store), "payer": PAID["payer"], "build": build(), "opening": waiting(store), "lacks": machine.LACKS}
 
 
 def mark_boot(store, actor, until):

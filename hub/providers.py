@@ -14,6 +14,7 @@ USUAL = (".local/bin", "/usr/local/bin", "/usr/bin")
 USUAL = machine.PROGRAMS or USUAL
 # A key in the terminal of `bin/hub setup` would count as signed in there, but the services never see it. Its value is not looked at.
 HIDDEN = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_ACCESS_TOKEN")
+CLOSED = "A helper, never a controller. On Windows it cannot be given work yet, because nothing there can keep it inside its own box."
 CONTROLLER, STAND_IN, HELPER = "controller", "stand-in", "helper"
 
 
@@ -60,7 +61,7 @@ PROVIDERS = (
     Provider("neon", "gemini", "Google", "Antigravity · Gemini Neon", "Gemini", ("agy",), "Google account",
              "https://antigravity.google/docs/getting-started", "login --no-browser",
              "https://antigravity.google/docs/install/?tab=cli", ("Antigravity", "https://antigravity.google/"), HELPER,
-             "A helper, never a controller. A controller gives it work, or a project connects a session of it to the page.",
+             "A helper, never a controller. A controller gives it work, or a project connects a session of it to the page." if machine.STANDS_IN else CLOSED,
              "Get the sign-in link in a terminal on the server. Finish the sign-in only on the official page and in that terminal. Neon is a choice "
              "of model, and the account decides which levels are available.",
              status=("login", "--status"), reading="gemini"),
@@ -73,7 +74,7 @@ PROVIDERS = (
     Provider("deepseek", "deepseek", "DeepSeek", "OpenCode adapter", "DeepSeek", ("opencode",), "API, pay as you go",
              "https://opencode.ai/docs/", "auth login --provider deepseek",
              "https://api-docs.deepseek.com/", ("DeepSeek platform", "https://platform.deepseek.com/"), HELPER,
-             "A helper, never a controller. Every use costs money.",
+             "A helper, never a controller. Every use costs money." if machine.STANDS_IN else CLOSED,
              "Can be connected through OpenCode. Manage API keys on the DeepSeek platform and set them up only in the official client on this server "
              "or in a terminal you trust. Projects with their own access are not checked here.",
              places=(".opencode/bin",)),

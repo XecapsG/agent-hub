@@ -1,5 +1,19 @@
 #!/bin/sh
+[ "${OS-}" = Windows_NT ] && PATH="$PATH:/usr/bin"
 cd "$(dirname "$0")/.." || exit 1
+if [ "${OS-}" = Windows_NT ]; then
+  # In Git Bash bin/hub.cmd goes on, which finds Python. The words of an AI travel in a variable, because cmd.exe reads some signs in them as its
+  # own, and Git Bash turns everything that looks like a path into one of Windows. Here that happens only to the name of a file that exists.
+  if [ "$1" != demo ]; then
+    HUB_WORDS=$(for word; do
+      case $word in /*) if [ -f "$word" ]; then word=$(cygpath -m "$word"); fi;; esac
+      printf '%s\0' "$word"
+    done | base64 -w 0)
+    export HUB_WORDS MSYS2_ENV_CONV_EXCL=HUB_WORDS
+    set -- --words
+  fi
+  exec bin/hub.cmd "$@"
+fi
 if [ "$1" = demo ]; then
   # Without the packages and settings of the person who starts it: the demo reads nothing of theirs.
   shift

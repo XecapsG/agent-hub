@@ -1,4 +1,5 @@
 """Where bin/hub.cmd goes on. From the folder of the Hub it starts the demo or a command, as bin/hub does by itself on Linux."""
+import base64
 import os
 from pathlib import Path
 import runpy
@@ -10,6 +11,9 @@ MODULES = {"demo": "demo", "setup": "controller.setup", **dict.fromkeys(("start"
 
 
 def main():
+    if sys.argv[1:] == ["--words"]:
+        # From bin/hub in Git Bash or bin/hub.ps1: each word ends with a zero.
+        sys.argv[1:] = base64.b64decode(os.environ.pop("HUB_WORDS", "")).decode().split("\0")[:-1]
     word = "".join(sys.argv[1:2]).lower()
     module = MODULES.get(word, "hub")
     if module in ("demo", "controller.setup"):

@@ -43,10 +43,9 @@ def decode(audio):
 
 
 def transcribe(audio, path=None):
+    require("speech" not in machine.LACKS, machine.LACKS.get("speech"))
     pcm = decode(audio)
     try:
-        if not machine.SOCKETS:
-            raise ConnectionError("no recognizer here")
         with socket.socket(socket.AF_UNIX) as link:
             link.settimeout(20)
             link.connect(str(path or SOCKET))

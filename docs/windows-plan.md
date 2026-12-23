@@ -37,6 +37,10 @@ at the place that calls it now. "Tried" below means on Linux with `tests/like_wi
   there is no moment in between. It has a hidden console, and `stop` reaches the others over it as Ctrl+Break. After 30 seconds they are ended by force.
 - **After the sign-in.** One `.cmd` file in the startup folder of the account, shown before it is written. A black window appears for a moment.
 - **Administrator.** `setup` refuses a terminal that was opened as administrator. Where user account control is off there is no other one, and it goes on.
+- **`bin/hub` for the AIs.** The text about their seat names `~/agent-hub/bin/hub`, and that works in both tools of Claude: Git Bash starts `bin/hub`,
+  PowerShell finds `bin/hub.ps1` behind the same name. Both hand the words over in one variable (base64, each word ends with a zero) and `bin/hub.cmd`
+  finds Python. So no shell in between reads `&`, `%`, quotation marks, line breaks or `/words` as its own. Git Bash turns the name of a picture that
+  exists into one of Windows. A person types `bin\hub.cmd`, because Windows does not let everybody start a `.ps1`. Claude starts PowerShell so that it may.
 - **AI programs.** Only an `.exe` counts, in the folders of the installers or on the PATH, and never one of the Store.
 
 ## Left out there
@@ -44,14 +48,15 @@ at the place that calls it now. "Tried" below means on Linux with `tests/like_wi
 tmux windows, systemd, the journal, temperatures and fans, `bin/heavy`, speech, small pictures (the page shows the large ones), and Landlock (C
 opens foreign databases read-only and copies one that is in use). Codex as a stand-in stays off: its proof that closed files cannot be read needs a
 sandbox that refuses reading, which `unelevated` cannot. DeepSeek and Gemini as
-workers run in `bwrap` here and are not offered there.
+workers run in `bwrap` here and are not offered there. `LACKS` in `hub/machine.py` has one sentence for each of these. The page shows it in place of the
+empty numbers (hardware, storage, projects, sessions, accounts, the microphone) and all of them under Hardware and services.
 
 ## hub/machine.py
 
-`started` refuse a start without UTF-8 · `up`, `tongue`, `administrator` · `OURS`, `mine`, `private`, `place`, `replace`, `passing`, `plain`, `reserved`, `beneath` files ·
+`started` refuse a start without UTF-8 · `up`, `tongue`, `administrator` · `OURS`, `mine`, `private`, `place`, `replace`, `passing`, `plain`, `reserved`, `beneath`, `aside` files ·
 `hold` locks · `SOCKETS`, `local_peer`, `free`, `Loopback` who asks and where the page listens · `NEEDED`, `needed`, `environment`, `nest`, `QUIET` variables and
 windows of a program · `GROUP`, `ALONE`, `APART`, `TIED`, `gather`, `ask_to_end`, `end_all`, `ENDINGS` starting and ending · `SYSTEMD`, `startup`, `PROGRAMS`, `EXE`, `which`,
-`typed`, `HUB`, `PYTHON`, `DENIED`, `STANDS_IN` services and programs · `user`, `library`, `limit`, `TICK`, `PAGE`.
+`typed`, `HUB`, `PYTHON`, `DENIED`, `STANDS_IN`, `LACKS` services and programs · `user`, `library`, `limit`, `TICK`, `PAGE`.
 To come (C): `processes`, `load`, `memory`, `disks` for the numbers. Until then the places that read `/proc` find nothing.
 
 ## Rounds
@@ -60,8 +65,9 @@ To come (C): `processes`, `load`, `memory`, `disks` for the numbers. Until then 
    a difficult name, with a look at four addresses, Ctrl+Break, and no file left. Done when all parts pass on 3.12 and 3.14.
 2. **B.** `tests/test_services.py` is one life with a made-up Claude, from a folder with a difficult name: `setup` with prepared answers, the page answers, a second
    supervisor is refused, a message and its answer, a crash in the middle and the start after it, the supervisor ended by force and nothing left, the file of the
-   startup folder, `stop`, `remove`. The same test runs on Linux under the imitation.
-3. **C.** The numbers against `Get-CimInstance`, Git page, projects, reports with `C:\` paths, `bin/hub` in Git Bash for the AIs. A real chat needs an account, so the
+   startup folder, `stop`, `remove`. The same test runs on Linux under the imitation. The made-up Claude also files questions with a picture and tasks, in
+   Windows PowerShell, PowerShell 7 and Git Bash, with a title full of difficult signs, and the page shows them.
+3. **C.** The numbers against `Get-CimInstance`, Git page, projects. A real chat needs an account, so the
    last step is a person with a Windows computer: one message to Claude, one restart in the middle, one night.
 
 ## Risks
@@ -70,6 +76,7 @@ To come (C): `processes`, `load`, `memory`, `disks` for the numbers. Until then 
 - A connection that the Hub cuts is over for the browser at once, but the thread that waits for a silent one stays for up to 60 seconds.
 - `SO_EXCLUSIVEADDRUSE` may keep the port for a while after the page was ended by force with open connections. The supervisor tries again.
 - Some programs that offer a terminal end everything that was started in it, also the supervisor. Then the next sign-in or `start` brings it back.
+- `~` in the name of the command is the home folder of the shell. Where a company puts `HOMEDRIVE` on a network drive, Windows PowerShell looks there.
 - `beneath` compares names and cannot lock the way there. Somebody who can change that folder can already do what the Hub can.
 - Tailscale's header could be trusted if the Hub asked the `tailscaled` of the computer who is behind the address (`whois` of its local interface), and
   if nobody but Serve could reach the port. The second is not given on Windows, so this is not built.
@@ -81,3 +88,5 @@ To come (C): `processes`, `load`, `memory`, `disks` for the numbers. Until then 
 - Run 3 (6afe252): the first one with `setup`. It stopped at the startup folder, which Windows looks for below `USERPROFILE` and refuses to name when it is not there.
 - Run 4 (65dfd06): `setup`, the page, a message and its answer, the crash and the start after it, a second supervisor refused, and no process left after the
   supervisor was ended by force, on 3.12 and 3.14. Red: the start from the startup file, called by the test without the quotes that `cmd.exe` needs.
+- Run 5 (7ba887e): everything passed on 3.12 and 3.14, now also the start from the startup file, `stop` and `remove`. Not covered: a real sign-in to Windows,
+  a real Claude, a terminal without administrator rights, Ctrl+C.

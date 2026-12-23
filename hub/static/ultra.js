@@ -211,6 +211,7 @@ function status(){
   const memory=Number(hardware?.gpus?.[0]?.memory);
   const heat=n=>n>=90?"hot":n>=82?"warm":"";
   const metric=(name,n,suffix,tone="")=>`<span data-tone="${fresh?tone:""}">${name}<b>${fresh&&Number.isFinite(n)?Math.round(n*10)/10+suffix:"—"}</b></span>`;
+  $("#hardware").hidden=!!dashboard?.lacks?.numbers;
   $("#hardware").innerHTML=metric("CPU",Math.round(sample?.cpu_temp_c),"°",heat(sample?.cpu_temp_c))+metric("GPU",Math.round(sample?.gpu_temp_c),"°",heat(sample?.gpu_temp_c))+
     metric(tr`<i>Free</i> VRAM`,memory>0&&Number.isFinite(sample?.gpu_mem_mib)?Math.round((memory-sample.gpu_mem_mib)/1024):null," G");
   $("#hardware").title=tr`Hardware read ${when(sample?.at)}. Click for hardware and services`;
@@ -1012,7 +1013,7 @@ async function route(){
       result.wire?.();
       if(bodyKey==="server"){
         // Temperatures first. The sign-in states change rarely.
-        result.root.querySelector(".load").nextElementSibling.insertAdjacentHTML("afterend",`<div class="u-grid">
+        (result.root.querySelector(".load")?.nextElementSibling||result.root.firstElementChild).insertAdjacentHTML("afterend",`<div class="u-grid">
           <section class="u-card"><h3>${tr`Model connections`}</h3><div id="modelStates"></div><button id="verifyModels" class="soft">${tr`Check sign-in`}</button></section>
           <section class="u-card"><h3>${tr`Controller connections`}</h3><div id="projectStates"></div></section></div>`);
         status();

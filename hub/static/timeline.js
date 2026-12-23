@@ -176,5 +176,14 @@ export function timeline(log, older, open, speaker, thumbs){
     delete older.dataset.cursor;
     log.querySelector(".welcome").hidden=false;
   }
-  return {page,live,working,accepted,clear,scroll,nearEnd};
+  // Whether somebody can stand in is known only after the first answer about the chat. What is already drawn gets the longer names then.
+  function rename(){
+    for(const el of log.querySelectorAll("[data-by]")){
+      const who=el.querySelector(".who"),name=speaker(el.dataset.by);
+      if(!who?.firstChild || who.firstChild.data===name)continue;
+      who.firstChild.data=name;
+      who.className=name===speaker()?"who usual":"who";
+    }
+  }
+  return {page,live,working,accepted,clear,scroll,nearEnd,rename};
 }

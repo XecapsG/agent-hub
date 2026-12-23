@@ -76,7 +76,7 @@ export async function healthPage({projects,agents}){
     const order=orders[chosen.order][1],by=(a,b)=>order(a)-order(b);
     const choice=(level,name,n)=>`<button type="button" data-level="${level}" aria-pressed="${chosen.level===level}"${n?"":" disabled"}>${name}<i>${n}</i></button>`;
     const html=[choice("",tr`All`,live.length)+choice("fresh",levels.fresh,of("fresh").length)+choice("watch",levels.watch,of("watch").length),
-      (chosen.level?of(chosen.level):live).sort(by).map(row).join("")||('<p class="empty">'+tr`No sessions are running right now.`+"</p>"),
+      (chosen.level?of(chosen.level):live).sort(by).map(row).join("")||('<p class="empty">'+(data.lacks?esc(say(data.lacks)):tr`No sessions are running right now.`)+"</p>"),
       newest(open.filter(bare)),newest(data.sessions.filter(s=>s.state==="gone"))];
     for(const b of root.querySelectorAll("[data-order]"))b.setAttribute("aria-pressed",b.dataset.order===chosen.order);
     if(drawn===JSON.stringify(html))return;

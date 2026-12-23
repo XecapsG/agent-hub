@@ -48,7 +48,10 @@ function chart(series,key,label,unit){
   const t=samples[samples.length-1];
   return card("<h3>"+esc(label)+" <small>"+esc(unit)+'</small></h3><svg class="chart" viewBox="0 0 320 112" role="img" aria-label="'+esc(label)+'"><line x1="37" y1="89" x2="312" y2="89"/><text x="1" y="24">'+hi.toFixed(1)+'</text><text x="1" y="90">'+lo.toFixed(1)+'</text><path d="'+path+'"/><circle cx="'+x(t.at)+'" cy="'+y(t[key])+'" r="2.6"/><text x="37" y="108">'+tr`−24 hours`+'</text><text x="312" y="108" text-anchor="end">'+tr`latest`+"</text></svg>"+source(t.at));
 }
+// What this system lacks, see LACKS in hub/machine.py. There a sentence stands in place of the empty numbers.
+const lacking=(data,key)=>card("<p>"+esc(say(data.lacks[key]))+"</p>");
 export function server(data){
+  if(data.lacks?.numbers)return section(tr`What Windows does not have yet`,card(Object.values(data.lacks).map(text=>"<p>"+esc(say(text))+"</p>").join("")));
   if(!data.hardware)return empty(tr`Waiting for the first hardware reading`,"empty_data");
   const h=data.hardware,m=h.monitor.latest||{},sensors=h.sensors||[],boot=h.boots.find(r=>r.kind==="reboot"),mem=h.mem;
   // Without a file of readings only what can be read right now is shown.
@@ -152,6 +155,7 @@ function staleSessions(data){
     "<small>"+tr`Agent sessions without output for over 24 hours. To clean one up, just tell the controller.`+"</small>");
 }
 export function projects(data,selected){
+  if(data.lacks?.processes)return {html:lacking(data,"processes")};
   const chosen=data.projects.find(p=>p.name===selected);
   const detail=chosen?'<p><a href="#projects">'+tr`← Hide details`+"</a></p>"+projectDetail(chosen,true).replace('<details class="panel" open>','<details class="panel detail" open id="detail">'):"";
   const unmatched=data.unmatched.length?'<details class="panel"><summary>'+tr`Sessions without a project (${data.unmatched.length})`+"</summary>"+procTable(data.unmatched)+"</details>":"";
@@ -160,6 +164,7 @@ export function projects(data,selected){
   }};
 }
 export function storage(data){
+  if(data.lacks?.storage)return lacking(data,"storage");
   if(!data.storage)return empty(tr`Waiting for the first storage reading`,"empty_data");
   const st=data.storage;
   const disks=st.disks.map(d=>card('<h3>'+esc(d.path)+'</h3><div class="metric">'+val(d.pct,"%")+'</div>'+
