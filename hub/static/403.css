@@ -1,0 +1,45 @@
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  background: #14121f url(/img/bg_403.webp) right center / cover no-repeat;
+  color: #f1eefb;
+  font: 16px/1.7 system-ui,"Microsoft YaHei",sans-serif;
+}
+
+main {
+  max-width: 26rem;
+  margin-left: clamp(1.5rem,8vw,7rem);
+  padding: 2rem;
+}
+
+small {
+  color: #a9a3c2;
+  letter-spacing: .12em;
+}
+
+h1 {
+  margin: .3rem 0 .8rem;
+  font-size: clamp(2rem,5vw,3.2rem);
+  letter-spacing: -.03em;
+  background: linear-gradient(90deg,#f1eefb,#c4b5ff 60%,#f2a35e);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+p {
+  color: #c9c3e0;
+}
+
+@media(max-width:700px) {
+  body {
+    align-items: flex-start;
+    background-position: 72% center;
+  }
+  main {
+    margin: 0;
+    background: linear-gradient(180deg,rgba(20,18,31,.92),rgba(20,18,31,0));
+  }
+}

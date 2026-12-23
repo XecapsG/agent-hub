@@ -1,0 +1,341 @@
+"""Mirror one Opus terminal seat into the Hub chat, so the web page and the Claude app stay in step.
+
+Claude Code runs this for its own hook events (https://code.claude.com/docs/en/hooks) and sends one
+JSON object on stdin. It covers this seat only, writes to the Hub's SQLite file and reads no
+transcript. Permission requests are always refused here: nobody may approve for the owner.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import sys
+import time
+
+MARK = "[Web page] "
+TYPED = "shift/typed/"  # Then the id of a seat.
+LIMIT = 20000
+BROKEN = "This turn did not finish."  # Begins the note of a turn that ended with an error.
+EVENTS = ("UserPromptSubmit", "MessageDisplay", "Stop", "StopFailure", "Interrupt", "PermissionRequest", "SessionStart")
+# Events about helpers, with the tool they are limited to. Claude Code does not wait for these.
+HELPERS = {"SubagentStart": "", "SubagentStop": "", "PostToolUse": "Agent"}
+IDENT = re.compile(r"[A-Za-z0-9_-]{1,64}")
+# Turns Claude Code starts by itself. The owner did not type these.
+AUTOMATIC = re.compile(r"\s*<(task-notification|agent-message|cross-session-message|system-reminder|"
+                       r"teammate-message|local-command|command-)")
+# What controller/terminal.py types after Codex stood in. It is no message of the owner.
+NOTE = "[HUB] Shift {}: "
+NOTED = re.compile(r"\s*\[HUB\] Shift \d+: ")
+# A long text typed by controller/terminal.py arrives as a paste, in a tag.
+PASTED = re.compile(r'\s*<pasted_content id="\w*">\s*')
+REFUSED = {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {
+    "behavior": "deny", "message": "Nobody can answer a permission prompt in this seat. Do not retry or work "
+                                   "around it. Go on with the rest and tell the owner what was refused."}}}
+
+
+def reference(event, text):
+    """The same answer arrives through two events, in either order. Give both one key."""
+    words = " ".join(text.split())
+    return hashlib.sha256((str(event.get("prompt_id"))+"\0"+words).encode()).hexdigest()[:32]
+
+
+def fitting(text):
+    return text if len(text) <= LIMIT else f"{text[:LIMIT-20]}\n(cut here, the text was too long)"
+
+
+def add(db, target, role, text, now, final, ref=None, author="claude"):
+    text = fitting(text)
+    # Right after an update a hook may meet a database without the column for the author. The event then waits in store().
+    db.execute("INSERT OR IGNORE INTO seat_messages(seat,role,text,at,final,delivered,ref,author) VALUES(?,?,?,?,?,?,?,?)",
+               (target, role, text, now, int(final), now if role == "owner" else None, ref, None if role == "owner" else author))
+
+
+def busy(db, target, value, now):
+    """Whether a turn runs, and since when. An event that is stored late must not undo a newer one."""
+    db.execute("UPDATE cache SET at=max(at,?),value=json_set(value,'$.busy',json(?),'$.turned',?) WHERE name=? "
+               "AND coalesce(json_extract(value,'$.turned'),0)<=?",
+               (now, json.dumps(value), now, "context/live/"+target, now))
+
+
+def arrived(db, target, which, now):
+    """Page messages typed before this event that the conversation now has. See Log.submitted in seat.py.
+
+    What was typed into a waiting window began a turn at once, so it was there from that moment, also when only the end of the
+    turn tells it. What was typed into a running turn is known to be there only now."""
+    db.execute(f"UPDATE seat_messages SET delivered=CASE steered WHEN 0 THEN handed ELSE ? END WHERE seat=? AND role='owner' AND delivered IS NULL AND {which} "
+               "AND handed<=?", (now, target, now))
+
+
+def began(db, target, text, rest, now):
+    """Page messages that waited until the last turn had ended, at `rest`, and begin this one. That turn never had them."""
+    said = " ".join(text.split())
+    # The time of that end went through JSON, which rounds it.
+    for ident, words in db.execute("SELECT id,text FROM seat_messages WHERE seat=? AND role='owner' AND steered=1 "
+                                   "AND coalesce(delivered,?)>=?", (target, rest, rest-.01)).fetchall():
+        # What controller/terminal.py typed: the mark, the words, then maybe pictures or a note. Several may come as one text.
+        if re.search(re.escape(" ".join((MARK+words).split()))+r"( ?Pictures: | \(System note: | ?"+re.escape(MARK.strip())+"| ?</|$)", said):
+            db.execute("UPDATE seat_messages SET steered=0,delivered=? WHERE id=?", (now, ident))
+
+
+def expect(db, target, shift, at, steered=False):
+    """The note about the return of Claude goes into its window, `at` this time once it was entered. told() says when it is there."""
+    db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", (TYPED+target, at or 0, json.dumps({"shift": shift, "at": at, "steered": steered})))
+    # The turn may have ended before this was stored.
+    ended = at and db.execute("SELECT json_extract(value,'$.turned') FROM cache WHERE name=? AND NOT json_extract(value,'$.busy') "
+                              "AND json_extract(value,'$.turned')>?", ("context/live/"+target, at)).fetchone()
+    if ended:
+        told(db, target, ended[0], True)
+
+
+def told(db, target, now, ended):
+    """The session answers, so it has the note. One that was typed into a running turn is confirmed only by the end of a turn."""
+    row = db.execute("SELECT value FROM cache WHERE name=?", (TYPED+target,)).fetchone()
+    note = json.loads(row[0]) if row else None
+    if note and note["at"] and note["at"] <= now and (ended or not note["steered"]):
+        db.execute("UPDATE shifts SET told=?,began=?,state='on' WHERE id=? AND seat=? AND told IS NULL", (now, now, note["shift"], target))
+        db.execute("DELETE FROM cache WHERE name=?", (TYPED+target,))
+
+
+def cut(db, target, now):
+    """The window was closed in the middle of a message. What had come of it goes to the page, or it would be lost there."""
+    rows = db.execute("SELECT message,position,text,at FROM seat_parts WHERE at>=? ORDER BY message,position", (now-3600,)).fetchall()
+    found = {}
+    for ident, position, text, at in rows:
+        said = found.setdefault(ident, [])
+        if position == len(said):
+            said.append((text, at))
+    for ident, said in sorted(found.items(), key=lambda item: item[1][-1][1] if item[1] else 0):
+        if text := "".join(t for t, _ in said).strip():
+            add(db, target, "agent", text, said[-1][1], False, "cut/"+ident)
+    db.execute("DELETE FROM seat_parts")
+
+
+def piece(db, event, now):
+    """Collect streamed lines. Return the whole message once every part is here."""
+    ident, position = str(event["message_id"]), int(event["index"])
+    db.execute("DELETE FROM seat_parts WHERE at<?", (now-3600,))
+    db.execute("INSERT OR IGNORE INTO seat_parts VALUES(?,?,?,?,?)",
+               (ident, position, str(event.get("delta") or ""), int(event.get("final") is True), now))
+    rows = db.execute("SELECT position,text,last FROM seat_parts WHERE message=? ORDER BY position", (ident,)).fetchall()
+    if not rows[-1][2] or [r[0] for r in rows] != list(range(len(rows))):
+        return ""
+    db.execute("DELETE FROM seat_parts WHERE message=?", (ident,))
+    return "".join(r[1] for r in rows).strip()
+
+
+def valid(ident):
+    return isinstance(ident, str) and IDENT.fullmatch(ident)
+
+
+def helper(ident, kind=None, title=None, **more):
+    """One helper as it is stored. The title is the short description that the controller gave its call."""
+    line = " ".join(title.split())[:120] if isinstance(title, str) else ""
+    return {"id": ident, "kind": kind if isinstance(kind, str) else "", "title": line, **more}
+
+
+def alive(event):
+    """The helpers that a session names as running, or None when it says nothing about them."""
+    rows = event.get("background_tasks")
+    return [helper(r["id"], r.get("agent_type"), r.get("description")) for r in rows if isinstance(r, dict)
+            and r.get("type") == "subagent" and valid(r.get("id"))] if isinstance(rows, list) else None
+
+
+def short(event):
+    """Without what helpers were told or answered, and without commands. An event may wait in a file until it is stored."""
+    name, ident = event.get("hook_event_name"), event.get("agent_id")
+    if name == "Stop":
+        return {**{k: v for k, v in event.items() if k not in ("background_tasks", "session_crons")}, "helpers": alive(event)}
+    if name not in HELPERS:
+        return event
+    if name == "PostToolUse":
+        told, got = event.get("tool_input") or {}, event.get("tool_response")
+        ident = got.get("agentId") if isinstance(got, dict) else None
+        changed = [helper(ident, told.get("subagent_type"), told.get("description"), run=got.get("status") == "async_launched")] if ident else []
+    else:
+        changed = [helper(ident, event.get("agent_type"), run=name == "SubagentStart", again=True)]
+    return {"hook_event_name": "Helpers", "changed": [h for h in changed if valid(h["id"])],
+            "named": alive(event) if name == "SubagentStop" else None}
+
+
+def helpers(db, target, now, changed=(), named=None, live=None):
+    """Keep who helps this session. `live` is everyone who runs. `named` only adds missing titles."""
+    try:
+        for h in live or ():
+            begin(db, target, h, now)
+        if live is not None:
+            ids = [h["id"] for h in live]
+            db.execute(f"UPDATE helpers SET ended=? WHERE seat=? AND ended IS NULL AND ident NOT IN ({','.join('?'*len(ids))})", (now, target, *ids))
+            db.execute("DELETE FROM helpers WHERE ended<?", (now-30*86400,))
+        for h in changed:
+            if h["run"]:
+                begin(db, target, h, now, h.get("again"))
+            else:
+                # Claude Code also reports internal agents here. They never began, so there is no row.
+                db.execute("UPDATE helpers SET ended=? WHERE seat=? AND ident=? AND ended IS NULL", (now, target, h["id"]))
+        for h in (*changed, *(named or ()), *(live or ())):
+            db.execute("UPDATE helpers SET title=? WHERE seat=? AND ident=? AND title=''", (h["title"], target, h["id"]))
+    except sqlite3.OperationalError as exc:
+        # After an update hooks run the new code before any process has added the table. Messages must not wait for that.
+        if "no such table" not in str(exc):
+            raise
+
+
+def begin(db, target, h, now, again=True):
+    """A helper runs. One that was finished and is asked again starts anew."""
+    db.execute("INSERT OR IGNORE INTO helpers(seat,ident,kind,title,started) VALUES(?,?,?,?,?)", (target, h["id"], h["kind"], h["title"], now))
+    if again:
+        db.execute("UPDATE helpers SET started=?,ended=NULL WHERE seat=? AND ident=? AND ended IS NOT NULL", (now, target, h["id"]))
+
+
+def handle(db, target, event, now=None, ref=None):
+    """Store one event. `ref` names an event that was kept, so that storing it twice changes nothing."""
+    now, name = now or time.time(), event.get("hook_event_name")
+    if event.get("agent_id") and name != "PermissionRequest":
+        return None
+    if name == "UserPromptSubmit":
+        text = str(event.get("prompt") or "")
+        rest = db.execute("SELECT json_extract(value,'$.turned') FROM cache WHERE name=? AND NOT json_extract(value,'$.busy')",
+                          ("context/live/"+target,)).fetchone()
+        busy(db, target, True, now)
+        typed = PASTED.sub("", text, count=1)
+        if NOTED.match(typed):
+            return None
+        if typed.lstrip().startswith(MARK):
+            if rest and rest[0]:
+                began(db, target, text, rest[0], now)
+        elif text.strip() and not AUTOMATIC.match(text):
+            add(db, target, "owner", text.strip(), now, True, ref)
+    elif name == "Said":
+        # controller/desk.py: what a session without a window said, and later that it was the answer.
+        if event.get("text"):
+            add(db, target, "agent", event["text"], now, False, event["ref"], event.get("author", "claude"))
+        if event["final"]:
+            db.execute("UPDATE seat_messages SET final=1 WHERE seat=? AND ref=?", (target, event["ref"]))
+    elif name == "MessageDisplay":
+        text = piece(db, event, now)
+        # The session answers. It has the message that started this turn. One typed meanwhile may still wait.
+        arrived(db, target, "steered=0", now)
+        told(db, target, now, False)
+        if text:
+            add(db, target, "agent", text, now, False, reference(event, text))
+    elif name == "Stop":
+        text = str(event.get("last_assistant_message") or "").strip()
+        if text:
+            ref = reference(event, text)
+            add(db, target, "agent", text, now, True, ref)
+            db.execute("UPDATE seat_messages SET final=1 WHERE seat=? AND ref=?", (target, ref))
+        arrived(db, target, "steered IS NOT NULL", now)
+        told(db, target, now, True)
+        busy(db, target, False, now)
+        helpers(db, target, now, live=event.get("helpers"))
+        # A finished turn ends an earlier refusal of the account. See suggestion() in hub/shifts.py.
+        db.execute("UPDATE cache SET at=?,value='null' WHERE name='claude/refused' AND value!='null'", (now,))
+    elif name == "Helpers":
+        helpers(db, target, now, event.get("changed") or (), event.get("named"), event.get("live"))
+    elif name in ("StopFailure", "Interrupt"):
+        note = BROKEN+str(event.get("error_details") or event.get("error") or "")[:600]
+        add(db, target, "agent", note if name == "StopFailure" else "Stopped.", now, True, ref)
+        if name == "StopFailure":
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+            from hub.shifts import REFUSALS, REFUSED
+            if why := REFUSALS.get(str(event.get("error"))):
+                db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", (REFUSED, now, json.dumps({"why": why, "reset": None})))
+        arrived(db, target, "steered IS NOT NULL", now)
+        told(db, target, now, True)
+        busy(db, target, False, now)
+    elif name == "Cut":
+        cut(db, target, now)
+    elif name == "SessionStart" and event.get("source") == "compact":
+        # The context was compacted. The status line has just told how much it held.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from hub.health import compacted
+        used = db.execute("SELECT json_extract(value,'$.used') FROM cache WHERE name=?", ("context/live/"+target,)).fetchone()
+        compacted(db, str(event["session_id"]), used and used[0], now=now)
+    elif name == "PermissionRequest":
+        return REFUSED
+    return None
+
+
+def spool(path, target):
+    """Files in memory, private to this user. They work with a full disk and outlive the process, not a reboot."""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from hub.names import SLUG
+    except ValueError:
+        SLUG = "hub"  # The settings are broken. Keep the words all the same.
+    database = hashlib.sha256(str(Path(path).resolve()).encode()).hexdigest()[:12]
+    return Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")/(SLUG+"-unsaid")/database/target
+
+
+def relieved(db, target, shift, now):
+    """Whether somebody else was on duty already when this was said. See hub/shifts.py. Words from before still count."""
+    later = db.execute("SELECT min(at) FROM shifts WHERE seat=? AND id>?", (target, shift)).fetchone()[0]
+    return later is not None and now >= later
+
+
+def write(path, target, event, now, ref=None, patience=5):
+    db = sqlite3.connect(path, timeout=patience)
+    try:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if "shift" in event and relieved(db, target, event["shift"], now):
+                print("not on duty any more, not stored", file=sys.stderr, flush=True)
+                return
+            handle(db, target, event, now, ref)
+    finally:
+        db.close()
+
+
+def store(path, target, event, patience=5, *, now=None):
+    """Store one event now, after those kept before it. A busy or full database only delays it."""
+    now, folder = now or time.time(), spool(path, target)
+    try:
+        catch_up(path, target, patience)
+        if not any(folder.glob("*.json")):
+            return write(path, target, event, now, patience=patience)
+        reason = "others wait"
+    except sqlite3.OperationalError as exc:
+        reason = exc.sqlite_errorname
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    name = f"{time.time_ns()}-{os.getpid()}"
+    with open(os.open(folder/(name+".part"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
+        json.dump([now, event], file)
+    (folder/(name+".part")).rename(folder/(name+".json"))
+    print("kept for later:", reason, file=sys.stderr, flush=True)
+
+
+def catch_up(path, target, patience=5):
+    """Store what was kept, oldest first. Two processes at once, or a crash before a file is gone, store nothing twice."""
+    for file in sorted(spool(path, target).glob("*.json")):
+        try:
+            now, event = json.loads(file.read_text())
+            write(path, target, event, now, "kept/"+file.stem, patience)
+        except FileNotFoundError:
+            continue
+        except sqlite3.OperationalError:
+            return
+        except (ValueError, KeyError, TypeError, sqlite3.Error) as exc:
+            print("cannot store a kept event:", type(exc).__name__, file=sys.stderr, flush=True)
+            if file.exists():
+                file.replace(file.with_suffix(".bad"))
+        else:
+            file.unlink(missing_ok=True)
+
+
+def main(path, target, shift=None):
+    event = json.load(sys.stdin)
+    if event.get("hook_event_name") == "PermissionRequest":
+        # Refuse first. The answer must not depend on the database.
+        print(json.dumps(REFUSED))
+        return
+    # The number of the shift in which this window was opened. After a change it can store nothing more.
+    store(path, target, {**short(event), **({"shift": int(shift)} if shift is not None else {})})
+
+
+if __name__ == "__main__":
+    try:
+        main(*sys.argv[1:4])
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
+        # Never print message text. A failed mirror must not stop the seat.
+        print("mirror failed:", type(exc).__name__, file=sys.stderr)

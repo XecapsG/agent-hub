@@ -1,0 +1,216 @@
+"""Read numeric accounting fields only. No session logs, provider secrets or message content."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+import json
+import math
+from pathlib import Path
+import os
+import re
+import sqlite3
+import stat
+import subprocess
+import time
+from urllib.parse import unquote
+
+from .extras import coded
+from .readonly import read_rows
+from .system import discover, sensitive
+from .usage import Counter, INTERVAL, NAMES, PAID, UNKNOWN, valid, save_sample, save_slots
+
+ERRORS = (OSError, sqlite3.Error, ValueError, KeyError, TypeError, AttributeError,
+          OverflowError, subprocess.SubprocessError)
+
+
+def studio(cwd,home,projects):
+    if not isinstance(cwd,str):
+        return UNKNOWN
+    path=Path(cwd)
+    if not path.is_relative_to(home) or ".." in path.parts:
+        return UNKNOWN
+    parts=path.relative_to(home).parts
+    if not parts or parts[0] not in projects:
+        return UNKNOWN
+    return projects[parts[0]]
+
+
+def codex(home,projects):
+    rows=read_rows(home/".codex/state_5.sqlite",
+                   "SELECT id,cwd,tokens_used,created_at FROM threads WHERE model_provider='openai'")
+    data=[Counter(i,studio(cwd,home,projects),total,created or 0)
+          for i,cwd,total,created in rows if valid(total)]
+    return {"rows":data,"missing":len(rows)-len(data)+sum(r.total==0 for r in data)}
+
+
+def document(path):
+    info=path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size>4*1024*1024 or path.resolve()!=path:
+        raise ValueError("not a usage record")
+    return json.loads(path.read_bytes())
+
+
+def grok(home,projects):
+    folder=home/".grok/agent-host/sessions"
+    if not folder.is_dir() or folder.resolve()!=folder:
+        return None
+    data=[]
+    missing=0
+    for path in folder.iterdir():
+        if path.is_symlink() or not path.is_dir():
+            continue
+        try:
+            counters=document(path/"usage.json")
+            if counters["sessionId"]!=path.name:
+                raise ValueError()
+            meta=document(path/"meta.json")
+            if meta.get("sessionId")!=path.name:
+                raise ValueError()
+            roots={studio(p,home,projects) for p in meta.get("workspacePaths",[])}
+            project=roots.pop() if len(roots)==1 else UNKNOWN
+            total=counters["session"]["totalTokens"]
+            if not valid(total):
+                raise ValueError()
+            data.append(Counter(path.name,project,total,(meta.get("createdAtMs") or 0)/1000))
+        except ERRORS:
+            missing+=1
+    return {"rows":data,"missing":missing}
+
+
+def grok_build(home,projects):
+    """The xAI build keeps numbers per turn, with their time and with cached input apart. Its session folder lies in one named
+    after the working directory. Gives whole five-minute slots, see usage.save_slots."""
+    folder=home/".grok-xai/sessions"
+    if not folder.is_dir() or folder.resolve()!=folder:
+        return None
+    rows,missing={},0
+    for path in folder.glob("*/*/usage.json"):
+        try:
+            if path.parent.is_symlink() or path.parent.parent.is_symlink():
+                continue
+            record=document(path)
+            if record["sessionId"]!=path.parent.name:
+                raise ValueError()
+            project=studio(unquote(path.parent.parent.name),home,projects)
+            found=[]
+            for turn in record["turns"]:
+                read,cached,write,output=(turn[k] for k in ("inputTokens","cachedReadTokens","cacheCreationTokens","outputTokens"))
+                calls,at,model=turn["modelCalls"],stamp(turn["endedAt"]),turn.get("primaryModelId") or ""
+                if not all(valid(n) for n in (read,cached,write,output,calls)) or cached+write>read or not at or not re.fullmatch(r"[a-z0-9.-]{0,60}",model):
+                    raise ValueError()
+                if read+output:
+                    found.append(((project,at//INTERVAL*INTERVAL,model),(read-cached-write,cached,write,output,calls)))
+            for key,values in found:
+                rows[key]=[a+b for a,b in zip(rows.get(key,(0,)*5),values)]
+        except ERRORS:
+            missing+=1
+    return {"rows":rows,"missing":missing}
+
+
+def stamp(raw):
+    if isinstance(raw,(int,float)) and math.isfinite(raw) and raw>0:
+        return int(raw/1000 if raw>10**11 else raw)
+    if isinstance(raw,str):
+        try:
+            return int(datetime.fromisoformat(raw.replace("Z","+00:00")).timestamp())
+        except ValueError:
+            pass
+    return None
+
+
+def window(label,used,reset):
+    if type(used) not in (float,int) or not 0<=used<=100:
+        raise ValueError("invalid usage fraction")
+    return {"label":label,"used":round(used,2),"reset":stamp(reset)}
+
+
+def codex_limits():
+    from controller.transport import connect
+    with connect() as client:
+        return parse_codex(client.call("account/rateLimits/read",{}))
+
+
+def parse_codex(data):
+    limits=data["rateLimits"]
+    windows=[]
+    for k in ("primary","secondary"):
+        item=limits.get(k)
+        if item:
+            minutes=item.get("windowDurationMins")
+            label={10080:"7 days",300:"5 hours",1440:"24 hours"}.get(minutes)
+            if not label:
+                label=f"{minutes} min" if valid(minutes) else "Current period"
+            windows.append(window(label,item["usedPercent"],item.get("resetsAt")))
+    return windows or None
+
+
+def parse_gemini(data):
+    windows=[]
+    for group in data["command"]["data"]["groups"]:
+        # Groups in this account can cover more than one underlying model.
+        name=group.get("name","").lower()
+        model=("Gemini" if "gemini" in name else "Claude / GPT" if "claude" in name and "gpt" in name
+               else "Claude" if "claude" in name else "Other models")
+        for b in group["buckets"]:
+            remaining=b.get("remaining_fraction")
+            if type(remaining) not in (int,float) or not 0<=remaining<=1:
+                continue
+            period={"weekly":"7 days","5h":"5 hours","daily":"24 hours"}.get(b.get("window"),"Current period")
+            windows.append(window(model+" · "+period,(1-remaining)*100,b.get("reset_time")))
+    return windows or None
+
+
+def parse_grok(data):
+    return [window("Current period",data["usedPercent"],data.get("resetsAt"))]
+
+
+def cli_limits(home,provider):
+    binary=home/{"gemini":".local/bin/agy","grok-xai":".grok-xai/bin/grok-xai"}[provider]
+    from controller.accounts import FILE_SIGN_IN
+    result=subprocess.run([str(binary),"usage","--json"],cwd=home,timeout=12,check=True,env={**os.environ,**FILE_SIGN_IN},
+                          stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+    return (parse_gemini if provider=="gemini" else parse_grok)(json.loads(result.stdout))
+
+
+def attempt(fn,*args):
+    try:
+        return fn(*args)
+    except ERRORS:
+        return None
+
+
+def xai_limits(store,home):
+    """The xAI build answers that it cannot show its plan here, without reading the account. A newer one
+    may, so it is asked a few times a day until it does. Nothing else is tried in its place."""
+    at,works=store.cache("usage/grok-xai")
+    if works is False and 0<=time.time()-at<6*3600:
+        return None
+    windows=attempt(cli_limits,home,"grok-xai")
+    if bool(windows)!=works or not works:
+        store.cache_put("usage/grok-xai",time.time(),bool(windows))
+    return windows
+
+
+def claude_limits(store):
+    from .usage import claude_limits as latest
+    return latest(store)
+
+
+def collect(store,cfg):
+    home=Path(cfg["project_root"])
+    projects={p["name"]:NAMES.get(p["name"],p["name"]) for p in discover(cfg)
+              if not sensitive(p["name"]) and p["name"] not in PAID["skip"]}
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        waiting={"codex":pool.submit(attempt,codex_limits),
+                 "gemini":pool.submit(attempt,cli_limits,home,"gemini"),
+                 "claude":pool.submit(attempt,claude_limits,store),
+                 "grok-xai":pool.submit(attempt,xai_limits,store,home)}
+        receipts={}
+        for project in coded().values():
+            receipts.update(attempt(project.receipts,home) or {})
+        readings={"codex":attempt(codex,home,projects),"grok":attempt(grok,home,projects),
+                  "openai":receipts.get("openai"),"deepseek":receipts.get("deepseek")}
+        limits={k:f.result() for k,f in waiting.items()}
+    build=attempt(grok_build,home,projects)
+    if build:
+        with store.db(True) as db:
+            save_slots(db,"grok",build["rows"])
+    save_sample(store,readings,limits,projects.values(),time.time())

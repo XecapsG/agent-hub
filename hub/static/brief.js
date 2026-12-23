@@ -1,0 +1,101 @@
+// Brief: one page per workspace. Three lines for the owner, everything else folded, one file for a successor.
+import {english,large,many,say,starter,tr} from "./lang.js";
+import {api,age,esc,when} from "./ui.js";
+import {sayThis} from "./floating.js";
+
+const told=at=>`<time title="${esc(when(at))}">${esc(at?age(at):tr`time unknown`)}</time>`;
+const go=(path,html,cls="soft")=>`<button type="button" class="${cls}" data-go="${esc(path)}">${html}</button>`;
+const tokens=n=>n>=(english?1e3:1e4)?large(n,Math.round):String(n);
+const makers={claude:"Claude",codex:"Codex",gemini:"Gemini",grok:"Grok"};
+const kinds={working:tr`In progress`,quiet:tr`Quiet`,yours:tr`Waiting for you`,blocked:tr`Blocked`,review:tr`In review`,queued:tr`Queued`,paused:tr`Paused`,done:tr`Done in the last 7 days`};
+const renew=tr`Please update the brief of this workspace: goal, progress, next steps, what I decided, what must not be touched and the risks, and what a successor needs.`;
+
+// How is it going, what comes next, what do I have to do.
+function lines(d){
+  const q=d.questions,none=d.brief||d.lines.from?tr`Not written.`:tr`Not written yet.`;
+  const mine=q.problem?esc(say(q.problem)):q.total?tr`${q.total} ${many(q.total,"thing needs","things need")} your decision${q.items[0].waits?tr`, and work is waiting for it`:""}${q.total>1?tr`. Most urgent: `:tr`: `}${esc(q.items[0].question)}`:tr`Nothing for you to do right now.`;
+  return `<dl class="bf-lines"><div><dt>${tr`Now`}</dt><dd>${esc(starter(d.lines.now)||none)}</dd></div><div><dt>${tr`Next step`}</dt><dd>${esc(starter(d.lines.next)||none)}</dd></div>
+    <div class="${q.total?"mine":""}"><dt>${tr`For you`}</dt><dd>${mine}${q.total?go("briefing/decide/"+d.space,tr`Answer →`,"bf-answer"):""}</dd></div></dl>`;
+}
+const fresh=d=>`<p class="bf-fresh" data-behind="${d.behind}"><span>${esc(say(d.fresh))}${d.brief?"":{board:tr` The two lines above come from the task board.`,todo:tr` The two lines above come from the to-do list.`,report:tr` The first line is the latest report.`}[d.lines.from]||""}</span>${
+  d.behind?sayThis(d.space,renew,tr`Ask for an update`):""}</p>`;
+
+const fold=(name,hint,html)=>`<details><summary><b>${name}</b><span>${hint}</span></summary><div>${html}</div></details>`;
+const list=(rows,kind="ul",none=tr`None.`)=>rows.length?`<${kind}>${rows.map(r=>`<li>${r}</li>`).join("")}</${kind}>`:`<p>${none}</p>`;
+const cut=(text,n=26)=>esc(text.length>n?text.slice(0,n)+"…":text);
+function written(b){
+  const count=(rows,said=n=>tr`${n} ${many(n,"entry","entries")}`)=>rows.length?said(rows.length):tr`Nothing written`;
+  return fold(tr`Goal`,cut(b.goal),`<p>${esc(b.goal)}</p>`)+
+    fold(tr`Progress`,count(b.state),list(b.state.map(esc)))+
+    fold(tr`Next steps`,count(b.next,n=>tr`${n} ${many(n,"step","steps")}`),list(b.next.map(esc),"ol"))+
+    fold(tr`What you decided`,count(b.decided),list(b.decided.map(d=>`<time>${esc(d.date)}</time>${esc(d.text)}`),"ul",tr`Not written.`))+
+    fold(tr`Do not touch, and risks`,count(b.holds),list(b.holds.map(esc),"ul",tr`Not written.`))+
+    fold(tr`For a successor`,count(b.onward),list(b.onward.map(esc),"ul",tr`Not written.`));
+}
+// Each value comes with its own age. One that cannot be read says so.
+function seen(d){
+  const add=(name,value,call)=>fold(name,...(value?.problem?[tr`Cannot be read`,`<p>${esc(say(value.problem))}</p>`]:call(value)));
+  return add(tr`Current work`,d.work,w=>{
+    const count=(names,mark)=>names.filter(k=>w.counts[k]).map(k=>`${kinds[k]} ${w.counts[k]}`).join(mark);
+    if(w.open)return [Object.entries(w.states).map(([name,n])=>`${esc(say(name))} ${n}`).join(" · ")||tr`Nothing unfinished`,
+      list(w.open.slice(0,5).map(t=>`<b>${esc(t.title)}</b>${esc(say(t.state))}${t.state==="Waiting for you"&&t.note?tr`: ${esc(t.note)}`:""} · ${esc(t.owner||tr`the controller itself`)} · ${told(t.at)}`))+go("tasks/"+d.space,tr`${w.total>5?tr`${w.total-5} more. `:""}See the task list →`)];
+    return w.counts?[count(["working","yours","blocked","review"]," · ")||(w.total?tr`Nothing in progress`:tr`No tasks yet`),
+      list(w.working.map(t=>`<b>${esc(t.title||t.id)}</b>${esc(t.owner||tr`nobody named`)} · ${told(t.at)}`))+`<p>${count(Object.keys(kinds),tr`, `)}</p>`+go("tasks/"+d.space,tr`See the task list →`)]:
+      [w.total?tr`${w.total} ${many(w.total,"entry","entries")} in 7 days`:tr`No entries`,"<p>"+tr`This workspace has no task board.`+"</p>"+go("tasks/"+d.space,tr`See reports and marks →`)];
+  })+add(tr`Latest reports`,d.reports,r=>[r.length?cut(r[0].title,18)+" · "+told(r[0].at):tr`None`,
+    list(r.map(i=>`${esc(i.title)} · ${told(i.at)}`))+go("briefing/reports/"+d.space,tr`See reports →`)]
+  )+add(tr`Your latest answers`,d.answers,a=>[a.length?told(a[0].at):tr`None`,list(a.map(i=>`${esc(i.question)} <b>${esc(i.answer)}</b>${told(i.at)}`))]
+  )+add(tr`Quota`,d.quota,q=>{
+    const all=Object.entries(q).filter(([,a])=>"left" in a),name=k=>makers[k]||esc(k),b=q.deepseek?.balance;
+    const money=b?[`<b>DeepSeek</b>${tr`balance ${esc(b.sign)}${b.total.toFixed(2)}`} · ${tr`read ${told(b.at)}${b.old?tr`, may be out of date`:""}`}`]:[];
+    return [all.map(([k,a])=>`${name(k)} ${a.reset&&a.reset*1000<=Date.now()?tr`out of date`:tr`${Math.round(a.left)}% left${a.old?tr` (${told(a.at)})`:""}`}`).join(" · ")||tr`unknown`,
+      list([...all.map(([k,a])=>`<b>${name(k)}</b>${tr`${a.left}% left, ${a.reset?tr`resets ${esc(when(a.reset))}`:tr`reset time unknown`}`} · ${told(a.at)}${a.manual?tr` entered by hand`:tr` read`}${a.old?tr`, may be out of date`:""}`),...money],"ul",tr`No reading.`)];
+  })+add(tr`Version`,d.git,g=>[g.dirty==null?esc(g.state||tr`unknown`):g.dirty?tr`${g.dirty} uncommitted`:tr`All committed`,
+    list([tr`Folder ~/${esc(g.folder)}`,g.branch&&tr`Branch ${esc(g.branch)}`,g.commit?tr`Last commit ${told(g.commit)}: ${esc(g.subject)}`:esc(g.state||tr`Status unknown`),
+      g.dirty!=null&&tr`${g.dirty} uncommitted ${many(g.dirty,"change","changes")}`,g.at?tr`read ${told(g.at)}`:tr`not read yet`].filter(Boolean))]
+  )+add(tr`Controller’s session`,d.session,s=>{
+    if("began" in s)return [tr`Codex standing in`,list([s.began?tr`Codex has been standing in since ${told(s.began)}`:tr`You asked Codex to stand in. It has not started yet`])];
+    const known=s.used&&s.size;
+    return [`${esc(s.model)} · ${known?tr`${Math.round(100*s.used/s.size)}% of context used`:tr`context unknown`}`,
+      list([tr`${esc(s.model)}, reasoning effort ${esc(s.effort)}`,known?tr`Context ${tokens(s.used)}, compacted at ${tokens(s.size)}`:tr`context unknown`,s.at?tr`last active ${told(s.at)}`:tr`no recorded activity`,
+        worn(s.health,"worked",()=>tr`Worked`,n=>tr`${(n/3600).toFixed(1)} h`),worn(s.health,"compactions",()=>tr`Context compacted`,n=>tr`${n} ${many(n,"time","times")}`)])+go("tasks/sessions",tr`See all sessions →`)];
+  });
+}
+
+const worn=(h,key,name,text)=>name()+(h?.[key]==null?tr`: unknown`:(h.since?(english?" ":"")+tr`at least`+" ":" ")+text(h[key]));
+
+// The panel at the upper right: the same three lines, and the way to the page.
+export async function briefCard(space){
+  const d=await api("brief/"+space);
+  return {data:d,html:`<section class="bf-card" data-space="${space}">${lines(d)}${fresh(d)}<div class="bf-links">${go("brief/"+space,tr`Read the whole brief →`)}${go("briefing",tr`Reports`)}</div></section>`};
+}
+
+export async function briefPage({space,projects,toast}){
+  const root=document.createElement("div");
+  root.className="workspace bf-page";
+  const d=await api("brief/"+space);
+  root.innerHTML=`<div class="bf-tools"><div class="bf-filter ov-filter" role="group" aria-label="${tr`Choose a workspace`}">${Object.entries(projects).map(([s,name])=>
+      `<button type="button" data-go="brief/${s}" data-space="${s}" aria-pressed="${s===space}">${esc(name)}</button>`).join("")}</div></div>
+    <section class="bf-top panel" data-space="${space}">${lines(d)}${fresh(d)}</section>
+    <div class="bf-cols" data-space="${space}"><section class="panel"><h2>${tr`From the controller`} <small>${d.brief?tr`written ${told(d.brief.at)}${d.brief.checked>d.brief.at?tr`, checked ${told(d.brief.checked)}`:""}`:tr`not written yet`}</small></h2>${d.brief?written(d.brief):("<p>"+tr`Once the controller writes it, the goal, progress, next steps, your decisions and the risks are all here.`+"</p>")}
+      <div class="bf-links bf-hand"><span>${tr`Hand it all to a successor`}</span><button type="button" class="soft" data-act="copy">${tr`Copy`}</button><button type="button" class="soft" data-act="save">${tr`Save as file`}</button></div></section>
+      <section class="panel"><h2>${tr`Checked automatically`} <small>${tr`read ${told(d.at)}. Each entry also shows its own time`}</small></h2>${seen(d)}</section></div>
+    ${d.versions.length>1?`<details class="bf-old"><summary>${tr`Earlier versions`} · ${d.versions.length-1}</summary><div class="bf-links">${d.versions.slice(1).map(v=>
+      `<button type="button" class="soft" data-version="${v.id}">${esc(when(v.at))}</button>`).join("")}</div><div class="bf-cols"></div></details>`:""}`;
+  root.addEventListener("click",async e=>{
+    const act=e.target.closest("[data-act]")?.dataset.act,old=e.target.closest("[data-version]");
+    if(!act&&!old)return;
+    try{
+      if(old){
+        root.querySelector(".bf-old>.bf-cols").innerHTML=`<section class="panel"><h2>${tr`Version of ${esc(old.textContent)}`}</h2>${written(await api("brief/"+space+"/"+old.dataset.version))}</section>`;
+        return;
+      }
+      const {name,text}=await api("brief/"+space+"/export");
+      if(act==="copy"){await navigator.clipboard.writeText(text);toast(tr`The whole brief is copied. You can paste it into the new session.`);return;}
+      const link=document.createElement("a");
+      link.href=URL.createObjectURL(new Blob([text],{type:"text/markdown"}));link.download=name;link.click();
+      setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+    }catch(err){toast(err.message||tr`That did not work. Please try again.`);}
+  });
+  return root;
+}

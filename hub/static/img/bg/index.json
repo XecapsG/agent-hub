@@ -1,0 +1,168 @@
+{
+ "defaults": {
+  "host": "salt-mirror"
+ },
+ "pictures": [
+  {
+   "id": "dunes-river",
+   "title": "Dunes and a river",
+   "who": [],
+   "surface": "#3c3137",
+   "p": {
+    "v": "f3e20795",
+    "x": 55,
+    "y": 30,
+    "ratio": 0.562,
+    "dim": 0.45
+   },
+   "l": {
+    "v": "c35628ae",
+    "x": 72,
+    "y": 45,
+    "ratio": 1.778,
+    "dim": 0.45
+   },
+   "palette": {
+    "surface": "#3c3137",
+    "glow": "#f89f81"
+   }
+  },
+  {
+   "id": "lava-aurora",
+   "title": "Lava and northern lights",
+   "who": [],
+   "surface": "#29313c",
+   "p": {
+    "v": "a9a74c10",
+    "x": 55,
+    "y": 30,
+    "ratio": 0.562,
+    "dim": 0.5
+   },
+   "l": {
+    "v": "c3af6766",
+    "x": 66,
+    "y": 60,
+    "ratio": 1.778,
+    "dim": 0.52
+   },
+   "palette": {
+    "surface": "#29313c",
+    "glow": "#f89777"
+   }
+  },
+  {
+   "id": "mountain-break",
+   "title": "A snowy peak between the clouds",
+   "who": [],
+   "surface": "#2b333c",
+   "p": {
+    "v": "2033c4e5",
+    "x": 52,
+    "y": 33,
+    "ratio": 0.562,
+    "dim": 0.52
+   },
+   "l": {
+    "v": "cb078aba",
+    "x": 71,
+    "y": 40,
+    "ratio": 1.778,
+    "dim": 0.61
+   },
+   "palette": {
+    "surface": "#2b333c",
+    "glow": "#f89b7c"
+   }
+  },
+  {
+   "id": "salt-mirror",
+   "title": "The Milky Way in a salt lake",
+   "who": [],
+   "surface": "#232b3c",
+   "p": {
+    "v": "2bec014d",
+    "x": 55,
+    "y": 40,
+    "ratio": 0.562,
+    "dim": 0.5
+   },
+   "l": {
+    "v": "1807f859",
+    "x": 66,
+    "y": 50,
+    "ratio": 1.778,
+    "dim": 0.51
+   },
+   "palette": {
+    "surface": "#232b3c",
+    "glow": "#f59047"
+   }
+  },
+  {
+   "id": "ink-gold",
+   "title": "Ink and gold in water",
+   "who": [],
+   "surface": "#191f4c",
+   "p": {
+    "v": "7bd68d0d",
+    "x": 60,
+    "y": 35,
+    "ratio": 0.562,
+    "dim": 0.39
+   },
+   "l": {
+    "v": "700432ee",
+    "x": 66,
+    "y": 50,
+    "ratio": 1.778,
+    "dim": 0.38
+   },
+   "palette": {
+    "surface": "#191f4c",
+    "glow": "#c986f9"
+   }
+  },
+  {
+   "id": "agate-river",
+   "title": "Agate river",
+   "who": [],
+   "surface": "#0e313c",
+   "p": {
+    "v": "8107265e",
+    "x": 55,
+    "y": 35,
+    "ratio": 0.562,
+    "dim": 0.4
+   },
+   "l": {
+    "v": "cfbf3c2c",
+    "x": 64,
+    "y": 48,
+    "ratio": 1.778,
+    "dim": 0.42
+   },
+   "palette": {
+    "surface": "#0e313c",
+    "glow": "#f69551"
+   }
+  }
+ ],
+ "faces": {
+  "claude": {
+   "0": "1"
+  },
+  "codex": {
+   "0": "1"
+  },
+  "gemini": {
+   "0": "1"
+  },
+  "grok": {
+   "0": "1"
+  },
+  "deepseek": {
+   "0": "1"
+  }
+ }
+}

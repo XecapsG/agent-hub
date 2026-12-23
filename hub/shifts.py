@@ -1,0 +1,184 @@
+"""Who is on duty in a chat: Claude as usual, or Codex standing in because the owner asked for it.
+
+Every change of duty is one row with a new number. A seat process takes the number when it begins, and each of its writes
+checks it in the same transaction (Seated). So a process that was relieved can write nothing any more, however late it
+notices. Only the owner changes the duty. The Hub may suggest it, and gives the seat back to Claude when Codex does not start.
+controller/stand_in.py says what the one on duty may do.
+"""
+from contextlib import contextmanager
+import time
+
+from .closed import closed
+from .names import SETTINGS
+from .store import Problem, Store, require
+from .targets import BUILT_IN, TARGETS, agent
+from .usage import cached
+
+NAMES = {"claude": "Claude", "codex": "Codex"}
+# Nobody has changed the duty in this chat yet.
+FIRST = {"id": 0, "holder": "claude", "state": "on", "why": "", "at": None, "actor": "", "began": None, "told": 1, "tries": 0,
+         "thread": None, "model": None, "effort": None, "brief": None}
+# Projects whose chats only Claude may read, from `claude_only` in the settings. The files are closed to Codex by hub/closed.py, but the
+# chat and the brief go to it as they are, and both may quote what is private.
+KEPT = frozenset(SETTINGS["claude_only"])
+LOW, SOON = 10, 3600  # Suggest below this share of quota, unless it comes back within the hour.
+# What Claude Code reports when an account is refused, and what that means for the owner.
+REFUSALS = {"rate_limit": "quota", "billing_error": "quota", "authentication_failed": "login", "oauth_org_not_allowed": "login",
+            "account_on_hold": "login"}
+REFUSED = "claude/refused"
+ABLE = "shift/able/"  # Then the id of a seat whose process knows how to change the duty.
+# What the process of the host seat notes there. Its older programs noted True, before they could end their window for Codex.
+WINDOW, PIPES = "window", "pipes"
+REMEMBER = 6*3600
+
+
+class Relieved(Exception):
+    """Somebody else is on duty now. Nothing was written."""
+
+
+def offered(seat):
+    """Which chats can change their duty: only where config/stand-in.json says what stays closed to Codex."""
+    return seat in TARGETS and seat not in KEPT and not agent(seat) and closed(seat) is not None
+
+
+def able(store, seat):
+    """A seat that has run without a pause since before this was built would not notice a tap, and would obey it much later."""
+    noted = store.cache(ABLE+seat)[1]
+    return offered(seat) and (noted in (WINDOW, PIPES) or noted is True and seat != "host")
+
+
+def current(db, seat):
+    row = db.execute("SELECT * FROM shifts WHERE seat=? ORDER BY id DESC LIMIT 1", (seat,)).fetchone()
+    return dict(row) if row else {**FIRST, "seat": seat}
+
+
+class Seated(Store):
+    """The database as the process of one seat sees it. Every write first checks that this process is still on duty."""
+    number = None
+
+    def __init__(self, path, seat):
+        self.seat = seat
+        super().__init__(path)
+        self.take()
+
+    def take(self):
+        """Begin as whoever is on duty now."""
+        with self.db() as db:
+            row = current(db, self.seat)
+        self.number = row["id"]
+        return row
+
+    def duty(self):
+        with self.db() as db:
+            row = current(db, self.seat)
+        if row["id"] != self.number:
+            raise Relieved
+        return row
+
+    @contextmanager
+    def db(self, write=False):
+        with super().db(write) as db:
+            if write and self.number is not None and current(db, self.seat)["id"] != self.number:
+                raise Relieved
+            yield db
+
+    def note(self, **fields):
+        """Keep something about the running shift. Before the first change there is no row and nothing to keep."""
+        with self.db(True) as db:
+            db.execute(f"UPDATE shifts SET {','.join(k+'=?' for k in fields)} WHERE id=?", (*fields.values(), self.number))
+
+
+def begin(db, seat, holder, why, actor, now=None, brief=None):
+    """The next shift. From this commit on the former holder can write nothing."""
+    return db.execute("INSERT INTO shifts(seat,holder,state,why,at,actor,brief) VALUES(?,?,'asked',?,?,?,?)",
+                      (seat, holder, why, now or time.time(), actor, brief)).lastrowid
+
+
+def ask(store, actor, seat, holder, seen):
+    """The owner's tap. `seen` is the number the page showed, so a second tap or an old page changes nothing."""
+    require(isinstance(seat, str) and holder in NAMES and type(seen) is int)
+    require(offered(seat), "This chat cannot change shifts yet.")
+    require(able(store, seat), "This controller has not been restarted with the new version yet and would not notice a change of shift. Please tell "
+                               f"{BUILT_IN['host'].called}.")
+    with store.db(True) as db:
+        row = current(db, seat)
+        if row["id"] != seen:
+            raise Problem(409, "The shift has just changed. See who is on duty now, then decide.")
+        if holder == row["holder"]:
+            raise Problem(409, f"{NAMES[holder]} is already on duty.")
+        if holder == "claude" and row["state"] == "on":
+            # Codex writes down where it stands and then hands over. A second tap does not wait for that.
+            db.execute("UPDATE shifts SET state='ending' WHERE id=?", (row["id"],))
+        else:
+            begin(db, seat, holder, "owner", actor)
+    return view(store, seat)
+
+
+# ---- what the page shows
+
+def refused(store, why, reset=None, now=None):
+    """Claude was turned away, whatever the figures say. One account serves every chat, so one note is enough."""
+    if why in REFUSALS:
+        store.cache_put(REFUSED, now or time.time(), {"why": REFUSALS[why], "reset": reset})
+
+
+def accepted(store):
+    """Claude finished a turn, so an earlier refusal is over."""
+    if store.cached(REFUSED)[1]:
+        store.cache_put(REFUSED, time.time(), None)
+
+
+def suggestion(store, now=None):
+    """Why the owner may want Codex to stand in, or None. It is only ever shown."""
+    now = now or time.time()
+    at, note = store.cache(REFUSED)
+    if note and now-at < REMEMBER and not (note["reset"] and note["reset"] <= now):
+        return {"kind": note["why"], "reset": note["reset"], "at": at}
+    with store.db() as db:
+        account = cached(db)["limits"].get("claude")
+    if not account or account.get("unavailable") or now-account["at"] > 1800:
+        return None
+    low = [w for w in account["windows"] if 100-w["used"] < LOW and not (w.get("reset") and w["reset"]-now < SOON)]
+    if not low:
+        return None
+    window = max(low, key=lambda w: w["used"])
+    return {"kind": "low", "left": round(100-window["used"], 1), "window": window["label"], "reset": window.get("reset"), "at": account["at"]}
+
+
+def view(store, seat, now=None):
+    """Who is on duty, for every page all the time."""
+    with store.db() as db:
+        row = current(db, seat)
+    here = able(store, seat)
+    return {"number": row["id"], "holder": row["holder"], "name": NAMES[row["holder"]], "state": row["state"], "why": row["why"],
+            "since": row["began"] or row["at"], "offered": here,
+            "suggest": suggestion(store, now) if here and row["holder"] == "claude" else None}
+
+
+def mark(store, seat):
+    with store.db() as db:
+        row = current(db, seat)
+    return row["id"], row["state"]
+
+
+def quota(store, provider, now):
+    """The tightest window of an account: what is left, when it renews, and how old the reading is."""
+    with store.db() as db:
+        account = cached(db)["limits"].get(provider)
+    if not account or not account["windows"]:
+        return None
+    window = max(account["windows"], key=lambda w: w["used"])
+    return {"left": round(100-window["used"], 1), "window": window["label"], "reset": window.get("reset"), "at": account["at"],
+            "old": bool(account.get("unavailable")) or now-account["at"] > 1800}
+
+
+def form(store, seat, alive, signed_in, now=None):
+    """What the owner sees before the tap."""
+    now = now or time.time()
+    from . import briefs  # It reads this module.
+    text = briefs.latest(store, seat)
+    with store.db() as db:
+        stops = [row["title"] or "unnamed helper" for row in db.execute(
+            "SELECT title FROM helpers WHERE seat=? AND ended IS NULL ORDER BY rowid LIMIT 20", (seat,))]
+    return {**view(store, seat, now), "at": now, "stops": stops, "window": store.cache(ABLE+seat)[1] == WINDOW, "online": alive,
+            "brief": text and text["checked"], "codex": quota(store, "codex", now), "claude": quota(store, "claude", now), "signedIn": signed_in}

@@ -1,0 +1,494 @@
+"""Fixed-route HTTP API shared by the UNIX and loopback transports."""
+import fcntl
+import gzip
+import hashlib
+import json
+import os
+import re
+import socket
+import socketserver
+import sqlite3
+import stat
+import sys
+import traceback
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
+
+from . import alignment, asks, client, collaboration, contexts, engines, health, look, pictures, reports, rules, targets, usage
+from .dashboard import Sampler, mark_boot, web_dashboard
+from .extras import coded
+from .names import BRAND, HOSTNAME, RUN, SLUG
+from .store import Problem, require
+
+# Addresses of pages that /ultra has replaced. The browser keeps the part after the #.
+MOVED = ("/", "/collaboration")
+ASSETS = {"/app.css": ("app.css", "text/css")}
+for module in ("ui.js", "views.js", "plan.js", "chat.js", "lane.js", "dictation.js", "recorder.js", "uploads.js", "timeline.js", "attention.js", "media.js", "rules.js", "accounts.js", "usage.js", "usage-sums.js", "contexts.js", "pictures.js", "newproject.js", "shift.js"):
+    ASSETS["/"+module] = (module, "text/javascript")
+ASSETS["/ultra"] = ("ultra.html", "text/html")
+for module in ("boot.js", "putaway.js", "ultra.js", "ultra-host.js", "ultra-viewer.js", "look.js", "motion.js", "scenes.js", "backgrounds.js", "faces.js", "load.js", "projectcolours.js", "ultra.css", "load.css"):
+    ASSETS["/"+module] = (module, "text/css" if module.endswith(".css") else "text/javascript")
+for module in ("reports.js", "asks.js", "reports.css"):
+    ASSETS["/"+module] = (module, "text/css" if module.endswith(".css") else "text/javascript")
+ASSETS["/app.webmanifest"] = ("app.webmanifest", "application/manifest+json")
+for module in ("floating.js", "helper.js", "spring.js", "film.js", "touch.js", "manner.js", "sparks.js", "ring.js", "desktop.js", "devices.js", "glass.js", "floating.css", "ring.css", "devices.css"):
+    ASSETS["/"+module] = (module, "text/css" if module.endswith(".css") else "text/javascript")
+for size in ("192", "512"):
+    ASSETS[f"/app-{size}.png"] = (f"img/app-{size}.png", "image/png")
+ASSETS["/pieces.js"], ASSETS["/pieces.css"] = ("pieces.js", "text/javascript"), ("pieces.css", "text/css")
+ASSETS["/shift.css"] = ("shift.css", "text/css")
+ASSETS["/thumbs.js"], ASSETS["/thumbs.css"] = ("thumbs.js", "text/javascript"), ("thumbs.css", "text/css")
+ASSETS["/overview.js"], ASSETS["/overview.css"] = ("overview.js", "text/javascript"), ("overview.css", "text/css")
+for module in ("lang.js", "chinese.js", "brief.js", "health.js", "switcher.js", "brief.css", "health.css", "switcher.css"):
+    ASSETS["/"+module] = (module, "text/css" if module.endswith(".css") else "text/javascript")
+
+
+# The page of the tools that only some projects have. A copy without private/ never asks for it.
+OWN = Path(__file__).resolve().parent.parent/"private"
+if targets.CODED:
+    ASSETS["/ultra-studio.js"] = (OWN/"ultra-studio.js", "text/javascript")
+    ASSETS["/own-chinese.js"] = (OWN/"chinese.js", "text/javascript")
+
+
+def entry(path, cfg):
+    if cfg.get("ultra_default") is True and path in ("/studio.html", "/studio", "/tasks"):
+        return ASSETS["/ultra"]
+    return ASSETS.get(path)
+
+
+STATIC = Path(__file__).parent / "static"
+NAMED = ("ultra.html", "app.webmanifest")
+
+
+def named(content):
+    """The files that carry the name of this Hub, with the names from config/hub.json."""
+    title = targets.BUILT_IN["host"].title
+    whole = title if title == BRAND else BRAND+" "+title
+    return content.replace(b"%HUB%", whole.encode()).replace(b"%BRAND%", BRAND.encode()).replace(b"%SLUG%", SLUG.encode())
+
+
+def build():
+    """Changes whenever a file of the page changes, so an open page knows that it is outdated."""
+    rows = [(p.name, p.stat().st_mtime_ns, p.stat().st_size) for p in (*sorted(STATIC.glob("*.*")), *sorted(OWN.glob("*.js")))]
+    return hashlib.sha256((repr(rows)+targets.script()).encode()).hexdigest()[:12]
+
+
+PUBLIC = {"/403.css": ("403.css", "text/css"), "/img/bg_403.webp": ("img/bg_403.webp", "image/webp")}
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; "
+       "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+
+
+def authorize(headers, method, owners):
+    login = headers.get_all("Tailscale-User-Login", [])
+    hosts = headers.get_all("Host", [])
+    names = "|".join(map(re.escape, filter(None, ("localhost", HOSTNAME))))
+    host_ok = len(hosts) == 1 and re.fullmatch(f"({names})(:[0-9]{{1,5}})?", hosts[0], re.IGNORECASE)
+    if not host_ok or len(login) != 1 or login[0] not in owners:
+        raise Problem(403, "No access")
+    if method != "GET" and headers.get_all("X-Hub", []) != ["1"]:
+        raise Problem(403, "Not allowed to write")
+    return login[0]
+
+
+def references(cfg):
+    """The rules that projects publish themselves. The last workspace comes first, as the page shows them."""
+    return [project.rules(cfg) for project in reversed(coded().values())] if cfg.get("project_root") else []
+
+
+def api(store, cfg, actor, method, path, body):
+    if path.startswith("/api/ultra/"):
+        from . import ultra
+        return ultra.route(store, cfg, actor, method, path, body)
+    if path == "/api/usage":
+        if method == "GET":
+            return usage.report(store)
+        if method == "POST":
+            return usage.limit_by_hand(store,body) if "account" in body else usage.manual(store,body)
+    if path == "/api/engine":
+        require(method == "POST" and set(body) == {"space", "model", "effort"} and
+                all(isinstance(v, str) for v in body.values()))
+        return engines.save(store, actor, body["space"], body["model"], body["effort"])
+    if path == "/api/look":
+        return look.route(store, actor, method, body)
+    if path.startswith("/api/pictures/"):
+        return pictures.route(store, cfg, actor, method, path, body)
+    if path.startswith("/api/reports"):
+        return reports.route(store, cfg, method, path, body)
+    if path == "/api/asks" and method == "GET":
+        return asks.overview(store, cfg)
+    if path.startswith("/api/alignment/"):
+        return alignment.route(store, cfg, method, path)
+    if path.startswith("/api/overview"):
+        from . import overview
+        return overview.route(store, cfg, method, path)
+    if path == "/api/pet" and method == "GET":
+        return client.status(store)
+    if path == "/api/client" and method == "GET":
+        return client.installer(store)
+    if path.startswith("/api/brief/"):
+        from . import briefs
+        return briefs.route(store, cfg, method, path)
+    if path == "/api/contexts":
+        if method == "GET":
+            return contexts.listing(store)
+        if method == "POST":
+            require(set(body) == {"space", "role", "provider", "size"})
+            return contexts.save(store, actor, body["space"], body["role"], body["provider"], body["size"])
+    if path == "/api/rules":
+        if method == "GET":
+            return {"items": rules.listing(store), "guide": rules.ROUTING, "review": rules.REVIEW_SOURCE, "profiles": rules.PROFILE, "studios": references(cfg)}
+        if method == "POST":
+            return rules.save(store,actor,body)
+    rule = re.fullmatch(r"/api/rules/([1-9][0-9]{0,17})",path)
+    if rule:
+        if method == "GET":
+            return {"history":rules.listing(store,int(rule[1]))}
+        if method == "PATCH":
+            return rules.save(store,actor,body,int(rule[1]))
+    if method == "GET" and path == "/api/collaboration":
+        return collaboration.overview(store, cfg)
+    page = re.fullmatch(r"/api/collaboration/([a-z0-9-]{1,24})/([a-zA-Z0-9_-]{1,30})/events/([1-9][0-9]{0,7}-[a-f0-9]{64})", path)
+    if method == "GET" and page:
+        return collaboration.detail(store, cfg, page[1], page[2], cursor=page[3])
+    task = re.fullmatch(r"/api/collaboration/([a-z0-9-]{1,24})/([a-zA-Z0-9_-]{1,30})", path)
+    if method == "GET" and task:
+        return collaboration.detail(store, cfg, task[1], task[2])
+    if method == "GET" and path == "/api/load":
+        from .load import view
+        return view(store)
+    if method == "GET" and path == "/api/dashboard":
+        return web_dashboard(store, cfg, actor)
+    if method == "POST" and path == "/api/briefing/seen":
+        mark_boot(store, actor, body.get("until"))
+        return {}
+    if method == "POST" and path == "/api/requests":
+        return {"id": store.request_add(actor, body)}
+    if method == "POST" and path == "/api/plans":
+        require(isinstance(body.get("fields"), dict))
+        return store.save(actor, body["fields"], key=body.get("key"))
+    match = re.fullmatch(r"/api/(plans|requests)/([1-9][0-9]{0,17})", path)
+    if match:
+        kind, number = match[1], int(match[2])
+        if kind == "plans":
+            if method == "GET":
+                return store.detail(number)
+            if method == "DELETE":
+                return store.save(actor, {}, number=number, version=body.get("version"), archive=True)
+            if method == "PATCH":
+                fields = body.get("fields", {})
+                require(isinstance(fields, dict) and (fields or "archived" in body))
+                require("archived" not in body or isinstance(body["archived"], bool))
+                return store.save(actor, fields, number=number, version=body.get("version"), archive=body.get("archived"))
+        if kind == "requests" and method == "PATCH":
+            store.request_status(number, body.get("status"))
+            return {}
+    raise Problem(404, "There is nothing at this address")
+
+
+def pet_index(folder):
+    """The list of movements, without those whose file is not there yet."""
+    index = json.loads((folder/"pet.json").read_text())
+    for states in index["characters"].values():
+        for state, sheet in list(states.items()):
+            try:
+                info = (folder/Path(sheet["file"]).name).stat()
+            except FileNotFoundError:
+                info = None
+            if info and info.st_size:
+                sheet["v"] = int(info.st_mtime)
+            else:
+                del states[state]
+    return index
+
+
+PARTS = {".js": "text/javascript", ".webp": "image/webp"}
+
+
+def films():
+    """The names that the list of backgrounds gives to its films. Nothing else in their folder is served."""
+    index = json.loads((STATIC/"img/bg/index.json").read_text())
+    return {name for picture in index["pictures"] for name in picture.get("films", {})}
+
+
+def blocks(content, size=256*1024):
+    """Pieces of bytes or of an open file, so that a slow reader is judged piece by piece."""
+    if isinstance(content, bytes):
+        yield from (memoryview(content)[at:at+size] for at in range(0, len(content), size))
+    else:
+        with content:
+            yield from iter(lambda: content.read(size), b"")
+
+
+def accepts_gzip(header):
+    offers = [part.replace(" ", "").lower().split(";") for part in header.split(",")]
+    return any(name == "gzip" and not re.fullmatch(r"q=0(\.0*)?", "".join(rest)) for name, *rest in offers)
+
+
+class Handler(BaseHTTPRequestHandler):
+    # A client that sends nothing, or takes no piece of an answer, for a minute gives its thread back.
+    timeout = 60
+
+    def handle(self):
+        try:
+            super().handle()
+        except (ConnectionError, TimeoutError):
+            pass  # The client left. There is nobody to answer and nothing to log.
+
+    def end_headers(self):
+        for key, value in (("Content-Security-Policy", CSP), ("X-Frame-Options", "DENY"),
+                           ("X-Content-Type-Options", "nosniff"),
+                           ("Cache-Control", "private, max-age=86400" if getattr(self, "cacheable", False) else "no-store"),
+                           ("Referrer-Policy", "no-referrer")):
+            self.send_header(key, value)
+        super().end_headers()
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, content, mime="application/json"):
+        if mime == "application/json":
+            content = json.dumps(content, ensure_ascii=True).encode()
+        self.send_response(status)
+        if isinstance(content, bytes) and (mime == "application/json" or mime.startswith("text/")):
+            self.send_header("Vary", "Accept-Encoding")
+            # Pictures are compressed already. Streams and parts of a file have their own way out.
+            if len(content) > 1400 and accepts_gzip(self.headers.get("Accept-Encoding", "")):
+                content = gzip.compress(content, 5, mtime=0)
+                self.send_header("Content-Encoding", "gzip")
+        self.send_header("Content-Type", mime if mime.startswith("image/") else mime+"; charset=utf-8")
+        self.send_header("Content-Length", str(len(content) if isinstance(content, bytes) else os.fstat(content.fileno()).st_size))
+        self.end_headers()
+        if self.command != "HEAD":
+            for block in blocks(content):
+                self.wfile.write(block)
+
+    def fail(self, exc, message="Something went wrong on the server and was logged. Please try again later."):
+        """An unexpected fault still gets an answer. The log names its kind and place, never the content."""
+        spot = traceback.extract_tb(exc.__traceback__)[-1]
+        print("request failed:", type(exc).__name__, f"{Path(spot.filename).name}:{spot.lineno}", self.command,
+              ascii(urlsplit(self.path).path[:80]), file=sys.stderr, flush=True)
+        self.reply(500, {"error": message})
+
+    def stream(self, path, mime):
+        """A file in pieces, or the part of it that was asked for. Browsers fetch videos by parts."""
+        with path.open("rb") as file:
+            info = os.fstat(file.fileno())
+            start, end, tag = 0, info.st_size-1, f'"{info.st_size:x}-{info.st_mtime_ns:x}"'
+            asked = self.headers.get_all("Range", [])
+            part = re.fullmatch(r"bytes=([0-9]{0,15})-([0-9]{0,15})", asked[0].strip()) if len(asked) == 1 else None
+            first, last = part.groups() if part else ("", "")
+            backwards = first and last and int(last) < int(first)
+            # Several parts, another unit, nonsense or a part of an older file: the whole file is a valid answer.
+            if (first or last) and not backwards and self.headers.get("If-Range", tag) == tag:
+                if first:
+                    start, end = int(first), min(end, int(last or end))
+                else:
+                    start = max(0, info.st_size-int(last))
+                if start >= info.st_size:
+                    self.cacheable = False
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{info.st_size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {start}-{end}/{info.st_size}")
+            else:
+                self.send_response(200)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("ETag", tag)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(end-start+1))
+            self.end_headers()
+            file.seek(start)
+            left = end-start+1
+            # A paused video stops reading until the time limit above. The browser then asks again for the rest.
+            while left and (piece := file.read(min(left, 256*1024))):
+                self.wfile.write(piece)
+                left -= len(piece)
+
+    def who(self):
+        """The login of whoever asks. Anybody but an owner is refused."""
+        return authorize(self.headers, self.command, self.server.cfg["owners"])
+
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        try:
+            self.actor = self.who()
+        except Problem as exc:
+            path = urlsplit(self.path).path
+            self.cacheable = path in PUBLIC
+            if self.command == "GET" and path in PUBLIC:
+                # The refusal page's own stylesheet and picture carry nothing private.
+                filename, mime = PUBLIC[path]
+                self.reply(200, (STATIC/filename).read_bytes(), mime)
+            elif self.command == "GET" and path == "/" and exc.status == 403:
+                self.reply(403, named((STATIC/"403.html").read_bytes()), "text/html")
+            else:
+                self.reply(exc.status, {"error": str(exc)})
+            return False
+        return True
+
+    def handle_route(self):
+        self.cacheable = False
+        try:
+            path = urlsplit(self.path).path
+            if self.command == "GET" and path in MOVED:
+                self.send_response(302)
+                self.send_header("Location", "/ultra")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if self.command == "GET" and (asset := entry(path, self.server.cfg)):
+                filename, mime = asset
+                content = (STATIC/filename).read_bytes()
+                self.reply(200, named(content) if filename in NAMED else content, mime)
+                return
+            if self.command == "GET" and path == "/targets.js":
+                self.reply(200, targets.script().encode(), "text/javascript")
+                return
+            image = re.fullmatch(r"/img/([a-z0-9_]{1,40})\.webp", path)
+            if self.command == "GET" and image and (STATIC/"img"/(image[1]+".webp")).is_file():
+                self.cacheable = True
+                self.reply(200, (STATIC/"img"/(image[1]+".webp")).read_bytes(), "image/webp")
+                return
+            # Workspace backgrounds and the list of avatars.
+            if self.command == "GET" and path == "/img/bg/index.json":
+                self.reply(200, json.loads((STATIC/"img/bg/index.json").read_text()))
+                return
+            wallpaper = re.fullmatch(r"/img/bg/([a-z0-9-]{1,30}-[pl](?:-small)?)\.webp", path)
+            if self.command == "GET" and wallpaper and (STATIC/"img/bg"/(wallpaper[1]+".webp")).is_file():
+                self.cacheable = True
+                self.reply(200, (STATIC/"img/bg"/(wallpaper[1]+".webp")).read_bytes(), "image/webp")
+                return
+            # The drawn movements of the helper. Each file carries the time of its last change, so a browser may keep it.
+            if self.command == "GET" and path == "/img/pet/pet.json":
+                self.reply(200, pet_index(STATIC/"img/pet"))
+                return
+            sheet = re.fullmatch(r"/img/pet/([a-z0-9_]{1,40}\.webp)", path)
+            if self.command == "GET" and sheet and (STATIC/"img/pet"/sheet[1]).is_file():
+                self.cacheable = True
+                self.reply(200, (STATIC/"img/pet"/sheet[1]).read_bytes(), "image/webp")
+                return
+            # Moving backgrounds are too large for Git. They lie beside the database.
+            if self.command == "GET" and path.startswith("/films/") and path[7:] in films():
+                film = self.server.store.path.parent/"films"/path[7:]
+                if film.is_file():
+                    self.cacheable = True
+                    if film.suffix == ".mp4":
+                        self.stream(film, "video/mp4")
+                    else:  # The parts of a live scene are small.
+                        self.reply(200, film.read_bytes(), PARTS.get(film.suffix, "text/plain"))
+                    return
+            picture = re.fullmatch(r"/pictures/([a-z0-9-]{1,24})/([a-z0-9-]{1,40})/([0-9]{1,2})-([0-9]{1,2})(/small)?", path)
+            if self.command == "GET" and picture:
+                space, ident, row, column, small = picture.groups()
+                mime, data = pictures.image(self.server.store, self.server.cfg, space, ident, int(row), int(column), bool(small))
+                self.cacheable = True
+                self.reply(200, data, mime)
+                return
+            shown = re.fullmatch(r"/(report|ask)s/([1-9][0-9]{0,17})/([0-9])(/small)?", path)
+            if self.command == "GET" and shown:
+                mime, data = reports.image(self.server.store, shown[1]+"_pictures", int(shown[2]), int(shown[3]), bool(shown[4]))
+                self.cacheable = True
+                self.reply(200, data, mime)
+                return
+            if self.command == "GET" and path in client.FILES:
+                name, mime = client.FILES[path]
+                try:
+                    self.stream(client.folder(self.server.store)/name, mime)
+                except FileNotFoundError:
+                    raise Problem(404, "The installer is not here yet.") from None
+                return
+            if self.command == "GET" and path == "/api/health/sessions":
+                query = parse_qsl(urlsplit(self.path).query, keep_blank_values=True, max_num_fields=5)
+                self.reply(200, health.route(self.server.store, query))
+                return
+            body = {}
+            if self.command != "GET":
+                lengths = self.headers.get_all("Content-Length", [])
+                require(len(lengths) == 1 and re.fullmatch(r"[0-9]{1,7}", lengths[0])
+                        and not self.headers.get("Transfer-Encoding"))
+                length = int(lengths[0])
+                if length > 700000:
+                    raise Problem(413, "Too long")
+                require(self.headers.get_content_type() == "application/json", "The request must be JSON")
+                body = json.loads(self.rfile.read(length))
+                require(isinstance(body, dict))
+            self.reply(200, api(self.server.store, self.server.cfg, self.actor, self.command, path, body))
+        except Problem as exc:
+            self.reply(exc.status, {"error": str(exc)})
+        except (ValueError, UnicodeError, RecursionError):
+            self.reply(400, {"error": "Invalid input"})
+        except sqlite3.Error:
+            self.reply(503, {"error": "The database is not available right now"})
+        except (ConnectionError, TimeoutError):
+            raise
+        except Exception as exc:
+            self.fail(exc)
+
+    do_GET = do_POST = do_PATCH = do_DELETE = do_PUT = do_HEAD = do_OPTIONS = handle_route
+
+
+class UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+    # One page asks for more than twenty files at once. With the default queue of five, a busy machine refused some.
+    request_queue_size = 512
+
+
+def serve(store, cfg, tcp=None, directory=None, unix_handler=Handler, local=None):
+    """`local` makes the server for 127.0.0.1. Without one there is none: who trusts a header must not be reachable by everybody on this computer."""
+    sampler = Sampler(store, cfg)
+    def run(server):
+        with server:
+            server.store, server.cfg = store, cfg
+            sampler.start()
+            try:
+                server.serve_forever()
+            finally:
+                sampler.stop.set()
+
+    if tcp:
+        if not re.fullmatch(r"127\.0\.0\.1:[0-9]{1,5}", tcp) or not 0 < int(tcp.split(":")[1]) <= 65535:
+            raise ValueError("--tcp takes only 127.0.0.1 and a valid port")
+        if not local:
+            raise ValueError('--tcp goes only with "sign_in": "device" in config/hub.json. With tailscale the Hub listens on its UNIX socket alone.')
+        run(local(("127.0.0.1", int(tcp.split(":")[1]))))
+        return
+    directory = directory or RUN
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if os.fstat(fd).st_uid != os.getuid():
+            raise ValueError("The folder of the socket belongs to somebody else")
+        os.fchmod(fd, 0o711)
+        path = directory/"hub.sock"
+        if path.is_symlink():
+            raise ValueError("The path of the socket is a symbolic link")
+        if path.exists():
+            if not stat.S_ISSOCK(path.stat().st_mode):
+                raise ValueError("Something else lies at the path of the socket")
+            with socket.socket(socket.AF_UNIX) as client:
+                try:
+                    client.connect(str(path))
+                except ConnectionRefusedError:
+                    path.unlink()
+                else:
+                    raise ValueError("The socket is in use")
+        # Bind privately before relaxing the socket permissions.
+        mask = os.umask(0o177)
+        try:
+            server = UnixServer(str(path), unix_handler)
+        finally:
+            os.umask(mask)
+        try:
+            path.chmod(0o660)
+            run(server)
+        finally:
+            server.server_close()
+            path.unlink(missing_ok=True)
+    finally:
+        os.close(fd)

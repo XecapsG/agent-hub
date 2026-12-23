@@ -1,0 +1,155 @@
+"""The owner's own words next to the tasks that followed them.
+
+Built on read, without a model. A task belongs to the newest owner message that was sent before the
+project's board created the task. That link is by time only. A controller can correct it with
+`bin/hub align`, and only this correction is stored. Messages come from the Hub's own chat log, the
+boards through the read-only collectors. No agent transcript is read.
+"""
+from bisect import bisect_right
+from collections import defaultdict
+import json
+import re
+import time
+
+from .collaboration import STATES, board, cards
+from .store import Problem, require, string
+from .system import timestamp
+from .targets import workspace
+from .work import PRIVATE
+
+PAGE, UNDERSTOOD, TASKS = 10, 200, 40
+
+
+def listed(store, cfg, space, now):
+    """Every task of a project. For the host these are its plan pages and the controller's own list."""
+    found = []
+    for task, card in cards(board(store, cfg, space), space, now):
+        created = timestamp(task.get("createdAt")) if space != "host" else None
+        found.append({**{k: card[k] for k in ("id", "title", "owner", "state", "at")}, "created": created,
+                      "held": bool(task.get("hold") or task.get("paused") or task.get("onHold"))})
+    return found
+
+
+def label(value):
+    """Without a board, work is named by a short plain line."""
+    require(isinstance(value, str) and 0 < len(value) <= 60 and value == value.strip() and value.isprintable()
+            and not PRIVATE.search(value), "Give an id from bin/hub todo list, or describe the work in one line of at most 60 characters, without paths or addresses.")
+    return {"id": value, "title": value}
+
+
+def named(store, cfg, space, idents):
+    idents = list(dict.fromkeys(idents))
+    require(len(idents) <= TASKS, f"Name at most {TASKS} tasks at a time.")
+    if not idents:
+        return []
+    known = {t["id"]: {"id": t["id"], "title": t["title"]} for t in listed(store, cfg, space, time.time())}
+    if space == "host":
+        return [known.get(i) or label(i) for i in idents]
+    missing = [str(i)[:40] for i in idents if i not in known]
+    require(not missing, f"Not on the task board: {', '.join(missing[:5])}")
+    return [known[i] for i in idents]
+
+
+def words(text):
+    """The dispatch form wraps the owner's goal in fixed instructions. Show the goal."""
+    try:
+        packet = json.loads(text.rsplit("\n", 1)[-1])
+        goal = packet["goal"] if packet["action"] == "create" else None
+    except (ValueError, KeyError, TypeError, RecursionError):
+        goal = None
+    return f"Assigned task: {goal}" if isinstance(goal, str) else text
+
+
+def linked(store, cfg, space, now):
+    """Tasks by message id. None collects the tasks that no message explains."""
+    with store.db() as db:
+        sent = db.execute("SELECT at,id FROM seat_messages WHERE seat=? AND role='owner' ORDER BY at,id", (space,)).fetchall()
+        fixed = {r["task"]: r["message"] for r in db.execute("SELECT task,message FROM task_origins WHERE space=?", (space,))}
+    times, placed = [row["at"] for row in sent], defaultdict(list)
+    tasks = listed(store, cfg, space, now)
+    if space == "host":
+        plans = {t["id"]: t for t in tasks}
+        tasks = [plans.get(i) or {"id": i, "title": i, "created": None} for i in fixed]
+    for task in tasks:
+        task["confirmed"] = task["id"] in fixed
+        before = bisect_right(times, task["created"]) if task["created"] else 0
+        placed[fixed[task["id"]] if task["confirmed"] else sent[before-1]["id"] if before else None].append(task)
+    return placed
+
+
+def messages(store, space, before, size):
+    from controller.seat import Log
+    log = Log(store, space)
+    rows = log.rows("m.role='owner' AND m.id<?", (before or 1 << 62,), "DESC", size+1)
+    with store.db() as db:
+        notes = {r["message"]: r["understood"] for r in db.execute("SELECT * FROM message_notes")}
+    items = []
+    for row in rows[:size]:
+        shown = log.view(row)["messages"][0]
+        items.append({"id": row["id"], "at": row["at"], "text": words(shown["text"]),
+                      "files": len(shown.get("files", ())), "understood": notes.get(row["id"], "")})
+    return items, items[-1]["id"] if len(rows) > size else None
+
+
+def view(store, cfg, space, before=None, size=PAGE, now=None):
+    now = now or time.time()
+    try:
+        placed, problem = linked(store, cfg, space, now), ""
+    except Problem as exc:
+        # The owner's words stay readable while a board cannot be read.
+        placed, problem = {}, str(exc)
+    items, more = messages(store, space, before, size)
+    for item in items:
+        item["tasks"] = sorted(placed.get(item["id"], ()), key=lambda t: t["created"] or 0)
+    rest = placed.get(None, ())
+    return {"space": space, "at": now, "problem": problem, "messages": items, "next": more,
+            "others": {"total": len(rest), "open": sum(t.get("state") != "done" for t in rest)}}
+
+
+def others(store, cfg, space):
+    rest = linked(store, cfg, space, time.time()).get(None, [])
+    order = {state: i for i, state in enumerate(STATES)}
+    return {"tasks": sorted(rest, key=lambda t: (order.get(t.get("state"), 0), -(t.get("at") or 0)))}
+
+
+def place(db, actor, space, message, idents, now):
+    """Store which message led to these tasks. Message 0 means that no message did."""
+    if message and not db.execute("SELECT 1 FROM seat_messages WHERE id=? AND seat=? AND role='owner'", (message, space)).fetchone():
+        raise Problem(404, f"This project has no such message from the owner. Run bin/hub align {space} to see the numbers.")
+    db.executemany("INSERT OR REPLACE INTO task_origins VALUES(?,?,?,?,?)", [(space, i, message or None, now, actor) for i in idents])
+
+
+def align(store, cfg, actor, space, message, idents=(), understood=None):
+    """Record which message led to these tasks. Message 0 means that no message did."""
+    workspace(space)
+    require(type(message) is int and message >= 0)
+    require(idents or message and understood is not None, "Give --task, or --understood for one message.")
+    require(message or understood is None, "Work that no message asked for cannot have --understood.")
+    if understood is not None:
+        understood = string(understood, 2000).strip()
+        require(len(understood) <= UNDERSTOOD and understood.isprintable(), f"--understood is one sentence of at most {UNDERSTOOD} characters.")
+    tasks, now = named(store, cfg, space, idents), time.time()
+    with store.db(True) as db:
+        place(db, actor, space, message, [t["id"] for t in tasks], now)
+        if understood is not None:
+            db.execute("INSERT OR REPLACE INTO message_notes VALUES(?,?,?,?)", (message, understood, now, actor))
+        confirmed = [r["task"] for r in db.execute("SELECT task FROM task_origins WHERE space=? AND message=? ORDER BY at,task",
+                                                    (space, message))]
+    return {"message": message, "confirmed": confirmed or [t["id"] for t in tasks]}
+
+
+def recent(store, cfg, space):
+    """What a controller needs to pick a message number."""
+    workspace(space)
+    return [{"id": m["id"], "at": time.strftime("%m-%d %H:%M", time.localtime(m["at"])), "text": " ".join(m["text"].split())[:40],
+             "tasks": [t["id"] for t in m["tasks"]]} for m in view(store, cfg, space)["messages"]]
+
+
+def route(store, cfg, method, path):
+    match = re.fullmatch(r"/api/alignment/([a-z0-9-]{1,24})(?:/(others)|/before/([1-9][0-9]{0,17}))?", path)
+    if not match or method != "GET":
+        raise Problem(404, "There is nothing at this address")
+    workspace(match[1])
+    if match[2]:
+        return others(store, cfg, match[1])
+    return view(store, cfg, match[1], int(match[3] or 0))

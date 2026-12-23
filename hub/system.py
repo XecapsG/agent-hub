@@ -1,0 +1,320 @@
+"""Read-only hardware, storage and service collectors."""
+import csv
+import json
+import math
+import os
+import pwd
+import re
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.error import URLError
+from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
+
+
+def command(args, timeout=8):
+    try:
+        result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=timeout, check=False,
+                                env={"PATH": "/usr/local/bin:/usr/bin:/bin", "LC_ALL": "C", "TZ": "UTC",
+                                     "HOME": pwd.getpwuid(os.getuid()).pw_dir, "XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}",
+                                     "GIT_TERMINAL_PROMPT": "0"})
+        if result.returncode == 0:
+            return result.stdout.decode(errors="replace")
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
+def timestamp(value):
+    try:
+        n = float(value)
+        if not math.isfinite(n) or n <= 0:
+            return None
+        for scale in (1e18, 1e15, 1e12):
+            if n >= scale:
+                n /= scale / 1e9
+                break
+        return n
+    except (ValueError, TypeError, OverflowError):
+        try:
+            dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).timestamp()
+        except (ValueError, OSError, OverflowError):
+            return None
+
+
+def fresh(at, now, seconds):
+    return at is not None and -30 <= now-at < seconds
+
+
+def monitor_fresh(at, now):
+    return at is not None and -30 <= now-at <= 60
+
+
+def reverse_lines(file, start, chunk=65536):
+    pos = file.seek(0, 2)
+    carry = b""
+    while pos > start:
+        n = min(pos-start, chunk)
+        pos -= n
+        file.seek(pos)
+        parts = (file.read(n) + carry).split(b"\n")
+        carry = parts[0]
+        yield from reversed(parts[1:])
+    if carry:
+        yield carry
+
+
+METRICS = ("cpu_temp_c", "cpu_util_pct", "load1", "gpu_temp_c", "gpu_power_w",
+           "gpu_util_pct", "gpu_mem_mib", "gpu_fan_pct")
+
+
+def number(value):
+    try:
+        n = float(value)
+        return n if math.isfinite(n) else None
+    except (ValueError, TypeError):
+        return None
+
+
+def monitor(path, now, more=()):
+    """The file of readings that `monitor` in the settings names. `more` are columns of its rows that the header may not name yet, and that most
+    rows leave blank: a row without the first of them has none."""
+    latest = board = None
+    history = {}
+    try:
+        with Path(path).open("rb") as f:
+            header = f.readline(2048).decode("utf-8-sig").strip().split(",")
+            extended = header+[k for k in more if k not in header]
+            for line in reverse_lines(f, f.tell()):
+                values = line.decode(errors="replace").strip().split(",")
+                if len(values) < len(header):
+                    continue
+                row = dict(zip(extended if len(values) > len(header) else header, values))
+                at = timestamp(row.get("utc"))
+                if at is None:
+                    continue
+                sample = {"at": at, **{k: number(row.get(k)) for k in METRICS}}
+                sensors = {k: number(row.get(k)) for k in more}
+                has_board = bool(more) and sensors[more[0]] is not None
+                if latest is None:
+                    latest = sample
+                if board is None and has_board and at <= now+30:
+                    board = {"at": at, **sensors}
+                if at < now-86400:
+                    break
+                if at <= now+30:
+                    kept = history.setdefault(int(at//300), {**sample, **dict.fromkeys(more)})
+                    if has_board and kept[more[0]] is None:
+                        kept.update(sensors)
+    except (OSError, UnicodeError):
+        pass
+    return {"latest": latest, "board": board, "history": sorted(history.values(), key=lambda s: s["at"])}
+
+
+def boots(output):
+    events = []
+    for line in (output or "").splitlines():
+        fields = line.split()
+        if fields and fields[0] in ("reboot", "shutdown"):
+            match = re.search(r"\d{4}-\d\d-\d\dT[^\s]+", line)
+            if match and (at := timestamp(match[0])) is not None:
+                events.append({"kind": fields[0], "at": at})
+    for i, event in enumerate(events):
+        preceding = events[i+1:i+2]
+        event["unclean"] = event["kind"] == "reboot" and bool(preceding) and preceding[0]["kind"] != "shutdown"
+    return events
+
+
+def read_text(path):
+    try:
+        return path.read_text()
+    except (OSError, UnicodeError):
+        return ""
+
+
+def chips(root=Path("/sys/class/hwmon")):
+    """Every temperature and fan that Linux offers under a name (what lm-sensors shows): (chip, label, unit, value)."""
+    try:
+        folders = sorted(root.iterdir())
+    except OSError:
+        folders = []
+    for chip in folders:
+        name = read_text(chip/"name").strip()
+        for path in sorted(chip.glob("*_input")):
+            kind = path.name[:-6]
+            raw = number(read_text(path).strip())
+            if re.fullmatch(r"(temp|fan)\d+", kind) and raw is not None:
+                temperature = kind.startswith("temp")
+                yield name, read_text(chip/(kind+"_label")).strip() or kind, "°C" if temperature else "rpm", raw/1000 if temperature else raw
+
+
+def sensors(cfg, now, board, root=Path("/sys/class/hwmon")):
+    """The readings below the large numbers. `sensors` in the settings names them, each a `column` of the monitor's file or a `sensor` of a
+    `chip`. Without it the page shows what the computer offers by itself."""
+    found = list(chips(root))
+    if cfg.get("sensors") is None:
+        return [{"label": f"{chip} · {label}", "unit": unit, "value": value, "at": now} for chip, label, unit, value in found if value][:24]
+    values, rows = {(chip, label): value for chip, label, _, value in found}, []
+    for row in cfg["sensors"]:
+        shown = {"label": row["label"], "unit": row.get("unit", "°C")}
+        if "column" in row:
+            rows.append({**shown, "value": (board or {}).get(row["column"]), "at": board and board["at"], **({"chart": row["column"]} if row.get("chart") else {})})
+        elif (value := values.get((row["chip"], row["sensor"]))) is not None:
+            rows.append({**shown, "value": value, "at": now})
+        else:
+            continue
+        rows[-1].update({key: row[key] for key in ("warn", "crit", "min", "says") if key in row})
+    return rows
+
+
+def hardware(cfg, now, run=command, proc=Path("/proc"), hwmon=Path("/sys/class/hwmon")):
+    gpu = run(["nvidia-smi", "--query-gpu=name,driver_version,power.limit,memory.total",
+               "--format=csv,noheader,nounits"])
+    cards = [dict(zip(("name", "driver", "limit", "memory"), (v.strip() for v in row)))
+             for row in csv.reader((gpu or "").splitlines()) if len(row) == 4]
+    mem = {k: int(v)*1024 for k, v in re.findall(r"^(MemTotal|MemAvailable):\s+(\d+) kB",
+                                                  read_text(proc/"meminfo"), re.M)}
+    def first(name):
+        return number((read_text(proc/name).split() or [None])[0])
+    readings = {**monitor(cfg["monitor"], now, cfg["monitor_more"]), "set": bool(cfg["monitor"])}
+    return {"at": now, "monitor": readings, "gpus": cards, "mem": mem,
+            "uptime": first("uptime"), "load": first("loadavg"), "sensors": sensors(cfg, now, readings["board"], hwmon),
+            "boots": boots(run(["last", "-x", "--time-format", "iso", "reboot", "shutdown"]))}
+
+
+def disks(cfg, now, run=command):
+    result = []
+    for path in cfg["disks"]:
+        df = run(["df", "-B1", "--output=size,used,avail,pcent,target", "--", path])
+        lines = (df or "").splitlines()
+        values = lines[-1].split(None, 4) if len(lines) > 1 else []
+        row = {"path": path, "at": now}
+        if len(values) == 5 and all(v.rstrip("%").isdigit() for v in values[:4]):
+            row.update(zip(("total", "used", "free", "pct"), (int(v.rstrip("%")) for v in values[:4])))
+            row["mount"] = values[4]
+        result.append(row)
+    try:
+        devices = json.loads(run(["lsblk", "-bJd", "-o", "NAME,TYPE,MODEL,SIZE"]) or "{}").get("blockdevices", [])
+    except ValueError:
+        devices = []
+    return {"at": now, "disks": result, "devices": [d for d in devices if d.get("type") == "disk"]}
+
+
+def sensitive(name):
+    return (name.lower().startswith(".env") or name in (".ssh", ".aws", ".gnupg", ".kube", ".pki", ".netrc")
+            or bool(re.search(r"credential|password|secret|(?:^|[._-])tokens?(?:$|[._-])|private.key|"
+                              r"^id_(rsa|ed25519|dsa|ecdsa)|\.(pem|key|p12|pfx|kdbx)$", name, re.I)))
+
+
+def discover(cfg):
+    base = Path(cfg["project_root"])
+    try:
+        dirs = sorted(p for p in base.iterdir() if not p.name.startswith(".") and p.name not in cfg["exclude"]
+                      and not p.is_symlink() and p.is_dir())
+    except OSError:
+        dirs = []
+    return [{"name": p.name, "path": str(p), "title": p.name, "group": "Projects", "note": "", "hub_url": "",
+             **{k: v for k, v in cfg["projects"].get(p.name, {}).items()
+                if k in ("title", "group", "note", "hub_url")},
+             # Hidden projects stay in resource and session views but leave the briefing overview.
+             "hidden": cfg["projects"].get(p.name, {}).get("hidden") is True,
+             "links": links(cfg["projects"].get(p.name, {}).get("links"))} for p in dirs]
+
+
+def links(value):
+    # Quick links shown on a project's block: [{"label": ..., "url": http(s) URL}].
+    if not isinstance(value, list):
+        return []
+    return [{"label": str(v["label"])[:40], "url": str(v["url"])} for v in value
+            if isinstance(v, dict) and v.get("label") and re.fullmatch(r"https?://\S+", str(v.get("url", "")))]
+
+
+def size_project(path, run=command):
+    # One traversal gives the same total as du -sx and also the immediate directories.
+    out = run(["nice", "-n", "19", "ionice", "-c", "3", "du", "-x", "-B1",
+               "--max-depth=1", "--null", "--", path], timeout=1800)
+    if out is None:
+        return None
+    total = None
+    folders = []
+    for record in out.split("\x00"):
+        size, sep, name = record.partition("\t")
+        if sep and size.isdigit():
+            if name == path:
+                total = int(size)
+            elif Path(name).parent == Path(path) and not sensitive(Path(name).name):
+                folders.append({"name": Path(name).name, "bytes": int(size)})
+    return (total, sorted(folders, key=lambda f: -f["bytes"])[:10]) if total is not None else None
+
+
+def services(cfg, now, run=command):
+    listed = run(["systemctl", "--user", "list-unit-files", "--state=enabled", "--type=service",
+                  "--no-legend", "--no-pager"])
+    enabled = [s.split()[0] for s in (listed or "").splitlines() if s.split() and s.split()[0].endswith(".service")]
+    rows = []
+    associations = {}
+    for scope, names in (("system", cfg["services"]), ("user", enabled)):
+        for unit in dict.fromkeys(names):
+            args = ["systemctl"] + (["--user"] if scope == "user" else [])
+            out = run(args + ["show", "--no-pager", "-p",
+                              "Type,Result,ActiveState,SubState,LoadState,MainPID,WorkingDirectory,ExecStart", "--", unit])
+            props = dict(line.split("=", 1) for line in (out or "").splitlines() if "=" in line)
+            rows.append({"unit": unit, "scope": scope, "state": props.get("ActiveState") or "unknown",
+                         "type": props.get("Type", ""), "result": props.get("Result", ""),
+                         "substate": props.get("SubState", ""), "load": props.get("LoadState", ""), "at": now})
+            if scope == "user":
+                pid = props.get("MainPID", "")
+                associations[unit] = (props.get("WorkingDirectory", ""), props.get("ExecStart", ""),
+                                      int(pid) if pid.isdigit() else None)
+    return rows, associations, listed is not None
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def queue(url):
+    opener = build_opener(ProxyHandler({}), NoRedirect())
+    with opener.open(url, timeout=2) as response:
+        return json.loads(response.read(4_000_001))
+
+
+def queues(cfg, now, fetch=queue):
+    result = []
+    for name, place in cfg["queues"].items():
+        # An address, or {"url": address, "optional": true} for one that is not always there.
+        url, optional = (place["url"], place.get("optional")) if isinstance(place, dict) else (place, False)
+        row = {"name": name, "at": now}
+        try:
+            data = fetch(url)
+            running, pending = data["queue_running"], data["queue_pending"]
+            if not isinstance(running, list) or not isinstance(pending, list):
+                raise ValueError
+            row.update(state="Running", running=len(running), pending=len(pending))
+        except (URLError, OSError) as err:
+            refused = isinstance(getattr(err, "reason", err), ConnectionRefusedError)
+            row["state"] = "Not running" if optional and refused else "Cannot be read"
+        except (ValueError, KeyError, TypeError):
+            row["state"] = "Cannot be read"
+        result.append(row)
+    root = Path(cfg["spool"])
+    spool = {"at": now, "set": bool(cfg["spool"]), "name": cfg["spool_name"]}
+    for key in ("incoming", "running", "failed"):
+        try:
+            spool[key] = sum(p.is_file() and not p.is_symlink() for p in (root/key).iterdir())
+        except OSError:
+            spool[key] = None
+    try:
+        path = root/"heartbeat.json"
+        with path.open() as fp:
+            heartbeat = json.loads(fp.read(65536))
+        if isinstance(heartbeat, dict):
+            spool["heartbeat"] = next((at for k in ("utc", "timestamp", "updated_at", "ts", "at")
+                                       if (at := timestamp(heartbeat.get(k))) is not None), None)
+            spool["heartbeat_mtime"] = path.stat().st_mtime
+    except (OSError, ValueError):
+        pass
+    return result, spool

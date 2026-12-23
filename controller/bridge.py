@@ -1,0 +1,216 @@
+"""Sessions that a project runs itself and only connects here, such as a reviewer with another AI.
+
+The Hub starts nothing for them and reads no folder of theirs. The project fetches the owner's messages and brings the
+answers with `bin/hub session`, and the page shows the chat like that of any other agent. docs/session-bridge.md tells a
+project how to use it.
+
+An owner message counts as arrived once `say --to` has named it. Until then `next` gives the same one again, so a crash
+of the project's loop loses nothing.
+"""
+import sqlite3
+import sys
+import time
+
+from hub import contexts, reports
+from hub.deliveries import fingerprint
+from hub.store import Problem, require, string
+from hub.targets import ABOUT, AIS, IDENT, RESERVED, TARGETS, bridged, plain_name, title_name, workspace
+from . import media, seat, uploads
+
+STATES = ("idle", "busy", "offline")
+SILENT, BEAT, PATIENCE, LENGTH = 600, 30, 3600, 20000
+NOTHING = 3  # Exit code when no message came.
+BUSY = "The server is busy and this step was not saved. Please try again."
+
+
+def find(store, ident):
+    with store.db() as db:
+        row = db.execute("SELECT * FROM bridges WHERE id=? AND closed IS NULL", (ident,)).fetchone()
+    if not row or not bridged(ident):
+        raise Problem(404, "There is no such session, or it was closed. Register it first with bin/hub session open.")
+    return row
+
+
+def link(row, now=None):
+    """How the session is, and when it last gave a sign. Silence is never taken for a connection."""
+    now, at = now or time.time(), row["sign"]
+    fresh = at is not None and -30 <= now-at <= SILENT
+    return {"link": row["state"] if row["state"] == "offline" or fresh and row["state"] in STATES else "unknown", "linkAt": at}
+
+
+def there(store, target):
+    """Whether an answer of the owner may go into this chat now."""
+    if not bridged(target):
+        return seat.alive(target)
+    return link(find(store, target))["link"] in ("idle", "busy")
+
+
+def sign(store, ident):
+    """The session was heard. One that had said goodbye is back."""
+    with contexts.heartbeat(), store.db(True) as db:
+        db.execute("UPDATE bridges SET sign=?,state=CASE state WHEN 'offline' THEN 'idle' ELSE state END WHERE id=? AND closed IS NULL",
+                   (time.time(), ident))
+
+
+# ---- the page
+
+class Log(seat.Log):
+    """The chat of a connected session. It takes messages at any time and says whether somebody is there to read them."""
+    def row(self):
+        return find(self.store, self.target)
+
+    def state(self):
+        now, asked = link(self.row()), super().state()
+        # An answer to one message leaves the next one waiting.
+        if now["link"] == "busy" or now["link"] == "idle" and (asked["state"] == "active" or self.open()):
+            return {**asked, "state": "active", "activeTurn": asked["activeTurn"] or "m0", **now}
+        return {"state": "idle", "activeTurn": None, "turnStartedAt": None, **now}
+
+    def more(self):
+        return {}
+
+    def holds(self, ident):
+        try:
+            return identity(self.row()) == ident
+        except Problem:
+            return False
+
+    def gone(self):
+        return "This session was closed or connected again. Please refresh."
+
+
+def identity(row):
+    return fingerprint(["bridge", row["id"], row["opened"]])
+
+
+def exchange(payload, store=None):
+    """The same private events as for a seat."""
+    action, target = payload.get("action"), payload["target"]
+    try:
+        log = Log(store or seat.hub_store(), target)
+        row = log.row()
+        if (action or "text" in payload) and payload.get("thread") != identity(row):
+            yield {"error": log.gone(), "attempted": False}
+            return
+        yield from seat.serve(log, identity(row), payload, {"agent": AIS[row["ai"]], "models": {}})
+    except Problem as problem:
+        yield {"error": str(problem), "attempted": False}
+    except (OSError, ValueError, KeyError, IndexError, sqlite3.Error) as exc:
+        yield seat.failed(exc, payload)
+
+
+# ---- the project's side
+
+def open_session(store, actor, parent, ident, title, ai, about=""):
+    workspace(parent)
+    title, about = title.strip(), about.strip()
+    require(IDENT.fullmatch(ident) and ident not in RESERVED, "The id has lowercase letters, digits and -, at most 24 in all, and may not be a word the page already uses.")
+    require(title_name(title), "Write the name in one line, at most 16 characters, without quotation marks or symbols like < > &.")
+    require(not about or plain_name(about, ABOUT), f"The description is one line of at most {ABOUT} characters.")
+    require(ai in AIS, f"--ai is one of {', '.join(AIS)}.")
+    require(title.casefold() not in {t.title.casefold() for t in TARGETS.values() if t.id != ident}, "There is already a chat with this name. Choose another one.")
+    now = time.time()
+    with store.db(True) as db:
+        old = db.execute("SELECT parent FROM bridges WHERE id=?", (ident,)).fetchone()
+        require(not db.execute("SELECT 1 FROM projects WHERE id=?", (ident,)).fetchone() and (not old or old["parent"] == parent),
+                "Another chat already uses this id. Choose another one.")
+        # Opening a closed one again starts it anew, with its old messages. An open one goes on.
+        db.execute("""INSERT INTO bridges(id,parent,title,about,ai,state,opened,changed,actor) VALUES(?,?,?,?,?,'offline',?,?,?)
+                      ON CONFLICT(id) DO UPDATE SET title=excluded.title,about=excluded.about,ai=excluded.ai,changed=excluded.changed,
+                      actor=excluded.actor,opened=CASE WHEN closed IS NULL THEN opened ELSE excluded.opened END,
+                      state=CASE WHEN closed IS NULL THEN state ELSE 'offline' END,closed=NULL""",
+                   (ident, parent, title, about, ai, now, now, actor))
+    return {"id": ident, "chat": "chat/"+ident, **link(find(store, ident))}
+
+
+def close(store, ident):
+    find(store, ident)
+    with store.db(True) as db:
+        db.execute("UPDATE bridges SET closed=?,changed=?,state='offline' WHERE id=?", (time.time(), time.time(), ident))
+    return {"id": ident, "closed": True}
+
+
+def tell(store, ident, state):
+    require(state in STATES)
+    find(store, ident)
+    with store.db(True) as db:
+        db.execute("UPDATE bridges SET state=?,sign=?,changed=? WHERE id=?", (state, time.time(), time.time(), ident))
+    return {"id": ident, **link(find(store, ident))}
+
+
+def hand(log, item):
+    """The message as the project gets it, with every file as a path. The owner's words stay as they are: whether it may
+    have been fetched before stands beside them."""
+    text, attached = log.words(item["id"], item["text"])
+    files = []
+    for position, data in item["files"]:
+        seat.INBOX.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path = seat.INBOX/f"{log.target}-{item['id']}-{position}.{media.mime(data).split('/')[1]}"
+        path.write_bytes(data)
+        path.chmod(0o600)
+        files.append(str(path))
+    files += [str(uploads.path(log.store, row)) for row in attached]
+    return {"id": item["id"], "at": item["at"], "text": text, "files": files, "again": bool(item["again"]),
+            "note": seat.AGAIN.strip() if item["again"] else ""}
+
+
+def take(store, ident, wait=0, pause=time.sleep):
+    """The owner's next message, or None when none came in time."""
+    require(0 <= wait <= PATIENCE, f"--wait takes 0 to {PATIENCE} seconds.")
+    find(store, ident)
+    log, end, beat = Log(store, ident), time.monotonic()+wait, 0
+    while True:
+        if time.monotonic() >= beat:
+            sign(store, ident)
+            find(store, ident)
+            beat = time.monotonic()+BEAT
+        item = log.claim()
+        if item:
+            try:
+                return hand(log, item)
+            except OSError:
+                log.release(item)
+                raise
+        if time.monotonic() >= end:
+            return None
+        pause(1)
+
+
+def say(store, cfg, ident, text, pictures=(), final=True, to=None, key=""):
+    """Store one answer or note. Whoever gets an id back can rely on it: the text is in the database."""
+    row, log = find(store, ident), Log(store, ident)
+    text = string(text, 10*LENGTH, True).strip()
+    require(len(text) <= LENGTH, f"The text may have at most {LENGTH} characters. Nothing was saved.")
+    require(not key or plain_name(key, 100), "--key is one line of at most 100 characters. Nothing was saved.")
+    if key and (old := log.rows("m.ref=?", ("say/"+key,), "ASC", 1)):
+        require(old[0]["text"] == text, "This --key was already used for a different text. This one was not saved.")
+        return {"id": old[0]["id"], "pictures": old[0]["files"], "already": True}
+    require(to is None or log.rows("m.id=? AND m.role='owner'", (to,), "ASC", 1), "--to is not a message of the owner in this session. Nothing was saved.")
+    files = reports.load(cfg, row["parent"], pictures)
+    number = log.add("agent", text, [f["data"] for f in files], final=final, ref="say/"+key if key else None, answers=to)
+    sign(store, ident)
+    return {"id": number, "pictures": len(files), "already": False}
+
+
+def written(store, cfg, ident, name):
+    """The text of an answer: standard input, or a file named like a picture, absolute or relative to the project folder."""
+    try:
+        if name == "-":
+            return sys.stdin.read(10*LENGTH+1)
+        with open(reports.roots(cfg, find(store, ident)["parent"])[0]/name, encoding="utf-8") as file:
+            return file.read(10*LENGTH+1)
+    except UnicodeDecodeError:
+        raise Problem(400, "The text has to be UTF-8.") from None
+
+
+def run(store, cfg, actor, args):
+    try:
+        if args.verb == "open":
+            return open_session(store, actor, args.parent, args.id, args.title, args.ai, args.about)
+        if args.verb == "next":
+            return take(store, args.id, args.wait)
+        if args.verb == "say":
+            return say(store, cfg, args.id, written(store, cfg, args.id, args.file), args.picture, not args.note, args.to, args.key)
+        return tell(store, args.id, args.state) if args.verb == "state" else close(store, args.id)
+    except sqlite3.Error:
+        raise Problem(503, BUSY) from None

@@ -1,0 +1,17 @@
+{
+  "brand": "Agent Hub",
+  "slug": "agents",
+  "address": "http://127.0.0.1:8190",
+  "sign_in": "device",
+  "language": "English",
+  "owners": ["me"],
+  "project_root": "",
+  "exclude": [],
+  "workspaces": [
+    {"id": "host", "short": "Hub", "folder": ".", "colour": "#ffb27a", "fill": "#ca6d2c", "pet": "claude"},
+    {"id": "first", "title": "First Project", "short": "First", "folder": "first-project", "colour": "#8cc8ff", "fill": "#3491f1", "pet": "gemini"}
+  ],
+  "projects": {},
+  "services": [],
+  "disks": ["/"]
+}

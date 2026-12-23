@@ -1,0 +1,46 @@
+/* Pieces of work in a chat: the notes in one quiet fold, the state of a message, and what an answer came after. */
+.dialogue {--indent:49px}
+.piece {margin:-8px 0 20px var(--indent);max-width:46em;font-size:var(--t-2);color:var(--soft)}
+.piece>summary {display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 9px;width:fit-content;max-width:100%;padding:5px 12px 5px 10px;border-radius:var(--r-2);list-style:none;cursor:pointer}
+.piece>summary::-webkit-details-marker {display:none}
+.piece>summary::before {content:"";flex:none;align-self:center;width:6px;height:6px;margin:0 2px;border:solid currentColor;border-width:0 1.5px 1.5px 0;rotate:-45deg;opacity:.75}
+.piece[open]>summary::before {rotate:45deg}
+.piece>summary:hover {background:var(--fill-2);color:var(--ink)}
+.piece b {flex:none;font-weight:600}
+.piece[data-state=done]>summary {margin-left:-11px;font-size:var(--t-1)}
+.piece[data-state=done] b {font-weight:500}
+.piece-now {flex:1 1 12em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.piece i {flex:none;font-style:normal;font-size:var(--t-1);color:var(--muted)}
+.piece :is(.piece-now,i):empty {display:none}
+/* As high as the line of finished work, so the note someone reads stays in its place. */
+.piece:is([data-state=busy],[data-state=left])>summary {width:auto;padding-inline:14px;border-radius:99px;background:var(--light),var(--ground,transparent);box-shadow:var(--rim)}
+.piece[data-state=busy]>summary::before {width:8px;height:8px;border:0;border-radius:50%;background:var(--gold);opacity:1;animation:piece-busy 1.8s ease-in-out infinite}
+.piece[data-state=busy] b {color:var(--gold)}
+.piece[open] .piece-now {display:none}
+.piece-notes {display:grid;gap:7px;margin:7px 0 0 13px;padding:3px 0 3px 14px;border-left:2px solid var(--fill-3)}
+.piece .note {display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 11px;align-items:baseline;overflow-wrap:anywhere;line-height:1.65}
+.piece .note>small {margin:0;font-size:var(--t-1);color:var(--muted)}
+.piece .note p {margin:0 0 .3em;font-size:inherit;color:inherit}
+@keyframes piece-busy {50% {opacity:.35}}
+
+.conversation .said {display:block;width:fit-content;margin-top:4px;padding:0;border:0;background:none;min-height:0;font-size:var(--t-1);line-height:1.6;color:var(--muted)}
+.conversation button.said:hover {background:none;color:var(--ink);text-decoration:underline;text-underline-offset:3px}
+
+.conversation .follows {display:grid;gap:1px;margin:3px 0 10px;padding:2px 0 2px 11px;border-left:2px solid var(--space);list-style:none;font-size:var(--t-2);color:var(--soft)}
+.follows li {margin:0;font-size:var(--t-1);color:var(--muted)}
+.follows button {display:flex;justify-content:flex-start;align-items:baseline;gap:9px;max-width:100%;min-height:0;padding:1px 6px 1px 0;border:0;border-radius:var(--r-1);background:none;text-align:left;font-size:var(--t-2);color:var(--soft)}
+.follows button:hover {color:var(--ink);background:var(--fill-2)}
+.follows time {flex:none;font-size:var(--t-1);color:var(--muted)}
+.follows span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.follows.many .far {display:none}
+.bubble .own {font-weight:400;color:var(--muted)}
+.bubble.found {border-radius:var(--r-2);animation:found 1.8s ease-out}
+@keyframes found {0%,55% {background:color-mix(in srgb,var(--space) 20%,transparent);box-shadow:0 0 0 8px color-mix(in srgb,var(--space) 20%,transparent)}}
+
+.shows-work #presence[data-state=busy] {visibility:hidden}
+
+/* The small window: no avatars, and the owner's messages stand on the right. */
+#floating .dialogue {--indent:0px}
+#floating .piece {margin-block:0 12px}
+@media(max-width:730px) {.dialogue {--indent:37px}}
+@media(prefers-reduced-motion:reduce) {.piece[data-state=busy]>summary::before {animation:none}}

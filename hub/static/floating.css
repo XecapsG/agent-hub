@@ -1,0 +1,175 @@
+/* The small window of floating.js and the helper who opens it. Both take --space from their own data-space. */
+/* helper.js moves her with translate. Her name and the arrows (ring.css) go with her, and her words stand wherever there is room. */
+#helper {position:fixed;left:0;top:0;z-index:9;user-select:none;-webkit-touch-callout:none}
+#helper.moving {will-change:translate}
+#floatingOpen {position:relative;display:grid;place-items:center;width:var(--girl);height:var(--girl);padding:0;border:0;border-radius:36%;background:none;cursor:grab;touch-action:none;transform-origin:50% 96%}
+#floatingOpen:hover {background:none}
+#helper.carried #floatingOpen {cursor:grabbing}
+#floatingOpen .hp-body {position:relative;display:block;width:100%;height:100%;pointer-events:none;transform-origin:50% 96%}
+#floatingOpen img {display:block;width:100%;height:100%;object-fit:contain;filter:drop-shadow(0 5px 9px #000a);transform-origin:50% 96%;animation:helper-breath 4.6s ease-in-out infinite}
+#floatingOpen canvas {display:block;width:100%;height:100%;filter:drop-shadow(0 5px 9px #000a)}
+#floatingOpen canvas.mirrored {scale:-1 1}
+#helper.film #floatingOpen img {display:none}
+#helper[data-pose=sleep] #floatingOpen img {animation-duration:7.5s}
+/* She notices the mouse. */
+#floatingOpen .hp-body {transition:rotate .2s ease-out,translate .2s ease-out}
+@media(hover:hover) {#floatingOpen:hover .hp-body {translate:0 -2px}}
+#floatingOpen.dizzy {animation:helper-dizzy 1.5s ease-in-out}
+@keyframes helper-dizzy {20% {transform:rotate(-9deg)} 45% {transform:rotate(8deg)} 70% {transform:rotate(-5deg)} 88% {transform:rotate(2deg)}}
+#floatingOpen.hop {animation:helper-hop .62s ease-out}
+#floatingOpen.stretch {animation:helper-stretch 1.5s ease-in-out}
+@keyframes helper-breath {50% {transform:scale(1.014,.984)}}
+@keyframes helper-hop {32% {transform:translateY(-13px) rotate(-3deg)} 64% {transform:translateY(0) scale(1.03,.96)}}
+@keyframes helper-stretch {30%,62% {transform:scale(.95,1.09)} 82% {transform:scale(1.03,.97)}}
+@media(prefers-reduced-motion:reduce) {
+  #floatingOpen,#floatingOpen img {animation:none!important}
+  #floatingOpen .hp-body {translate:none!important;transition:none}
+}
+/* Without her, or without her picture: the plain round button with the avatar. A picture may be missing for one chat only,
+   so there it stands in the middle of her place, and neither she nor the arrows move from one chat to the next. */
+#helper.plain.off #floatingOpen {width:60px;height:60px;border-radius:50%}
+#helper.plain #floatingOpen>span:last-child {display:grid;place-items:center;box-sizing:border-box;width:60px;height:60px;border-radius:50%;background:var(--box);border:2px solid var(--space)}
+#helper.plain #floatingOpen .portrait {width:50px;height:50px;border-radius:50%}
+#helper.plain #floatingOpen .i {width:24px;height:24px}
+#floatingOpen.fresh::after {content:"";position:absolute;right:0;top:0;width:15px;height:15px;border-radius:50%;background:var(--red);border:2px solid var(--base)}
+/* The list and the briefing lie over the page on a small screen. */
+main:is(.showList,.showBrief)~#helper {visibility:hidden}
+#helper .hp-line {text-wrap:balance;position:absolute;z-index:1;width:max-content;max-width:180px;margin:0;padding:6px 12px;border-radius:14px;background:#f4f5f7;color:#16181d;font-size:var(--t-2);line-height:1.5;text-align:center;box-shadow:0 5px 18px #0008;pointer-events:none}
+/* The end of a page can be scrolled out from under her. */
+body {--mini-room:72px}
+body:has(#helper:not([hidden],.plain)) {--mini-room:156px}
+#helperSettings {display:grid;gap:14px}
+dialog #helperSettings label {display:flex;flex-wrap:wrap;align-items:center;gap:5px 10px;font-size:var(--t-3);color:var(--ink)}
+#helperSettings label small {flex-basis:100%}
+#helperSettings .hp-cast {display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px 16px}
+#helperSettings .hp-cast label {flex-wrap:nowrap;justify-content:space-between}
+dialog #helperSettings select {width:auto;max-width:170px;padding:6px 9px}
+#desktopRow {display:grid;gap:10px}
+#desktopRow>div {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:var(--t-3)}
+#desktopRow a {display:inline-flex;align-items:center;text-decoration:none}
+#desktopRow :is(a,small,ol)[hidden] {display:none}
+#desktopRow ol {margin:0;padding-left:1.5em;color:var(--soft);font-size:var(--t-2);line-height:1.7}
+#desktopRow [role=status] {white-space:pre-line}
+#desktopRow small:empty {display:none}
+/* In the top bar of the Windows program, while a new version loads or waits. */
+#update[hidden] {display:none}
+header .tools #update {flex:none;min-width:0;padding:7px 11px;border-radius:99px;color:white;background:color-mix(in srgb,var(--space) 45%,transparent);font-weight:650;opacity:1}
+header .tools #update:disabled {color:var(--soft);background:var(--fill-2);cursor:default}
+#update .up-short {display:none}
+/* It needs room. A new version loads the page anew anyway, so the refresh button gives way first. */
+@media(max-width:1700px) {
+  header .tools:has(#update:not([hidden])) #refresh {display:none}
+  header:has(#update:not([hidden])) :is(#status,#hardware,#connections) {gap:7px;padding-inline:0}
+}
+@media(max-width:1399px) {#update .up-long {display:none} #update .up-short {display:inline}}
+@media(max-width:730px) {header .tools #update {padding-inline:8px}}
+@media(min-width:731px) {#desktopRow .dt-phone {display:none}}
+@media(max-width:730px) {#desktopRow a {display:none}}
+#toFloating {flex:none;white-space:nowrap}
+#toFloating .i {width:17px;height:17px}
+.say-this {flex:none;font-size:var(--t-2);padding:4px 11px;min-height:30px;white-space:nowrap}
+
+#floating {position:fixed;z-index:8;margin:0;display:flex;flex-direction:column;overflow:hidden;color:var(--ink);background:var(--box) var(--light);backdrop-filter:var(--frost);text-shadow:var(--aura);
+  border:0;border-radius:var(--r-pane);box-shadow:var(--float)}
+#floating .fl-bar {display:flex;align-items:center;gap:4px;flex:none;min-height:52px;padding:8px 10px 4px 14px;cursor:move;touch-action:none;user-select:none}
+#floating .fl-face {display:flex}
+#floating .fl-face .portrait {width:30px;height:30px;border-radius:38%}
+#floating .fl-face .i {width:17px;height:17px}
+#floating select {width:auto;max-width:180px;border:0;background:none;padding:6px 2px;font-size:var(--t-4);font-weight:650;color:var(--space);text-overflow:ellipsis;cursor:pointer}
+#floating select:disabled {opacity:1;cursor:default}
+#floating .fl-state {flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--t-1);color:var(--soft)}
+#floating .fl-state[data-state=active] {color:var(--gold)}
+#floating .fl-state[data-state=offline] {color:#ff9d8a}
+#floating .fl-bar button {width:34px;height:34px;min-height:0;padding:0;border-radius:50%;color:var(--soft)}
+#floating:not(.line) :is(.fl-last,[data-act=open]) {display:none}
+#floating [data-edge] {position:absolute;touch-action:none}
+#floating [data-edge=n] {inset:0 14px auto;height:5px;cursor:ns-resize}
+#floating [data-edge=s] {inset:auto 14px 0;height:6px;cursor:ns-resize}
+#floating [data-edge=e] {inset:14px 0 14px auto;width:6px;cursor:ew-resize}
+#floating [data-edge=w] {inset:14px auto 14px 0;width:6px;cursor:ew-resize}
+#floating [data-edge=ne] {inset:0 0 auto auto;width:14px;height:14px;cursor:nesw-resize}
+#floating [data-edge=sw] {inset:auto auto 0 0;width:14px;height:14px;cursor:nesw-resize}
+#floating [data-edge=nw] {inset:0 auto auto 0;width:14px;height:14px;cursor:nwse-resize}
+#floating [data-edge=se] {inset:auto 0 0 auto;width:14px;height:14px;cursor:nwse-resize}
+
+/* The chat in a narrow column. The page styles it below #view, so nothing arrives here by itself. */
+#floating .fl-chat,#floating .conversation {display:flex;flex-direction:column;flex:1;min-height:0;height:auto}
+#floating .conversation {background:none;border:0;border-radius:0;box-shadow:none}
+#floating .chat-head {display:none}
+#floating .chat-head:has([data-state=offline]) {display:flex;gap:8px;padding:6px 12px;background:none;border:0;border-radius:0}
+#floating .chat-head>div {flex:1}
+#floating .chat-head :is(img,h2,.last-sync,.chat-context,.account-link) {display:none}
+#floating #check {font-size:var(--t-2);margin:0;background:var(--fill-2)}
+#floating .dialogue {flex:1;min-height:0;padding:8px 14px 10px;margin-right:5px;overflow:auto;overscroll-behavior:contain}
+#floating .welcome img {display:none}
+#floating .welcome h2 {font-size:var(--t-4)}
+#floating .suggestions button {background:var(--fill-1)}
+#floating .bubble {margin:14px 0;max-width:none}
+#floating .bubble>div {font-size:var(--t-4);line-height:1.7;color:#ececf0}
+/* A picture viewer styles its own text and buttons smaller. */
+#floating :is(.bubble p,.bubble details) {font-size:inherit}
+#floating .bubble strong {overflow:visible;white-space:inherit}
+#floating .bubble small {margin-bottom:3px;color:var(--soft)}
+#floating .bubble.owner {display:grid;justify-items:end;max-width:92%;margin:22px 0 14px auto}
+#floating .bubble.agent+.bubble.agent {margin-top:0}
+#floating .bubble.agent+.bubble.agent>small,#floating .chat-turn:has(>.bubble.agent:last-child)+.chat-turn>.bubble.agent:first-child>small {display:none}
+#floating #latest {right:16px;top:8px}
+#floating .chat-away {max-width:calc(100% - 20px);margin:0 10px 6px;padding:5px 12px}
+#floating .chat-tip {display:flex;gap:8px;align-items:baseline;align-self:flex-start;max-width:calc(100% - 20px);margin:0 10px 6px;padding:5px 12px;border-radius:var(--r-2);background:var(--box);font-size:var(--t-2);line-height:1.5}
+#floating .chat-tip:not(:has(:not([hidden]):not(:empty))) {display:none}
+#floating .chat-tip small {margin:0;font-size:inherit;color:var(--soft)}
+#floating .chat-tip .voice-time {flex:none;white-space:nowrap;color:#ffbe8b}
+#floating .composer {display:block;flex:none;max-height:62%;overflow:auto;margin:0 10px 10px;padding:5px;border:0;border-radius:var(--r-pane);background:var(--drop);box-shadow:var(--rim)}
+#floating .composer :is(.extraTools,.receiver,#mic span) {display:none}
+#floating .review-mode {padding:4px 6px;font-size:var(--t-1)}
+#floating .review-mode small {display:none}
+#floating .review-mode select {font-size:var(--t-1);font-weight:400;color:var(--soft)}
+#floating .attachment-tray:empty {display:none}
+#floating .attachment-tray {margin:4px 4px 8px}
+#floating .u-input {display:flex;align-items:flex-end;gap:3px}
+#floating .u-input button {display:inline-flex;align-items:center;justify-content:center;flex:none;width:40px;height:40px;min-height:0;padding:0;border:0;border-radius:50%;background:none;color:var(--soft)}
+#floating .u-input button:hover {background:var(--fill-2);color:#fff}
+#floating .u-input .moreTools svg {width:23px;height:23px}
+#floating .u-input #mic svg {width:21px;height:21px}
+#floating .u-input #mic {color:var(--space)}
+#floating .u-input #mic[aria-pressed=true] {color:#ffbe8b;background:#ddb48026;box-shadow:0 0 0 calc(var(--level,0)*6px) #ffbe8b55}
+#floating .u-input button.primary {background:var(--space);color:#10101c;font-size:0;gap:0}
+#floating .u-input button.primary::before {content:"↑";font-size:23px;line-height:1}
+#floating .u-input button.primary:disabled {background:var(--fill-2);color:#b4b4b8;opacity:1}
+#floating textarea {flex:1;width:auto;min-height:40px;max-height:150px;height:40px;margin:0;padding:8px 5px;border:0;border-radius:0;background:none;color:#fff;font-size:var(--t-4);line-height:24px;resize:none;outline:0}
+@supports (field-sizing:content) {
+  #floating textarea {field-sizing:content;height:auto!important}
+}
+
+/* One line: the end of the answer or the words being spoken, and the microphone. */
+#floating.line {flex-direction:row;align-items:center;gap:3px;padding:5px 7px 5px 10px;border-radius:28px}
+#floating.line .fl-bar {display:contents}
+#floating.line :is(select,.fl-state,[data-act=line],.chat-head,.dialogue,#latest,.chat-away,.chat-tip,.moreTools,textarea,.attachment-tray,.review-mode) {display:none}
+#floating.line .fl-face {cursor:move;touch-action:none}
+#floating.line .fl-last {order:1;flex:1;display:flex;justify-content:flex-start;min-width:0;height:40px;padding:0 8px;overflow:hidden;font-size:var(--t-4);color:var(--ink);cursor:pointer;touch-action:none;background:none}
+#floating.line .fl-last span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#floating.line .fl-last.tail {justify-content:flex-end}
+#floating.line .fl-last.tail span {flex:none;overflow:visible}
+#floating.line .fl-chat {order:2;flex:none}
+#floating.line .composer {margin:0;padding:0;background:none;box-shadow:none;overflow:visible;max-height:none}
+#floating.line .composer [type=submit]:disabled {display:none}
+#floating.line [data-act] {order:3;width:34px;height:36px;padding:0;color:var(--soft)}
+#floating.line [data-edge]:not([data-edge=e],[data-edge=w]) {display:none}
+
+/* A phone shares its height: the page above, the chat below. Nothing of the page is covered. */
+@media(max-width:730px) {
+  #floating {position:relative;flex:0 0 50dvh;border-radius:var(--r-pane) var(--r-pane) 0 0;padding-bottom:env(safe-area-inset-bottom)}
+  #floating.line {flex-basis:auto;border-radius:var(--r-pane) var(--r-pane) 0 0;padding-bottom:calc(5px + env(safe-area-inset-bottom))}
+  #floating .fl-bar {cursor:default}
+  #floating [data-edge] {display:none}
+  #floating textarea {font-size:16px}
+  #floating .fl-state {font-size:12px}
+  #toFloating span {display:none}
+  #topic #toFloating {padding:7px}
+  dialog>#floating {position:fixed;inset:auto 0 0;height:50dvh}
+  dialog>#floating.line {height:auto}
+  dialog:has(>#floating) {margin-top:0;height:auto;max-height:50dvh}
+  dialog:is(.picture-viewer,.media-preview.picture):has(>#floating) {height:50dvh}
+  dialog:has(>#floating.line) {max-height:calc(100dvh - 62px)}
+  dialog:is(.picture-viewer,.media-preview.picture):has(>#floating.line) {height:calc(100dvh - 62px)}
+}

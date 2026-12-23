@@ -1,0 +1,372 @@
+"""A new project gets its own workspace: a tab, a board and an Opus controller.
+
+The page only files a request here and tells the host controller about it in its chat. The host controller then runs
+`bin/hub project open <id>`, which does the work in small steps that are safe to repeat, and `close` to undo it. The
+Hub's web process never calls open or close: it creates no folder and starts no service.
+"""
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import tempfile
+import time
+import uuid
+
+from hub import collaboration, engines, names, system
+from hub.store import Problem, require, string
+from hub.targets import BUILT_IN, COLOURS, HOST_LEDGER, HUB, IDENT, RESERVED, TARGETS, folder_name, title_name
+from hub.usage import NAMES
+from . import desk, seat
+
+BRIEFS = Path(__file__).resolve().parent/"briefs"
+NEW_FOLDER = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,23}")
+# Folders that already belong to one of the built-in workspaces, whatever they are called.
+THEIRS = (HOST_LEDGER, *(NAMES[t.folder.name] for t in BUILT_IN.values() if t.kind == "controller" and t.id != "host"))
+FAILED = "This turn did not finish."
+AGAIN = """The owner's workspace for this project was opened again on {date} and this session goes on from where it stopped.
+Read `{board}` for the current state. What the owner wants from the project, in the words of the latest request:
+
+{words}
+
+Tell the owner in one short sentence in {language} that you are back, then wait.
+"""
+
+
+def folders(store, cfg):
+    """The project folders the Hub already lists, without those that have a workspace."""
+    with store.db() as db:
+        busy = {r["folder"] for r in db.execute("SELECT folder FROM projects WHERE state IN ('submitted','opening','open')")}
+    return [p["name"] for p in system.discover(cfg) if not p["hidden"] and p["name"] not in busy and allowed(p["name"])]
+
+
+def allowed(name):
+    return (folder_name(name) and not system.sensitive(name) and "backup" not in name.lower() and NAMES.get(name) not in THEIRS and
+            name not in {t.folder.name for t in BUILT_IN.values() if t.kind == "controller"})
+
+
+def progress(store):
+    """Requests and open projects for the page. The owner's own words and the folder stay out of it."""
+    with store.db() as db:
+        rows = db.execute("SELECT id,title,state,note,changed AS at FROM projects WHERE state!='closed' ORDER BY changed DESC").fetchall()
+    return [dict(row) for row in rows]
+
+
+def form(store, cfg):
+    model, effort = engines.DEFAULT
+    return {"folders": folders(store, cfg), "models": engines.MODELS, "efforts": engines.EFFORTS,
+            "model": model, "effort": effort, "items": progress(store)}
+
+
+def ident_for(folder, taken):
+    base = re.sub(r"[^a-z0-9]+", "-", folder.lower()).strip("-")[:24].strip("-") or "project"
+    for number in range(1, 100):
+        tail = "" if number == 1 else f"-{number}"
+        ident = base[:24-len(tail)].strip("-")+tail
+        if ident not in taken and ident not in RESERVED:
+            return ident
+    raise Problem(409, "Please try another folder name.")
+
+
+def submit(store, cfg, actor, body, asked=None):
+    """Keep the owner's request and put one message about it into the host controller's queue. `asked`: they asked
+    for it in the chat already, so no message is written in their name."""
+    require(set(body) == {"title", "folder", "fresh", "purpose", "model", "effort"} and type(body["fresh"]) is bool)
+    title, purpose = string(body["title"], 200, True).strip(), string(body["purpose"], 4000, True).strip()
+    folder, fresh = string(body["folder"], 200, True), body["fresh"]
+    require(title_name(title), "Write the name in one line, at most 16 characters, without quotation marks or symbols like < > &.")
+    require(title.casefold() not in {t.title.casefold() for t in TARGETS.values()}, "There is already a workspace with this name. Please choose another.")
+    require(all(c.isprintable() or c in "\n\t" for c in purpose), "The description contains characters that cannot be saved.")
+    require(body["model"] in engines.MODELS and body["effort"] in engines.EFFORTS, "Please choose the model and reasoning effort again.")
+    if fresh:
+        require(NEW_FOLDER.fullmatch(folder) and allowed(folder), "A new folder starts with a letter and has only letters, digits, - and _, at most 24.")
+        existing = {p.name.casefold() for p in Path(cfg["project_root"]).iterdir()}
+        require(folder.casefold() not in existing, "This folder already exists. Choose it from the list or take another name.")
+    now = time.time()
+    with store.db(True) as db:
+        old = db.execute("SELECT * FROM projects WHERE folder=?", (folder,)).fetchone()
+        if old and old["state"] in ("submitted", "opening", "open"):
+            raise Problem(409, f"This folder was already submitted, as “{old['title']}”.")
+        if not fresh:
+            require(folder in {p["name"] for p in system.discover(cfg) if not p["hidden"]} and allowed(folder), "Please choose a folder from the list.")
+        rows = db.execute("SELECT * FROM projects").fetchall()
+        guests = {r["id"] for r in db.execute("SELECT id FROM bridges")}
+        require(title.casefold() not in {r["title"].casefold() for r in rows if r["state"] != "closed" and r["folder"] != folder},
+                "There is already a workspace with this name. Please choose another.")
+        ident = old["id"] if old else ident_for(folder, {r["id"] for r in rows} | guests)
+        used = [r["colour"] for r in rows if r["state"] != "closed" and r["folder"] != folder]
+        # The colour used least, so eight projects all look different.
+        colour = min(range(len(COLOURS)), key=lambda i: (used.count(i), i))
+        db.execute("""INSERT INTO projects(id,title,folder,fresh,made,purpose,model,effort,colour,state,note,at,actor,changed)
+                      VALUES(?,?,?,?,0,?,?,?,?,'submitted','',?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,
+                      fresh=excluded.fresh,purpose=excluded.purpose,model=excluded.model,effort=excluded.effort,
+                      colour=excluded.colour,state='submitted',note='',at=excluded.at,actor=excluded.actor,changed=excluded.changed""",
+                   (ident, title, folder, int(fresh), purpose, body["model"], body["effort"], colour, now, actor, now))
+        if asked:
+            return {"id": ident}
+        db.execute("INSERT INTO seat_messages(seat,role,text,at,final) VALUES('host','owner',?,?,1)", (
+            f"[New project] I submitted a new project on the page. Please check it and set up the workspace.\n\nName: {title}\nId: {ident}\nFolder: "
+            f"~/{folder} ({'new' if fresh else 'exists, leave its files alone'})\nModel: {engines.MODELS[body['model']]} · {body['effort']}\nWhat it "
+            f"is for:\n{quoted(purpose)}\n\nIf all is well, run `{HUB} project open {ident}` and tell me the result.", now))
+    return {"id": ident, "online": seat.alive("host"), "items": progress(store)}
+
+
+def add(store, cfg, actor, message, title, folder, model, effort):
+    """The host controller files what the owner asked for in its chat. The purpose is that message, word for word."""
+    with store.db() as db:
+        row = db.execute("SELECT text FROM seat_messages WHERE id=? AND seat='host' AND role='owner'", (message,)).fetchone()
+    require(row, f"The chat of {BUILT_IN['host'].title} has no message {message} from the owner.")
+    return submit(store, cfg, actor, {"title": title, "folder": folder, "fresh": not (Path(cfg["project_root"])/folder).is_dir(),
+                                      "purpose": row["text"], "model": model, "effort": effort}, asked=message)
+
+
+def route(store, cfg, actor, body):
+    """The page's only way in: read the form, or file a request."""
+    if body == {"op": "form"}:
+        return form(store, cfg)
+    if body == {"op": "progress"}:
+        return {"items": progress(store)}
+    require(body.get("op") == "submit")
+    return submit(store, cfg, actor, {k: v for k, v in body.items() if k != "op"})
+
+
+# Everything below runs in the host controller's command only.
+
+def systemctl(*args):
+    return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, timeout=120).returncode
+
+
+@contextmanager
+def alone():
+    """One command at a time. The kernel releases the lock with the process."""
+    seat.LOCKS.mkdir(mode=0o711, parents=True, exist_ok=True)
+    fd = os.open(seat.LOCKS/"projects.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Problem(409, "Another project command is still running. Try again when it has ended.") from None
+        yield
+    finally:
+        os.close(fd)
+
+
+def quoted(text):
+    return "\n".join("> "+line for line in text.splitlines())
+
+
+def find(store, ident):
+    # The command stops and starts units by this name, so it must never reach a built-in one.
+    require(IDENT.fullmatch(ident) and ident not in RESERVED, "This is not the id of a new project. See bin/hub project list.")
+    with store.db() as db:
+        row = db.execute("SELECT * FROM projects WHERE id=?", (ident,)).fetchone()
+    if not row:
+        raise Problem(404, "There is no new project with this id. See bin/hub project list.")
+    return dict(row)
+
+
+def mark(store, ident, **fields):
+    fields["changed"] = time.time()
+    with store.db(True) as db:
+        db.execute(f"UPDATE projects SET {','.join(k+'=?' for k in fields)} WHERE id=?", (*fields.values(), ident))
+
+
+def unit(ident):
+    return names.unit(ident)
+
+
+def place(cfg, row):
+    """Check the stored request again. The database could have been edited, and the folder could have changed since."""
+    require(title_name(row["title"]), "This name is not allowed. Nothing was changed.")
+    require(row["model"] in engines.MODELS and row["effort"] in engines.EFFORTS, "This model or reasoning effort is gone. Please submit again.")
+    require(allowed(row["folder"]) and row["folder"] not in cfg.get("exclude", ()) and
+            not cfg.get("projects", {}).get(row["folder"], {}).get("hidden"), "This folder cannot be used for a new project.")
+    home = Path(cfg["project_root"])
+    path = home/row["folder"]
+    require(path.parent == home and path not in {t.folder for t in BUILT_IN.values()}, "The folder has to be directly in the home folder and must not belong "
+                                                                                       "to another project.")
+    return path
+
+
+def own_folder(path):
+    info = path.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid(), f"{path.name} is not a plain folder of your own (it may be a link). Nothing was changed.")
+
+
+def put(path, text):
+    """Write a whole new file or nothing. An existing file always wins."""
+    fd, draft = tempfile.mkstemp(dir=path.parent, prefix=".new-")
+    try:
+        with os.fdopen(fd, "w") as out:
+            out.write(text)
+        os.chmod(draft, 0o644)
+        os.link(draft, path)
+        return True
+    except FileExistsError:
+        return False
+    finally:
+        os.unlink(draft)
+
+
+def starter(row, now):
+    stamp = datetime.fromtimestamp(now, timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return json.dumps({"tasks": [{"id": "PROJECT", "role": "management", "title": row["title"], "owner": "controller",
+                                  "state": "active", "createdAt": stamp, "updatedAt": stamp, "summary": "The workspace is new and has no tasks yet",
+                                  "next": "The controller reads the project, then agrees on the first step with you"}], "events": []}, ensure_ascii=False, indent=2)+"\n"
+
+
+def prepare(store, cfg, row, say):
+    """Folder, board, session and settings. Each step looks first, so a second run finds nothing to do."""
+    path = place(cfg, row)
+    ident = row["id"]
+    require(ident in TARGETS, "The entry is not valid. Nothing was changed. Please submit again on the page.")
+    if not os.path.lexists(path):
+        require(row["fresh"], f"The folder ~/{row['folder']} is gone. Nothing was changed.")
+        mark(store, ident, made=1)
+        path.mkdir(mode=0o755)
+        say(f"Created the folder ~/{row['folder']}")
+    else:
+        require(not row["fresh"] or row["made"], f"Someone created ~/{row['folder']} after you submitted. It was not touched. Choose it as an "
+                                                 "existing folder and submit again.")
+        own_folder(path)
+    base = (path/collaboration.BOARD).parent
+    if not os.path.lexists(base):
+        base.mkdir(mode=0o755)
+    own_folder(base)
+    if put(path/collaboration.BOARD, starter(row, time.time())):
+        say(f"Added a first task board, ~/{row['folder']}/{collaboration.BOARD}")
+    if put(base/"BOARD.md", (BRIEFS/"board.md").read_text().replace("{brand}", names.BRAND).replace("{language}", names.LANGUAGE)):
+        say(f"Added the guide to the task board, ~/{row['folder']}/{base.name}/BOARD.md")
+    try:
+        data = collaboration.board(store, cfg, ident)
+        list(collaboration.cards(data, ident, time.time()))
+    except (Problem, TypeError, AttributeError, KeyError):
+        raise Problem(409, f"~/{row['folder']}/{collaboration.BOARD} was there already, but its format is unreadable. It was not changed. Please check it first.") from None
+    pin = seat.pin(ident)
+    pin.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    first = (BRIEFS/"project.md").read_text().format(
+        title=row["title"], folder=path, date=datetime.fromtimestamp(row["at"], timezone.utc).date(),
+        start=f"The folder is new and empty except for `{base.name}/`." if all(p == base for p in path.iterdir()) else
+              "The folder existed before and holds earlier work. Read it first. Change or delete none of it until the owner has agreed.",
+        words=quoted(row["purpose"]), brand=names.BRAND, language=names.LANGUAGE, board=collaboration.BOARD, about=f"{base.name}/BOARD.md")
+    note = pin.with_name("first.md")
+    if not known(ident, path) and (not note.exists() or note.read_text() != first):
+        note.write_text(first)
+        say("Wrote the first message to the new controller")
+    if not pin.exists():
+        put(pin, str(uuid.uuid4()))
+        pin.chmod(0o600)
+        say("Registered a new session id")
+    with store.db() as db:
+        saved = db.execute("SELECT at FROM seat_engines WHERE space=?", (ident,)).fetchone()
+    if not saved or saved["at"] < row["at"]:
+        engines.save(store, "project", ident, row["model"], row["effort"])
+        say(f"Set the model to {engines.MODELS[row['model']]} · {row['effort']}")
+    return path
+
+
+def known(ident, path):
+    """Whether Claude Code already has this conversation. Only the file's name is used."""
+    pin = seat.pin(ident)
+    return pin.is_file() and (desk.folder(path)/(pin.read_text().strip()+".jsonl")).is_file()
+
+
+def last(store, ident):
+    with store.db() as db:
+        return db.execute("SELECT coalesce(max(id),0) FROM seat_messages WHERE seat=?", (ident,)).fetchone()[0]
+
+
+def said(store, ident, after=0):
+    """What the controller has said since then. A turn that broke off is a message too."""
+    with store.db() as db:
+        rows = db.execute("SELECT text FROM seat_messages WHERE seat=? AND role='agent' AND id>? ORDER BY id", (ident, after))
+        # The launcher's own note about a restart is not an answer.
+        return [r["text"] for r in rows if not r["text"].endswith(desk.RESTARTED)]
+
+
+def launch(store, row, path, say, run, patience, poll):
+    ident = row["id"]
+    if seat.alive(ident) and any(FAILED not in text for text in said(store, ident)):
+        say("The controller is running and has answered before, so it was not restarted")
+        return
+    before = last(store, ident)
+    if known(ident, path) and not seat.alive(ident):
+        # The session has read its first message in an earlier run. Ask it for a sign of life.
+        seat.pin(ident).with_name("again.md").write_text(
+            AGAIN.format(language=names.LANGUAGE, date=datetime.now(timezone.utc).date(), words=quoted(row["purpose"]), board=collaboration.BOARD))
+    # A unit that failed before would otherwise refuse to start for a while.
+    run("reset-failed", unit(ident))
+    require(run("enable", "--now", unit(ident)) == 0, f"The service {unit(ident)} did not start. See why with systemctl --user status.")
+    say(f"Started, and set to start with the computer: {unit(ident)}")
+    deadline = time.monotonic()+patience
+    while True:
+        texts = said(store, ident, before)
+        if texts:
+            require(FAILED not in texts[0], f"The controller started but did not finish its first turn: {texts[0].split(FAILED, 1)[-1].strip()[:200]}")
+            say("The controller has answered")
+            return
+        require(time.monotonic() < deadline, "The controller started but never answered.")
+        time.sleep(poll)
+
+
+def open_project(store, cfg, ident, say=print, run=None, patience=300, poll=2):
+    run = run or systemctl
+    with alone():
+        row = find(store, ident)
+        was, launched = row["state"], False
+        if was != "open":
+            mark(store, ident, state="opening", note="", opened=row["opened"] or time.time())
+        try:
+            path = prepare(store, cfg, row, say)
+            launched = True
+            launch(store, row, path, say, run, patience, poll)
+        except (Problem, OSError, ValueError, subprocess.SubprocessError) as exc:
+            reason = str(exc) if isinstance(exc, Problem) else f"Something went wrong while setting it up: {type(exc).__name__}"
+            if was != "open":
+                # A workspace that never became ready leaves no service behind. Files stay for the next try.
+                if launched:
+                    stop(ident, run)
+                    say(f"Stopped, and no longer starts with the computer: {unit(ident)}")
+                mark(store, ident, state="failed", note=reason[:300])
+            raise Problem(409, reason) from None
+        if was != "open":
+            mark(store, ident, state="open", note="")
+            say(f"“{row['title']}” is ready: its tab and #chat/{ident} work now")
+        else:
+            say(f"“{row['title']}” was open already")
+
+
+def stop(ident, run, patience=40):
+    """Stop the unit and see that it is gone."""
+    try:
+        code = run("disable", "--now", unit(ident))
+    except (OSError, subprocess.SubprocessError):
+        code = 1
+    deadline = time.monotonic()+patience
+    while seat.alive(ident) and time.monotonic() < deadline:
+        time.sleep(0.5)
+    return code == 0 and not seat.alive(ident)
+
+
+def close_project(store, ident, say=print, run=None):
+    run = run or systemctl
+    with alone():
+        row = find(store, ident)
+        if row["state"] == "closed" and not seat.alive(ident):
+            say("It was closed already. Nothing was changed")
+            return
+        if row["state"] != "submitted":
+            require(stop(ident, run), f"The service {unit(ident)} did not stop, so the workspace stays as it was. See systemctl --user status for the reason.")
+            say(f"Stopped, and no longer starts with the computer: {unit(ident)}")
+        mark(store, ident, state="closed", note="")
+        say(f"“{row['title']}” is hidden from the page. The folder ~/{row['folder']}, the task board and the chat are still there. Run open to go on with it")
+
+
+def table(store):
+    with store.db() as db:
+        rows = db.execute("SELECT id,title,folder,state,note,model,effort FROM projects ORDER BY at").fetchall()
+    return [{**dict(row), "running": seat.alive(row["id"])} for row in rows]

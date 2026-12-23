@@ -1,0 +1,100 @@
+/* The open workspace and the way to the others: switcher.js. The jelly of the capsule is in ultra.css, with everything else that floats
+   on the picture. Every face and row takes --space from its own data-space. */
+header .workspaces nav {justify-content:flex-start;gap:12px}
+/* One width for every name, so the faces beside it keep their place when the workspace changes: a second click on the same spot leads
+   back. */
+#switch {--face:30px;position:relative;flex:0 1 auto;justify-content:flex-start;gap:10px;height:44px;min-height:0;width:232px;padding:0 13px 0 7px;color:var(--space);font-size:var(--t-6);white-space:nowrap}
+#switch b {font-weight:750}
+#switch .i {width:15px;height:15px;margin-left:auto;stroke-width:2.4;opacity:.75;transition:rotate .18s}
+#switch[aria-expanded=true] .i {rotate:180deg}
+.sw-who {display:grid;flex:none}
+.sw-who .rg-head {display:block}
+/* The faces of the controllers. The ring has the colour of the workspace. */
+:is(#switch,.sw-face,.sw-row) :is(.portrait,.rg-head) {position:relative;width:var(--face);height:var(--face);border-radius:50%;box-shadow:0 0 0 1px rgb(0 0 0/.5),0 0 0 3px var(--space)}
+#recent {display:flex;align-items:center;gap:4px}
+.sw-face {--face:28px;position:relative;display:grid;place-content:center;width:40px;height:40px;min-height:0;padding:0;border-radius:50%;background:none}
+.sw-face :is(.portrait,.rg-head) {transition:scale .15s}
+.sw-face:hover {background:none}
+.sw-face:hover :is(.portrait,.rg-head) {scale:1.12}
+/* Red is something new to read, gold waits for the owner. */
+.sw-face:is([data-new],[data-waits])::after,.sw-face[data-new][data-waits]::before,#switch:is([data-else=waits],[data-else=new])::after {content:"";position:absolute;z-index:1;width:9px;height:9px;border-radius:50%;background:var(--red);box-shadow:0 0 0 1.5px color-mix(in srgb,var(--tone) 80%,#030309)}
+.sw-face::after {right:2px;top:2px}
+.sw-face[data-new][data-waits]::before {right:2px;bottom:2px}
+#switch::after {right:9px;top:8px}
+:is(.sw-face[data-waits],#switch[data-else=waits])::after {background:var(--gold)}
+/* The controller works. */
+:is(.sw-face,.sw-row)[data-busy] :is(.portrait,.rg-head)::after {content:"";position:absolute;inset:-3px;border-radius:50%;border:2px solid var(--space);animation:sw-breathe 2.4s ease-out infinite}
+@keyframes sw-breathe {from {opacity:.9;scale:1}70%,to {opacity:0;scale:1.42}}
+
+/* The panel floats over words, so it has the ground of the menus and the rim of the jelly. */
+#spaces {position:fixed;inset:auto;left:var(--x,8px);top:var(--y,62px);width:min(440px,100vw - 16px);max-height:min(720px,100dvh - var(--y,62px) - 12px);margin:0;padding:8px;border:0;border-radius:var(--r-pane);
+  color:var(--ink);background:var(--box) var(--light);backdrop-filter:var(--frost);text-shadow:var(--aura);overflow:hidden;
+  box-shadow:var(--float)}
+#spaces:popover-open {display:flex;flex-direction:column;gap:2px;animation:sw-open .16s ease-out}
+@keyframes sw-open {from {opacity:0;translate:0 -6px;scale:.985}}
+.sw-find {display:flex;align-items:center;gap:9px;flex:none;margin:2px 2px 6px;padding:0 13px;border-radius:15px;background:var(--well);color:var(--muted)}
+.sw-find input {flex:1;min-width:0;padding:10px 0;color:var(--ink);font-size:var(--t-3);outline:0}
+#spaceList {flex:0 1 auto;margin-bottom:4px;padding-bottom:6px;border-bottom:1px solid var(--line);min-height:0;overflow-y:auto;overscroll-behavior:contain;outline:0}
+.sw-row {--face:32px;display:flex;align-items:center;gap:12px;width:100%;min-height:54px;padding:7px 10px 7px 9px;border-radius:15px;text-align:left;justify-content:flex-start;cursor:pointer;scroll-margin:4px}
+.sw-row .sw-who {padding:3px}
+.sw-row :is(b,small) {display:block}
+.sw-what {flex:1;min-width:0}
+.sw-what b {font-size:var(--t-4);font-weight:600;line-height:1.4;color:color-mix(in srgb,var(--space) 62%,white)}
+.sw-what small {font-size:var(--t-1);line-height:1.45;color:var(--soft)}
+.sw-row.on,.sw-add:hover {background:var(--fill-2)}
+.sw-row[aria-selected=true] {background:color-mix(in srgb,var(--space) 17%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--space) 26%,transparent)}
+.sw-row[aria-selected=true] b {color:var(--space);font-weight:750}
+/* Whoever moves with the keys sees where the mark is. A pointer shows it itself. */
+#spaces:has(:is(#spaceList,.sw-find input):focus-visible) .sw-row.on {outline:2px solid color-mix(in srgb,var(--space) 70%,white);outline-offset:-2px}
+.sw-news {display:flex;flex:none;gap:4px}
+.sw-news i {padding:2px 8px;border-radius:99px;font-style:normal;font-size:var(--t-1);line-height:1.5;white-space:nowrap}
+.sw-asks {color:var(--gold);background:color-mix(in srgb,var(--gold) 17%,transparent)}
+.sw-reports {color:#ffb3ac;background:color-mix(in srgb,var(--red) 27%,transparent)}
+.sw-row kbd {flex:none;min-width:36px;text-align:right;font:inherit;font-size:var(--t-1);color:var(--soft);opacity:.8}
+.sw-add {flex:none;color:var(--soft)}
+.sw-add .sw-who {place-content:center;width:38px;height:38px;border-radius:50%;background:var(--fill-2)}
+.sw-add b {color:var(--ink)}
+#spaces .empty {margin:12px;text-shadow:inherit}
+/* Names in English are longer. */
+@media(max-width:730px) {
+  :lang(en) #switch {gap:5px;padding:0 6px 0 5px;font-size:13px}
+  :lang(en) #switch .i {width:12px;height:12px}
+}
+@media(min-width:731px) {
+  :lang(en) #switch {gap:8px;font-size:17px}
+}
+@media(min-width:731px) and (max-width:1420px) {
+  header .workspaces nav {gap:5px}
+  #recent {gap:0}
+  .sw-face {width:36px}
+  #switch {--face:27px;height:40px;width:196px;gap:8px;padding:0 10px 0 6px;font-size:18px}
+}
+@media(min-width:731px) and (max-width:930px) {
+  #switch {width:150px}
+  #switch .full {display:none}
+  #switch .short {display:inline}
+}
+@media(max-width:730px) {
+  header .workspaces nav {gap:3px}
+  #switch {--face:25px;height:40px;flex:1;width:auto;max-width:clamp(112px,31vw,158px);gap:6px;padding:0 8px 0 6px;font-size:var(--t-3)}
+  #switch::after {right:4px;top:3px}
+  #recent {flex:none}
+  #switch .full,.sw-row kbd {display:none}
+  #switch .short {display:inline}
+  .sw-face {--face:25px;width:36px}
+  .sw-find input {font-size:16px}
+}
+/* Between four buttons of 40px the name still fits. */
+@media(max-width:400px) {
+  #switch {gap:6px;padding:0 6px 0 5px;font-size:var(--t-2)}
+  #switch .i {display:none}
+}
+@media(max-width:380px) {
+  .sw-news {flex-direction:column;align-items:flex-end;gap:2px}
+  .sw-news i {padding-block:0}
+}
+@media(prefers-reduced-motion:reduce) {
+  :is(.sw-face,.sw-row)[data-busy] :is(.portrait,.rg-head)::after {animation:none;inset:-6px;opacity:.6}
+  #spaces:popover-open {animation:none}
+  #switch .i,.sw-face :is(.portrait,.rg-head) {transition:none}
+}

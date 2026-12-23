@@ -1,0 +1,7 @@
+.work/
+data/
+__pycache__/
+art/
+config/private-links.json
+config/hub.json
+config/stand-in.json

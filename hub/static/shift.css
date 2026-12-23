@@ -1,0 +1,24 @@
+/* Who is on duty in a chat. Colours: gold for Claude, blue for Codex, and always the name beside them. */
+.duty {--who:#e39a6f;display:flex;gap:8px;align-items:center;align-self:flex-start;width:min(100%,var(--column));padding:0 var(--pad) 6px;
+  font-size:var(--t-1);line-height:1.5;color:var(--soft);box-sizing:border-box}
+.duty[data-holder=codex] {--who:#7db7ff}
+.duty[hidden] {display:none}
+.duty>i {flex:none;width:8px;height:8px;border-radius:50%;background:var(--who)}
+.duty>span {min-width:0;overflow-wrap:anywhere}
+.duty[data-holder=codex]>span {color:var(--who)}
+.duty.suggest>span {color:var(--gold)}
+/* Beside the words and not at the right edge, where the floating helper likes to stand. */
+.duty>button {flex:none;margin-left:4px;padding:3px 11px;font-size:inherit;color:inherit;border:0;border-radius:99px;
+  background:var(--drop);box-shadow:var(--rim)}
+.duty>button:hover {color:var(--ink)}
+.duty.suggest>button {color:var(--ink);box-shadow:var(--rim),0 0 0 1px var(--gold)}
+.shift-form dl {display:grid;grid-template-columns:auto 1fr;gap:6px 14px;align-items:baseline}
+.shift-form dl>dt {margin:0;white-space:nowrap}
+.shift-form dd {margin:0;overflow-wrap:anywhere}
+.shift-form .warn {color:var(--gold)}
+/* The face belongs to who wrote the message, not to who is on duty now. */
+#view .bubble.agent[data-by=claude]:before {background:var(--face-claude) center / cover}
+#view .bubble.agent[data-by=codex]:before {background:var(--face-codex) center / cover}
+#view .bubble.agent[data-by=hub]:before {content:"i";display:grid;place-items:center;background:var(--fill-2);color:var(--soft)}
+#view .bubble.agent[data-by=codex]>small,.piece:has(.note[data-by=codex]) summary b {color:#7db7ff}
+@media (max-width:640px) {.duty>button {min-height:36px}}

@@ -1,0 +1,8 @@
+#!/bin/sh
+cd "$(dirname "$0")/.." || exit 1
+if [ "$1" = demo ]; then
+  # Without the packages and settings of the person who starts it: the demo reads nothing of theirs.
+  shift
+  exec /usr/bin/python3 -s -E -B -m demo "$@"
+fi
+exec /usr/bin/python3 -m hub "$@"

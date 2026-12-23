@@ -1,0 +1,19 @@
+{
+  "brand": "Agent Hub",
+  "workspaces": [
+    {"id": "host", "short": "Hub", "folder": "agent-hub", "colour": "#ffb27a", "fill": "#ca6d2c", "pet": "claude"},
+    {"id": "weather", "title": "天气小站", "short": "天气", "folder": "weather-site", "colour": "#8cc8ff", "fill": "#3491f1", "pet": "gemini"},
+    {"id": "journal", "title": "手账 App", "short": "手账", "folder": "journal-app", "colour": "#ff9db8", "fill": "#b24b68", "pet": "codex"},
+    {"id": "pixel", "title": "像素小游戏", "short": "游戏", "folder": "pixel-game", "colour": "#7fe3b0", "fill": "#13b87b", "pet": "grok",
+     "pictures": true},
+    {"id": "paint", "parent": "host", "title": "画图 Agent", "session": "画图 Agent", "short": "画图", "folder": "agent-hub/art",
+     "pet": "deepseek", "about": "插画、图标和壁纸都可以直接说，也可以发参考图。"}
+  ],
+  "usage": {
+    "balance": ".local/share/demo/balance.json",
+    "payer": "天气小站",
+    "notes": {
+      "deepseek": "只算天气小站写天气提示用掉的部分，输入加输出。"
+    }
+  }
+}

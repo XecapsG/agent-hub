@@ -1,0 +1,15 @@
+/* The part Devices of the settings, see devices.js. */
+#devices {display:grid;gap:10px}
+#devices ul {display:grid;gap:8px;margin:0;padding:0;list-style:none}
+#devices li {display:flex;align-items:center;gap:10px}
+#devices li small {margin-left:auto;white-space:nowrap}
+#devices .dv-name {padding:6px 0;overflow-wrap:anywhere;text-align:left;font-size:var(--t-3);background:none}
+#devices .dv-name:hover {text-decoration:underline;text-underline-offset:4px}
+#devices input {flex:1;min-width:0;min-height:38px;padding:5px 14px;border-radius:99px;background:var(--fill-1);box-shadow:var(--sunk)}
+#devices .dv-do,#devices .dv-link {display:flex;flex-wrap:wrap;gap:8px}
+#devices .dv-new {display:flex;flex-wrap:wrap;align-items:center;gap:18px;padding:16px;border-radius:var(--r-2);background:var(--card)}
+#devices .dv-new>div {flex:1 1 230px;display:grid;gap:8px}
+#devices .dv-new p {font-size:var(--t-2)}
+#devices .dv-new strong {font:600 20px ui-monospace,Consolas,monospace;letter-spacing:.06em}
+#devices svg {width:168px;border-radius:var(--r-1);shape-rendering:crispEdges}
+#devices small:empty {display:none}

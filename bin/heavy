@@ -1,0 +1,159 @@
+#!/bin/bash
+# Run one heavy job (test suite, build, render) when there is room, at low priority.
+#   bin/heavy node --test tests/     waits for a slot, runs, returns the job's own exit code
+#   bin/heavy --status               shows slots in use and how many cores are busy
+# Many agents share this machine. One job for every eight threads may always run. More, up to three times as many, may start while a
+# quarter of the cores and enough memory are free: then a queue would only hold the work back. Whoever came first starts first.
+# Each job gets its own TMPDIR in memory, because many tests only wait for the disk. It is removed when the job ends.
+# HEAVY_TMP=disk keeps the usual folder: for big outputs and for tests of the disk itself. A TMPDIR of your own stays.
+set -u
+threads=$(nproc)
+settings=$(dirname "$(readlink -f "$0")")/../config/hub.json
+# "heavy": {"always": 2, "most": 6, "spare": 8} in one line of the settings says otherwise.
+limit() { sed -n 's/^ *"heavy": *{.*"'"$1"'": *\([0-9][0-9]*\)[,} ].*/\1/p' "$settings" 2>/dev/null; }
+base=${HEAVY_SLOTS:-$(limit always)}
+base=${base:-$((threads < 16 ? 1 : threads / 8))}
+most=${HEAVY_MOST:-$(limit most)}
+most=${most:-$((base * 3))}
+busy=${HEAVY_BUSY:-$((threads * 3 / 4))}
+pause=${HEAVY_PAUSE:-1000}
+# The same folder as in hub/names.py: the short name of the Hub from its settings.
+slug=$(sed -n 's/^ *"slug": *"\([a-z][a-z0-9]*\)".*/\1/p' "$settings" 2>/dev/null)
+dir=${HEAVY_DIR:-$HOME/.local/run/${slug:-agents}-hub-heavy}
+line=$dir/line
+shm=${HEAVY_SHM:-/dev/shm}
+proc=${HEAVY_PROC:-/proc}
+spare=${HEAVY_SPARE:-$(limit spare)}
+# Memory in GB that stays free: a fifth of what there is.
+[ -n "$spare" ] || while read -r name size _; do [ "$name" = MemTotal: ] && spare=$(((size >> 20) / 5 + 1)) && break; done <"$proc/meminfo"
+mkdir -p -m 700 "$dir" "$line"
+clock() { REPLY=${EPOCHREALTIME//[!0-9]/}; }
+seen=
+cores() {
+  # Tenths of cores that worked since the reading before, once that is `pause` ms old. Low priority counts as work.
+  # Waiting for the disk does not, unlike in the load average, which said "full" while most cores were free.
+  local user nice system idle disk irq soft steal work all now then before whole
+  read -r _ user nice system idle disk irq soft steal _ <"$proc/stat" || return 1
+  work=$((user + nice + system + irq + soft + steal)) all=$((work + idle + disk))
+  clock
+  now=$REPLY
+  if [ -z "$seen" ]; then seen="$now $work $all"; return 1; fi
+  read -r then before whole <<<"$seen"
+  [ $((now - then)) -ge $((pause * 1000)) ] && [ "$all" -gt "$whole" ] || return 1
+  seen="$now $work $all"
+  REPLY=$(((work - before) * threads * 10 / (all - whole)))
+}
+available() {
+  # Memory in GB that programs can still get.
+  local name size
+  REPLY=0
+  while read -r name size _; do [ "$name" = MemAvailable: ] && REPLY=$((size >> 20)) && return; done <"$proc/meminfo"
+}
+room() {
+  # Only the first in line asks, and its first reading comes after the job before it has started. So extra jobs begin one
+  # at a time, and each is seen at work before the next one.
+  cores && [ "$REPLY" -lt $((busy * 10)) ] && available && [ "$REPLY" -ge "$spare" ]
+}
+ahead() {
+  # The ticket right before this one. Names sort by arrival.
+  local other
+  REPLY=
+  [ -e "$ticket" ] || return 0
+  for other in "$line"/*; do
+    [ "$other" = "$ticket" ] && return 0
+    REPLY=$other
+  done
+}
+memory() {
+  # A folder in memory, held by a lock that ends with the job and its children. A helper then removes it and notes
+  # start, waiting and running time, folder and a fingerprint of the job, never its arguments.
+  local new old held free size
+  # What a killed helper left behind.
+  for old in "$shm"/heavy.??????; do
+    [ -d "$old" ] && [ -O "$old" ] && [ ! -L "$old" ] || continue
+    { exec {held}<"$old"; } 2>/dev/null || continue
+    flock -n "$held" && rm -rf -- "$old"
+    exec {held}<&-
+  done
+  new=$(mktemp -d "$shm/.heavy.XXXXXX" 2>/dev/null) || return 0
+  # Others see it only once it is held.
+  exec {lock}<"$new"
+  flock "$lock"
+  folder=$shm/heavy.${new##*.}
+  mv "$new" "$folder"
+  # It must not be a child of the job, nor hold its slot, its lock or its output.
+  (
+    exec {lock}<&- {fd}>&-
+    setsid bash -c '
+      mark=$( { git --no-optional-locks rev-parse HEAD; git --no-optional-locks diff HEAD; printf "%s\0" "$PWD" "${@:5}"; } 2>/dev/null | sha256sum)
+      exec 9<"$1" && flock 9
+      rm -rf -- "$1"
+      end=${EPOCHREALTIME//[!0-9]/}
+      [ "$(stat -c %s "$2/jobs" 2>/dev/null || echo 0)" -lt 2000000 ] || mv "$2/jobs" "$2/jobs.old"
+      echo "$(($4 / 1000000)) $((($4 - $3) / 1000)) $(((end - $4) / 1000)) ${mark:0:16} $PWD" >>"$2/jobs"
+    ' heavy "$folder" "$dir" "$came" "$REPLY" "$@" </dev/null >/dev/null 2>&1 &
+  )
+  [ "${HEAVY_TMP:-}" != disk ] && [ -z "${TMPDIR:-}" ] || return 0
+  # With little room left the disk is the better place. Both numbers in GB.
+  read -r free size < <(stat -f -c '%a %S' "$shm")
+  available
+  [ $((free * size >> 30)) -ge $((spare / 2)) ] && [ "$REPLY" -ge "$spare" ] && export TMPDIR=$folder
+  return 0
+}
+waiting() { [ -n "$said" ] || { echo "heavy: no free slot, waiting" >&2; said=1; }; }
+if [ "${1:-}" = --status ]; then
+  used=0
+  for ((i = 1; i <= most; i++)); do
+    exec {fd}>>"$dir/slot-$i"
+    if flock -n "$fd"; then flock -u "$fd"; else used=$((used + 1)); fi
+    exec {fd}>&-
+  done
+  cores
+  printf -v nap '%d.%03d' $((pause / 1000)) $((pause % 1000))
+  sleep "$nap"
+  cores && now=$((REPLY / 10)).$((REPLY % 10)) || now=unknown
+  available
+  echo "jobs running: $used, always allowed: $base, up to $most while fewer than $busy cores are busy and $spare GB of memory are free, busy cores: $now, free memory: $REPLY GB, threads: $threads, waiting: $(ls "$line" | wc -l)"
+  exit
+fi
+[ $# -gt 0 ] || { sed -n '2,8p' "$0"; exit 2; }
+# A job inside a job keeps the slot it already has.
+if [ -n "${HEAVY_SLOT:-}" ]; then exec "$@"; fi
+clock
+came=$REPLY
+ticket=$line/$came-$$
+# Others see the ticket only once it is held.
+exec {mine}>"$line/.$$"
+flock "$mine"
+mv "$line/.$$" "$ticket"
+said=
+while ahead; [ -n "$REPLY" ]; do
+  waiting
+  # Its lock ends when that job starts, and also when it was stopped while it waited.
+  if { exec {held}<"$REPLY"; } 2>/dev/null; then
+    flock "$held"
+    exec {held}<&-
+    rm -f "$REPLY"
+  fi
+done
+# First in line.
+while :; do
+  last=$base
+  if room; then last=$most; fi
+  for ((i = 1; i <= last; i++)); do
+    exec {fd}>>"$dir/slot-$i"
+    if flock -n "$fd"; then
+      # Whose slot it is, for the page of the Hub. The lock tells whether it is in use.
+      echo "$$" >"$dir/slot-$i"
+      rm -f "$ticket"
+      exec {mine}>&-
+      clock
+      memory "$@"
+      # The slot is held by this open file and is free again when the job and its children end.
+      HEAVY_SLOT=$i exec nice -n 10 ionice -c 2 -n 7 "$@"
+    fi
+    exec {fd}>&-
+  done
+  waiting
+  sleep 0.3
+done

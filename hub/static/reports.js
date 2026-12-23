@@ -1,0 +1,210 @@
+// One page with three tabs. Reports: milestone reports the controllers wrote with `bin/hub report`.
+// Requests: the owner's own words next to the tasks each board created after them. Decisions is in asks.js.
+import {english,formats,many,say,tr} from "./lang.js";
+import {api,age,esc,when} from "./ui.js";
+import {targets} from "./targets.js";
+import {asksPage} from "./asks.js";
+import {gallery} from "./pictures.js";
+import {sayThis} from "./floating.js";
+
+const clock=at=>formats.time.format(at*1000);
+const date=at=>formats.date.format(at*1000);
+const short=Object.fromEntries(targets.filter(t=>t.short).map(t=>[t.id,t.short]));
+const total=counts=>Object.values(counts).reduce((a,b)=>a+b,0);
+function day(at){
+  const start=new Date();
+  start.setHours(0,0,0,0);
+  const past=Math.ceil((start/1000-at)/86400);
+  return past<=0?tr`Today`:past===1?tr`Yesterday`:date(at);
+}
+const go=(path,html,cls="soft")=>`<button type="button" class="${cls}" data-go="${esc(path)}">${html}</button>`;
+// The host has plan pages instead of a board, and a named piece of work has no page at all.
+const taskPath=(space,id)=>space!=="host"?"task/"+space+"/"+id:/^[1-9][0-9]{0,17}$/.test(id)?"plan/"+id:"";
+// A closed project keeps its reports and answers, but the page no longer has its name.
+const named=projects=>id=>projects[id]||tr`${id} (closed)`;
+const taskLink=(space,t)=>{
+  const to=taskPath(space,t.id),text=t.title===t.id?esc(t.id):`<b>${esc(t.id)}</b>${esc(t.title)}`;
+  return to?go(to,text):`<span class="rp-named">${text}</span>`;
+};
+
+const tabs={reports:tr`Reports`,tasks:tr`Requests`,decide:tr`Decisions`};
+export const tabName=tab=>tabs[tab]||tabs.reports;
+
+export async function reportsPage({tab,only,entry,projects,states,toast,issues,unread,decide}){
+  const name=named(projects),spaces=Object.keys(projects),space=spaces.includes(only)?only:"";
+  if(!Object.hasOwn(tabs,tab))tab="reports";
+  const root=document.createElement("div");
+  root.className="workspace reports-page";
+  const path=(name,s)=>"briefing/"+name+(s?"/"+s:"");
+  const first=tab==="reports"?await api("reports"+(space?"/"+space:"")):null;
+  root.innerHTML=`<div class="rp-bar"><div class="rp-tabs">${Object.entries(tabs).map(([key,name])=>
+      `<button type="button" data-go="${path(key,space)}" aria-pressed="${tab===key}">${name}</button>`).join("")}</div>
+    <div class="rp-filter" role="group" aria-label="${tr`Show only one workspace`}">${["",...spaces].map(s=>
+      `<button type="button" data-go="${path(tab,s)}" data-space="${s||"all"}" aria-pressed="${s===space}">${s?`<span class="full">${projects[s]}</span><span class="short">${short[s]||projects[s]}</span>`:tr`All`}<i class="rp-count" data-unread="${s}" hidden></i></button>`).join("")}</div></div>
+    <div class="rp-body"></div>`;
+  const body=root.querySelector(".rp-body");
+  const count=told=>counts=>{
+    for(const node of root.querySelectorAll("[data-unread]")){
+      const n=node.dataset.unread?counts[node.dataset.unread]:0;
+      node.hidden=!n;node.textContent=n;
+    }
+    told(total(counts),counts);
+  };
+  // With many projects the filter scrolls sideways on a phone. The page is on screen by the next frame.
+  requestAnimationFrame(()=>root.querySelector(".rp-filter [aria-pressed=true]")?.scrollIntoView({block:"nearest",inline:"nearest"}));
+  if(tab==="tasks")await alignment(body,space?[space]:spaces,{projects,states,toast,single:!!space});
+  else if(tab==="decide")await asksPage(body,{...decide,space,entry,projects,name,toast,link:taskLink,count:count(decide.waiting)});
+  else reports(body,first,{projects,name,toast,count:count(unread),space,issues});
+  return root;
+}
+
+function reports(body,page,{projects,name,toast,count,space,issues}){
+  let items=page.items,next=page.next;
+  const list=document.createElement("div"),older=document.createElement("button");
+  older.type="button";older.className="soft rp-older";older.textContent=tr`Earlier reports`;
+  body.append(list,older);
+  if(issues.length)body.insertAdjacentHTML("beforeend",`<details class="rp-old"><summary>${tr`Older records`} · ${tr`${issues.length} ${many(issues.length,"entry","entries")} about the server and due dates`}</summary>${issues.map(i=>`<p><b>${esc(say(i.title))}</b> · ${esc(say(i.action))} ${i.key.startsWith("plan/")?go(i.key,tr`See plan`):""}${
+      i.key.startsWith("boot/")?`<button type="button" class="soft" data-boot="${i.at}">${tr`Got it`}</button>`:""}</p>`).join("")}</details>`);
+  // A power loss stays in the records of the host page. Here the owner can put the notice away.
+  body.addEventListener("click",async e=>{
+    const b=e.target.closest("[data-boot]");
+    if(!b)return;
+    b.disabled=true;
+    try{
+      await api("briefing/seen","POST",{until:Number(b.dataset.boot)});
+      issues.splice(issues.findIndex(i=>i.key.startsWith("boot/")),1);
+      const box=b.closest(".rp-old");
+      b.closest("p").remove();
+      box.querySelector("summary").textContent=`${tr`Older records`} · ${tr`${issues.length} ${many(issues.length,"entry","entries")} about the server and due dates`}`;
+      box.hidden=!issues.length;
+    }catch(err){b.disabled=false;toast(err.message);}
+  });
+  count(page.unread);
+
+  // Read means the title stayed on screen for a second. The "new" mark stays until the next visit.
+  const timers=new Map();
+  let marks=Promise.resolve();
+  const watch=new IntersectionObserver(entries=>{
+    for(const {target,isIntersecting} of entries){
+      clearTimeout(timers.get(target));
+      if(isIntersecting)timers.set(target,setTimeout(()=>read(target),1000));
+    }
+  },{threshold:.9});
+  async function read(title){
+    if(!title.isConnected)return;
+    if(document.hidden){timers.set(title,setTimeout(()=>read(title),1000));return;}
+    watch.unobserve(title);
+    const item=items.find(i=>i.id===Number(title.closest("[data-report]").dataset.report));
+    if(item.read)return;
+    item.read=true;
+    // One after the other, so that the last answer has the last number.
+    marks=marks.then(async()=>{
+      try{count((await api("reports/"+item.id,"POST",{seen:true})).unread);}
+      catch{item.read=false;}
+    });
+  }
+  const card=r=>`<article class="rp-card" data-space="${r.space}" data-report="${r.id}">
+    <div class="rp-where"><b>${esc(name(r.space))}</b>${r.fresh?('<i class="rp-new">'+tr`New`+"</i>"):""}<time title="${esc(when(r.at))}">${clock(r.at)} · ${age(r.at)}</time>${sayThis(r.space,tr`Report “${r.title}”${r.tasks.length?" · "+tr`Task ${r.tasks.map(t=>t.id).join(tr`, `)}`:""}: `)}</div>
+    <h3>${esc(r.title)}</h3><p>${esc(r.summary)}</p>
+    ${r.pictures.length?"<div data-gallery></div>":""}
+    ${r.tasks.length||r.link?`<div class="rp-links">${r.link?go(r.link,tr`Open →`,"rp-open"):""}${r.tasks.map(t=>taskLink(r.space,t)).join("")}</div>`:""}</article>`;
+  function draw(){
+    let name="";
+    const heading=r=>day(r.at)===name?"":`<h2 class="rp-day">${name=day(r.at)}</h2>`;
+    list.innerHTML=items.map(r=>heading(r)+card(r)).join("")||
+      `<p class="empty">${tr`${space?projects[space]+(english?": ":" "):""}No reports yet. When something big is done or an important version is out, the controller puts a report here, with pictures if there are any. Small tasks will not bother you.`}</p>`;
+    older.hidden=!next;
+    for(const node of list.querySelectorAll("[data-report]")){
+      const item=items.find(i=>i.id===Number(node.dataset.report));
+      if(item.fresh&&!item.read)watch.observe(node.querySelector("h3"));
+      node.querySelector("[data-gallery]")?.replaceWith(gallery("/reports/"+item.id,item.title,item.space,item.pictures));
+    }
+  }
+  older.onclick=async()=>{
+    older.disabled=true;
+    try{
+      const more=await api("reports"+(space?"/"+space:"")+"/before/"+next);
+      items=[...items,...more.items];next=more.next;draw();
+    }catch(err){toast(err.message);}
+    older.disabled=false;
+  };
+  draw();
+}
+
+const FEW=8;
+async function alignment(body,spaces,{projects,states,toast,single}){
+  body.innerHTML=`<p class="ta-guide">${tr`What you said, and the tasks that were added to the boards afterwards. `}<b>${tr`Matched by time`}</b>${tr`: tasks created after one message and before the next are listed under it, which can be wrong. `}<b class="sure">${tr`Confirmed by the controller`}</b>${tr`: the controller has checked it.`}</p>`;
+  const line=(space,t)=>{
+    const to=taskPath(space,t.id),state=t.held?"paused":t.state;
+    const html=`<b>${esc(t.title)}</b>${state?`<i class="ta-state" data-state="${esc(state)}">${esc(states[state]||tr`Status unknown`)}</i>`:""}
+      <small>${t.title===t.id?"":esc(t.id)+" · "}${esc(t.owner||tr`not assigned yet`)}${t.at?" · "+tr`changed ${age(t.at)}`:""}</small>`;
+    return to?go(to,html,"ta-task"):`<div class="ta-task">${t.title===t.id?`<b>${esc(t.title)}</b>`:html}</div>`;
+  };
+  const group=(space,name,tasks,sure)=>tasks.length?`<div class="ta-group"><span class="ta-how${sure?" sure":""}">${name} · ${tasks.length}</span>
+    ${tasks.slice(0,FEW).map(t=>line(space,t)).join("")}${tasks.length>FEW?`<div hidden>${tasks.slice(FEW).map(t=>line(space,t)).join("")}</div><button type="button" class="ta-more" data-rest>${tr`Show ${tasks.length-FEW} more`}</button>`:""}</div>`:"";
+  const row=(space,m,problem)=>{
+    const sure=m.tasks.filter(t=>t.confirmed),timed=m.tasks.filter(t=>!t.confirmed);
+    return `<div class="ta-row" data-message="${m.id}"><div class="ta-said"><time title="${esc(when(m.at))}">${day(m.at)} ${clock(m.at)}</time>
+        <p class="clamp">${esc(m.text||tr`(no text)`)}</p>${m.files?`<small>${tr`with ${m.files} ${many(m.files,"picture or file","pictures or files")}`}</small>`:""}<button type="button" class="ta-more" data-all hidden>${tr`Show all`}</button></div>
+      <div class="ta-tasks">${m.understood?`<p class="ta-understood"><span class="ta-how sure">${tr`As the controller understood it`}</span>${esc(m.understood)}</p>`:""}
+        ${group(space,tr`Confirmed by the controller`,sure,true)}${group(space,tr`Matched by time`,timed)}
+        ${m.tasks.length?"":`<p class="ta-none">${problem?tr`The task board cannot be read right now`:space==="host"?tr`The controller marked nothing for this`:tr`No new tasks`}</p>`}</div></div>`;
+  };
+  // Offer the whole text only where three lines cut it.
+  const cut=new ResizeObserver(entries=>{
+    for(const {target} of entries)if(target.classList.contains("clamp"))
+      target.closest(".ta-said").querySelector("[data-all]").hidden=target.scrollHeight<=target.clientHeight+1;
+  });
+  async function section(space){
+    const box=document.createElement("section");
+    box.className="ta-space";box.dataset.space=space;
+    const data=await api("alignment/"+space).catch(err=>({error:err.message}));
+    box.innerHTML=`<h2>${projects[space]}</h2>`;
+    if(data.error){box.insertAdjacentHTML("beforeend",`<p class="empty">${esc(say(data.error))}</p>`);return box;}
+    const rows=document.createElement("div"),older=document.createElement("button");
+    if(space==="host")box.insertAdjacentHTML("beforeend",`<p class="ta-note">${tr`${projects.host} has no task board. This lists what you said and what the controller marked for it.`}</p>`);
+    if(data.problem)box.insertAdjacentHTML("beforeend",`<p class="ta-note gold">${esc(say(data.problem))}</p>`);
+    older.type="button";older.className="soft rp-older";older.textContent=tr`Earlier messages`;
+    // Several projects on one page start with the latest few messages each.
+    let next=data.next,waiting=single?[]:data.messages.slice(4);
+    const show=(messages,problem)=>{
+      const from=rows.childElementCount;
+      rows.insertAdjacentHTML("beforeend",messages.map(m=>row(space,m,problem)).join(""));
+      for(const node of [...rows.children].slice(from))cut.observe(node.querySelector(".clamp"));
+      older.hidden=!waiting.length&&!next;
+    };
+    show(single?data.messages:data.messages.slice(0,4),data.problem);
+    if(!data.messages.length)rows.innerHTML=('<p class="empty">'+tr`You have not sent any messages yet.`+"</p>");
+    older.onclick=async()=>{
+      if(waiting.length){const ready=waiting;waiting=[];show(ready,data.problem);return;}
+      older.disabled=true;
+      try{const more=await api("alignment/"+space+"/before/"+next);next=more.next;show(more.messages,more.problem);}
+      catch(err){toast(err.message);}
+      older.disabled=false;
+    };
+    box.append(rows,older);
+    if(data.others.total){
+      const rest=document.createElement("details");
+      rest.className="ta-others";
+      rest.innerHTML=`<summary>${tr`Other sources`} · ${tr`${data.others.total}${space==="host"?"":tr`, ${data.others.open} unfinished`}`}</summary><p class="ta-note">${tr`From before your first message, or marked by the controller as not asked for by you. Unfinished ones come first.`}</p><div></div>`;
+      rest.ontoggle=async()=>{
+        const list=rest.lastElementChild;
+        if(!rest.open||list.childElementCount)return;
+        list.textContent=tr`Loading…`;
+        try{list.innerHTML=(await api("alignment/"+space+"/others")).tasks.map(t=>line(space,t)).join("");}
+        catch(err){list.textContent="";toast(err.message);rest.open=false;}
+      };
+      box.append(rest);
+    }
+    return box;
+  }
+  body.append(...await Promise.all(spaces.map(section)));
+  body.onclick=e=>{
+    const all=e.target.closest("[data-all]"),rest=e.target.closest("[data-rest]");
+    if(all){
+      const short=all.closest(".ta-said").querySelector("p").classList.toggle("clamp");
+      all.textContent=short?tr`Show all`:tr`Show less`;
+    }
+    if(rest){rest.previousElementSibling.hidden=false;rest.remove();}
+  };
+}

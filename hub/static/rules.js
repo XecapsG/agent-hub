@@ -1,0 +1,320 @@
+import {formats,many,number,say,tr} from "./lang.js";
+import {age,api,esc,opt,when,notice} from "./ui.js";
+import {targets} from "./targets.js";
+
+const controllers=targets.filter(t=>t.kind==="controller");
+const states=["Confirmed","On trial","To be confirmed","Exception","Archived"];
+const sessions=new Map();
+const routeFor=id=>id==="host"?"#chat":"#chat/"+id;
+
+// Only status metadata is shared with the home page, never chat contents.
+export function controllerStatus(id){
+  const snapshot=sessions.get(id);
+  if(!snapshot)return {state:"unknown"};
+  const {checked,state,turnStartedAt}=snapshot;
+  const age=Date.now()-checked;
+  return {state:age>=-30000 && age<600000?state:"unknown",started:seconds(turnStartedAt)};
+}
+// The server names the controller's provider. Until it answers, use the configured seat.
+const makers={gemini:"Gemini",codex:"Codex",claude:"Claude",grok:"Grok",deepseek:"DeepSeek"};
+// A session that a project connects itself names its model in the table.
+const guest=id=>targets.find(t=>t.id===id)?.ai;
+export const agentFor=id=>sessions.get(id)?.agent||makers[guest(id)]||"Claude";
+// How such a session is, in words. A reading that is too old counts as unknown. Undefined for every other chat.
+export function linkFor(id){
+  if(!guest(id))return undefined;
+  const s=sessions.get(id),{state}=controllerStatus(id),now=Date.now()/1000,at=s?.linkAt??null;
+  const silent=at===null||now-at>600||now-at< -30;
+  const link=s?.link==="offline"?"offline":!s?.link||silent||!["idle","active"].includes(state)?"unknown":state==="active"?"busy":s.link;
+  const word={idle:tr`Idle`,busy:tr`Working`,offline:tr`Offline`,unknown:tr`Status unknown`}[link];
+  return {link,word,there:["idle","busy"].includes(link),text:word+(at===null?"":" · "+age(at)+(link==="offline"?tr` still there`:""))};
+}
+export function observeSession(id,data){
+  let snapshot=sessions.get(id)||{};
+  if(data.binding && snapshot.binding && data.binding!==snapshot.binding)snapshot={};
+  if(data.state==="offline")delete snapshot.contextStats;
+  for(const key of ["agent","binding","createdAt","turnStartedAt","state","contextStats","link","linkAt"]){
+    if(Object.hasOwn(data,key))snapshot[key]=data[key];
+  }
+  if(data.state==="idle" || data.state==="offline")snapshot.turnStartedAt=null;
+  snapshot.checked=Date.now();
+  sessions.set(id,snapshot);
+  document.dispatchEvent(new Event("workstatus"));
+  paintSessions();
+}
+function seconds(value){
+  if(!Number.isFinite(value) || value<=0)return null;
+  return value>1e11?value/1000:value;
+}
+function duration(stamp){
+  if(!stamp)return tr`unknown`;
+  const elapsed=Date.now()/1000-stamp;
+  if(elapsed< -30)return tr`wrong time`;
+  const n=Math.max(0,Math.floor(elapsed));
+  if(n<60)return tr`${n} s`;
+  return tr`${(n>=86400?tr`${Math.floor(n/86400)} ${many(Math.floor(n/86400),"day","days")}`+" ":"")+(n>=3600?tr`${Math.floor(n%86400/3600)} h`+" ":"")+Math.floor(n%3600/60)} min`;
+}
+const count=n=>Number.isSafeInteger(n) && n>=0?number.format(n):tr`unknown`;
+function windowReading(stats){
+  const {reportedWindow:w,reportedAt:at,lastInput:n,expectedWindow:expected,cached}=stats||{};
+  const hasWindow=Number.isSafeInteger(w) && w>0;
+  const elapsed=Date.now()/1000-at;
+  const fresh=hasWindow && stats.currentReceipt!==false && !cached && Number.isFinite(at) && elapsed>=-30 && elapsed<=600;
+  const mismatch=fresh && Number.isSafeInteger(expected) && w!==expected;
+  const ratio=Number.isSafeInteger(n) && n>=0 && n<=w && hasWindow?
+    tr` (${(100*n/w).toFixed(1)}%)`:"";
+  const status=mismatch?tr`Differs from the plan`:!fresh?(hasWindow?tr`Last record, waiting for an update`:tr`Waiting for current data`):
+    expected?tr`As planned`:tr`No plan to compare with yet`;
+  const input=tr`Last read ${count(n)}${ratio}`;
+  const stamp=Number.isFinite(at)?tr`recorded ${when(at)}`:"";
+  const brief=hasWindow?(fresh?(tr`Readable`+" "):(tr`Last readable`+" "))+count(w)+(mismatch?(" · "+tr`Differs from the plan`):""):tr`Capacity to be confirmed`;
+  return {status,input,stamp,brief,mismatch,fresh};
+}
+function contextLabel(stats,reading){
+  if(!stats)return tr`Waiting for the controller to connect`;
+  const lines=[tr`Planned setting ${count(stats.targetWindow)}`+" · "+tr`expected readable ${count(stats.expectedWindow)}`,
+    tr`Planned size at which older content is compacted: ${count(stats.compactTarget)}`];
+  if(stats.approvalCheck==="mismatch")lines.push(tr`Current permissions differ from the plan. Check the start settings first`);
+  if(stats.approvalCheck==="workspace")lines.push(tr`Can only write in the workspace, with automatic review on`);
+  if(stats.approvalCheck==="unknown")lines.push(tr`Current permissions not verified yet`);
+  if(reading.mismatch)lines.push(tr`The capacity of this turn is off. Check where the session was first opened`);
+  if(reading.stamp)lines.push(reading.input+" · "+reading.stamp);
+  if(!Number.isSafeInteger(stats.observed))lines.push(tr`Compaction records are not available right now`);
+  else if(stats.observed===0)lines.push(tr`No compaction seen yet`);
+  else{
+    lines.push(tr`${stats.observed} ${many(stats.observed,"compaction","compactions")} seen`+" · "+tr`latest ${when(stats.at)}`);
+    if(stats.observed>=4)lines.push(tr`Reached the number at which a handover is prepared. It happens after you confirm`);
+    const gap=stats.gapSeconds;
+    if(Number.isSafeInteger(gap))lines.push(tr`The last two at the same capacity were ${Math.floor(gap/60)} min ${gap%60} s apart`);
+    lines.push(tr`Read before and after the last compaction: ${count(stats.before)} → ${count(stats.after)}`);
+  }
+  return lines.join("\n");
+}
+// The facts nobody needs at a glance, for a tooltip.
+export function sessionNote(id){
+  const s=sessions.get(id);
+  if(!s?.checked)return "";
+  return tr`Last checked ${formats.clock.format(s.checked)}${s.contextStats?" · "+windowReading(s.contextStats).brief:""}`;
+}
+export function paintSessions(){
+  for(const el of document.querySelectorAll("[data-context]")){
+    const s=sessions.get(el.dataset.context)||{};
+    const age=Date.now()-s.checked;
+    const valid=age>=-30000 && age<=600000 && s.state!=="offline";
+    const stats=valid?s.contextStats:null;
+    const reading=windowReading(stats);
+    el.dataset.windowState=reading.mismatch?"mismatch":reading.fresh?"live":"unknown";
+    if(!el.classList.contains("rule-session")){
+      el.textContent=reading.brief+(el.classList.contains("usage-context") && reading.stamp?
+        " · "+reading.input+" · "+reading.stamp:"");
+      el.title=[reading.input,reading.stamp,tr`See how much can be read at once`].filter(Boolean).join(" · ");
+      continue;
+    }
+    const created=seconds(s.createdAt),turn=seconds(s.turnStartedAt);
+    el.querySelector("b").textContent=valid?(s.state==="idle"?tr`Idle`:s.state==="active"?tr`This turn ${duration(turn)}`:tr`unknown`):tr`Not connected`;
+    el.querySelector("small").textContent=valid?tr`Session length: ${duration(created)}`:tr`Waiting for a reliable time`;
+    el.querySelector(".window-size").textContent=count(stats?.reportedWindow);
+    el.querySelector(".window-state").textContent=reading.status;
+    el.querySelector(".context-stats").textContent=contextLabel(stats,reading);
+    el.title=valid?tr`created ${when(created)}`+" · "+tr`last checked ${when(s.checked/1000)}`:"";
+  }
+}
+setInterval(()=>{if(!document.hidden)paintSessions();},5000);
+
+const labels={scope:tr`Scope`,mode:tr`Mode`,provider:tr`Provider / tool`,effort:tr`Starting effort`,context:tr`Context scope`};
+// Title, mode, effort, context, text. The server knows the three in the middle by these names.
+const starter=[
+  [tr`Bulk checks`,"Checked by script","Default","Smallest excerpt",tr`When input and output are clear and the check can be repeated, prefer a script with a fixed result.`],
+  [tr`Regular work`,"Regular work","medium","Related files and tests",tr`Everyday development with a clear scope. Check the acceptance criteria first, then adjust to the difficulty.`],
+  [tr`Hard debugging`,"Hard debugging","high","Evidence across modules",tr`For faults across modules, failures that are hard to repeat, or higher risk. Provide a failing example, the dependencies and a way back.`],
+  [tr`Final check of a major version`,"Final acceptance","xhigh","Material for an independent review",tr`Only for clear blockers or the final check of a major version. Record the evidence for the risk and keep the review independent.`]
+];
+function tags(profile){
+  if(!profile)return "";
+  const values=profile.mode==="Checked by script"?[profile.scope,profile.mode,profile.context]:
+    [profile.scope,profile.mode,profile.provider,profile.model,profile.effort,profile.context];
+  return '<div class="profile-tags">'+values.filter(Boolean).map(v=>'<span class="pill">'+esc(say(v))+'</span>').join("")+'</div>'+
+    (profile.stop?"<small>"+tr`When to stop or lower the effort`+" · "+esc(profile.stop)+"</small>":"");
+}
+function formProfile(form,item,profiles){
+  if(!profiles){form.querySelector(".rule-profile").hidden=true;return ()=>undefined;}
+  const slot=form.querySelector(".rule-profile");
+  const enabled=slot.querySelector("input");
+  const fields=slot.querySelector("fieldset");
+  const options={};
+  for(const [key,title] of Object.entries(labels)){
+    const label=document.createElement("label"), select=document.createElement("select");
+    select.dataset.field=key;
+    label.append(title,select);
+    for(const value of profiles[key])select.add(new Option(say(value),value));
+    if(item?.profile?.[key])select.value=item.profile[key];
+    options[key]=select;
+    fields.append(label);
+  }
+  const model=document.createElement("input"), stop=document.createElement("input");
+  for(const [field,title,key,max] of [[model,tr`Model name (optional)`,"model",64],[stop,tr`When to stop or lower the effort`,"stop",350]]){
+    const label=document.createElement("label");
+    label.append(title,field);
+    field.dataset.field=key;
+    field.value=item?.profile?.[key]||"";
+    field.maxLength=max;
+    fields.append(label);
+  }
+  model.placeholder=tr`e.g. Gemini Neon. Empty: the controller chooses`;
+  stop.placeholder=tr`e.g. back to normal once the named check passes`;
+  function refresh(){
+    fields.hidden=!enabled.checked;
+    fields.disabled=!enabled.checked;
+    const script=options.mode.value==="Checked by script";
+    options.provider.disabled=options.effort.disabled=model.disabled=script;
+    stop.required=!script && ["xhigh","max"].includes(options.effort.value);
+    stop.parentElement.firstChild.textContent=stop.required?tr`When to stop or lower the effort (required)`:tr`When to stop or lower the effort`;
+  }
+  enabled.checked=!!item?.profile;
+  enabled.onchange=options.mode.onchange=options.effort.onchange=refresh;
+  refresh();
+  return ()=>{
+    if(!enabled.checked)return null;
+    const profile=Object.fromEntries(Object.entries(options).map(([k,v])=>[k,v.value]));
+    const script=profile.mode==="Checked by script";
+    if(script){profile.provider="Controller’s choice";profile.effort="Default";}
+    return {...profile,model:script?"":model.value.trim(),stop:stop.value.trim()};
+  };
+}
+function studioReference(root,data,reload){
+  const area=root.querySelector(".routing");
+  if(!data.profiles){area.hidden=true;return;}
+  area.innerHTML=`<div class="section-head"><h2>${tr`Assignment settings`}</h2><a href="#accounts">${tr`See AI accounts ↗`}</a></div>
+    <p>${tr`Pick a type of task to start a rule from, then set the scope, provider, model, effort and context. The controller checks the recommendation and uses it for new tasks.`}</p>
+    <div class="toolbar"></div>
+    <div class="grid studio-rules"></div>`;
+  for(const [title,mode,effort,context,body] of starter){
+    const btn=document.createElement("button");
+    btn.textContent=title+" · "+(mode==="Checked by script"?tr`script`:effort);
+    btn.onclick=()=>edit({title,body,category:tr`Assignment`,status:"On trial",source:tr`Server workbench`+" · "+tr`assignment template`,
+      profile:{scope:"All projects",mode,effort,context,provider:"Controller’s choice"}},reload,data.profiles);
+    area.querySelector(".toolbar").append(btn);
+  }
+  for(const studio of data.studios||[]){
+    const card=document.createElement("article");
+    card.className="card";
+    const link=studio.url?'<a target="_blank" rel="noopener noreferrer" href="'+esc(studio.url)+'">'+tr`Project rules ↗`+"</a>":"";
+    card.innerHTML=('<div class="row"><h3>'+esc(studio.name)+"</h3>"+link+"</div><small>"+tr`Project’s own text`+" · "+tr`read only`+"</small>");
+    if(!studio.rules.length)card.append(" "+tr`The project rules cannot be read right now`);
+    for(const rule of studio.rules){
+      const details=document.createElement("details");
+      details.open=rule.id==="tiers";
+      details.innerHTML=("<summary>"+esc(rule.title)+"</summary><small>"+esc(say(rule.scope))+" · "+esc(say(rule.status))+" · "+esc(rule.date)+"</small><p>"+esc(rule.body)+'</p><button type="button">'+tr`Start a rule from this`+"</button>");
+      details.querySelector("button").onclick=()=>edit({category:tr`Assignment`,title:rule.title,body:rule.body,status:"To be confirmed",
+        source:studio.name+" · "+rule.id+" · "+rule.date,profile:{scope:studio.name}},reload,data.profiles);
+      card.append(details);
+    }
+    area.querySelector(".studio-rules").append(card);
+  }
+}
+
+function edit(item,reload,profiles){
+  const dialog=document.createElement("dialog");
+  dialog.className="rule-editor";
+  dialog.innerHTML=`<form class="stack">
+    <h2>${item?.id?tr`Edit rule`:tr`New general rule`}</h2>
+    <label>${tr`Name of the rule`}<input name="title" required maxlength="140"></label>
+    <div class="form-grid"><label>${tr`Category`}<input name="category" required maxlength="40" placeholder="${tr`e.g. handover`}"></label>
+    <label>${tr`Status`}<select name="status">${states.map(s=>opt(s,say(s))).join("")}</select></label></div>
+    <div class="rule-profile">
+      <label class="attach-profile"><input type="checkbox">${tr`Set how work is assigned`}</label>
+      <fieldset class="form-grid" hidden></fieldset>
+    </div>
+    <label>${tr`When it applies and what to do`}<textarea name="body" rows="5" maxlength="6000" required></textarea></label>
+    <label>${tr`Source`}<input name="source" required maxlength="300" placeholder="${tr`Meeting, document or decision of the owner`}"></label>
+    <label>${tr`Reason for this change`}<input name="note" required maxlength="500"></label>
+    <small>${tr`The effort is a recommendation and depends on what the model supports. Saving creates a new version. It does not change the project’s text, running tasks, models or permissions.`}</small>
+    <div role="alert"></div>
+    <div class="row"><button type="button">${tr`Cancel`}</button><button class="primary">${tr`Save version`}</button></div>
+  </form>`;
+  const form=dialog.querySelector("form");
+  for(const key of ["title","category","body","source","status"])form.elements[key].value=item?.[key]??(key==="status"?"On trial":"");
+  const profile=formProfile(form,item,profiles);
+  dialog.onclose=()=>dialog.remove();
+  form.querySelector("button").onclick=()=>dialog.close();
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const submit=form.querySelector(".primary");
+    submit.disabled=true;
+    const data=Object.fromEntries(new FormData(form));
+    data.profile=profile();
+    if(item?.id)data.version=item.version;
+    try{
+      await api(item?.id?"rules/"+item.id:"rules",item?.id?"PATCH":"POST",data);
+      dialog.close();
+      await reload();
+    }catch(err){
+      form.querySelector('[role="alert"]').textContent=err.message;
+      submit.disabled=false;
+    }
+  };
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+const sourceLabel=source=>source;
+export function rulesPage(data,reload){
+  const root=document.createElement("div");
+  root.className="rules-page";
+  root.innerHTML=`<section>
+    <div class="section-head"><h2>${tr`How much each controller can read at once`}</h2><small>${tr`In tokens`} · ${tr`click to open the chat`}</small></div>
+    <div class="grid">${controllers.map(({id,name})=>
+      '<a class="card rule-session" data-target="'+id+'" data-context="'+id+'" href="'+routeFor(id)+'"><span>'+name+" ↗</span><b>"+tr`Checking…`+'</b><small></small><div class="window-report">'+tr`Readable, as reported by the AI`+'<strong class="window-size"></strong><span class="window-state"></span></div><small class="context-stats"></small></a>').join("")}</div>
+    <p class="meta">${tr`The capacity is how much can be read at once. Astra reserves about 5%, so a setting of 400K gives about 380K. The percentage only covers what was read last. How much is left right now is not known.`}</p>
+    <p class="meta">${tr`After a reconnect, or when data is older than 10 minutes, the last record is shown. The length of a chat includes waiting time and says nothing about cost.`}</p>
+    <p class="meta">${tr`When a chat gets too long, the AI compacts older content into a summary. This only shows what was seen while the workbench was connected, up to 128 in the last 32 days. Some may be missing.`}</p>
+  </section>
+  <section class="routing"></section>
+  <section><div class="section-head"><h2>${tr`General rules`}</h2><button class="primary">${tr`+ New rule`}</button></div>
+    <p>${tr`Working agreements shared by all projects. Exceptions and special requirements stay in the hub of each project.`}</p>
+    <div class="toolbar"><input type="search" placeholder="${tr`Search titles, text or sources`}" aria-label="${tr`Search rules`}">
+    <select aria-label="${tr`Filter rules`}"><option>${tr`Current rules`}</option>${states.map(s=>opt(s,say(s))).join("")}</select>
+    ${data.guide?`<a href="${esc(data.guide)}" target="_blank" rel="noopener noreferrer">${tr`Assignment and handover guide ↗`}</a>`:""}
+    ${data.review?`<a href="${esc(data.review)}" target="_blank" rel="noopener noreferrer">${tr`Token saving guide ↗`}</a>`:""}</div>
+    <div class="stack rule-list"></div>
+  </section>`;
+  const search=root.querySelector('input[type=search]'),filter=root.querySelector('select');
+  studioReference(root,data,reload);
+  const list=root.querySelector(".rule-list");
+  function draw(){
+    list.replaceChildren();
+    const query=search.value.toLowerCase().trim();
+    for(const item of data.items){
+      if(filter.selectedIndex?item.status!==filter.value:item.status==="Archived")continue;
+      if(![item.title,item.category,item.source,sourceLabel(item.source),item.body,...Object.values(item.profile||{})].join(" ").toLowerCase().includes(query))continue;
+      const card=document.createElement("article");
+      card.className="card rule-entry";
+      card.innerHTML=`<div class="row"><small>${esc(item.category)} · ${tr`version ${item.version}`}</small>
+        <span class="pill" data-status="${esc(item.status)}">${esc(say(item.status))}</span></div>
+        <h3>${esc(item.title)}</h3>${tags(item.profile)}<p>${esc(item.body)}</p>
+        <div class="row"><small>${tr`Source`} · ${tr`${esc(sourceLabel(item.source))} · updated ${when(item.updated)}`}</small>
+        <div><button>${tr`Earlier versions`}</button> <button>${tr`Edit`}</button></div></div>
+        <div class="rule-history" hidden></div>`;
+      const [history,revise]=card.querySelectorAll("button");
+      revise.onclick=()=>edit(item,reload,data.profiles);
+      history.onclick=async()=>{
+        const block=card.querySelector(".rule-history");
+        if(!block.hidden){block.hidden=true;history.textContent=tr`Earlier versions`;return;}
+        try{
+          const result=await api("rules/"+item.id);
+          block.innerHTML=result.history.map(v=>"<div><b>"+tr`version ${v.version}`+" · "+esc(say(v.status))+" · "+esc(v.title)+"</b>"+tags(v.profile)+"<p>"+esc(v.body)+"</p><small>"+when(v.updated)+" · "+esc(sourceLabel(v.source))+" · "+esc(v.note)+"</small></div>").join("");
+          block.hidden=false;
+          history.textContent=tr`Hide history`;
+        }catch(e){notice(e.message);}
+      };
+      list.append(card);
+    }
+    if(!list.children.length)list.textContent=tr`No rules match.`;
+  }
+  search.oninput=draw;
+  filter.onchange=draw;
+  root.querySelector(".primary").onclick=()=>edit(null,reload,data.profiles);
+  draw();
+  requestAnimationFrame(paintSessions);
+  return root;
+}

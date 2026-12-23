@@ -1,0 +1,70 @@
+// The sign-in page. A link from the terminal or from another device carries its code behind the #, which no server and no log gets
+// to see. It is taken out of the address at once and sent only when somebody presses the button, so a program that opens the link
+// to look at it does not use it up. controller/door.py is the other end.
+
+// English, or the language chosen in this browser. A stranger may read nothing but this page, so its few Chinese words have a file of
+// their own. The switch keeps the choice where boot.js looks for it.
+const page=document.documentElement,KEY=page.dataset.hub+"-language",brand=document.title;
+let language;
+try{language=localStorage.getItem(KEY);}catch{/* Private window. */}
+if(!["zh","en"].includes(language))language="en";
+let chinese={};
+const learn=async()=>{if(language==="zh")chinese=(await import("./login-chinese.js")).default;draw();};
+const say=text=>language==="zh"&&Object.hasOwn(chinese,text)?chinese[text]:text,tr=strings=>say(strings[0]);
+
+const form=document.querySelector("form"),words=form.querySelector("p"),box=form.elements.code,button=form.querySelector("button"),said=form.querySelector("output");
+const tongues=document.querySelectorAll("nav button");
+let wrong="",linked=false;
+const known=()=>fetch("/login/known",{cache:"no-store"}).then(r=>r.json()).then(r=>r.known).catch(()=>false);
+// What else stands behind the # is the place in the Hub that was asked for.
+const enter=()=>location.replace("/ultra"+location.hash);
+
+function read(){
+  const code=/^#((?:[0-9a-z]{4}-){2}[0-9a-z]{4})$/i.exec(location.hash)?.[1];
+  if(code)history.replaceState(null,"","/login");
+  else if(box.value)return;
+  box.value=code||"";
+  linked=!!code;
+  wrong="";
+  draw();
+}
+function draw(){
+  page.lang=language==="en"?"en":"zh-CN";
+  document.title=tr`Sign in`+" · "+brand;
+  document.querySelector("h1").textContent=tr`Sign in`;
+  box.setAttribute("aria-label",tr`One-time code`);
+  box.hidden=linked;
+  button.textContent=linked?tr`Remember this device and sign in`:tr`Sign in`;
+  words.innerHTML=linked?tr`Press the button and this device is remembered.<br>From then on this address opens the Hub straight away.`:
+    tr`Signed in on another device? Get a link or code there: <b>Settings → Devices → Add a device</b>.<br>Not yet? Run <b>bin/hub login</b> in a terminal on the server and open its link.`;
+  said.textContent=say(wrong);
+  for(const one of tongues)one.setAttribute("aria-pressed",one.value===language);
+}
+for(const one of tongues)one.onclick=()=>{
+  language=one.value;
+  try{localStorage.setItem(KEY,language);}catch{/* Private window: for this page only. */}
+  draw();learn();
+};
+
+form.onsubmit=async event=>{
+  event.preventDefault();
+  if(!box.value.trim()){box.focus();return;}
+  button.disabled=true;
+  wrong="";draw();
+  try{
+    const answer=await fetch("/login",{method:"POST",headers:{"Content-Type":"application/json","X-Hub":"1"},body:JSON.stringify({code:box.value.trim()})});
+    // Another tab of this browser may have used the same code a moment ago.
+    if(answer.ok||await known())return enter();
+    wrong=(await answer.json()).error;
+    // A code from a link that did not work: show the field, so that another one can be typed.
+    if(answer.status===403){linked=false;box.value="";}
+  }catch{wrong="The server did not answer. Try again.";}
+  draw();
+  button.disabled=false;
+};
+addEventListener("hashchange",read);
+// After a link on another website the browser holds the cookie back once. From here it goes along.
+// The code goes out of the address first, also when this browser needs none.
+read();learn();
+if(await known())enter();
+else{form.hidden=false;if(!box.hidden)box.focus();}

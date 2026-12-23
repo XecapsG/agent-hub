@@ -1,0 +1,49 @@
+/* Her name, the arrows at her sides and the board with all chats: ring.js. The page and the Windows program load this file, so the
+   colours of the page have a value of their own here. */
+.ring-all {position:absolute;box-sizing:border-box;border-radius:22px;background:var(--box,var(--panel,#1c1830f2));backdrop-filter:var(--frost,none);text-shadow:var(--aura,none);color:var(--soft,#c9c2dc);box-shadow:var(--float,0 0 0 1px #6a639080,0 4px 16px #0008);user-select:none;-webkit-touch-callout:none}
+.ring-all {z-index:3;display:grid;grid-template-columns:repeat(var(--across),74px);grid-auto-rows:68px;padding:8px;max-height:356px;overflow-y:auto;scrollbar-width:none}
+.ring-all[hidden] {display:none}
+.ring-all button {position:relative;display:grid;align-content:start;justify-items:center;gap:3px;min-width:0;min-height:0;margin:0;padding:3px 1px 0;border:0;border-radius:14px;background:none;color:inherit;font:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.ring-all button:hover {background:#ffffff14;color:var(--ink,#f4effa)}
+.ring-all button:focus-visible {outline:2px solid var(--space,#d3b6ff);outline-offset:-2px}
+.ring-all button>span {display:block;width:28px;height:28px}
+.ring-all button>span>* {display:block;width:28px;height:28px;border-radius:50%;box-shadow:0 0 0 2px color-mix(in srgb,var(--space,#d3b6ff) 75%,transparent)}
+.ring-all button>span .i {width:15px;height:15px}
+/* The head out of the whole figure. */
+.rg-head {background:var(--raised,#2a2445) no-repeat 50% 9% / 205%}
+.ring-all small {max-width:100%;overflow:hidden;font-size:12px;line-height:15px;color:inherit;text-align:center}
+/* A full name takes two lines at most. */
+.ring-all button {padding-top:4px}
+.ring-all small {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere;text-wrap:balance}
+.ring-all button[aria-pressed=true] {background:var(--drop,color-mix(in srgb,var(--space,#d3b6ff) 22%,transparent));box-shadow:var(--rim,none);color:var(--space,#d3b6ff)}
+.ring-all button:is([data-dot=new],[data-dot=busy])::after {content:"";position:absolute;left:calc(50% + 8px);top:1px;width:11px;height:11px;box-sizing:content-box;border-radius:50%;background:var(--red,#ff5d7e);border:2px solid var(--panel,#1c1830)}
+.ring-all button[data-dot=busy]::after {background:#ffc27d}
+/* It lies exactly over her and lets everything through but the arrows. */
+.ring {position:absolute;inset:0;pointer-events:none;user-select:none;-webkit-touch-callout:none}
+/* Plain letters with a soft light. They stand behind her, so nothing of her is ever covered. */
+.rg-name {position:absolute;z-index:-1;left:0;right:0;bottom:100%;display:flex;align-items:center;justify-content:center;gap:5px;height:22px;color:#fff;font-size:14px;line-height:22px;
+  text-shadow:0 0 3px #0b0816,0 1px 3px #0b0816,0 0 11px var(--space,#d3b6ff),0 0 18px var(--space,#d3b6ff)}
+/* The space around the letters keeps the light from being cut off. */
+.rg-name b {overflow:hidden;padding:18px 20px;margin:-18px -17px;font-weight:650;letter-spacing:.02em;text-overflow:ellipsis;white-space:nowrap}
+.rg-name:is([data-dot=new],[data-dot=busy],[data-dot=else])::before {content:"";flex:none;width:8px;height:8px;box-sizing:border-box;border-radius:50%;background:var(--red,#ff5d7e);box-shadow:0 0 0 2px #0b0816a0,0 0 8px currentColor}
+.rg-name[data-dot=busy]::before {background:#ffc27d}
+/* Somebody else has a new answer. */
+.rg-name[data-dot=else]::before {background:none;border:2px solid var(--red,#ff5d7e)}
+/* Only the sign is to be seen. The button around it is the place to hit. */
+.rg-way {position:absolute;z-index:2;top:calc(54% - 30px);display:grid;place-content:center;width:38px;height:60px;min-width:0;min-height:0;margin:0;padding:0;border:0;border-radius:12px;
+  background:none;box-shadow:none;color:#ffffffb8;cursor:pointer;touch-action:none;-webkit-tap-highlight-color:transparent;
+  opacity:0;visibility:hidden;transition:opacity .22s,visibility .22s}
+.rg-way svg {width:24px;height:60px;overflow:visible;pointer-events:none;fill:none;stroke:currentColor;stroke-width:4;stroke-linecap:round;stroke-linejoin:round;
+  filter:drop-shadow(0 0 1.5px #0b0816) drop-shadow(0 0 6px #0b0816);transition:scale .16s,stroke .16s}
+.rg-way:first-of-type {left:calc(-1*var(--out,30px))}
+.rg-way:last-of-type {right:calc(-1*var(--out,30px))}
+.ring.near:not(.lone) .rg-way {opacity:1;visibility:visible;pointer-events:auto}
+/* The page gives every button a pane under the pointer. Not here. */
+.rg-way:is(:hover,:active,:focus-visible) {background:none;box-shadow:none;color:#fff}
+.rg-way:hover svg {scale:1.08}
+.rg-way:focus-visible {outline:2px solid var(--space,#d3b6ff);outline-offset:-2px}
+/* News lies in the free corner beside the sign. */
+.rg-way[data-dot=new]::after {content:"";position:absolute;left:5px;top:4px;width:10px;height:10px;border-radius:50%;background:var(--red,#ff5d7e)}
+.rg-way:last-of-type[data-dot=new]::after {left:auto;right:5px}
+/* In the hand and beside the open board they would only be in the way. */
+.carried .rg-way,.ring:has(+.ring-all:not([hidden])) .rg-way {opacity:0!important;visibility:hidden!important}

@@ -1,0 +1,112 @@
+/* The sign-in page: the picture and the words of 403.css, and one drop of jelly to press. */
+form {
+  display: grid;
+  gap: 14px;
+  justify-items: start;
+}
+
+[hidden] {
+  display: none;
+}
+
+p {
+  margin: 0 0 6px;
+  text-shadow: 0 1px 8px rgb(0 0 0/.75);
+}
+
+p b {
+  white-space: nowrap;
+  color: #f1eefb;
+  font-weight: 600;
+}
+
+input,button {
+  box-sizing: border-box;
+  min-height: 48px;
+  padding: 0 22px;
+  border: 0;
+  border-radius: 99px;
+  color: #f6f3ff;
+  font: inherit;
+}
+
+input {
+  width: 100%;
+  max-width: 20rem;
+  background: rgb(157 155 255/.09);
+  box-shadow: inset 0 1px 0 rgb(255 255 255/.3),inset 0 0 0 1px rgb(255 255 255/.1),inset 0 -10px 16px -14px #c4b5ff;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+
+input::placeholder {
+  color: #8d87a8;
+}
+
+button {
+  background: linear-gradient(rgb(255 255 255/.2),transparent 46%),linear-gradient(100deg,rgb(196 181 255/.5),rgb(242 163 94/.44));
+  box-shadow: inset 0 1px 0 rgb(255 255 255/.55),inset 0 0 0 1px rgb(255 255 255/.16),0 10px 26px -12px #c4b5ff;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+nav {
+  display: flex;
+  gap: 4px;
+  margin-top: 26px;
+}
+
+nav button {
+  min-height: 38px;
+  padding: 0 14px;
+  background: none;
+  box-shadow: none;
+  color: #a9a3c2;
+  font-size: 14px;
+  font-weight: 400;
+}
+
+nav [aria-pressed=true] {
+  background: rgb(157 155 255/.14);
+  color: #f6f3ff;
+}
+
+button:hover {
+  filter: brightness(1.14);
+}
+
+button:active {
+  transform: scale(.97);
+}
+
+button:disabled {
+  opacity: .5;
+}
+
+:focus-visible {
+  outline: 2px solid #c5dafa;
+  outline-offset: 2px;
+}
+
+output {
+  min-height: 1.7em;
+  color: #ffc48a;
+}
+
+/* On a phone the words lie below her face. */
+@media(max-width:700px) {
+  body {
+    align-items: flex-end;
+    background-position: 72% top;
+  }
+  main {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: none;
+    padding: 7rem 1.6rem 1.2rem;
+    background: linear-gradient(transparent,rgb(20 18 31/.86) 6.5rem,rgb(20 18 31/.95));
+  }
+  input {
+    max-width: none;
+  }
+}

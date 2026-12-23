@@ -1,0 +1,45 @@
+"""What this installation is called, where it is reached and how people sign in, all from config/hub.json.
+
+- brand: the name on the page and in what the AIs are told.
+- slug: the same in small letters. Folders, units, the board folder of an added project and what a browser keeps are named with it.
+  Changing it later loses the way to what is stored under the old one.
+- address: the page as its owner opens it, such as https://box.example.ts.net:8443. Requests for another name are refused.
+- language: in which the AIs write to the owner, such as English. The language of the page is chosen on the page.
+- sign_in: who checks the login, see WAYS in hub/config.py. load_config() there refuses a missing or unknown one.
+"""
+from pathlib import Path
+import re
+from urllib.parse import urlsplit
+
+from .config import WAYS, installed
+
+SETTINGS = installed()
+BRAND, SLUG = SETTINGS["brand"], SETTINGS["slug"]
+
+
+def fits(ok, what):
+    if not ok:
+        raise ValueError("config/hub.json: "+what)
+
+
+fits(isinstance(BRAND, str) and BRAND.strip() == BRAND != "" and BRAND.isprintable() and not set(BRAND) & set("<>&\"'`\\{}%"),
+     "`brand` is one short name without markup")
+fits(isinstance(SLUG, str) and re.fullmatch(r"[a-z][a-z0-9]{0,15}", SLUG), "`slug` has small letters and digits only, at most 16")
+LANGUAGE = SETTINGS["language"]
+fits(isinstance(LANGUAGE, str) and re.fullmatch(r"[^\W\d_]+( [^\W\d_]+){0,3}", LANGUAGE), "`language` is the name of a language, such as English")
+WAY = SETTINGS["sign_in"]
+LOGIN = WAYS.get(str(WAY), "login")
+ORIGIN = SETTINGS["address"]
+# Only `tailscale` needs https here. controller/door.py lets `device` use http://127.0.0.1:8190 and refuses other plain addresses with a sentence.
+fits(isinstance(ORIGIN, str) and re.fullmatch(r"(https%s://[a-z0-9.-]+(:[0-9]{1,5})?)?" % ("" if WAY == "tailscale" else "?"), ORIGIN),
+     "`address` looks like https://box.example.ts.net:8443")
+HOST = urlsplit(ORIGIN).netloc  # With the port, as a browser sends it. Empty: no page can write.
+HOSTNAME = urlsplit(ORIGIN).hostname or ""
+
+RUN = Path.home()/".local/run"/(SLUG+"-hub")  # Sockets and locks.
+HEAVY = RUN.with_name(SLUG+"-hub-heavy")  # The queue of bin/heavy.
+SEAT = SLUG+"-seat"  # The user service of a chat is SEAT@<id>.service, its window lies on the tmux socket SEAT-<id>.
+
+
+def unit(ident):
+    return f"{SEAT}@{ident}.service"

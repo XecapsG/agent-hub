@@ -1,0 +1,198 @@
+"""Token counts of Claude Code from its session files. The only code that may open files under ~/.claude/projects.
+
+It takes exactly this: the counts in message.usage, the model, the
+time, the ids that count each answer once, and the project folder. `keep` drops everything else while a line is decoded,
+so no text ever reaches a variable of this module, a table, a log or an error message. Ids are stored as one-way hashes.
+
+An answer stands on several lines with the same counts. It counts once, under message id + request id, also when a
+resumed session repeats it in another file. What was counted stays counted when Claude Code deletes a file.
+Tables: usage_slots (for the page, shared with other providers), claude_calls (one row per answer), claude_files.
+`python3 -m hub.claude_usage` makes one pass. The service starts it as a process of its own at low priority.
+"""
+import argparse
+from datetime import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import time
+
+from .config import ROOT, load_config
+from .health import reference
+from .metering import studio
+from .store import Store
+from .system import command
+from .usage import NAMES, UNKNOWN, valid
+
+SLOT = 300  # Seconds.
+PIECE = 32 * 1024 * 1024  # Bytes read between two short transactions.
+PAUSE = 0.02
+STATE = "usage/claude-files"
+COUNTS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
+HOUR = "ephemeral_1h_input_tokens"
+KEYS = {"type", "timestamp", "requestId", "cwd", "message", "id", "model", "usage", "cache_creation", HOUR, *COUNTS}
+
+
+def keep(pairs):
+    return {k: v for k, v in pairs if k in KEYS}
+
+
+def answer(line):
+    """The numbers of one line. None: no answer of a model. False: an answer that cannot be read."""
+    if b'"usage":' not in line or b'"type":"assistant"' not in line:
+        return None
+    try:
+        row = json.loads(line, object_pairs_hook=keep)
+        if row.get("type") != "assistant":
+            return None
+        message = row["message"]
+        usage, model = message["usage"], message["model"]
+        if model == "<synthetic>":  # Claude Code's own error lines.
+            return None
+        counts = [usage[k] for k in COUNTS]
+        hour = (usage.get("cache_creation") or {}).get(HOUR)
+        if not all(map(valid, counts)) or not re.fullmatch(r"[A-Za-z0-9._:@/\[\]-]{1,80}", model):
+            return False
+        ident = f"{message['id']} {row.get('requestId') or ''}"
+        return {"ref": int.from_bytes(hashlib.sha256(ident.encode()).digest()[:8], "big") >> 1,
+                "at": int(datetime.fromisoformat(row["timestamp"]).timestamp()), "model": model, "cwd": row.get("cwd"),
+                "fresh": counts[0], "cached": counts[1], "cache_write": counts[2], "output": counts[3],
+                "hour_write": hour if valid(hour) else None}
+    except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+        return False  # Never pass the error on: a JSONDecodeError carries the whole line.
+
+
+def encoded(path):
+    """How Claude Code turns a folder into a name."""
+    return re.sub(r"[^A-Za-z0-9]", "-", str(path))
+
+
+def owner(folder, home, names):
+    """The project of a session folder. None: begun in the home folder or in /tmp, so the working folder decides."""
+    for name in sorted(names, key=len, reverse=True):
+        start = encoded(home/name)
+        if folder == start or folder.startswith(start+"-"):  # Worktrees and subfolders included.
+            return names[name]
+    return None if folder == encoded(home) or re.match(r"-tmp(-|$)", folder) else UNKNOWN
+
+
+def files(home):
+    """Every session file with its state, the latest first. Links are not followed."""
+    base, found = home/".claude/projects", []
+    for folder, _, names in os.walk(base):
+        for name in names:
+            path = Path(folder)/name
+            if path.suffix != ".jsonl":
+                continue
+            try:
+                info = path.lstat()
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode):
+                found.append((info.st_mtime, path, path.relative_to(base).parts, info))
+    return [row[1:] for row in sorted(found, key=lambda row: row[0], reverse=True)]
+
+
+def piece(path, inode, offset):
+    """Answers from the next part of a file: rows, unreadable lines, new offset. A line still being written waits."""
+    rows, bad, start = {}, 0, offset
+    with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC), "rb") as handle:
+        if os.fstat(handle.fileno()).st_ino != inode:
+            return [], 0, None  # Replaced since the folder was read. The next pass takes the new file.
+        handle.seek(offset)
+        while offset-start < PIECE:
+            line = handle.readline()
+            if not line.endswith(b"\n"):
+                break
+            offset += len(line)
+            row = answer(line)
+            if row is False:
+                bad += 1
+            elif row and total(row) > total(rows.get(row["ref"])):
+                first = rows.get(row["ref"])
+                rows[row["ref"]] = {**row, "at": first["at"]} if first else row
+    return list(rows.values()), bad, offset
+
+
+def total(row):
+    return row["fresh"]+row["cached"]+row["cache_write"]+row["output"] if row else 0
+
+
+def book(db, file, row, project):
+    """One answer into both tables. A later line with higher counts adds the difference only."""
+    old = db.execute("SELECT * FROM claude_calls WHERE ref=?", (row["ref"],)).fetchone()
+    if total(old) >= total(row):
+        return
+    at, model, project = (old["at"], old["model"], old["project"]) if old else (row["at"], row["model"], project)
+    db.execute("INSERT OR REPLACE INTO claude_calls VALUES(?,?,?,?,?,?,?,?,?,?)",
+               (row["ref"], old["file"] if old else file, at, project, model, row["fresh"], row["cached"],
+                row["cache_write"], row["hour_write"], row["output"]))
+    more = [row[k]-(old[k] if old else 0) for k in ("fresh", "cached", "cache_write", "output")]
+    db.execute("""INSERT INTO usage_slots(provider,project,at,model,fresh,cached,cache_write,output,calls)
+                  VALUES('claude',?,?,?,?,?,?,?,?) ON CONFLICT(provider,project,at,model) DO UPDATE SET
+                  fresh=fresh+excluded.fresh,cached=cached+excluded.cached,cache_write=cache_write+excluded.cache_write,
+                  output=output+excluded.output,calls=calls+excluded.calls""",
+               (project, at-at % SLOT, model, *more, 0 if old else 1))
+
+
+def collect(store, home, names=NAMES, pause=PAUSE):
+    """One pass over everything that was added since the last one."""
+    if not store.cache(STATE)[0]:
+        store.cache_put(STATE, time.time(), {"complete": False, "since": None, "bad": 0})
+    with store.db() as db:
+        known = {r["name"]: r for r in db.execute("SELECT * FROM claude_files")}
+    left = 0
+    for path, parts, info in files(home):
+        name = hashlib.sha256("/".join(parts).encode()).hexdigest()[:24]
+        row = known.get(name)
+        same = row and row["inode"] == info.st_ino and row["done"] <= info.st_size
+        done = row["done"] if same else 0
+        if same and row["size"] == info.st_size:
+            continue
+        project, session = owner(parts[0], home, names), Path(parts[1]).stem
+        while True:
+            try:
+                rows, bad, end = piece(path, info.st_ino, done)
+            except OSError:
+                end = None
+            if end is None:
+                left += 1
+                break
+            last = end-done < PIECE
+            with store.db(True) as db:
+                # While the end of a file is still being written its size stays unknown, so the next pass looks again.
+                db.execute("""INSERT INTO claude_files(name,session,helper,inode,size,done,bad) VALUES(?,?,?,?,?,?,?)
+                              ON CONFLICT(name) DO UPDATE SET inode=excluded.inode,size=excluded.size,done=excluded.done,
+                              bad=bad+excluded.bad""",
+                           (name, reference("claude", session), len(parts) > 2, info.st_ino, end if last else None, end, bad))
+                file = db.execute("SELECT id FROM claude_files WHERE name=?", (name,)).fetchone()[0]
+                for item in rows:
+                    book(db, file, item, project or studio(item["cwd"], home, names))
+            done = end
+            if last:
+                break
+            time.sleep(pause)
+    with store.db() as db:
+        since = db.execute("SELECT min(at) FROM claude_calls").fetchone()[0]
+        bad = db.execute("SELECT coalesce(sum(bad),0) FROM claude_files").fetchone()[0]
+    store.cache_put(STATE, time.time(), {"complete": not left, "since": since, "bad": bad})
+
+
+def start():
+    """One pass in a process of its own, so that it never holds up the service."""
+    return command(["nice", "-n", "15", "ionice", "-c", "3", "env", "PYTHONPATH="+str(ROOT), sys.executable,
+                    "-m", "hub.claude_usage"], timeout=1800)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="hub.claude_usage")
+    parser.add_argument("--db", type=Path, default=ROOT/"data/hub.sqlite3")
+    args = parser.parse_args()
+    collect(Store(args.db), Path(load_config()["project_root"]))
+
+
+if __name__ == "__main__":
+    main()

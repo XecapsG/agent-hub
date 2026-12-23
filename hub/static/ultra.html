@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en" data-hub="%SLUG%">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0c0c0e">
+<title>%BRAND%</title>
+<link rel="manifest" href="/app.webmanifest">
+<link rel="icon" href="/app-192.png">
+<link rel="apple-touch-icon" href="/app-192.png">
+<link rel="stylesheet" href="/ultra.css">
+<link rel="stylesheet" href="/overview.css">
+<link rel="stylesheet" href="/brief.css">
+<link rel="stylesheet" href="/health.css">
+<link rel="stylesheet" href="/reports.css">
+<link rel="stylesheet" href="/floating.css">
+<link rel="stylesheet" href="/pieces.css">
+<link rel="stylesheet" href="/ring.css">
+<link rel="stylesheet" href="/load.css">
+<link rel="stylesheet" href="/shift.css">
+<link rel="stylesheet" href="/thumbs.css">
+<link rel="stylesheet" href="/switcher.css">
+<script src="/boot.js"></script>
+<script type="module" src="/ultra.js"></script>
+</head>
+<body data-variant="b2">
+<div id="wall" aria-hidden="true"></div>
+<header>
+  <div class="workspaces">
+    <button class="icon" id="menu" aria-label="Open chats" aria-controls="rail" aria-expanded="false" data-icon="menu"></button>
+    <button class="brand" id="home" title="Back to the controller" aria-label="%BRAND% controller">
+      <span>%BRAND%</span>
+      <small></small>
+    </button>
+    <nav aria-label="Switch workspace"></nav>
+  </div>
+  <div id="status" role="group" aria-label="State of the server and the models">
+    <button id="statusIcon" class="icon" data-go="server" data-icon="pulse" aria-label="Hardware and services" title="Hardware and services"></button>
+    <button id="hardware" data-go="server" aria-label="Temperatures and GPU memory. Click for hardware and services"></button>
+    <button id="connections" data-go="usage" aria-label="Quota left per model. Click for usage and quota"></button>
+  </div>
+  <div class="tools row">
+    <button id="pendingButton" title="Decisions" aria-label="Decisions"><span data-icon="clock"></span><span class="wide">Decisions</span><span id="decisionCount">–</span></button>
+    <button id="tasksButton" title="Tasks" aria-label="Tasks"><span data-icon="list"></span><span class="wide">Tasks</span><span id="tasksCount">–</span></button>
+    <button id="briefs" title="Reports" aria-label="Reports"><span data-icon="book"></span><span class="wide">Reports</span><span id="reportCount" hidden></span></button>
+    <button id="refresh" class="icon" aria-label="Refresh" title="Refresh" data-icon="refresh"></button>
+  </div>
+</header>
+<main>
+  <div id="strip" role="toolbar" aria-label="Shortcuts" aria-orientation="vertical"></div>
+  <section id="rail" aria-label="Session">
+    <div class="rail-head">
+      <div class="row">
+        <button id="create" class="primary fill"><span data-icon="plus"></span>New agent</button>
+        <button id="searchOpen" class="icon" data-icon="search" aria-label="Search" title="Search · Ctrl K" aria-expanded="false" aria-controls="find"></button>
+        <button id="closeRail" class="icon" data-icon="close" aria-label="Hide chats"></button>
+      </div>
+      <label class="find" hidden><span data-icon="search"></span><input type="search" id="find" placeholder="Search chats, tools or results" aria-label="Search chats, tools or results" autocomplete="off"><kbd>Ctrl K</kbd></label>
+    </div>
+    <div id="hosted"></div>
+    <div id="list"><p class="empty">Loading chats…</p></div>
+    <div id="shelves"></div>
+    <div id="bulk" hidden></div>
+    <footer><button class="side-action" data-new-project aria-haspopup="dialog"><span data-icon="plus"></span>New project</button><button class="side-action" id="manager" aria-haspopup="dialog"><span data-icon="settings"></span>Settings</button></footer>
+  </section>
+  <section id="thread" aria-label="Task chat">
+    <div id="topic" class="row"></div>
+    <aside id="miniPanel" hidden aria-label="Current brief">
+      <div class="head row"><span data-icon="page"></span><h2>Current brief</h2>
+        <button class="icon push" id="pin" aria-label="Pin the brief" title="Pin the brief" data-icon="pin" hidden></button>
+        <button class="icon" id="shut" data-icon="close" aria-label="Close the brief"></button>
+      </div>
+      <div id="brief"></div>
+    </aside>
+    <div id="notice" role="status"></div>
+    <div id="view"></div>
+  </section>
+  <button id="cover" aria-label="Close panel" tabindex="-1"></button>
+
+</main>
+<dialog id="sheet" aria-labelledby="heading">
+  <div class="row dialog-head"><h2 id="heading" class="fill"></h2><button class="icon" id="close" aria-label="Close" data-icon="close"></button></div>
+  <div id="panel"></div>
+  <div id="problem" class="error" role="alert"></div>
+</dialog>
+<div id="toast" role="status" hidden><span></span><button id="undo" hidden>Undo</button></div>
+<div hidden>
+  <button id="attention"></button>
+</div>
+<div id="recording" hidden role="status"><span></span><a href="#chat">Back to the chat</a><button type="button">Stop dictation</button></div>
+<dialog id="decisions" aria-labelledby="decision-heading">
+  <div class="row dialog-head"><h2 id="decision-heading" class="fill">Permission requests</h2><button id="close-decisions">Close</button></div>
+  <div id="requests" class="stack"></div>
+</dialog>
+<dialog id="viewer" aria-label="Delivery viewer"></dialog>
+</body>
+</html>

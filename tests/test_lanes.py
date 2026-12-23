@@ -1,0 +1,189 @@
+"""Many chats through one connection: hub/static/lane.js in Node against the real handler, with breaks and a restart of the server."""
+from http.server import ThreadingHTTPServer
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import threading
+import time
+import unittest
+from unittest import mock
+
+from controller import lanes
+from controller.gateway import OwnerHandler
+from hub.store import Problem
+
+HERE = Path(__file__).resolve().parent
+CHATS = [f"chat-{n}" for n in range(9)]
+
+
+class Truth:
+    """What was said in each chat. A stream begins with everything so far and goes on with what is new, like a seat."""
+    def __init__(self):
+        self.said, self.news, self.streams = {chat: [] for chat in CHATS}, threading.Condition(), 0
+
+    def add(self, chat):
+        with self.news:
+            self.said[chat].append(f"{chat}, sentence {len(self.said[chat])}")
+            self.news.notify_all()
+
+    def stream(self, chat, server):
+        with self.news:
+            self.streams += 1
+            seen = len(self.said[chat])
+            first = {"turns": self.said[chat][:]}
+        try:
+            yield first
+            while not server.ended:
+                with self.news:
+                    self.news.wait_for(lambda: len(self.said[chat]) > seen, .2)
+                    more = self.said[chat][seen:]
+                    seen += len(more)
+                yield from ({"message": text} for text in more) if more else [{"waiting": True}]
+        finally:
+            with self.news:
+                self.streams -= 1
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads, allow_reuse_address = True, True
+
+    def __init__(self, truth, port=0):
+        links = self.links = []
+        self.ended, self.dead = False, 0  # Lanes opened before the last freeze bring nothing any more, and nobody says so.
+        server = self
+
+        class Handler(OwnerHandler):
+            lanes = lanes.Lanes()
+
+            def setup(self):
+                super().setup()
+                links.append(self.connection)
+
+            def who(self):
+                return self.headers.get("X-Who", "owner")
+
+            def trust(self):
+                if self.headers.get("X-Hub") != "1":
+                    raise Problem(403, "No")
+
+            def entrance(self, target):
+                class Gateway:
+                    @staticmethod
+                    def stream(actor, action, body):
+                        if body.get("ticket") != "good":
+                            raise Problem(409, "Please connect again.")
+                        yield from truth.stream(target, server)
+                return Gateway
+
+            def lane(self, body):
+                write, real, born = self.wfile.write, self.wfile, server.dead
+
+                class Still:
+                    closed = False
+                    flush = staticmethod(lambda: None)
+
+                    @staticmethod
+                    def write(data):
+                        return len(data) if server.dead > born else write(data)
+                self.wfile = Still
+                try:
+                    super().lane(body)
+                finally:
+                    self.wfile = real
+        super().__init__(("127.0.0.1", port), Handler)
+        threading.Thread(target=self.serve_forever, args=(.05,), daemon=True).start()
+
+    def cut(self):
+        """All connections break at once."""
+        for link in self.links:
+            try:
+                link.shutdown(2)
+            except OSError:
+                pass
+        self.links.clear()
+
+    def end(self):
+        self.ended = True
+        self.shutdown()
+        self.server_close()
+        self.cut()
+
+
+class LaneTests(unittest.TestCase):
+    def test_nothing_is_lost_or_doubled(self):
+        truth, stop = Truth(), threading.Event()
+        servers = [Server(truth)]
+        port = servers[0].server_port
+        self.addCleanup(lambda: servers[-1].end())
+
+        def talk():
+            for n in range(10**6):
+                if stop.wait(.004):
+                    return
+                truth.add(CHATS[n*7 % 9])
+        talker = threading.Thread(target=talk, daemon=True)
+        talker.start()
+        node = subprocess.Popen([shutil.which("node"), str(HERE/"lane_check.mjs"), f"http://127.0.0.1:{port}", *CHATS], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: (node.kill(), node.wait(), node.stdin.close(), node.stdout.close(), node.stderr.close()))
+        seen = []
+        for line in node.stdout:
+            word, _, rest = line.strip().partition(" ")
+            seen.append(word)
+            if word == "cut":
+                servers[-1].cut()
+            elif word == "restart":
+                servers[-1].end()
+                time.sleep(.3)
+                servers.append(Server(truth, port))
+            elif word == "still":
+                servers[-1].dead += 1
+            elif word == "quiet":
+                stop.set()
+                talker.join()
+            elif word == "streams":  # Those that nobody listens to have ended on the server as well.
+                end = time.monotonic()+12
+                while truth.streams != int(rest) and time.monotonic() < end:
+                    time.sleep(.05)
+                self.assertEqual(truth.streams, int(rest))
+            elif word == "have":
+                have = json.loads(rest)
+                self.assertEqual({chat: have[chat] == truth.said[chat] for chat in CHATS}, dict.fromkeys(CHATS, True))
+                break
+            node.stdin.write("ok\n")
+            node.stdin.flush()
+        else:
+            self.fail(node.stderr.read())
+        self.assertEqual([w for w in seen if w not in ("streams",)], ["cut", "restart", "still", "quiet", "have"])
+        self.assertGreater(min(len(rows) for rows in truth.said.values()), 50)
+
+    def test_a_lane_belongs_to_one_person_and_a_slow_page_is_given_up(self):
+        all_, name, lines = lanes.Lanes(), "a"*32, []
+        done = threading.Thread(target=all_.serve, args=("owner", name, lines.append), daemon=True)
+        done.start()
+        while not lines:
+            time.sleep(.01)
+        self.assertRaises(Problem, all_.find, "other", name)
+        self.assertRaises(Problem, all_.serve, "owner", name, lines.append)
+        lane = all_.find("owner", name)
+        lane.put(1, data="one")
+        all_.drop("owner", name, 1)
+        self.assertRaises(BrokenPipeError, lane.put, 1, data="x")
+        lane.put(2, data="two")
+        while len(lines) < 3:
+            time.sleep(.01)
+        lane.closed.set()
+        self.assertRaises(BrokenPipeError, lane.put, 2, data="x")
+        done.join(lanes.BEAT+2)
+        self.assertFalse(done.is_alive() or all_.open)
+        self.assertEqual([json.loads(line) for line in lines if line.strip()], [{}, {"id": 1, "data": "one"}, {"id": 2, "data": "two"}])
+        with mock.patch.multiple(lanes, FULL=1, PATIENCE=1):
+            slow = lanes.Lane()
+            slow.put(1, data="a")
+            self.assertRaises(BrokenPipeError, slow.put, 1, data="b")
+            self.assertTrue(slow.closed.is_set())
+
+
+if __name__ == "__main__":
+    unittest.main()

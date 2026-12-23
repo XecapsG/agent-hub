@@ -1,0 +1,202 @@
+"""Project-scoped projections of the native plan list and the projects' task boards."""
+from collections import Counter
+from pathlib import Path
+import time
+
+from . import deliveries
+from .store import Problem
+from .extras import Project, extra
+from .readonly import read_json
+from .system import timestamp
+from .targets import BUILT_IN, CODED, TARGETS, workspaces
+from .work import handle, plain
+
+# The built-in workspaces. workspaces() also names the added projects.
+SPACES = tuple(t.id for t in BUILT_IN.values() if t.kind == "controller")
+# An added project keeps its board here. controller/workspaces.py writes the first one.
+BOARD = Project.board
+STATES = ("active", "blocked", "review", "queued", "paused", "done")
+HOST_STATES = {"Idea": "queued", "Planned": "queued", "In progress": "active", "On hold": "paused", "Done": "done"}
+EVENTS = {"assign": "task logged", "start": "started", "progress": "progress", "handoff": "handover",
+          "review": "delivered for review", "done": "finished", "pause": "paused", "blocked": "blocked",
+          "reopen": "reopened", "resume": "resumed", "drop": "Dropped"}
+
+
+def root_for(cfg, space):
+    if space == "host" or space not in TARGETS or TARGETS[space].kind != "controller":
+        raise Problem(404, "Workbench not found")
+    project = TARGETS[space].folder.name
+    if (not cfg.get("project_root") or project in cfg.get("exclude", ()) or
+            cfg.get("projects", {}).get(project, {}).get("hidden")):
+        raise Problem(404, "The workbench is not available")
+    return Path(cfg["project_root"]) / project
+
+
+def board(store, cfg, space):
+    if space == "host":
+        from . import todos
+        taken, events = todos.board(store)
+        return {"hub": True, "events": events, "tasks": taken+[{"id": str(p["id"]), "title": p["title"], "owner": "host",
+                           "state": HOST_STATES.get(p["status"]), "dueAt": p["target"],
+                           "updatedAt": p["updated"], "version": str(p["version"]),
+                           "association": next((tag for tag in p["tags"] if tag.startswith("HUB-")), None)}
+                          for p in store.plans() if not p["archived"]]}
+    try:
+        data = read_json(root_for(cfg, space) / extra(space).board)
+        if not isinstance(data, dict) or not isinstance(data.get("tasks"), list):
+            raise ValueError()
+        if not isinstance(data.get("events", []), list):
+            raise ValueError()
+        return data
+    except (OSError, ValueError, RecursionError) as exc:
+        raise Problem(503, "The project’s task board is not available right now") from exc
+
+
+def person(data, value):
+    """A project names its agents by handle. The host controller may name its helpers in plain words."""
+    return handle(value) or (plain(value, 40) if data.get("hub") else "")
+
+
+def cards(data, space, now):
+    tasks = [t for t in data["tasks"] if isinstance(t, dict) and handle(t.get("id"))]
+    counts = Counter(t["id"] for t in tasks)
+    for t in tasks:
+        # A task that a project closed without doing it. The pages tell it apart by `dropped`, see overview.digest().
+        uid, state = t["id"], "done" if t.get("state") == "closed" else t.get("state")
+        if (counts[uid] != 1 or state not in STATES or t.get("role") == "management"
+                or uid == extra(space).manager):
+            continue
+        at = timestamp(t.get("updatedAt"))
+        if not at or at > now + 30:
+            continue
+        yield t, {"space": space, "id": uid, "state": state, "at": at,
+                  "title": plain(t.get("title"), 110) or uid, "owner": person(data, t.get("owner")),
+                  "due": timestamp(t.get("dueAt"))}
+
+
+def linked(store, cfg, space, now, uid=None):
+    data = board(store, cfg, space)
+    links = {r["id"]: r for r in store.task_links(space) if r["action"] == "create"}
+    root = root_for(cfg, space) if space != "host" else None
+    records, rulings = deliveries.submissions(root, space)
+    rulings = extra(space).approvals(root, rulings)
+    team = roster(cfg, space)["reviewer"]
+    owners = {t["id"]: t.get("owner") for t in data["tasks"] if isinstance(t,dict) and handle(t.get("id"))}
+    entries, pins, checks = [], [], []
+    for task, card in cards(data, space, now):
+        if uid is not None and card["id"] != uid:
+            continue
+        key = task.get("association") if space == "host" else card["id"]
+        link = links.pop(key, None)
+        if link:
+            card["due"] = card["due"] or timestamp(link["dueAt"])
+            card["reviewer"] = link["reviewer"]
+            card["requested"] = link["executor"]
+            card["requestedModel"] = link.get("requestedModel")
+            card["request"] = link.get("request")
+        card["reviewer"] = handle(task.get("reviewer")) or card.get("reviewer")
+        if space == "host" and link:
+            card["owner"] = link["executor"] or card["owner"]
+        card["held"] = bool(task.get("hold") or task.get("paused") or task.get("onHold"))
+        rows = records.get(card["id"], []) if records is not None else None
+        deliveries.briefing(card, task, rows)
+        if card["delivery"]:
+            people = [owners.get(k) for k in rows[-1]["taskIds"]]
+            card["review"] = deliveries.ruling(card, rows[-1], rulings, team, people, now)
+            if uid:
+                card["ineligible"] = [m for m in team if m in people or m == rows[-1].get("by")]
+            review = card["review"]
+            if review:
+                ref = deliveries.fingerprint(["review",card["id"],review["batch"],review["at"],review["reviewer"]])
+                pair = ("frozen/"+space+"/"+ref,review["record"])
+                pins.append(pair)
+                checks.append((task,card,rows,[pair],None))
+        if uid:
+            card["history"] = []
+        for row in rows or []:
+            item = deliveries.receipt(space,row)
+            if not item:
+                continue
+            pairs = [(key,item["pin"]) for key in deliveries.version_keys(space,card["id"],row)]
+            pins.extend(pairs)
+            checks.append((task,card,rows,pairs,item))
+            if uid:
+                item["images"] = [i for i,path in enumerate(row.get("evidence",list(row["files"])))
+                                  if Path(path).suffix.lower() in (".png",".jpg",".jpeg",".webp")]
+                item["models"] = [i for i,path in enumerate(row["files"]) if Path(path).suffix.lower() == ".glb"]
+                item["views"] = [Path(list(row.get("evidence",row["files"]))[i]).name for i in item["images"]]
+                card["history"].append(item)
+        entries.append((task, card))
+    fixed = store.pin_versions(space,pins)
+    for task,card,rows,pairs,item in checks:
+        conflict = any(fixed[key] != pin for key,pin in pairs)
+        if item:
+            item["conflict"] = conflict
+            if not card["delivery"] or card["delivery"]["pin"] != item["pin"]:
+                continue
+            conflict = conflict or item["at"] > now+30 or item["retired"]
+        if conflict:
+            card.update(conflict=True,review=None)
+            deliveries.briefing(card,task,rows)
+    for task,card in entries:
+        card["revision"] = deliveries.fingerprint([task,card["delivery"],card["decision"],
+                                                   card.get("review"),card.get("conflict")])
+    return data, entries, list(links.values())
+
+
+def overview(store, cfg, now=None):
+    now = now or time.time()
+    spaces, members, pending = {}, {}, {}
+    for space in workspaces():
+        try:
+            _, entries, pending[space] = linked(store, cfg, space, now)
+            rows = [card for _, card in entries]
+            members[space] = roster(cfg, space)
+            spaces[space] = sorted(rows, key=lambda r: (STATES.index(r["state"]), -r["at"]))
+        except Problem:
+            spaces[space] = None
+    return {"at": now, "spaces": spaces, "members": members, "pending": pending}
+
+
+PAGE = 24
+
+
+def history_page(space, uid, channel, items, cursor=None):
+    """Anchor the upper bound to a public prefix, stable across new arrivals."""
+    items.sort(key=lambda item: item["at"])
+    end = len(items)
+
+    def marker(offset):
+        return str(offset) + "-" + deliveries.fingerprint([space, uid, channel, items[:offset]])
+
+    if cursor:
+        end = int(cursor.split("-", 1)[0])
+        if end < 1 or end > len(items) or marker(end) != cursor:
+            raise Problem(409, "The history has changed or belongs to another task. Please refresh")
+    start = max(0, end - PAGE)
+    return {channel: items[start:end], "remaining": start,
+            "cursor": marker(start) if start else None, "total": len(items)}
+
+
+def detail(store, cfg, space, uid, now=None, *, cursor=None):
+    now = now or time.time()
+    data, entries, _ = linked(store, cfg, space, now, uid)
+    for task, card in entries:
+        if uid != card["id"]:
+            continue
+        events = []
+        for e in data.get("events", []):
+            if not isinstance(e, dict) or e.get("taskId") != uid or not isinstance(e.get("kind"), str):
+                continue
+            label, at = EVENTS.get(e["kind"]), timestamp(e.get("at"))
+            if label and at and at <= now + 30:
+                events.append({"at": at, "label": label, "by": person(data, e.get("by"))})
+        return {**card, "summary": plain(task.get("summary"), 200), "next": plain(task.get("next"), 120),
+                "depends": [handle(k) for k in task.get("depends", []) if handle(k)] if isinstance(task.get("depends", []), list) else [],
+                **history_page(space, uid, "events", events, cursor)}
+    raise Problem(404, "There is no such task, or its id is not unique")
+
+
+def roster(cfg, space):
+    """Who may do a task and who may review it."""
+    return extra(space).roster(root_for(cfg, space) if space in CODED else None)

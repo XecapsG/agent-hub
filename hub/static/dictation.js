@@ -1,0 +1,421 @@
+// A microphone click records in this page only. Short pieces go to the recognizer on the
+// owner's own server and come back as a draft. Only an explicit send action delivers it.
+import {phrases,say,tr} from "./lang.js";
+const MIC=document.documentElement.dataset.hub+"-mic",BLOCK=2048, PAUSE=.8, SHORTEST=.6, LONGEST=20, FRESH=.7, QUIET=.0015;
+// Give the microphone back after this many silent seconds, sooner once the owner is in another window.
+const IDLE=45, AWAY=20;
+// The Hub or the recognizer may restart meanwhile. Keep recording and wait this many seconds for it.
+const PATIENCE=60;
+// Afterwards read the recording again in long stretches. Up to this many seconds.
+const STRETCH=28, AGAIN=300;
+const count=(text,kind)=>(text.match(kind)||[]).length, HAN=/[\u4e00-\u9fff]/g, LATIN=/[A-Za-z]+/g;
+let remembered=null;
+// Inputs that carry the computer's own sound, not a voice.
+const LOOPBACK=/stereo mix|\u7acb\u4f53\u58f0\u6df7\u97f3|what u hear|virtual|cable|loopback|blackhole/i;
+const phone=/iPhone|iPad|Android/.test(navigator.userAgent) || navigator.platform==="MacIntel" && navigator.maxTouchPoints>1;
+const between=(a,b)=>a+(/[A-Za-z0-9.,!?;:%)]$/.test(a)&&/^[A-Za-z0-9(]/.test(b)?" ":"")+b;
+
+async function pcm(blocks,rate){
+  const size=blocks.length*BLOCK;
+  const offline=new OfflineAudioContext(1,Math.ceil(size*16000/rate),16000);
+  const buffer=offline.createBuffer(1,size,rate),source=offline.createBufferSource();
+  blocks.forEach((b,i)=>buffer.copyToChannel(b.data,0,i*BLOCK));
+  source.buffer=buffer;
+  source.connect(offline.destination);
+  source.start();
+  const samples=(await offline.startRendering()).getChannelData(0);
+  const bytes=new Uint8Array(samples.length*2),view=new DataView(bytes.buffer);
+  samples.forEach((v,i)=>view.setInt16(i*2,Math.max(-1,Math.min(1,v))*32767,true));
+  let text="";
+  for(let i=0;i<bytes.length;i+=32768)text+=String.fromCharCode.apply(null,bytes.subarray(i,i+32768));
+  return btoa(text);
+}
+// Nothing is played back here. Echo cancellation would put Windows into its call mode for every program.
+const voice={echoCancellation:false,noiseSuppression:true,autoGainControl:true};
+const blocked={NotAllowedError:tr`The browser has no permission to use the microphone. Click the icon to the left of the address, allow it, then try again.`,
+  NotFoundError:tr`No microphone found on this device. Plug one in or turn it on in the system settings.`,NotReadableError:tr`The microphone cannot be opened. Another program may be using it.`};
+
+export function dictation({text,mic,hint,controls,post,ticket,renew}){
+  let active=null;
+  const current=()=>!!active;
+  const listening=()=>!!active?.connected;
+  const label=value=>{mic.querySelector("span").textContent=value;};
+  const name=stream=>stream.getAudioTracks()[0]?.label||tr`System default`;
+  const seconds=(s,count)=>count*BLOCK/s.context.sampleRate;
+
+  function release(s){
+    for(const stream of s.opened)stream.getTracks().forEach(track=>track.stop());
+    s.spares=[];
+    if(s.context.state!=="closed")s.context.close().catch(()=>{});
+  }
+  async function open(s,audio){
+    const stream=await navigator.mediaDevices.getUserMedia({audio});
+    s.opened.push(stream);
+    if(active!==s || s.stopping)stream.getTracks().forEach(track=>track.stop());
+    return stream;
+  }
+  // Numbers and the device name only, so a silent microphone can be told from a lost recording.
+  function report(s,outcome){
+    post("voice",{ticket:ticket(),report:{outcome,seconds:Math.round(s.connected?(Date.now()-s.began)/1000:0),
+      peak:Number(s.top.toFixed(4)),frames:s.frames,pieces:s.pieces,inputs:s.inputs,muted:!!s.muted,switched:!!s.switched,
+      known:!!s.known,held:s.opened.filter(stream=>stream.getTracks().some(t=>t.readyState==="live")).length,
+      device:s.device.slice(0,80)}}).catch(()=>{});
+  }
+  function finish(s,warning=""){
+    if(active!==s)return;
+    s.muted=s.stream?.getAudioTracks()[0]?.muted;
+    clearTimeout(s.timer);
+    clearTimeout(s.limit);
+    for(const piece of s.queue)if(piece.line)s.insert(piece.line);
+    s.cancel.abort();
+    release(s);
+    active=null;
+    mic.setAttribute("aria-pressed","false");
+    mic.style.removeProperty("--level");
+    label(tr`Voice input`);
+    controls();
+    const complete=s.words && !warning && !s.full;
+    hint(warning || (s.full?tr`The box is full, and the rest was not written. Please speak in shorter parts.`:complete?tr`${s.idle?tr`You were quiet for a while, so recording stopped. Tap the microphone to go on. `:""}Turned into text. The microphone is off.`:
+      s.heard?tr`There was sound, but no words were recognized. The microphone in use is “${s.device}”. Please move closer and try again.`:
+      tr`The microphone “${s.device}” sends only silence. ${phone?tr`Please check the microphone permission of your phone.`:
+        tr`Check that the headset is on and not muted, then try again.`}`),complete);
+    report(s,complete?"text":s.failure||(warning?"stopped":s.heard?"no-words":"silent"));
+    s.resolve(complete);
+    if(text.isConnected && !document.hidden)text.focus();
+  }
+  // Recognize whole sentences: a long mixed recording can lose one of its languages.
+  function cut(s,count=s.blocks.length){
+    const blocks=s.blocks.splice(0,count);
+    s.heardAll.push(blocks);
+    s.queue.push({blocks:blocks.slice()});
+    s.voiced=s.blocks.length;
+    s.silent=s.seen=s.peak=0;
+  }
+  function hear(s,data){
+    if(active!==s)return;
+    let power=0;
+    for(const v of data)power+=v*v;
+    const level=Math.sqrt(power/data.length);
+    s.peak=Math.max(s.peak,level);
+    s.top=Math.max(s.top,level);
+    s.frames++;
+    s.recent=Math.max(level,s.recent*.97);
+    const loud=level>Math.max(QUIET,s.peak*.1);
+    s.blocks.push({data,level});
+    mic.style.setProperty("--level",Math.min(1,level*8).toFixed(2));
+    s.quiet=loud?0:s.quiet+1;
+    if(!s.stopping && seconds(s,s.quiet)>=(document.hasFocus()?IDLE:AWAY)){
+      s.idle=true;
+      stop();
+      return;
+    }
+    if(loud){
+      s.voiced++;
+      s.silent=0;
+      if(!s.heard){
+        s.heard=true;
+        hint(tr`Listening`+" · "+tr`↑ sends right away, the microphone stops`);
+      }
+    }else s.silent++;
+    if(!s.voiced)s.blocks.splice(0,Math.max(0,s.blocks.length-12));
+    else if(seconds(s,s.silent)>=PAUSE && seconds(s,s.voiced)>=SHORTEST)cut(s);
+    else if(seconds(s,s.blocks.length)>=LONGEST){
+      // No pause for a long time. Split where the last few seconds were quietest.
+      const from=Math.floor(s.blocks.length*.75),tail=s.blocks.slice(from).map(b=>b.level);
+      cut(s,from+tail.indexOf(Math.min(...tail))+1);
+    }
+    pump(s);
+  }
+  // Nothing recognized yet: listen on the other microphones too and move to one that clearly hears the voice.
+  async function search(s){
+    if(active!==s || s.stopping || s.words)return;
+    if(!s.heard)hint(tr`No sound yet. Checking other microphones, please keep talking.`);
+    const known=new Set([s.stream.getAudioTracks()[0]?.getSettings().groupId]);
+    const found=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==="audioinput");
+    s.inputs=found.length;
+    if(phone)return;
+    for(const item of found){
+      if(["default","communications"].includes(item.deviceId) || known.has(item.groupId) || LOOPBACK.test(item.label))continue;
+      known.add(item.groupId);
+      try{
+        const stream=await open(s,{...voice,deviceId:{exact:item.deviceId}});
+        if(active!==s || s.stopping || s.switched){stream.getTracks().forEach(track=>track.stop());return;}
+        const spare={stream,id:item.deviceId,blocks:[],hits:0};
+        spare.node=listen(s,stream,data=>{
+          if(active!==s || !s.spares.includes(spare))return;
+          let power=0;
+          for(const v of data)power+=v*v;
+          const level=Math.sqrt(power/data.length);
+          spare.blocks.push({data,level});
+          spare.blocks.splice(0,Math.max(0,spare.blocks.length-24));
+          spare.hits=level>Math.max(.004,s.recent*3)?spare.hits+1:Math.max(0,spare.hits-.2);
+          if(s.words)drop(s);
+          else if(spare.hits>=4)change(s,spare);
+        });
+        s.spares.push(spare);
+      }catch{/* This input is busy or gone. Try the next one. */}
+    }
+    if(!s.spares.length && !s.heard && active===s && !s.stopping)hint(tr`No sound yet. The only usable microphone is “${s.device}”. Please check whether it is muted.`);
+  }
+  function drop(s,keep){
+    for(const spare of s.spares)if(spare!==keep){
+      spare.node.disconnect();
+      spare.stream.getTracks().forEach(track=>track.stop());
+    }
+    s.spares=[];
+  }
+  function change(s,spare){
+    drop(s,spare);
+    s.node.disconnect();
+    s.stream.getTracks().forEach(track=>track.stop());
+    Object.assign(s,{stream:spare.stream,node:spare.node,switched:true,heard:true,blocks:spare.blocks,
+      voiced:spare.blocks.length,silent:0,quiet:0,seen:0,peak:0,device:name(spare.stream)});
+    spare.node.port.onmessage=e=>hear(s,e.data);
+    remembered=spare.id;
+    try{localStorage.setItem(MIC,spare.id);}catch{/* Private window: choose again next time. */}
+    hint(tr`Switched to “${s.device}”, a microphone with sound. Please go on.`);
+  }
+  function listen(s,stream,receive){
+    const node=new AudioWorkletNode(s.context,"recorder");
+    node.port.onmessage=e=>receive(e.data);
+    s.context.createMediaStreamSource(stream).connect(node).connect(s.context.destination);
+    return node;
+  }
+  async function recognize(s,blocks){
+    s.pieces++;
+    const audio=await pcm(blocks,s.context.sampleRate);
+    for(;;){
+      let problem=tr`The network dropped before all speech was turned into text.`;
+      if(ticket())try{
+        const res=await post("voice",{ticket:ticket(),audio},s.cancel.signal);
+        const data=await res.json().catch(()=>({}));
+        if(res.ok){
+          if(s.lost){s.lost=0;hint(tr`Connected again. Please go on.`);}
+          return data.text;
+        }
+        problem=say(data.error)||tr`Speech recognition is not available right now.`;
+        if(res.status<409)throw new Error(problem);
+        // The ticket belonged to the server before its restart.
+        if(res.status===409)await renew();
+      }catch(err){if(!(err instanceof TypeError))throw err;}
+      else await renew();
+      s.lost||=Date.now();
+      if(Date.now()-s.lost>PATIENCE*1000)throw new Error(problem);
+      hint(s.stopping?tr`The service is restarting. One moment, the recording is safe…`:tr`The service is restarting. Recording goes on, keep talking…`);
+      await new Promise(resolve=>setTimeout(resolve,700));
+      if(active!==s)throw new DOMException("stopped","AbortError");
+    }
+  }
+  async function pump(s){
+    if(s.running)return;
+    s.running=true;
+    try{
+      while(active===s){
+        const edits=s.edits;
+        if(s.queue.length){
+          const piece=s.queue[0];
+          if(piece.line){
+            await s.calm();
+            if(active!==s)break;
+            s.queue.shift();
+            s.insert(piece.line);
+            continue;
+          }
+          // The owner already corrected the first part of this piece. Little may be left to hear.
+          if(piece.trimmed && seconds(s,piece.blocks.filter(b=>b.level>QUIET).length)<.3){s.queue.shift();s.settle();continue;}
+          const words=await recognize(s,piece.blocks);
+          await s.calm();
+          if(active!==s)break;
+          if(edits!==s.edits)continue;
+          s.queue.shift();
+          s.show(words);
+          s.settle();
+        }else if(!s.stopping && s.voiced && seconds(s,s.blocks.length-s.seen)>=FRESH){
+          const count=s.seen=s.blocks.length;
+          const words=await recognize(s,s.blocks.slice());
+          await s.calm();
+          if(active!==s)break;
+          if(edits!==s.edits)continue;
+          s.show(words,count);
+        }else break;
+      }
+    }catch(err){
+      if(err.name!=="AbortError"){
+        s.failure="recognizer";
+        finish(s,err.message);
+      }
+    }
+    if(s.stopping && !s.queue.length && active===s){
+      await again(s).catch(()=>{});
+      s.running=false;
+      finish(s);
+      return;
+    }
+    s.running=false;
+  }
+  // Whole stretches read better than single phrases. Never replace words the owner has edited.
+  async function again(s){
+    const total=s.heardAll.reduce((sum,b)=>sum+b.length,0);
+    if(s.heardAll.length<2 || s.touched || s.full || seconds(s,total)>AGAIN)return;
+    hint(tr`Checking the whole passage once more…`);
+    const stretches=[[]];
+    for(const blocks of s.heardAll){
+      if(stretches.at(-1).length && seconds(s,stretches.at(-1).length+blocks.length)>STRETCH)stretches.push([]);
+      stretches.at(-1).push(...blocks);
+    }
+    let words="";
+    for(const blocks of stretches)words=between(words,await recognize(s,blocks));
+    await s.calm();
+    if(active===s && !s.touched)s.replace(words);
+  }
+  function stop(immediate=false){
+    const s=active;
+    if(!s)return Promise.resolve(false);
+    if(immediate || !s.connected){finish(s,tr`Recording ended.`);return s.done;}
+    if(!s.stopping){
+      s.stopping=true;
+      clearTimeout(s.timer);
+      label(tr`Finishing…`);
+      hint(tr`Finishing the last sentence…`);
+      // The last syllable is still on its way from the sound card.
+      setTimeout(()=>{
+        if(active!==s)return;
+        release(s);
+        if(s.voiced)cut(s);
+        const limit=()=>{s.limit=setTimeout(()=>s.lost?limit():finish(s,tr`Recognition took too long. Please check the text so far.`),20000);};
+        limit();
+        pump(s);
+      },250);
+    }
+    return s.done;
+  }
+  async function start(){
+    if(active)return;
+    if(!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode){
+      hint(tr`This browser cannot record. Please use a recent Chrome, Edge or Safari.`);
+      return;
+    }
+    // Create the context inside the click, before any wait, or the browser keeps it suspended.
+    const s=active={context:new AudioContext(),cancel:new AbortController(),blocks:[],queue:[],
+      opened:[],heardAll:[],touched:false,lost:0,words:false,edits:0,quiet:0,device:tr`System default`,voiced:0,silent:0,seen:0,peak:0,top:0,recent:0,frames:0,pieces:0,inputs:0,spares:[]};
+    s.done=new Promise(resolve=>{s.resolve=resolve;});
+    // [from,end) holds the words of the piece still being recognized. Everything else belongs to the owner.
+    const line=text.value.lastIndexOf("\n",text.selectionStart-1)+1;
+    if(text.value.startsWith(phrases.picture,line)){
+      // Speak after a picture verdict, never inside it. One that ends in a colon waits for the comment.
+      const stop=(text.value.indexOf("\n",line)+1||text.value.length+1)-1;
+      text.setRangeText(/[\uff1a:]/.test(text.value[stop-1])?"":"\n",stop,stop,"end");
+    }
+    let from=text.selectionStart,end=text.selectionEnd,last=text.value,shown=0,composing=false,waiting=[],first=from;
+    s.settle=()=>{from=end;shown=0;};
+    s.reconcile=()=>{
+      const now=text.value;
+      if(now===last)return;
+      let head=0,tail=0;
+      const least=Math.min(now.length,last.length);
+      while(head<least && now[head]===last[head])head++;
+      while(tail<least-head && now[now.length-1-tail]===last[last.length-1-tail])tail++;
+      const oldEnd=last.length-tail,delta=now.length-last.length;
+      last=now;
+      if(oldEnd<=first)first+=delta;
+      else if(head<end)s.touched=true;
+      if(oldEnd<=from){from+=delta;end+=delta;return;}
+      if(head>=end)return;
+      // The words on screen were corrected by hand. Keep them and listen on from the sound that followed.
+      const piece=s.queue[0],blocks=piece?piece.blocks:s.blocks;
+      blocks.splice(0,shown);
+      if(piece)piece.trimmed=true;
+      else{s.seen=0;s.voiced=blocks.filter(b=>b.level>QUIET).length;}
+      s.edits++;
+      from=end=Math.min(now.length,Math.max(head,end+delta));
+      shown=0;
+    };
+    s.replace=words=>{
+      const old=text.value.slice(first,end),next=between(text.value.slice(0,first),words).slice(first);
+      // A second reading that drops much of either language is worse than the first.
+      if(next===old || text.value.length-old.length+next.length>text.maxLength ||
+        [HAN,LATIN].some(kind=>count(next,kind)<.7*count(old,kind)))return;
+      const follow=text.selectionStart===end && text.selectionEnd===end;
+      text.setRangeText(next,first,end,follow?"end":"preserve");
+      from=end=first+next.length;
+      last=text.value;
+      text.dispatchEvent(new Event("input"));
+    };
+    // A reference to what the owner is looking at gets its own line. Reading the whole again would lose it.
+    s.insert=line=>{
+      s.settle();
+      const before=text.value.slice(0,end),next=(before && !before.endsWith("\n")?"\n":"")+line;
+      if(text.value.length+next.length>text.maxLength)return;
+      text.setRangeText(next,end,end,"end");
+      from=end=end+next.length;
+      last=text.value;
+      s.touched=true;
+      text.dispatchEvent(new Event("input"));
+    };
+    // Never touch the box in the middle of a pinyin or kana composition.
+    s.calm=async()=>{
+      if(composing)await new Promise(resolve=>waiting.push(resolve));
+      s.reconcile();
+    };
+    s.show=(words,count=0)=>{
+      shown=count;
+      const spoken=between(text.value.slice(0,from),words).slice(from),room=text.maxLength-text.value.length+end-from;
+      s.full=s.full||spoken.length>room;
+      s.words=s.words||!!spoken.trim();
+      const next=spoken.slice(0,room);
+      if(next===text.value.slice(from,end))return;
+      const follow=text.selectionStart===end && text.selectionEnd===end;
+      text.setRangeText(next,from,end,follow?"end":"preserve");
+      end=from+next.length;
+      last=text.value;
+      // Let the composer grow with the draft, as it does while typing.
+      text.dispatchEvent(new Event("input"));
+      if(follow)text.scrollTop=text.scrollHeight;
+    };
+    const watch=new AbortController(),on=(kind,run)=>text.addEventListener(kind,run,{signal:watch.signal});
+    on("compositionstart",()=>{composing=true;});
+    on("compositionend",()=>{composing=false;s.reconcile();for(const go of waiting.splice(0))go();});
+    on("input",()=>{if(!composing)s.reconcile();});
+    on("quote",e=>{
+      if(s.stopping)return;
+      e.preventDefault();
+      if(s.voiced)cut(s);
+      s.queue.push({line:e.detail});
+      pump(s);
+    });
+    s.done.then(()=>watch.abort());
+    mic.setAttribute("aria-pressed","true");
+    label(tr`Cancel`);
+    controls();
+    hint(tr`Turning on the microphone…`);
+    try{
+      let saved=remembered;
+      try{saved=saved||localStorage.getItem(MIC);}catch{/* Use the default input. */}
+      if(saved)s.stream=await open(s,{...voice,deviceId:{exact:saved}}).catch(()=>null);
+      s.known=!!s.stream;
+      s.stream=s.stream||await open(s,voice);
+      if(active!==s){release(s);return;}
+      s.device=name(s.stream);
+      await s.context.audioWorklet.addModule("/recorder.js");
+      await s.context.resume();
+      if(active!==s)return;
+      s.node=listen(s,s.stream,data=>hear(s,data));
+      s.connected=true;
+      s.began=Date.now();
+      label(tr`Stop recording`);
+      hint(tr`You can speak now.`);
+      controls();
+      // Exact silence means a muted or switched-off microphone. A live one always has some noise.
+      s.timer=setTimeout(()=>{
+        const look=()=>search(s).catch(()=>{});
+        if(s.top<.00005)look();
+        else s.timer=setTimeout(look,1700);
+      },800);
+      navigator.mediaDevices.enumerateDevices().then(all=>{s.inputs=all.filter(d=>d.kind==="audioinput").length;},()=>{});
+    }catch(err){
+      s.failure="microphone-"+err.name;
+      finish(s,blocked[err.name]||tr`The microphone did not start. Please try again.`);
+    }
+  }
+  return {current,listening,start,stop};
+}

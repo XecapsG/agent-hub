@@ -1,0 +1,48 @@
+/* Brief: hub/static/brief.js. The page and the panel take --space from their own data-space. */
+.bf-page {font-size:var(--t-3);line-height:1.65}
+.bf-tools {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 18px;margin-bottom:14px}
+.bf-links {display:flex;flex-wrap:wrap;gap:8px}
+
+/* The look of a card comes from .panel, which also tells the sheet of the page that its words need no ground of their own. */
+.bf-page .panel {padding:20px 24px;min-width:0}
+.bf-lines,.bf-lines dd {margin:0}
+.bf-lines>div {display:grid;align-items:baseline;grid-template-columns:6.2em minmax(0,1fr);gap:4px 14px;padding:7px 0}
+.bf-lines dt {color:var(--space);font-weight:650;font-size:var(--t-4);line-height:1.9}
+.bf-top .bf-lines dd {font-size:var(--t-5);line-height:1.6;color:var(--ink);max-width:44em;text-wrap:pretty}
+.bf-lines .mine dd {font-weight:600}
+.bf-lines button.bf-answer {display:inline-block;margin-left:10px;padding:3px 12px;border-radius:99px;background:var(--drop);box-shadow:var(--rim);color:color-mix(in srgb,var(--space) 70%,white);font-size:var(--t-3);font-weight:650}
+.bf-fresh.bf-fresh {display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;margin:8px 0 0;font-size:var(--t-2);color:var(--muted)}
+.bf-fresh[data-behind=true] {color:var(--gold)}
+
+.bf-cols {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(390px,100%),1fr));gap:16px;margin-top:16px;align-items:start}
+.bf-page .bf-cols>section,.bf-page .bf-top {margin:0}
+.bf-page h2 {font-size:var(--t-4);color:var(--soft);font-weight:600;margin:0 0 4px}
+.bf-page h2 small {margin-left:8px;font-size:var(--t-2);font-weight:400;color:var(--muted)}
+.bf-hand {align-items:center;margin-top:14px;font-size:var(--t-2);color:var(--muted)}
+.bf-hand span {margin-right:auto}
+.bf-page .bf-cols details {border:0;margin:0;padding:0;background:none}
+.bf-page .bf-cols details+details {border-top:1px solid var(--line)}
+.bf-page .bf-cols summary {display:flex;align-items:center;gap:12px;padding:10px 2px;cursor:pointer;min-height:46px}
+.bf-cols summary b {flex:none;font-weight:600;font-size:var(--t-4);color:var(--ink);white-space:nowrap}
+.bf-cols summary span {min-width:0;margin-left:auto;color:var(--soft);font-size:var(--t-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bf-cols details>div {padding:0 2px 14px 21px}
+.bf-page :is(ul,ol) {margin:0 0 8px;padding-left:1.3em}
+.bf-page li {margin:6px 0;font-size:var(--t-4);line-height:1.7;overflow-wrap:anywhere}
+.bf-page li>b {margin-right:8px;font-weight:600}
+.bf-page li>time:first-child {margin-right:8px;color:var(--muted)}
+.bf-old {margin-top:16px;color:var(--soft)}
+
+/* In the panel: the same lines without rules between them, and small drops for the ways out. */
+#brief .bf-lines {display:block}
+#brief .bf-lines>div {grid-template-columns:5.4em minmax(0,1fr);padding:0}
+#brief .bf-lines>div+div {margin-top:12px}
+#brief .bf-lines dt {font-size:var(--t-2)}
+#brief .bf-lines .bf-answer {display:flex;margin:8px 0 0;min-height:34px;padding:5px 14px;border-radius:99px;background:var(--drop);box-shadow:var(--rim);font-size:var(--t-2)}
+#brief .bf-fresh {margin-top:16px;font-size:var(--t-1)}
+#brief .bf-links {margin-top:14px}
+#brief .soft+.soft {margin:0}
+
+@media(max-width:730px) {
+  .bf-page .panel {padding:12px 14px}
+  .bf-top .bf-lines>div {grid-template-columns:minmax(0,1fr)}
+}

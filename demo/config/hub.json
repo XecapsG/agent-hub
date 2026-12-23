@@ -1,0 +1,19 @@
+{
+  "brand": "Agent Hub",
+  "workspaces": [
+    {"id": "host", "short": "Hub", "folder": "agent-hub", "colour": "#ffb27a", "fill": "#ca6d2c", "pet": "claude"},
+    {"id": "weather", "title": "Weather Site", "short": "Weather", "folder": "weather-site", "colour": "#8cc8ff", "fill": "#3491f1", "pet": "gemini"},
+    {"id": "journal", "title": "Journal App", "short": "Journal", "folder": "journal-app", "colour": "#ff9db8", "fill": "#b24b68", "pet": "codex"},
+    {"id": "pixel", "title": "Pixel Game", "short": "Game", "folder": "pixel-game", "colour": "#7fe3b0", "fill": "#13b87b", "pet": "grok",
+     "pictures": true},
+    {"id": "paint", "parent": "host", "title": "Art Agent", "session": "Art Agent", "short": "Art", "folder": "agent-hub/art",
+     "pet": "deepseek", "about": "Ask for illustrations, icons or wallpapers in your own words. Reference pictures are welcome."}
+  ],
+  "usage": {
+    "balance": ".local/share/demo/balance.json",
+    "payer": "Weather Site",
+    "notes": {
+      "deepseek": "Counts only what the Weather Site uses to write its weather tips, input plus output."
+    }
+  }
+}

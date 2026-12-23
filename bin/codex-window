@@ -1,0 +1,10 @@
+#!/usr/bin/python3 -I
+"""Run from a project's root without importing code from that workspace."""
+from pathlib import Path
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from controller.windows import main
+
+raise SystemExit(main())

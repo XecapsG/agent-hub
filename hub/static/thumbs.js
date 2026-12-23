@@ -1,0 +1,181 @@
+// Pictures in a conversation: a small one in its message, the large one in a window of its own.
+// The server makes the small one. The page asks for it with the key of the file, once the message comes near the view.
+import {called,say,tr} from "./lang.js";
+const AT_ONCE=3,KEPT=120,WIDE=420,HIGH=260,AGAIN=[409,423,502,503];
+const make=(tag,cls,...children)=>{const el=document.createElement(tag);if(cls)el.className=cls;el.append(...children);return el;};
+const clamp=(n,low,high)=>Math.min(high,Math.max(low,n));
+const NEXT="M9.5 5.5 16 12l-6.5 6.5",BACK="M14.5 5.5 8 12l6.5 6.5",SHUT="M6 6l12 12M18 6 6 18";
+const sign=path=>{const box=make("span");box.innerHTML=`<svg class="i" aria-hidden="true" viewBox="0 0 24 24"><path d="${path}"/></svg>`;return box.firstChild;};
+
+// `ask(file,signal,small)` brings a file, or null while there is no connection. `pill(file,label)` draws one without a picture.
+export function thumbs(log,ask,pill){
+  const got=new Map(),asking=new Map(),waiting=new WeakMap(),queue=new Set();
+  let busy=0;
+  const near=new IntersectionObserver(seen=>{
+    for(const {target,isIntersecting} of seen)if(isIntersecting){near.unobserve(target);queue.add(target);}
+    next();
+  },{root:log,rootMargin:"400px 0px"});
+  // Whoever reads at the end stays there, and what is read does not move when something above it changes its height.
+  function steady(el,change){
+    const end=log.scrollHeight-log.scrollTop-log.clientHeight<80,tall=log.scrollHeight,above=el.getBoundingClientRect().bottom<log.getBoundingClientRect().top;
+    change();
+    if(end)log.scrollTop=log.scrollHeight;
+    else if(above)log.scrollTop+=log.scrollHeight-tall;
+  }
+  // {url}, or {words} when there is no small picture: the pill, and why if the file itself is missing.
+  async function bring(file){
+    for(let n=0;;n++){
+      const res=await ask(file,undefined,true).catch(()=>null);
+      if(res?.ok)return {url:URL.createObjectURL(await res.blob())};
+      if(res&&!AGAIN.includes(res.status))return {words:res.status===404?say((await res.json().catch(()=>({}))).error)||tr`This file is gone`:""};
+      if(n===4)return {words:"",later:true};
+      await new Promise(done=>setTimeout(done,1500*(n+1)));
+    }
+  }
+  function small(file){
+    if(got.has(file.id))return got.get(file.id);
+    if(!asking.has(file.id))asking.set(file.id,bring(file).then(found=>{
+      asking.delete(file.id);
+      if(!found.later)got.set(file.id,found);
+      if(got.size>KEPT){const [id,old]=got.entries().next().value;got.delete(id);if(old.url)URL.revokeObjectURL(old.url);}
+      return found;
+    }));
+    return asking.get(file.id);
+  }
+  function next(){
+    for(const el of queue){
+      if(busy>=AT_ONCE)return;
+      queue.delete(el);
+      // Another page is open. It comes near again together with the conversation.
+      if(!el.isConnected){near.observe(el);continue;}
+      const {file,show}=waiting.get(el);
+      busy++;
+      Promise.resolve(small(file)).then(show).finally(()=>{busy--;next();});
+    }
+  }
+  function soon(el,file,show){
+    const known=got.get(file.id);
+    if(known)return show(known);
+    waiting.set(el,{file,show});
+    near.observe(el);
+  }
+  const shape=file=>file.width&&file.height?file.width/file.height:0;
+  function lost(file,label,words){
+    const el=pill(file,label);
+    if(!words)return el;
+    return make("span","cp-lost",el,make("span","cp-why",words));
+  }
+  // One picture. `ratio` is the shape of its place when several stand side by side.
+  function tile(file,label,open,ratio=0){
+    if(file.gone)return lost(file,label,tr`This file is gone`);
+    const img=new Image(),box=make("span","cp-box",img),el=make("button","chat-picture",box),name=called(label||file.name);
+    el.type="button";
+    el.title=name;
+    el.setAttribute("aria-label",tr`${name}, click to enlarge`);
+    el.onclick=open;
+    img.alt="";
+    if(name!==say("Picture"))el.append(make("span","cp-name",name));
+    const place=(w,h)=>{
+      const fit=Math.min(1,WIDE/w,HIGH/h);
+      box.style.setProperty("--ratio",ratio||clamp(w/h,.3,5));
+      if(!ratio)el.style.setProperty("--wide",Math.max(90,Math.round(w*fit))+"px");
+    };
+    place(file.width||320,file.height||240);
+    if(got.get(file.id)?.url)el.dataset.shown="";
+    const fail=words=>{if(el.parentNode)steady(el,()=>el.replaceWith(lost(file,label,words)));else el.dataset.lost=words;};
+    soon(el,file,found=>{
+      if(!found.url)return el.isConnected?fail(found.words):queueMicrotask(()=>fail(found.words));
+      img.onload=()=>{
+        el.dataset.shown="";
+        // The list did not know its size, or it was another one.
+        if(!ratio&&Math.abs(img.naturalWidth/img.naturalHeight/(shape(file)||9)-1)>.04)steady(el,()=>place(file.width||img.naturalWidth,file.width?file.width*img.naturalHeight/img.naturalWidth:img.naturalHeight));
+      };
+      img.onerror=()=>{got.set(file.id,{words:""});fail("");};
+      img.src=found.url;
+    });
+    return el;
+  }
+  // Several pictures share one shape near their own, so none is cut and the row stays even.
+  function row(items){
+    if(items.length===1)return make("div","chat-pictures one",tile(...items[0]));
+    const known=items.map(([file])=>shape(file)).filter(Boolean),mean=known.length?Math.exp(known.reduce((sum,r)=>sum+Math.log(r),0)/known.length):4/3;
+    const ratio=clamp(mean,.5,1.9),pair=items.length===2||items.length===4,el=make("div","chat-pictures",...items.map(item=>tile(...item,ratio)));
+    el.dataset.count=pair?"even":"many";
+    el.style.setProperty("--cell",Math.round(Math.min(pair?265:200,HIGH*ratio))+"px");
+    return el;
+  }
+  // In front of a name in a sentence. The mark keeps the place, and stays when there is no picture.
+  function tiny(file,mark){
+    const el=make("span","cp-tiny",mark);
+    if(!file.gone)soon(el,file,({url})=>{
+      if(!url)return;
+      const img=new Image();
+      img.alt="";
+      img.onload=()=>el.replaceChildren(img);
+      img.src=url;
+    });
+    return el;
+  }
+  return {tile,row,tiny,known:file=>got.get(file.id)?.url||""};
+}
+
+// The large picture: as large as the window allows. A click beside it, Esc or the cross closes it, the arrows go through the message.
+export function showPictures(all,start,ask,known){
+  const dialog=make("dialog","media-preview picture"),title=make("strong","fade"),count=make("span","mp-count"),save=make("a","mp-save",tr`Download`),close=make("button","mp-close",sign(SHUT));
+  const img=new Image(),line=make("p","mp-say"),stage=make("div","mp-stage",img,line),urls=new Map();
+  let at=start,cancel;
+  close.type="button";close.title=tr`Close`;close.setAttribute("aria-label",tr`Close`);
+  line.setAttribute("role","status");
+  dialog.append(make("div","row",title,count,save,close),stage);
+  async function go(to){
+    at=(to+all.length)%all.length;
+    const mine=at,{file,label}=all[at],name=called(label||file.name);
+    cancel?.abort();cancel=new AbortController();
+    const {signal}=cancel;
+    title.textContent=img.alt=name;
+    dialog.setAttribute("aria-label",name);
+    count.textContent=all.length>1?`${at+1} / ${all.length}`:"";
+    save.hidden=true;
+    // The small one stands in until the large one is here.
+    const before=urls.get(at)||known(file);
+    img.hidden=!before;
+    if(before)img.src=before;
+    img.classList.toggle("rough",!urls.has(at));
+    if(file.width){img.width=file.width;img.height=file.height;}else{img.removeAttribute("width");img.removeAttribute("height");}
+    line.textContent=before?"":tr`Loading…`;
+    if(!urls.has(at)){
+      let problem=tr`The picture cannot be opened. Refresh the page and try again.`;
+      try{
+        const data=await ask(file,signal);
+        if(signal.aborted||!dialog.open)return;
+        if(data?.type?.startsWith("image/")&&data.size)urls.set(mine,URL.createObjectURL(data));
+        else problem=say(data?.error)||problem;
+      }catch{if(signal.aborted||!dialog.open)return;}
+      if(!urls.has(mine)){img.hidden=true;line.textContent=problem;return;}
+    }
+    img.onload=()=>{img.classList.remove("rough");};
+    img.src=urls.get(mine);
+    img.hidden=false;
+    line.textContent="";
+    save.href=urls.get(mine);
+    save.download=file.link||file.upload?file.name:name+".png";
+    save.hidden=false;
+  }
+  if(all.length>1)for(const [step,path,name] of [[-1,BACK,tr`Previous`],[1,NEXT,tr`Next`]]){
+    const b=make("button","mp-step",sign(path));
+    b.type="button";b.title=name;b.dataset.step=step;b.setAttribute("aria-label",name);
+    b.onclick=()=>go(at+step);
+    stage.append(b);
+  }
+  close.onclick=()=>dialog.close();
+  dialog.onclick=e=>{if(e.target===dialog||e.target===stage||e.target===line)dialog.close();};
+  dialog.onkeydown=e=>{
+    const step={ArrowLeft:-1,ArrowRight:1}[e.key];
+    if(!step||all.length<2||e.target.closest("textarea,input"))return;
+    e.preventDefault();go(at+step);
+  };
+  dialog.onclose=()=>{cancel?.abort();for(const url of urls.values())URL.revokeObjectURL(url);dialog.remove();};
+  document.body.append(dialog);
+  dialog.showModal();
+  return go(at);
+}

@@ -1,0 +1,471 @@
+// The launcher of the small window: a character who shows what the chosen controller does, or a plain round button.
+// She only knows what the page already knows. Her lines are fixed and say nothing about the work.
+import {tr} from "./lang.js";
+import {controllerStatus} from "./rules.js";
+import {esc,opt} from "./ui.js";
+import {DESKTOP} from "./desktop.js";
+import {film} from "./film.js";
+import {actor,ALONE,any,HELLO,LINES,mood as feeling,NAMES,PACE,PAUSE,QUIET} from "./manner.js";
+import {burst} from "./sparks.js";
+import {OUT,reach,ring,TAG,TOUCHED} from "./ring.js";
+import {findRoom,meets,next,rect,spring,within} from "./spring.js";
+import {DIZZY,LEVELS,replies,shape,THROW,trail} from "./touch.js";
+
+// The Windows program has a character of her own on the desktop, so in its pages this one waits until she is wanted.
+const KEY=document.documentElement.dataset.hub+(DESKTOP?"-helper-desktop":"-helper");
+// Pictures are /img/<character>_<pose>.webp. A pose without a picture falls back to idle, and a character without
+// pictures to the avatar. The owner gives each target a character. The model at work is named in the chat, not by her.
+const characters={...NAMES,whale:tr`Moving boxes`};
+// The earlier whale of the storage page has names of her own.
+const own={whale:{working:"plan",error:"full"}};
+const moods={working:tr`Working`,error:tr`Offline`,done:tr`Just answered`};
+const loaded=new Map(),again=new Set();
+let round=0;
+function exists(url){
+  if(!loaded.has(url))loaded.set(url,new Promise(done=>{
+    const image=new Image();
+    image.onload=()=>done(true);
+    // The server may only be busy, so ask once more. After that the picture counts as missing until the next load.
+    image.onerror=()=>{
+      done(false);
+      if(!again.has(url))setTimeout(()=>{loaded.delete(url);round++;},20000);
+      again.add(url);
+    };
+    image.src=url;
+  }));
+  return loaded.get(url);
+}
+async function picture(who,pose){
+  // Walking and hanging from a hand exist as movements only.
+  if(["walk","carried"].includes(pose))pose="idle";
+  for(const name of new Set([own[who]?.[pose]||pose,"idle"])){
+    const url=`/img/${who}_${name}.webp`;
+    if(await exists(url))return url;
+  }
+  return "";
+}
+
+// A very soft tick, only for those who switch it on.
+let audio=null;
+function tick(low){
+  try{
+    audio||=new AudioContext();
+    audio.resume();
+    const at=audio.currentTime,tone=audio.createOscillator(),loud=audio.createGain();
+    tone.frequency.setValueAtTime(low?420:760,at);
+    tone.frequency.exponentialRampToValueAtTime(low?300:1120,at+.05);
+    loud.gain.setValueAtTime(.0001,at);
+    loud.gain.exponentialRampToValueAtTime(.05,at+.008);
+    loud.gain.exponentialRampToValueAtTime(.0001,at+.1);
+    tone.connect(loud).connect(audio.destination);
+    tone.start(at);tone.stop(at+.12);
+  }catch{/* No sound on this device. */}
+}
+
+// tap() opens or closes the window, pick(id) opens it for one target, and turn(id) only lets her stand for it, unless the
+// window is open: then it changes as well. resized() and switched() tell the
+// window that her size or a setting changed, taken() and dropped() that the owner picks her up and puts her down.
+// quiet() is false while the owner dictates.
+export function startHelper({targets,name,portrait,tap,pick,turn:change,resized,taken,dropped,switched,quiet}){
+  // at is where the owner left her, as shares of the screen. chats: on, off, or empty for the usual choice.
+  // feel is one of the LEVELS of touch.js.
+  const mine={on:!DESKTOP,size:110,at:null,chats:"",walks:true,feel:"lively",sound:false,cast:{}};
+  try{
+    const saved=JSON.parse(localStorage.getItem(KEY));
+    for(const key of Object.keys(mine))if(saved?.[key]!=null&&typeof saved[key]===typeof mine[key])mine[key]=saved[key];
+  }catch{/* Private window or a damaged value: start from the default. */}
+  const keep=()=>{try{localStorage.setItem(KEY,JSON.stringify(mine));}catch{/* This page still remembers. */}};
+  // A session that a project connects itself wears the face of its model, unless the owner chose another.
+  const who=id=>{
+    const row=targets.find(t=>t.id===id),pet=row?.ai||row?.pet;
+    return Object.hasOwn(characters,mine.cast[id])?mine.cast[id]:actor(id,targets.findIndex(t=>t.id===id),pet?{[id]:pet}:{});
+  };
+  const narrow=matchMedia("(max-width:730px)"),calm=matchMedia("(prefers-reduced-motion:reduce)"),touch=matchMedia("(hover:none)");
+  const level=()=>mine.on&&!calm.matches&&Object.hasOwn(LEVELS,mine.feel)?LEVELS[mine.feel]:LEVELS.off;
+  const root=document.createElement("div");
+  root.id="helper";root.hidden=true;
+  root.innerHTML=`<p class="hp-line" role="status" hidden></p>
+    <button type="button" id="floatingOpen"><span class="hp-body"><img alt="" draggable="false" hidden><canvas hidden></canvas></span><span></span></button>`;
+  const [line,girl]=root.children,[body,plain]=girl.children,[image,canvas]=body.children;
+  const chats=ring({girl,pick,turn:change,face:head,out,opened(on){if(on){line.hidden=true;stop();spread();}},left:()=>resized()});
+  root.append(chats.bar,chats.all);
+  let now={id:targets[0].id,open:false,here:false,fresh:new Set()},walls=[],sizes=null,shown=false;
+  let drawn="",touched=Date.now(),greeting=0,quietLine=0,carried=0,drag=null,strokes=[],swallow=false,walk=null,walked=Date.now();
+  let turns=0;
+  const answered=new Map(),busy=new Map(),hand=trail();
+  // The drawn movement takes the place of the still picture wherever there is one.
+  const acting=film(canvas,{
+    watched:()=>!root.hidden&&mine.on&&!document.querySelector("dialog[open]:not(#sheet),main:is(.showList,.showBrief)"),
+    shown(on){canvas.hidden=!on;root.classList.toggle("film",on);}});
+
+  function pose(id,at){
+    const {state}=controllerStatus(id);
+    if(drag?.on)return "carried";
+    if(walk?.way)return "walk";
+    if(performance.now()<greeting)return "wave";
+    return feeling({state,answered:answered.get(id),busy:busy.get(id),touched,now:at});
+  }
+  async function draw(id,mood){
+    const face=portrait(id),key=[mine.on,who(id),mood,face,round].join("\n");
+    if(key===drawn)return;
+    drawn=key;
+    const url=mine.on?await picture(who(id),mood):"";
+    if(key!==drawn)return;
+    if(url)image.src=url;
+    else plain.innerHTML=face;
+    body.hidden=image.hidden=!url;plain.hidden=!!url;
+    root.classList.toggle("plain",!url);root.classList.toggle("off",!mine.on);
+    if(url)acting.use(who(id));
+  }
+  // The small heads are the faces the owner knows from the list. A target without one shows its character.
+  async function head(spot,id){
+    const face=portrait(id),key=who(id)+round+face;
+    if(spot.dataset.key===key)return;
+    spot.dataset.key=key;
+    if(/class="portrait \w+ f\d/.test(face)){spot.innerHTML=face;return;}
+    const url=await picture(who(id),"idle");
+    if(spot.dataset.key!==key)return;
+    if(!url){spot.innerHTML=face;return;}
+    const crop=document.createElement("i");
+    crop.className="rg-head";crop.style.backgroundImage=`url("${url}")`;
+    spot.replaceChildren(crop);
+  }
+  function paint(change){
+    Object.assign(now,change);
+    const at=Date.now();
+    for(const {id} of targets)if(controllerStatus(id).state==="active")busy.set(id,at);
+    const mood=pose(now.id,at),news=now.fresh.has(now.id);
+    root.dataset.pose=mood;
+    root.dataset.space=targets.find(t=>t.id===now.id).parent||now.id;
+    root.style.setProperty("--girl",Math.min(within(mine.size,90,130),narrow.matches||now.here?96:130)+"px");
+    if(chats.bar.hidden===mine.on){chats.bar.hidden=!mine.on;sizes=null;}
+    if(!mine.on)line.hidden=true;
+    girl.classList.toggle("fresh",news&&!mine.on);
+    const what=now.open?tr`Close the mini chat`:now.same?tr`Go on talking to ${name(now.id)}`:tr`Open the mini chat and talk to ${name(now.id)}`;
+    // No title: its box would lie over the arrows.
+    girl.setAttribute("aria-label",what+(news?tr`. New answer`:moods[mood]?tr`. ${moods[mood]}`:"")+(mine.on?tr`. Scroll or use the left and right keys to switch, right-click or press the menu key to see everyone`:""));
+    chats.paint(targets.map(t=>({id:t.id,title:t.title,name:t.short||t.ai&&t.title.split(" · ")[0],space:t.parent,
+      dot:now.fresh.has(t.id)?"new":controllerStatus(t.id).state==="active"?"busy":""})),now.id);
+    draw(now.id,mood);
+    acting.show(mood);
+  }
+  function move(kind){
+    girl.classList.remove("hop","stretch","dizzy");
+    void girl.offsetWidth;
+    girl.classList.add(kind);
+  }
+  // The picture arrives later than the button, the button without her is smaller, and a font may come late.
+  const sized=new ResizeObserver(()=>{sizes=null;if(girl.offsetWidth)acting.size(girl.offsetWidth);resized();});
+  sized.observe(girl);
+  girl.addEventListener("animationend",()=>girl.classList.remove("hop","stretch","dizzy"));
+  function say(text){
+    if(!mine.on||root.hidden)return;
+    clearTimeout(quietLine);
+    line.textContent=text;line.hidden=false;
+    aim();
+    quietLine=setTimeout(()=>{line.hidden=true;},3800);
+  }
+  function wave(){
+    greeting=performance.now()+HELLO;
+    paint();
+    setTimeout(paint,HELLO+50);
+  }
+  function pat(){
+    const hour=new Date().getHours();
+    move("hop");wave();
+    say(any(hour<5&&Math.random()<.5?LINES.late:LINES.pat));
+  }
+
+  const area=()=>({l:4,t:4,r:innerWidth-4,b:innerHeight-4});
+  const chatty=()=>mine.chats?mine.chats==="on":!narrow.matches,inChats=()=>mine.on&&chatty();
+  const motion=spring(({x,y,turn,press},busy)=>{
+    root.style.translate=`${x}px ${y}px`;
+    girl.style.rotate=turn?turn.toFixed(2)+"deg":"";
+    body.style.scale=shape(press);
+    root.classList.toggle("moving",busy);
+    if(!busy&&!drag)girl.style.transformOrigin="";
+  });
+  function measure(){
+    return sizes||={girl:{w:girl.offsetWidth,h:girl.offsetHeight},top:mine.on?TAG:0};
+  }
+  // She and the name above her head.
+  const whole=({x,y})=>{const {girl:{w,h},top}=measure();return rect(x,y-top,w,h+top);};
+  // Where the owner left her. At first she stands in the lower right corner with room for the arrow beside her.
+  function home(){
+    const {girl:{w,h}}=measure(),{l,t,r,b}=area();
+    if(walk)return {x:walk.from.x+walk.gone,y:walk.from.y};
+    return mine.at?{x:l+within(mine.at.x,0,1)*(r-l-w),y:t+within(mine.at.y,0,1)*(b-t-h)}
+      :{x:r-w-(mine.on?OUT:0)-6,y:b-h-8};
+  }
+  let found=null;
+  function beside(box,first){
+    const {l,t}=next({w:box.offsetWidth,h:box.offsetHeight},whole(found),walls,area(),first);
+    box.style.left=l-found.x+"px";box.style.top=t-found.y+"px";
+  }
+  const aim=()=>{if(found&&!line.hidden)beside(line);};
+  // All chats open towards the side with room. She herself stays where she is.
+  const spread=()=>{if(found&&chats.opened())beside(chats.all);};
+  // How far the arrows may stand out here: up to the edge of the page, and to a window beside her.
+  function out(){
+    if(!found)return OUT;
+    const her=whole(found),room=area();
+    for(const wall of walls)if(wall.t<her.b&&wall.b>her.t){
+      if(wall.r<=her.l)room.l=Math.max(room.l,wall.r);
+      if(wall.l>=her.r)room.r=Math.min(room.r,wall.l);
+    }
+    return reach(her,room);
+  }
+  function stand(want,blocks,jump){
+    found=findRoom(want,measure(),blocks,area());
+    motion.to(Math.round(found.x),Math.round(found.y),jump);
+    aim();spread();chats.fit();
+    return {...whole(found),off:Math.hypot(found.x-want.x,found.y-want.y)};
+  }
+  // Whether she lies over the field in which the owner is typing.
+  function covers(){
+    const field=document.activeElement;
+    if(!found||!field?.matches("textarea,input,[contenteditable]"))return false;
+    const {x,y,width,height}=field.getBoundingClientRect();
+    return meets(whole(found),rect(x,y,width,height));
+  }
+  // The place nearest to her own where she covers none of these walls. The owner's hand goes first: she never leaves
+  // from under a pointer that is about to press her or an arrow. ring() calls when it is gone, and then she goes. Only
+  // for the words being typed, or if she must (now), she goes at once.
+  function place(blocks,now){
+    walls=blocks;
+    if(root.hidden||drag?.on||motion.flying())return null;
+    const first=!shown;
+    shown=true;
+    if(first||now||!chats.held()||covers())return stand(home(),walls,first);
+    return {...stand({...motion.goal},[]),off:Infinity};
+  }
+  // She stays for good where she has been moved to.
+  function rest(){
+    if(!found)return;
+    const {girl:{w,h}}=measure(),{l,t,r,b}=area();
+    mine.at={x:within((found.x-l)/Math.max(1,r-l-w),0,1),y:within((found.y-t)/Math.max(1,b-t-h),0,1)};
+    keep();
+  }
+  // A short walk to one side and back, while nobody needs the page. She never crosses text or pictures.
+  function blank(l,t,r,b){
+    for(let y=t+6;y<b;y+=14)for(let x=l+6;x<r;x+=14){
+      const node=document.elementsFromPoint(x,y).find(n=>!root.contains(n));
+      if(!node||node.matches("img,video,canvas,svg,path,input,textarea,button,a,select")||[...node.childNodes].some(n=>n.nodeType===3&&n.data.trim()))return false;
+    }
+    return true;
+  }
+  function wander(){
+    if(walk||drag||chats.opened()||chats.held()||!mine.on||!mine.walks||!acting.knows("walk")||root.dataset.pose!=="idle"||root.classList.contains("moving")||!quiet()||
+      Date.now()-Math.max(touched,walked)<ALONE||Date.now()-walked<PAUSE||document.querySelector("dialog[open]"))return;
+    walked=Date.now();
+    const {x,y}=found,screen=area();
+    // The figure and her name need the room on the whole way.
+    const all=whole(found),free=(from,to)=>from>=screen.l&&to<=screen.r&&blank(from,all.t,to,all.b)&&
+      !walls.some(wall=>wall.l<to&&wall.r>from&&wall.t<all.b&&wall.b>all.t);
+    const ways=[];
+    for(const far of [190,130,80]){
+      if(free(all.l-far,all.r))ways.push(-far);
+      if(free(all.l,all.r+far))ways.push(far);
+      if(ways.length)break;
+    }
+    if(!ways.length)return;
+    walk={from:{x,y},gone:0,to:any(ways),way:0,back:false,last:performance.now(),since:performance.now(),wait:0};
+    walk.way=Math.sign(walk.to);
+    paint();step(walk.last);
+  }
+  function step(time){
+    if(!walk)return;
+    const gone=Math.min(.5,(time-walk.last)/1000);
+    walk.last=time;
+    if(document.hidden||!quiet()||root.hidden)return stop();
+    if(chats.held()||time<walk.wait){if(walk.way){walk.way=0;paint();}}
+    else{
+      const goal=walk.back?0:walk.to,way=Math.sign(goal-walk.gone);
+      if(walk.way!==way){walk.way=way;walk.since=time;paint();}
+      acting.face(way);
+      // Her feet move first.
+      if(way&&acting.playing()!=="walk"&&time-walk.since>15000)return stop();
+      if(acting.playing()==="walk"){
+        walk.gone+=way*Math.min(PACE*gone,Math.abs(goal-walk.gone));
+        stand(home(),walls);
+      }
+      if(walk.gone===goal){
+        if(walk.back)return stop();
+        walk.back=true;walk.wait=time+4000;
+      }
+    }
+    requestAnimationFrame(step);
+  }
+  // Somebody is back: she goes home at once.
+  function turn(){walk.back=true;walk.wait=0;}
+  function stop(){
+    if(!walk)return;
+    const far=walk.gone;
+    walk=null;walked=Date.now();
+    acting.face(0);paint();
+    if(far)place(walls);
+  }
+  // way is the side of an arrow that was pressed. Pulled away from there she comes along all the same.
+  function press(e,way=0){
+    swallow=false;
+    if(!e.isPrimary||e.button)return;
+    const caught=motion.caught();
+    // Caught in the air, this is her place from now on. The page may ask for it while the hand still holds her.
+    if(caught){stand({...motion.goal},[]);rest();}
+    // Resting on her is a pat. A finger has no right button, so for a finger it shows all chats.
+    drag={caught,way,x:e.clientX,y:e.clientY,from:{...motion.at},on:false,
+      hold:mine.on?setTimeout(()=>{
+        if(!drag||drag.on)return;
+        swallow=true;
+        if(e.pointerType==="touch")chats.unfold(true);else if(!way)pat();
+      },550):0};
+    girl.setPointerCapture(e.pointerId);
+    if(!way)motion.squeeze(level().squeeze);
+  }
+  girl.addEventListener("pointerdown",e=>press(e));
+  chats.ways.forEach((arrow,n)=>arrow.addEventListener("pointerdown",e=>press(e,n?1:-1)));
+  // Her answer to a tap: sparks from the finger and one movement after the other. The window opens at the same time.
+  function reply(e){
+    const {sparks}=level(),{x,y}=motion.at,{h}=measure().girl;
+    if(mine.on&&mine.sound)tick();
+    // From the keyboard there is no point to start from.
+    if(!sparks||!e.detail)return false;
+    burst(who(now.id),e.clientX,e.clientY,sparks,h);
+    if(e.pointerType==="touch")navigator.vibrate?.(8);
+    root.dataset.answer=acting.answer(replies((e.clientY-y)/h,turns++));
+    if(!root.dataset.answer)move("hop");
+    return !!root.dataset.answer;
+  }
+  // The end of a throw or of a catch: from here on this is her place, unless something important lies there.
+  function settle(){stand({...motion.goal},[]);rest();dropped();}
+  function toss(way){
+    const {l,t,r,b}=area(),{girl:{w,h},top}=measure();
+    chats.near(null,0);
+    motion.throw({way,body:{x:0,y:-top,width:w,height:h+top},areas:[{x:l,y:t,width:r-l,height:b-t}],
+      bump(){if(mine.sound)tick(true);},
+      landed(hit){
+        settle();
+        if(hit<=DIZZY)return;
+        if(!acting.answer(["dizzy"],true))move("dizzy");
+        say(any(LINES.dizzy));
+      }});
+  }
+  girl.addEventListener("pointermove",e=>{
+    if(!drag){
+      if(e.pointerType!=="mouse")return;
+      // She leans a little towards the mouse. Stroking her head with it is a pat as well.
+      if(level().squeeze)body.style.rotate=(within((e.clientX-motion.at.x)/girl.offsetWidth-.5,-.5,.5)*7).toFixed(1)+"deg";
+      if(Math.abs(e.movementX)<2)return;
+      const at=Date.now(),way=Math.sign(e.movementX);
+      strokes=strokes.filter(s=>at-s.at<1400);
+      if(strokes.at(-1)?.way!==way)strokes.push({way,at});
+      if(strokes.length>=5&&mine.on){strokes=[];pat();}
+      return;
+    }
+    const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+    hand.add(e.clientX,e.clientY,performance.now());
+    if(!drag.on){
+      if(Math.hypot(dx,dy)<6)return;
+      drag.on=true;swallow=true;
+      clearTimeout(drag.hold);
+      root.classList.add("carried");
+      // She hangs from the point where she was taken.
+      stop();taken();motion.squeeze(0);
+      body.style.rotate="";
+      const r=root.getBoundingClientRect(),{w,h}=measure().girl,grab=acting.grab(),point=[drag.x-r.left,drag.y-r.top];
+      const [x,y]=grab?[grab[0]*w,grab[1]*h]:point;
+      girl.style.transformOrigin=`${x}px ${y}px`;
+      // Taken by the collar, she comes up to the hand.
+      drag.from.x+=point[0]-x;drag.from.y+=point[1]-y;
+      acting.hold(true);motion.hold();paint();
+      if(Date.now()-carried>60000){carried=Date.now();say(any(LINES.carried));}
+    }
+    drag.to={x:drag.from.x+dx,y:drag.from.y+dy};
+    stand(drag.to,[]);
+  });
+  for(const kind of ["pointerup","pointercancel"])girl.addEventListener(kind,()=>{
+    if(!drag)return;
+    clearTimeout(drag.hold);
+    const {on,caught,way:arrow}=drag,way=hand.speed(performance.now());
+    drag=null;
+    motion.squeeze(0);
+    if(!on){
+      // Caught in the air and let go again: she stays right there, and no window opens.
+      if(caught){swallow=true;settle();}
+      // The click that follows belongs to the arrow, whichever of the two gets it.
+      if(arrow&&!swallow&&kind==="pointerup"){swallow=true;setTimeout(()=>{swallow=false;},60);chats.step(arrow);}
+      return;
+    }
+    root.classList.remove("carried");
+    acting.hold(false);paint();
+    if(kind==="pointerup"&&level().throws&&Math.hypot(way.x,way.y)>THROW)return toss(way);
+    rest();motion.drop();dropped();
+  });
+  girl.addEventListener("pointerenter",()=>acting.near(level().sparks?[replies(0,turns)[0],"giggle"]:[]));
+  girl.addEventListener("pointerleave",()=>{body.style.rotate="";});
+  for(const node of [girl,...chats.ways]){
+    // Under a finger the arrows come as well, and stay for a while after it.
+    for(const kind of ["pointerenter","pointermove"])node.addEventListener(kind,()=>chats.near(node));
+    node.addEventListener("pointerleave",e=>chats.near(null,e.pointerType==="touch"?TOUCHED:undefined));
+    node.addEventListener("contextmenu",e=>{
+      e.preventDefault();
+      if(e.pointerType!=="touch")chats.unfold(true);
+    });
+  }
+  girl.onclick=e=>{
+    if(swallow){swallow=false;return;}
+    if(!reply(e)&&!now.open)wave();
+    tap();
+  };
+  for(const kind of ["pointermove","pointerdown","keydown","wheel"])addEventListener(kind,()=>{
+    const away=Date.now()-touched;
+    touched=Date.now();
+    if(walk&&!walk.back)turn();
+    if(away<QUIET||root.hidden)return;
+    move("stretch");wave();say(any(LINES.back));
+  },{passive:true,capture:true});
+  addEventListener("input",()=>{if(chats.held()&&covers())resized();},true);
+  setInterval(()=>{if(!document.hidden&&!root.hidden){paint();wander();}},5000);
+
+  return {root,paint,place,rest,inChats,head,
+    show(on){
+      const first=on&&!drawn,came=on&&root.hidden;
+      root.hidden=!on;
+      if(!on){line.hidden=true;shown=false;stop();chats.unfold(false);}
+      if(first)wave();
+      // On a phone the window hides her. When she comes back, the arrows say once more that there are others.
+      else if(came&&touch.matches){chats.near(girl);chats.near(null,TOUCHED);}
+    },
+    // A finished answer. She is proud of it for a while.
+    done(id){
+      answered.set(id,Date.now());
+      if(!root.hidden)move("hop");
+    },
+    plain:()=>!mine.on,
+    // The part of the settings that belongs to her.
+    settings(){
+      const box=document.createElement("section");
+      box.id="helperSettings";
+      box.innerHTML=`<h2>${tr`Mini chat helper`}</h2><label><input type="checkbox" data-set="on">${tr`Show the character`}<small>${DESKTOP?tr`There is already one on your desktop, so here it is off by default and only a round button stays.`:tr`Click her to open the mini chat, or drag her anywhere on the page. Point at her and ‹ › appear: click them or scroll to switch, right-click to see everyone. When this is off, a round button takes her place.`}</small></label>
+        <label><input type="checkbox" data-set="chats">${tr`Also show her next to full chats`}</label>
+        <label hidden><input type="checkbox" data-set="walks">${tr`Let her walk a few steps when the page is idle`}</label>
+        <label><span>${tr`Playfulness`}</span><select data-set="feel">${Object.entries(LEVELS).map(([id,{label}])=>opt(id,label,id===mine.feel)).join("")}</select><small>${tr`She bounces and reacts when you click her. With “Lively” you can throw her across the page. With “Off” you can still drag her.`}</small></label>
+        <label><input type="checkbox" data-set="sound">${tr`A soft sound when you click her`}</label>
+        <label><span>${tr`Size`}</span><input type="range" min="90" max="130" step="5" aria-label="${tr`Size of the character`}"></label>
+        <div class="hp-cast">${targets.map(t=>`<label><span>${esc(t.title)}</span><select data-cast="${esc(t.id)}">${Object.entries(characters).map(([id,label])=>opt(id,label,id===who(t.id))).join("")}</select></label>`).join("")}</div>
+        <small>${tr`This only changes her looks. Which model answers is shown in the chat.`}</small>`;
+      const [on,chats,walks,sound,size]=box.querySelectorAll("input"),[feel,...picks]=box.querySelectorAll("select");
+      const sync=()=>{on.checked=mine.on;chats.checked=chatty();walks.checked=mine.walks;sound.checked=mine.sound;size.value=mine.size;for(const field of [chats,walks,feel,sound,size,...picks])field.disabled=!mine.on;};
+      feel.onchange=()=>{mine.feel=feel.value;keep();};
+      sound.onchange=()=>{mine.sound=sound.checked;keep();if(mine.sound)tick();};
+      for(const field of picks)field.onchange=()=>{mine.cast={...mine.cast,[field.dataset.cast]:field.value};keep();paint();};
+      on.onchange=()=>{mine.on=on.checked;keep();sync();paint();switched();};
+      chats.onchange=()=>{mine.chats=chats.checked?"on":"off";keep();switched();};
+      walks.onchange=()=>{mine.walks=walks.checked;keep();if(!mine.walks)stop();};
+      acting.listed("walk").then(some=>{walks.parentElement.hidden=!some;});
+      size.oninput=()=>{mine.size=Number(size.value);paint();};
+      size.onchange=keep;
+      sync();
+      return box;
+    }};
+}

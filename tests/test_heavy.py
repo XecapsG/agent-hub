@@ -1,0 +1,226 @@
+"""Heavy jobs share a fixed number of slots."""
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+
+TOOL = str(Path(__file__).resolve().parents[1]/"bin/heavy")
+
+
+def threads_of(part):
+    """This part of the threads: 4 is a quarter, 2 is half."""
+    return int(subprocess.run(["nproc"], capture_output=True, text=True).stdout)//part
+
+
+class HeavyTests(unittest.TestCase):
+    def setUp(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.env = {**os.environ, "HEAVY_DIR": folder+"/slots", "HEAVY_SLOTS": "2", "HEAVY_MOST": "4", "HEAVY_BUSY": "0",
+                    "HEAVY_PAUSE": "50", "HEAVY_SHM": folder, "HEAVY_SPARE": "0"}
+        self.memory = Path(folder)
+        for name in ("HEAVY_SLOT", "HEAVY_TMP", "TMPDIR"):
+            self.env.pop(name, None)
+
+    def folders(self, number):
+        """Wait until so many folders of jobs are there."""
+        end = time.monotonic()+20
+        while len(found := list(self.memory.glob("heavy.*"))) != number and time.monotonic() < end:
+            time.sleep(.02)
+        self.assertEqual(len(found), number)
+        return found
+
+    def running(self, number, env):
+        """Wait until so many run."""
+        end = time.monotonic()+20
+        while True:
+            said = subprocess.run([TOOL, "--status"], env=env, capture_output=True, text=True).stdout
+            if f"jobs running: {number}," in said or time.monotonic() > end:
+                self.assertIn(f"jobs running: {number},", said)
+                return
+            time.sleep(.02)
+
+    def test_only_two_run_at_once_and_exit_codes_pass_through(self):
+        log = Path(self.env["HEAVY_DIR"]+".log")
+        job = f"echo + >> {log}; sleep .4; echo - >> {log}"
+        jobs = [subprocess.Popen([TOOL, "sh", "-c", job], env=self.env, stderr=subprocess.DEVNULL) for _ in range(5)]
+        self.running(2, self.env)
+        self.assertEqual([j.wait(20) for j in jobs], [0]*5)
+        running = most = 0
+        for line in log.read_text().split():
+            running += 1 if line == "+" else -1
+            most = max(most, running)
+        self.assertEqual((running, most), (0, 2))
+        self.assertEqual(subprocess.run([TOOL, "sh", "-c", "exit 7"], env=self.env).returncode, 7)
+
+    def test_more_jobs_start_while_the_machine_has_room(self):
+        env = {**self.env, "HEAVY_BUSY": "100000"}
+        jobs = [subprocess.Popen([TOOL, "sleep", "2"], env=env, stderr=subprocess.DEVNULL) for _ in range(6)]
+        self.running(4, env)
+        time.sleep(.3)
+        self.running(4, env)
+        self.assertEqual([j.wait(30) for j in jobs], [0]*6)
+
+    def machine(self, busy=0, low=0, disk=0, free=90):
+        """An invented computer: so many cores at normal work, at low priority and waiting for the disk, and GB of free memory."""
+        proc, threads = self.memory/"proc", threads_of(1)
+        proc.mkdir(exist_ok=True)
+        (proc/"meminfo").write_text(f"MemTotal: 1 kB\nMemAvailable: {free*2**20} kB\n")
+        shares, ticks, stop = [busy, low, 0, threads-busy-low-disk, disk, 0, 0, 0, 0, 0], [1000]*10, threading.Event()
+
+        def run():
+            while not stop.is_set():
+                for i, share in enumerate(shares):
+                    ticks[i] += share*10
+                (proc/"new").write_text("cpu  "+" ".join(map(str, ticks))+"\ncpu0 1 1\n")
+                (proc/"new").replace(proc/"stat")
+                stop.wait(.005)
+        clock = threading.Thread(target=run)
+        clock.start()
+        self.addCleanup(clock.join)
+        self.addCleanup(stop.set)
+        while not (proc/"stat").exists():
+            time.sleep(.005)
+        return {**self.env, "HEAVY_PROC": str(proc), "HEAVY_BUSY": str(threads*3//4), "HEAVY_SPARE": "24"}, threads
+
+    def most(self, env):
+        """How many of six jobs run at once."""
+        jobs = [subprocess.Popen([TOOL, "sleep", "1.5"], env=env, stderr=subprocess.DEVNULL) for _ in range(6)]
+        time.sleep(1.2)
+        said = subprocess.run([TOOL, "--status"], env=env, capture_output=True, text=True).stdout
+        self.assertEqual([j.wait(30) for j in jobs], [0]*6)
+        return int(re.search(r"jobs running: (\d+)", said)[1]), said
+
+    def test_a_busy_disk_does_not_count_as_a_busy_machine(self):
+        env, threads = self.machine(busy=threads_of(4), disk=threads_of(2))
+        found, said = self.most(env)
+        self.assertEqual(found, 4)
+        self.assertIn(f"busy cores: {threads_of(4)}.0, free memory: 90 GB, threads: {threads}", said)
+
+    def test_work_at_low_priority_counts(self):
+        env, _ = self.machine(busy=threads_of(4), low=threads_of(2))
+        self.assertEqual(self.most(env)[0], 2)
+
+    def test_no_extra_job_without_enough_memory(self):
+        env, _ = self.machine(free=23)
+        self.assertEqual(self.most(env)[0], 2)
+
+    def test_the_fixed_slots_need_no_reading(self):
+        env = {**self.env, "HEAVY_PROC": str(self.memory/"nowhere")}
+        self.assertEqual([subprocess.run([TOOL, "sh", "-c", "exit 4"], env=env, stderr=subprocess.DEVNULL).returncode for _ in range(2)], [4, 4])
+        self.assertIn("busy cores: unknown", subprocess.run([TOOL, "--status"], env=env, capture_output=True, text=True).stdout)
+
+    def test_waiting_jobs_start_in_the_order_they_came(self):
+        env, log = {**self.env, "HEAVY_SLOTS": "1", "HEAVY_MOST": "1"}, Path(self.env["HEAVY_DIR"]+".log")
+        start = lambda *job: subprocess.Popen([TOOL, *job], env=env, stderr=subprocess.PIPE, text=True)
+        gate = Path(self.env["HEAVY_DIR"]+".gate")
+        holder = start("sh", "-c", f"while [ ! -e {gate} ]; do sleep .05; done")
+        while not list(Path(self.env["HEAVY_DIR"]).glob("slot-1")):
+            time.sleep(.02)
+        jobs = []
+        for number in range(6):
+            jobs.append(start("sh", "-c", f"echo {number} >> {log}; sleep .05"))
+            jobs[-1].stderr.readline()  # It says that it waits.
+        # A waiting job that is stopped does not hold up the ones behind it.
+        jobs[2].kill()
+        jobs[2].wait()
+        self.assertIn("waiting: 6", subprocess.run([TOOL, "--status"], env=env, capture_output=True, text=True).stdout)
+        gate.touch()
+        late = start("sh", "-c", f"echo late >> {log}")
+        self.assertEqual([j.wait(30) for j in (holder, *jobs[:2], *jobs[3:], late)], [0]*7)
+        self.assertEqual(log.read_text().split(), ["0", "1", "3", "4", "5", "late"])
+        self.assertEqual(list((Path(self.env["HEAVY_DIR"])/"line").iterdir()), [])
+        for job in (holder, *jobs, late):
+            job.stderr.close()
+
+    def test_the_page_can_tell_whose_jobs_run_and_wait(self):
+        from hub.resources import queue
+        env, folder = {**self.env, "HEAVY_SLOTS": "1", "HEAVY_MOST": "1"}, Path(self.env["HEAVY_DIR"])
+        begin = time.time()
+        first = subprocess.Popen([TOOL, "sleep", "60"], env=env)
+        self.addCleanup(first.wait)
+        self.addCleanup(first.kill)
+        self.running(1, env)
+        second = subprocess.Popen([TOOL, "true"], env=env, stderr=subprocess.PIPE, text=True)
+        second.stderr.readline()
+        end = time.monotonic()+20
+        while (line := queue("/proc", folder)) and not (line["running"] and line["running"][0][0]) and time.monotonic() < end:
+            time.sleep(.02)
+        # The job took over the process of the tool, so its number is the one the caller knows.
+        self.assertEqual([[pid for pid, _ in line[k]] for k in ("running", "waiting")], [[first.pid], [second.pid]])
+        self.assertTrue(all(begin-1 <= at <= time.time() for k in line for _, at in line[k]))
+        first.kill()
+        self.assertEqual(second.wait(20), 0)
+        second.stderr.close()
+        # The number of the last job stays in the file and means nothing without its lock.
+        self.assertEqual(queue("/proc", folder), {"running": [], "waiting": []})
+        self.assertIsNone(queue("/proc", folder/"nowhere"))
+
+    def test_jobs_above_the_fixed_number_start_one_by_one(self):
+        env, log = {**self.env, "HEAVY_BUSY": "100000", "HEAVY_PAUSE": "700"}, Path(self.env["HEAVY_DIR"]+".log")
+        jobs = [subprocess.Popen([TOOL, "sh", "-c", f"date +%s%N >> {log}; sleep 3"], env=env, stderr=subprocess.DEVNULL)
+                for _ in range(4)]
+        self.assertEqual([j.wait(30) for j in jobs], [0]*4)
+        times = sorted(int(t)/1e9 for t in log.read_text().split())
+        self.assertGreater(times[3]-times[2], .5)
+
+    def test_job_inside_a_job_does_not_wait_for_itself(self):
+        env = {**self.env, "HEAVY_SLOTS": "1"}
+        self.assertEqual(subprocess.run([TOOL, TOOL, "true"], env=env, timeout=10).returncode, 0)
+
+    def test_a_job_gets_its_own_folder_and_it_goes_with_the_job(self):
+        said = subprocess.run([TOOL, "sh", "-c", 'echo x > "$TMPDIR/a"; echo "$TMPDIR"; exit 3'], env=self.env, capture_output=True, text=True)
+        self.assertEqual(said.returncode, 3)
+        self.assertTrue(said.stdout.startswith(str(self.memory/"heavy.")), said.stdout)
+        self.folders(0)
+
+    def test_the_folder_stays_while_a_child_works_and_goes_after_a_kill(self):
+        ready = self.memory/"ready"
+        job = subprocess.Popen([TOOL, "sh", "-c", f"sleep 60 & : >{ready}; wait"], env=self.env, start_new_session=True)
+        self.addCleanup(job.wait)
+        self.running(1, self.env)
+        self.folders(1)
+        end = time.monotonic()+20
+        while not ready.exists() and time.monotonic() < end:
+            time.sleep(.02)
+        job.kill()
+        job.wait(20)
+        time.sleep(.3)
+        self.folders(1)
+        os.killpg(job.pid, 9)
+        self.folders(0)
+        self.running(0, self.env)
+
+    def test_disk_or_a_folder_of_its_own_is_respected(self):
+        for more, want in (({"HEAVY_TMP": "disk"}, ""), ({"TMPDIR": "/var/tmp"}, "/var/tmp"), ({"HEAVY_SPARE": "9000000"}, "")):
+            said = subprocess.run([TOOL, "sh", "-c", 'echo "${TMPDIR:-}"'], env={**self.env, **more}, capture_output=True, text=True)
+            self.assertEqual(said.stdout.strip(), want)
+
+    def test_leftovers_go_but_a_folder_in_use_stays(self):
+        (self.memory/"heavy.aaaaaa").mkdir()
+        (self.memory/"heavy.aaaaaa/file").write_text("x")
+        job = subprocess.Popen([TOOL, "sleep", "2"], env=self.env)
+        self.running(1, self.env)
+        mine, = self.folders(1)
+        subprocess.run([TOOL, "true"], env=self.env, check=True)
+        self.assertTrue(mine.is_dir())
+        self.assertEqual(job.wait(20), 0)
+        self.folders(0)
+
+    def test_the_note_of_a_job_has_no_arguments(self):
+        for word in ("secret-word", "secret-word", "other"):
+            subprocess.run([TOOL, "true", word], env=self.env, check=True)
+        jobs, end = Path(self.env["HEAVY_DIR"])/"jobs", time.monotonic()+20
+        while (not jobs.exists() or len(jobs.read_text().splitlines()) < 3) and time.monotonic() < end:
+            time.sleep(.02)
+        lines = [line.split(" ", 4) for line in jobs.read_text().splitlines()]
+        self.assertNotIn("secret", jobs.read_text())
+        self.assertEqual([line[4] for line in lines], [os.getcwd()]*3)
+        self.assertEqual(len({line[3] for line in lines}), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

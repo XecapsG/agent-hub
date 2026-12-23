@@ -1,0 +1,180 @@
+// Keep only the current page's in-memory view. History, live input and
+// missed-item recovery all address the same (turn ID, item ID) pair.
+import {english,formats,say,tr} from "./lang.js";
+import {explainTerms} from "./ui.js";
+import {richText,words} from "./media.js";
+import {pieces} from "./pieces.js";
+const shortFormat=formats.time;
+const dateFormat=formats.second;
+const dayFormat=formats.day;
+// The minute is enough. The day appears once it is over, and the second is in the tooltip.
+const clock=date=>(date.toDateString()===new Date().toDateString()?shortFormat:dayFormat).format(date);
+// What the Hub itself wrote, and its frame around a decision or a new project, in the language of the page. What people and AIs wrote stays.
+const told=({role,by,text})=>english?text:by==="hub"?say(text):
+  role==="owner"&&/^\[(Decision|A question first|New project)\]/.test(text)?text.split("\n").map(say).join("\n"):text;
+export function timeline(log, older, open, speaker, thumbs){
+  const turns = new Map(), work = pieces(log);
+  setInterval(()=>{for(const {rows} of turns.values())for(const {stamp,note} of rows.values())if(stamp&&!note)stamp.textContent=clock(new Date(stamp.dateTime));},60000);
+  const nearEnd = () => log.scrollHeight-log.scrollTop-log.clientHeight < 80;
+  const scroll = () => {log.scrollTop=log.scrollHeight;};
+  // Whoever reads at the end stays at the end. Everyone else keeps the line they are reading, whatever folds above it.
+  function steady(change, end=nearEnd()){
+    const top=log.getBoundingClientRect().top, tall=log.scrollHeight;
+    const seen=end?null:Array.from(log.children).find(el=>el!==older && el.getBoundingClientRect().bottom>top);
+    const was=seen?.getBoundingClientRect().top;
+    change(was<top?seen:null);
+    if(end){if(log.scrollHeight!==tall)scroll();}
+    else if(seen?.parentNode===log)log.scrollTop+=seen.getBoundingClientRect().top-was;
+  }
+  function group(id, before=null){
+    if(!turns.has(id)){
+      const block=document.createElement("div");
+      block.className="chat-turn";
+      log.insertBefore(block,before?.parentNode===log?before:null);
+      turns.set(id,{block,rows:new Map()});
+    }
+    return turns.get(id);
+  }
+  function put(turn,message,incremental=false,complete=false){
+    message.text=told(message);
+    const {id,role,at}=message;
+    let row=turn.rows.get(id);
+    if(!row){
+      const el=document.createElement("div"),label=document.createElement("small"),body=document.createElement("div");
+      el.append(label,body);
+      turn.block.append(el);
+      row={el,label,body,complete:false};
+      turn.rows.set(id,row);
+    }
+    if(row.complete && !complete)return;
+    const note=message.final===false;
+    if(row.note!==note){
+      // A note may turn out to be the answer once the turn has ended.
+      Object.assign(row,{note,at:undefined,source:undefined});
+      row.el.className=note?"note":"bubble "+role;
+    }
+    work.note(turn,message,row.el);
+    if(!row.label.textContent || at && row.at!==at){
+      row.at=at;
+      const usual=role==="owner"?tr`You`:typeof speaker==="function"?speaker():speaker,name=role==="owner"||typeof speaker!=="function"?usual:speaker(message.by);
+      // Who usually speaks here stands in the title and shows by the side and the face. Only another writer is named in sight.
+      const who=document.createElement("span");
+      who.className=name===usual?"who usual":"who";
+      who.textContent=note?"":name;
+      row.label.replaceChildren(who);
+      if(message.by)row.el.dataset.by=message.by;
+      if(at){
+        const stamp=document.createElement("time");
+        const date=new Date(at);
+        stamp.dateTime=date.toISOString();
+        stamp.textContent=note?shortFormat.format(date):clock(date);
+        stamp.title=dateFormat.format(date);
+        if(!note)who.append("  ·  ");
+        row.label.append(stamp);
+        row.stamp=stamp;
+        // Later notes of one run have no visible label, so the time stays in reach.
+        row.body.title=role==="agent"?dateFormat.format(date):"";
+        // A delayed item may precede a message already delivered live.
+        const following=Array.from(turn.block.children).find(el=>el!==row.el && Number(el.dataset.stamp)>at);
+        row.el.dataset.stamp=at;
+        if(following)turn.block.insertBefore(row.el,following);
+        else if(row.el.nextElementSibling)turn.block.append(row.el);
+      }
+    }
+    if(incremental){
+      if(!row.body.firstChild)row.body.append(words(""));
+      row.body.firstChild.firstChild.appendData(message.text);
+    }else if(complete){
+      // The key of a file changes with the connection. Its place in the conversation does not.
+      const files=(message.files||[]).map((f,i)=>({...f,id:id+"/"+i+"/"+f.name}));
+      const keys=files.map(f=>f.key).join(",");
+      if(!row.complete || row.source!==message.text || row.keys!==keys){
+        richText(row.body,message.text,files,open,role==="agent",thumbs);
+        row.help?.remove();
+        row.help=role==="agent" && !note?explainTerms(message.text):null;
+        if(row.help)row.el.append(row.help);
+        row.source=message.text;
+        row.keys=keys;
+      }
+      row.complete=true;
+    }else if(!row.body.textContent.startsWith(message.text))row.body.replaceChildren(words(message.text));
+  }
+  function page(data,prepend=false){
+    const initial=!turns.size;
+    steady(held=>fill(data,prepend,held),initial || !prepend && nearEnd());
+    if(initial)scroll();
+  }
+  function fill(data,prepend,held){
+    // Walk backwards so a missing turn can be inserted before its known successor.
+    let anchor=prepend?log.querySelector(".chat-turn"):null;
+    for(const entry of [...data.turns].reverse()){
+      const turn=group(entry.id,anchor);
+      anchor=turn.block;
+      if(turn.pending){
+        turn.rows.get("draft")?.el.remove();
+        turn.rows.delete("draft");
+        turn.pending=false;
+      }
+      for(const m of entry.messages)put(turn,m,false,m.complete!==false);
+    }
+    if(prepend || !log.dataset.paged){
+      older.hidden=!data.cursor;
+      older.dataset.cursor=data.cursor||"";
+    }
+    if(prepend)log.dataset.paged="1";
+    log.querySelector(".welcome").hidden=!!turns.size;
+    work.arrange(turns,held);
+  }
+  const deltas=new Map();
+  let frame=0;
+  function flush(){
+    frame=0;
+    if(!deltas.size)return;
+    const pinned=nearEnd();
+    for(const [id,chunk] of deltas){
+      put(group(chunk.turn),{id,role:"agent",text:chunk.text},true);
+    }
+    deltas.clear();
+    if(pinned)scroll();
+  }
+  function live(event){
+    if(event.delta!=null && !event.message){
+      const chunk=deltas.get(event.item)||{turn:event.turn,text:""};
+      chunk.text+=event.delta;
+      deltas.set(event.item,chunk);
+      if(!frame)frame=requestAnimationFrame(flush);
+      return;
+    }
+    deltas.delete(event.message?.id??event.item);
+    steady(held=>{
+      const turn=group(event.turn);
+      log.querySelector(".welcome").hidden=true;
+      if(event.message)put(turn,event.message,false,event.message.complete!==false);
+      else put(turn,{id:event.item,role:"agent",text:event.text??event.delta},event.text==null,event.text!=null);
+      work.arrange(turns,held);
+    });
+  }
+  // Whether the session works right now. Known only while the page is connected.
+  function working(value){
+    work.working(value);
+    steady(held=>work.arrange(turns,held));
+  }
+  function accepted(id,text){
+    const turn=group(id);
+    turn.pending=true;
+    log.querySelector(".welcome").hidden=true;
+    put(turn,{id:"draft",role:"owner",text,at:Date.now()});
+    scroll();
+  }
+  function clear(){
+    cancelAnimationFrame(frame);frame=0;deltas.clear();
+    for(const {block} of turns.values())block.remove();
+    turns.clear();
+    work.clear();
+    delete log.dataset.paged;
+    older.hidden=true;
+    delete older.dataset.cursor;
+    log.querySelector(".welcome").hidden=false;
+  }
+  return {page,live,working,accepted,clear,scroll,nearEnd};
+}

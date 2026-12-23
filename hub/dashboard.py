@@ -1,0 +1,312 @@
+"""Background sampling, evidence-based briefing and independent reader cursors."""
+import json
+import logging
+import threading
+import time
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+from . import projects as agents
+from . import resources, work
+from . import system
+from .markdown import progress
+from .store import dump, require, string
+from .words import many
+
+
+def collect(cfg, now):
+    home = Path(cfg["project_root"])
+    projects = system.discover(cfg)
+    hardware = system.hardware(cfg, now)
+    disks = system.disks(cfg, now)
+    services, associations, units_ok = system.services(cfg, now)
+    queues, spool = system.queues(cfg, now)
+    unmatched = agents.collect_projects(projects, associations, now, home)
+    return {"work": work.collect(cfg, now), "hardware": hardware, "storage": disks, "services": services, "user_units_ok": units_ok,
+            "queues": queues, "spool": spool, "projects": projects, "unmatched": unmatched}
+
+
+class Sampler:
+    def __init__(self, store, cfg, collect_fn=collect, size_fn=system.size_project):
+        self.store, self.cfg = store, cfg
+        self.collect_fn, self.size_fn = collect_fn, size_fn
+        self.stop, self.watch = threading.Event(), None
+
+    def sample(self):
+        at = time.time()
+        self.store.cache_put("overview", at, self.collect_fn(self.cfg, at))
+
+    def size_pass(self):
+        for p in system.discover(self.cfg):
+            if self.stop.is_set():
+                break
+            if system.sensitive(p["name"]):
+                continue
+            at = time.time()
+            key = "du/"+p["name"]
+            with self.store.db(True) as db:
+                last = db.execute("SELECT at FROM cache WHERE name=?", (key,)).fetchone()
+                if last and at-last["at"] < 21600:
+                    continue
+                db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", (key, at, '"Reading"'))
+            result = self.size_fn(p["path"])
+            if result is not None:
+                finished = time.time()
+                day = datetime.fromtimestamp(finished, timezone.utc).date().isoformat()
+                self.store.size_put(p["name"], day, finished, *result)
+            self.store.cache_put(key, at, "Collected" if result is not None else "Collecting failed")
+
+    def loop(self, fn, interval):
+        while not self.stop.is_set():
+            try:
+                fn()
+            except Exception:
+                logging.exception("Collector failed: %s", fn.__name__)
+            self.stop.wait(interval)
+
+    def usage_pass(self):
+        from .metering import collect as collect_usage
+        collect_usage(self.store,self.cfg)
+
+    def claude_pass(self):
+        from .claude_usage import start
+        start()
+
+    def preview_pass(self):
+        from .thumbnails import collect
+        collect(self.store, self.cfg, self.stop)
+
+    def answers_pass(self):
+        from .asks import release
+        release(self.store)
+
+    def briefs_pass(self):
+        from .briefs import remind, unasked
+        remind(self.store, self.cfg)
+        unasked(self.store, self.cfg)
+
+    def backup_pass(self):
+        self.store.backup()
+
+    def load_pass(self):
+        from .load import Watch
+        self.watch = self.watch or Watch(self.store, self.cfg)
+        self.watch.look()
+
+    def health_pass(self):
+        from .health import read
+        read(self.store)
+
+    def start(self):
+        from .usage import INTERVAL
+        from .versions import Proof
+        proof = Proof(self.store.path.parent.parent)
+        for fn, interval in ((self.answers_pass, 2), (self.sample, 30), (self.size_pass, 300), (self.usage_pass, INTERVAL),
+                             (self.claude_pass, INTERVAL), (self.preview_pass, 300), (self.briefs_pass, 600), (self.backup_pass, 3600),
+                             (self.health_pass, 20), (self.load_pass, resources.EVERY), (proof.step, 60)):
+            threading.Thread(target=self.loop, args=(fn, interval), daemon=True).start()
+
+
+def service_problem(service):
+    state = service["state"]
+    failed_results = {"exit-code", "signal", "core-dump", "timeout", "watchdog", "resources",
+                      "protocol", "start-limit-hit", "oom-kill"}
+    if (state == "failed" or service.get("substate") == "failed"
+            or (state == "inactive" and service.get("result") in failed_results)):
+        return "Failed"
+    if state == "inactive" and service.get("type") in ("simple", "exec", "forking", "dbus", "notify", "notify-reload", "idle"):
+        return "Not running"
+    return None
+
+
+def blockers(data, cfg, now, boots_seen=0):
+    rows = []
+    def add(key, title, impact, action, evidence, at, actor="Owner", level="Notice"):
+        rows.append(dict(key=key, title=title, impact=impact, action=action, evidence=str(evidence),
+                         at=at, actor=actor, level=level))
+
+    t = cfg["thresholds"]
+    if data["at"] is not None:
+        hw = data["hardware"]
+        sample = hw["monitor"]["latest"]
+        if not system.fresh(data["at"], now, 120):
+            add("overview", "The overview is out of date", "The server may have changed since", "Check whether the collector is running", "Last overview", data["at"])
+        watched = hw["monitor"].get("set", True)
+        live = sample and system.monitor_fresh(sample["at"], now)
+        if watched and not live:
+            add("monitor", "Monitoring data is out of date" if sample else "Monitoring data is missing", "The current temperature is unknown",
+                "Check the monitoring file and the job that writes it", "Last row" if sample else "No valid row was read", sample["at"] if sample else hw["at"])
+        if live:
+            for k in ("cpu", "gpu"):
+                v = sample[k+"_temp_c"]
+                if v is not None and v >= t[k+"_warn"]:
+                    add(k, f"{k.upper()} is too hot", "Continued load may slow it down", "Check the cooling and heavy jobs", f"{v:g} °C",
+                        sample["at"], level="Critical" if v >= t[k+"_crit"] else "Warning")
+        if live or not watched:
+            for row in hw.get("sensors") or ():
+                says, value, unit = row.get("says", {}), row["value"], "rpm" if row["unit"] == "rpm" else row["unit"]
+                key, evidence = says.get("key", "sensor/"+row["label"]), None if value is None else f"{value:g} {unit}"
+                if "min" in row and (value is None or not system.fresh(row["at"], now, t["sensor_stale_seconds"])):
+                    add(says.get("lost", key+"/lost"), says.get("lost_title", f"No reading from {row['label']}"), says.get("lost_impact", "The present state is unknown"),
+                        says.get("lost_action", "Check the sensor and the job that reads it"), says.get("lost_last", "Last reading") if row["at"] else says.get("lost_none", "Nothing was read"), row["at"] or (sample or hw)["at"])
+                elif value is not None and (value >= row.get("warn", float("inf")) or value < row.get("min", float("-inf"))):
+                    add(key, says.get("title", f"{row['label']} too low" if value < row.get("min", float("-inf")) else f"{row['label']} too high"),
+                        says.get("impact", "Parts may overheat or slow down"), says.get("action", "Check the cooling and heavy jobs"), evidence, row["at"],
+                        level="Critical" if "min" in row or value >= row.get("crit", float("inf")) else "Warning")
+        unseen = [e["at"] for e in hw["boots"]
+                  if e["unclean"] and now-30*86400 <= e["at"] <= now and e["at"] > boots_seen]
+        if unseen:
+            newest = max(unseen)
+            add("boot/"+str(newest), "Power loss", "There is no record of a shutdown before the start", "Check the power supply and the tasks that were affected",
+                f"{len(unseen)} unconfirmed {many(len(unseen), 'start', 'starts')} after a crash or power cut in the last 30 days, most recently", newest, level="Warning")
+        for s in data["services"]:
+            problem = service_problem(s)
+            if problem:
+                evidence = " / ".join(v for v in (s.get("type"), s["state"], s.get("substate"), s.get("result")) if v)
+                add("service/"+s["scope"]+"/"+s["unit"], s["unit"]+" "+problem, "Work that depends on this service may be held up",
+                    "Check what the service is for and its log", evidence, s["at"], level="Warning")
+        for d in data["storage"]["disks"]:
+            if d.get("pct", -1) >= t["disk_warn"]:
+                add("disk/"+d["path"], f"{d['path']} is almost full", "Jobs that write files may stop", "Check what takes the space and plan a clean-up",
+                    f'{d["pct"]}%', d["at"], level="Warning")
+        spool = data["spool"]
+        if spool["failed"]:
+            add("spool", "Render jobs failed", "Some output is missing", "Check the records of the failed jobs", f"{spool['failed']} failed {many(spool['failed'], 'file', 'files')}", spool["at"])
+    else:
+        add("overview", "Waiting for the first reading", "The state of the server is unknown", "Check the collector’s health", "No snapshot yet", None)
+    for p in data["projects"]:
+        disconnected = [c.get("name") or c["session"]+" "+c["pane"] for c in [*p["units"], *p["panes"]]
+                        if c["state"] == "Disconnected" and c.get("agent", True)]
+        # All tmux sessions share one tmux server, so a live agent can sit in another
+        # unit's cgroup. Only report a disconnect when the project has no live agent at all.
+        if disconnected and not p["processes"]:
+            add("agent/"+p["name"], f"Session of {p['title']} disconnected", "Work in this session may have stopped", "Check the session and its processes",
+                f"No agent was found for it: {', '.join(disconnected)}", p["at"], p["title"]+" Agent")
+    for p in data["plans"]:
+        if p["archived"] or p["status"] in ("Done", "On hold") or not p["target"]:
+            continue
+        days = (date.fromisoformat(p["target"])-datetime.fromtimestamp(now).date()).days
+        if days <= 7:
+            add("plan/"+str(p["id"]), p["title"]+(" is overdue" if days < 0 else " is due soon"), "The plan needs attention",
+                "Confirm the progress or change the target date", p["target"], p["updated"], p["project"]+" Agent" if p["project"] else "Owner",
+                "Warning" if days < 0 else "Notice")
+    return sorted(rows, key=lambda r: ("Critical", "Warning", "Notice").index(r["level"]))
+
+
+def dashboard(store, cfg, now=None, *, boots_seen=0):
+    now = time.time() if now is None else now
+    at, snapshot = store.cache("overview")
+    data = dict(snapshot or {"projects": [], "unmatched": [], "services": [], "queues": []}, at=at)
+    _, load = store.cache("load")
+    data["resources"] = load and {k: load[k] for k in ("at", "threads", "projects")}
+    sizes = store.sizes()
+    attempts = store.size_attempts()
+    seconds = min(600, cfg["thresholds"]["activity_seconds"])
+    for p in data["projects"]:
+        p["state"], p["state_at"] = agents.state(p, now, seconds)
+        p["activity_limit"] = seconds
+        for c in [*p["panes"], *p["units"]]:
+            c["state"] = agents.session_state(p, c, now, seconds)
+        p["size"] = sizes.get(p["name"])
+        p["size_attempt"] = attempts.get(p["name"])
+        p["storage_visible"] = not system.sensitive(p["name"])
+    data["plans"] = []
+    for p in store.plans():
+        p["checklist"] = progress(p.pop("body"))
+        data["plans"].append(p)
+    data["requests"] = store.requests()
+    data["issues"] = blockers(data, cfg, now, boots_seen)
+    return data
+
+
+def boot_cursor(actor):
+    return "web-boot/"+actor
+
+
+def waiting(store):
+    """New projects that are not ready yet, for the page's + button."""
+    with store.db() as db:
+        return [dict(r) for r in db.execute("SELECT title,state FROM projects WHERE state IN ('submitted','opening','failed') ORDER BY changed")]
+
+
+def web_dashboard(store, cfg, actor):
+    _, seen = store.cache(boot_cursor(actor))
+    from .server import build
+    from .usage import PAID, quota
+    return {**dashboard(store, cfg, boots_seen=seen or 0), "quota": quota(store), "payer": PAID["payer"], "build": build(), "opening": waiting(store)}
+
+
+def mark_boot(store, actor, until):
+    require(type(until) in (float, int) and 0 < until <= time.time()+30)
+    with store.db(True) as db:
+        db.execute("""INSERT INTO cache VALUES(?,?,?) ON CONFLICT(name) DO UPDATE
+                   SET value=excluded.value, at=excluded.at WHERE CAST(cache.value AS REAL)<excluded.at""",
+                   (boot_cursor(actor), until, dump(until)))
+
+
+def stamp(at):
+    if at is None:
+        return "at an unknown time"
+    return datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def brief(store, cfg, name):
+    string(name, 100, True)
+    # Serialize snapshot selection with cursor advancement for concurrent readers.
+    with store.db(True) as db:
+        row = db.execute("SELECT value FROM cursors WHERE name=?", (name,)).fetchone()
+        prev = json.loads(row[0]) if row else {}
+        seen = prev.get("boots", 0)
+        data = dashboard(store, cfg, boots_seen=seen)
+        lines = [f"Controller report · {stamp(data['at'])}"]
+        current = {i["key"]: [i["title"], i["level"]] for i in data["issues"]}
+        changes = {}
+        times = {}
+        for p in data["projects"]:
+            key = f"project/{p['name']}"
+            git = p["git"]
+            changes[key] = [p["state"], git.get("branch"), git.get("subject"),
+                            stamp(git["commit"]) if git.get("commit") else None,
+                            f"{git['dirty']} {many(git['dirty'], 'change', 'changes')}" if git.get("dirty") is not None else None]
+            times[key] = p["at"]
+        for p in data["plans"]:
+            if not p["archived"]:
+                key = f"plan/{str(p['id'])}"
+                changes[key] = [p["title"], p["status"], f"version {p['version']}"]
+                times[key] = p["updated"]
+        for r in data["requests"]:
+            key = f"request/{str(r['id'])}"
+            changes[key] = [r["purpose"], r["status"]]
+            times[key] = r["updated"]
+        for i in data["issues"]:
+            key = i["key"]
+            label = "Still open" if prev.get("issues", {}).get(key) == current[key] else "New or changed"
+            lines.append(f"{label} · {i['title']} | {i['impact']} | {i['actor']}: {i['action']} | {i['evidence']} ({stamp(i['at'])})")
+        for key, item in prev.get("issues", {}).items():
+            if key not in current and not key.startswith("boot/"):
+                lines.append(f"No longer reported · {item[0]}")
+        for key in sorted(changes.keys() | prev.get("changes", {}).keys()):
+            if changes.get(key) != prev.get("changes", {}).get(key):
+                lines.append(f"Activity · {key} · {' / '.join(str(v) for v in changes[key] if v is not None) if key in changes else 'removed'} · "
+                             f"{stamp(times.get(key, data['at']))}")
+        boot_max = max([seen]+[i["at"] for i in data["issues"] if i["key"].startswith("boot/")])
+        db.execute("INSERT OR REPLACE INTO cursors VALUES(?,?)", (name, dump({"issues": current, "changes": changes, "boots": boot_max})))
+    return "\n".join(lines if len(lines)>1 else lines+["Nothing new and nothing to do"])
+
+
+def health(store):
+    now = time.time()
+    at, snap = store.cache("overview")
+    latest = snap["hardware"]["monitor"]["latest"] if snap else None
+    def freshness(at, limit):
+        return {"at": at, "age_seconds": round(now-at, 1) if at is not None else None,
+                "fresh": system.fresh(at, now, limit)}
+    with store.db() as db:
+        integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
+    attempts = store.size_attempts()
+    sizes = store.sizes()
+    return {"integrity": integrity, "overview": freshness(at, 120),
+            "monitor": {**freshness(latest["at"] if latest else None, 60),
+                        "fresh": system.monitor_fresh(latest["at"] if latest else None, now)},
+            "sizes": {k: {**freshness(sizes.get(k, {}).get("at"), 21600), **attempts.get(k, {})}
+                      for k in (sizes.keys() | attempts.keys())}}

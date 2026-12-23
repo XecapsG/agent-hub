@@ -1,0 +1,40 @@
+// The language, before anything is drawn: English, or the one chosen on this computer. lang.js reads it from the html element.
+{
+  const page=document.documentElement,hub=page.dataset.hub,key=hub+"-language";
+  let language;
+  try{
+    language=localStorage.getItem(key);
+    if(!["zh","en"].includes(language))language=page.dataset.language||"en";
+  }catch{language=page.dataset.language||"en";}
+  if(language==="zh"){page.lang="zh-CN";page.classList.add("translating");}
+}
+// The page is made of many files. If one does not arrive, say so and load again instead of staying blank.
+(()=>{
+  const hub=document.documentElement.dataset.hub,key=hub+"-boot",ready=()=>document.documentElement.dataset.ready==="1";
+  // desktop.js puts this aside when the Windows program ends, because the memory of a tab ends with it.
+  try{
+    const place=hub+"-restart"+(window[hub+"Update"]?"":"-small"),kept=JSON.parse(localStorage.getItem(place));
+    if(kept){
+      localStorage.removeItem(place);
+      for(const [name,value] of Object.entries(kept.items))if(sessionStorage.getItem(name)===null)sessionStorage.setItem(name,value);
+      // Straight after a new version the same page opens again. The next morning it is the usual one.
+      if(kept.hash&&!location.hash&&Date.now()-kept.at<600000)history.replaceState(null,"",kept.hash);
+    }
+  }catch{/* Nothing was kept. */}
+  let tries=0;
+  try{tries=Number(sessionStorage.getItem(key))||0;}catch{/* Private window: count from zero. */}
+  setTimeout(()=>{
+    if(ready()){try{sessionStorage.removeItem(key);}catch{/* Nothing was kept. */}return;}
+    const note=document.createElement("p"),again=document.createElement("button");
+    note.className="boot-note";
+    note.setAttribute("role","alert");
+    document.documentElement.classList.remove("translating");
+    note.textContent="The page did not finish loading. Trying again…";
+    again.textContent="Try now";
+    again.onclick=()=>location.reload();
+    note.append(again);
+    document.body.append(note);
+    try{sessionStorage.setItem(key,tries+1);}catch{/* Retry all the same. */}
+    setTimeout(()=>{if(!ready())location.reload();else note.remove();},Math.min(30,2+tries*4)*1000);
+  },9000);
+})();

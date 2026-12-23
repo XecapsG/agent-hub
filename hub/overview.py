@@ -1,0 +1,254 @@
+"""Where every project stands: what its controller does now, who works on what, what is finished, stuck or waiting.
+
+Boards come through the read-only collectors in collaboration.py. A board is read again only after its file changed, so
+the page can ask every 20 seconds. A task counts as being worked on only while its board says so and its own agent left
+an event there in the last ten minutes, or its worker is running by a name that means only this task (signs.py).
+The host shows the list its controller keeps with `bin/hub todo`, and next to it its reports and what `bin/hub align` marked.
+Who helps a controller comes from helpers.py. Who works with which model and effort comes from crew.py.
+"""
+from collections import Counter
+import math
+import re
+import time
+
+from . import alignment, asks, collaboration, contexts, crew, deliveries, helpers, reports, todos, ultra
+from .collaboration import cards
+from .extras import extra
+from .readonly import file_state
+from .signs import workers
+from .store import Problem
+from .system import timestamp
+from .targets import shown, workspaces
+from .work import plain
+
+FRESH, AHEAD, DAY, RECENT = 600, 30, 86400, 7*86400
+FEW, LINES = 4, 3  # What a card shows: people at work, and lines of everything else.
+GROUPS = ("working", "quiet", "yours", "blocked", "review", "queued", "paused", "done", "dropped")
+# Why a task stands still, in the order of the list: without a word about the owner, or it waits for the owner and nobody wrote
+# what the owner should do, or the owner put the question off. One with an open question is in the group "yours".
+WAITS = ("", "unclear", "later", "answered")
+# Boards rarely fill in pendingDecision. A next step such as "Owner chooses" says the same, and the page quotes it.
+OWNER = re.compile(r"\bowner\s+(?:chooses|decides|approves|to\s+(?:choose|decide|approve))", re.I)
+BROKEN = (ValueError, TypeError, KeyError, AttributeError, OSError, RecursionError, OverflowError)
+known = {}  # Board file: its state on disk and what was read from it.
+
+
+def digest(data, space):
+    """Everything about a board that does not depend on the time of the question."""
+    _, started = ultra.receipt_states(data, math.inf)
+    signs, ended = {}, {}
+    for event in data.get("events", ()):
+        if not isinstance(event, dict) or not isinstance(event.get("taskId"), str) or not isinstance(event.get("by"), str):
+            continue
+        uid, at = event["taskId"], timestamp(event.get("at"))
+        if at:
+            signs[uid, event["by"]] = max(signs.get((uid, event["by"]), 0), at)
+            if event.get("kind") == "done":
+                ended[uid] = at
+    rows = []
+    for task, card in cards(data, space, math.inf):
+        uid = card["id"]
+        rows.append({"id": uid, "title": "" if card["title"] == uid else card["title"].removesuffix(todos.GONE), "owner": card["owner"],
+                     "state": card["state"], "at": card["at"], "started": started.get(uid), "ended": ended.get(uid),
+                     "sign": signs.get((uid, card["owner"])) if card["owner"] else None, "asks": deliveries.decision(task),
+                     "key": deliveries.fingerprint([space, uid, task.get("pending_decision_json", task.get("pendingDecision"))]),
+                     "step": plain(task.get("next"), 120), "waiting": task.get("waiting") is True, "dropped": task.get("dropped") is True or task.get("state") == "closed",
+                     "held": bool(task.get("hold") or task.get("paused") or task.get("onHold"))})
+    notes = []
+    for task in data["tasks"]:
+        if isinstance(task, dict) and (task.get("role") == "management" or task.get("id") == extra(space).manager):
+            note = {"at": timestamp(task.get("updatedAt")), "text": plain(task.get("summary"), 320), "next": plain(task.get("next"), 320)}
+            if note["at"] and (note["text"] or note["next"]):
+                notes.append(note)
+    return rows, sorted(notes, key=lambda n: -n["at"])
+
+
+def read(store, cfg, space):
+    if space == "host":
+        # Only what the controller has taken on. The plan pages in the same table are the owner's ideas.
+        taken, events = todos.board(store)
+        return digest({"hub": True, "tasks": taken, "events": events}, space)
+    path = collaboration.root_for(cfg, space)/extra(space).board
+    state, seen = file_state(path), known.get(path)
+    if not seen or seen[0] != state:
+        seen = known[path] = state, digest(collaboration.board(store, cfg, space), space)
+    return seen[1]
+
+
+def running(row, load, seen):
+    """What shows that this task's worker runs, or that somebody runs who has several active tasks.
+
+    A service is known by the task. A window, a helper and the controller itself are known by the owner of the task."""
+    if row["id"] in seen.get("service", ()):
+        return "service"
+    for kind in ("window", "agent", "seat"):
+        if row["owner"] and row["owner"] in seen.get(kind, ()):
+            return kind if load[row["owner"]] == 1 else "unsure "+kind
+    return ""
+
+
+def signals(store, space, found, help, now):
+    """The signs of running workers for one workspace."""
+    if space != "host":
+        return found.get(space, {})
+    seat = contexts.live(store, "host", now)
+    return {"agent": {h["title"] for h in help["rows"] if h["ended"] is None and h["title"]},
+            "seat": {"host"} if seat and seat["fresh"] and seat["busy"] else ()}
+
+
+def group(row, now, sign=""):
+    if row["dropped"]:
+        return "dropped"
+    if row["state"] == "done":
+        return "done"
+    if row["held"]:
+        return "paused"
+    if row["state"] == "active":
+        fresh = row["sign"] and -AHEAD <= now-row["sign"] < FRESH
+        return "working" if fresh or sign and not sign.startswith("unsure") else "quiet"
+    return row["state"]
+
+
+def waiting(row, kind, named, handled, later, now):
+    """How a task waits for the owner, and the question in Decisions that says what to do. None when it does not wait."""
+    if kind in ("done", "dropped"):
+        return None, None
+    ask = named.get(row["id"])
+    if row["asks"]:
+        # The board's own decision is an entry in Decisions too, known by its key.
+        state = "answered" if row["key"] in handled else "later" if row["key"] in later else "open"
+        if not ask or state == "open" or ask["state"] == "answered":
+            ask = {"state": state, "id": row["key"], "question": row["asks"], "decided": None}
+    elif not (row["waiting"] or kind != "working" and OWNER.search(row["step"]) or kind == "blocked" and ask and ask["state"] == "open"):
+        return None, None
+    # The controller has moved the task since that answer, and it still waits: a day later the answer explains nothing any more.
+    if not ask or ask["decided"] and row["at"] > ask["decided"] and now-ask["decided"] > DAY:
+        return "unclear", None
+    return ask["state"], ask if ask["state"] == "open" else None
+
+
+def tasks(store, cfg, space, now, seen):
+    """All open tasks and those finished in the last seven days, as the page shows them."""
+    rows, notes = read(store, cfg, space)
+    load = Counter(row["owner"] for row in rows if row["state"] == "active" and not row["held"])
+    with store.db() as db:
+        # The board shows a decision until its project clears it. An answered one no longer waits for the owner.
+        handled = {r["board"] for r in db.execute("SELECT board FROM asks WHERE board IS NOT NULL AND cleared IS NULL")}
+        later, named = {r["entry"] for r in db.execute("SELECT entry FROM ask_later")}, asks.naming(db, space)
+    found = []
+    for row in rows:
+        if row["at"] > now+AHEAD:
+            continue
+        sign = running(row, load, seen)
+        kind, at = group(row, now, sign), row["at"]
+        event = row["sign"] if row["sign"] and row["sign"] <= now+AHEAD else None
+        if kind == "working" and event:
+            at = event
+        if kind in ("done", "dropped"):
+            at = row["ended"] if row["ended"] and row["ended"] <= now+AHEAD else at
+            if now-at >= RECENT:
+                continue
+        waits, ask = waiting(row, kind, named, handled, later, now)
+        item = {"id": row["id"], "title": row["title"], "owner": row["owner"], "group": kind, "at": at}
+        if kind in ("working", "quiet") and row["started"] and row["started"] <= now+AHEAD:
+            item["started"] = row["started"]
+        # Recent events tell which task it is. Only without them somebody with several tasks leaves a doubt.
+        if sign and kind == ("quiet" if sign.startswith("unsure") else "working"):
+            item["open"] = sign
+        if kind == "working" and not event:
+            item["silent"] = True
+        if ask:
+            item["ask"] = ask["id"]
+        if kind != "working" and waits:
+            # A worker that runs is not stuck, whatever the board says. An answered task is the controller's again.
+            item["group"] = {"open": "yours", "answered": "queued" if row["waiting"] else kind}.get(waits, "blocked")
+        if waits or kind == "blocked":
+            item.update(waits=waits or "", note=ask["question"] if ask else row["asks"] or row["step"].removeprefix("Waiting for you").removeprefix(": "))
+        found.append(item)
+    found.sort(key=lambda t: (GROUPS.index(t["group"]), -t["at"], t["id"]))
+    return found, next((n for n in notes if n["at"] <= now+AHEAD), None)
+
+
+def hub(store, cfg, now):
+    """Next to the list of the host: reports, and the owner's messages whose work the controller named in words of its own."""
+    shown = [{"kind": "report", "id": str(r["id"]), "title": r["title"], "at": r["at"], "link": r["link"]}
+             for r in reports.listing(store, "host")["items"]]
+    for m in alignment.view(store, cfg, "host", size=reports.PAGE, now=now)["messages"]:
+        named = [t for t in m["tasks"] if t["confirmed"]]
+        names = ", ".join(t["title"] for t in named)
+        if (names or m["understood"]) and not any(todos.IDENT.fullmatch(t["id"]) for t in named):
+            shown.append({"kind": "mark", "id": "m"+str(m["id"]), "title": names or m["understood"], "at": m["at"],
+                          "note": m["understood"] if names else ""})
+    return sorted((i for i in shown if now-RECENT < i["at"] <= now+AHEAD), key=lambda i: -i["at"])
+
+
+def card(store, cfg, space, now, seen, help=None):
+    more = {"items": hub(store, cfg, now)[:1]} if space == "host" else {}
+    rows, note = tasks(store, cfg, space, now, seen)
+    counts = {kind: sum(t["group"] == kind for t in rows) for kind in GROUPS}
+    today = [t for t in rows if t["group"] == "done" and now-t["at"] < DAY]
+    yours = sorted((t for t in rows if "ask" in t), key=lambda t: -t["at"])
+    stuck = sorted((t for t in rows if t["group"] == "blocked"), key=lambda t: (WAITS.index(t["waits"]), -t["at"]))
+    dropped = counts.pop("dropped")
+    if help is not None:
+        more["crew"] = crew.join(space, crew.workers.current(), read(store, cfg, space)[0], rows, help, now)
+    # Somebody is there, but has several tasks. That is more than silence and less than a task in work.
+    more["unsure"] = sum(t["group"] == "quiet" and "open" in t for t in rows)
+    return {**more, "now": note, "counts": counts, "total": len(rows)-dropped, "working": rows[:min(FEW, counts["working"])],
+            "yours": len(yours), "calls": yours[:LINES], "today": len(today), "finished": today[:LINES], "stuck": len(stuck), "stops": stuck[:LINES]}
+
+
+def questions(store):
+    """Open questions by workspace, counted like the number at the top: without those the owner put off."""
+    seats = {t.id: t.parent or t.id for t in shown()}
+    with store.db() as db:
+        later, _ = asks.asides(db)
+        rows = db.execute(f"SELECT id,seat FROM asks WHERE board IS NULL AND {asks.WAITING}").fetchall()
+    return Counter(seats[r["seat"]] for r in rows if r["seat"] in seats and str(r["id"]) not in later)
+
+
+def guarded(call, *args):
+    """One unreadable board must not hide the others."""
+    try:
+        return call(*args)
+    except Problem as exc:
+        return {"problem": str(exc)}
+    except BROKEN:
+        return {"problem": "The task board has a format that cannot be read. Please ask this project’s controller to check."}
+
+
+def summary(store, cfg, now=None):
+    now = now or time.time()
+    # Projects first, the host last.
+    order = sorted(workspaces(), key=lambda s: s == "host")
+    waiting, seen = questions(store), workers.current()
+    help = {t.id: helpers.view(store, t.id, now) for t in shown()}
+    spaces = []
+    for space in order:
+        near = [h for t in shown() if (t.parent or t.id) == space and t.id in help for h in help[t.id]["rows"]]
+        found = guarded(card, store, cfg, space, now, signals(store, space, seen, help[space], now), near)
+        if "problem" in found:  # Without its board the workers are still known.
+            found["crew"] = crew.join(space, crew.workers.current(), (), (), near, now)
+        spaces.append({"space": space, "questions": waiting[space], **found})
+    return {"at": now, "spaces": spaces, "helpers": {seat: h for seat, h in help.items() if h["total"]}, "working": sum(s.get("counts", {}).get("working", 0) for s in spaces)}
+
+
+def listed(store, cfg, space, stamp=None, now=None):
+    now = now or time.time()
+
+    def rows():
+        if space == "host":
+            seen = signals(store, space, {}, helpers.view(store, space, now), now)
+            return {"tasks": tasks(store, cfg, space, now, seen)[0], "items": hub(store, cfg, now)}
+        return {"tasks": tasks(store, cfg, space, now, workers.current().get(space, {}))[0]}
+    result = {"space": space, **guarded(rows)}
+    mark = deliveries.fingerprint(result)
+    # An open page asks again and again. An unchanged list is not sent again.
+    return {"space": space, "at": now, "stamp": mark, "same": True} if stamp == mark else {**result, "at": now, "stamp": mark}
+
+
+def route(store, cfg, method, path):
+    match = re.fullmatch(r"/api/overview(?:/([a-z0-9-]{1,24})(?:/([a-f0-9]{64}))?)?", path)
+    if not match or method != "GET" or match[1] and match[1] not in workspaces():
+        raise Problem(404, "There is nothing at this address")
+    return listed(store, cfg, match[1], match[2]) if match[1] else summary(store, cfg)

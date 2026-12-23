@@ -1,0 +1,111 @@
+// The Windows program: whether this page runs inside it, its button for a new version, and its row in the settings.
+import {tr} from "./lang.js";
+import {age,api} from "./ui.js";
+
+const HUB=document.documentElement.dataset.hub,SETUP=HUB.toUpperCase()+"-Setup.exe";
+export const DESKTOP=new RegExp("\\b"+HUB+"(-desktop)?/","i").test(navigator.userAgent);
+// Only the workbench window has this bridge, and only from 1.0.1 on: read the state, look now, install what is ready.
+const desk=DESKTOP&&window[HUB+"Update"]||null;
+const PLACE=HUB+"-restart"+(desk?"":"-small"),MINE=new RegExp("^"+HUB+"-(draft-.+|decide|floating)$");
+let now=null,draw=()=>{},restart=()=>{};
+
+// A refresh keeps unsent words in the memory of this tab, which ends with the program. boot.js brings them back.
+function putAside(){
+  try{
+    const items={...JSON.parse(localStorage.getItem(PLACE))?.items};
+    for(const key of Object.keys(sessionStorage))if(MINE.test(key))items[key]=sessionStorage.getItem(key);
+    localStorage.setItem(PLACE,JSON.stringify({at:Date.now(),hash:desk?location.hash:"",items}));
+    return true;
+  }catch{return false;}
+}
+
+// settle(word) keeps everything a refresh would lose, or says why not. waits() is the reason alone, keep() stores the drafts.
+export function startDesktop({settle,waits,keep,toast}){
+  if(!DESKTOP)return;
+  const line=new BroadcastChannel(HUB+"-restart");
+  addEventListener("beforeunload",()=>{keep();putAside();});
+  if(!desk){
+    // The small window ends together with the program. It has something against it, or puts its words aside.
+    line.onmessage=({data})=>{
+      if(data!=="leaving")return;
+      const reason=waits();
+      if(reason)line.postMessage({reason});else{keep();putAside();}
+    };
+    return;
+  }
+  const others=()=>new Promise(done=>{
+    let reason="";
+    line.onmessage=({data})=>{reason=data?.reason||reason;};
+    line.postMessage("leaving");
+    setTimeout(()=>done(reason),500);
+  });
+  const button=document.createElement("button");
+  button.id="update";button.type="button";button.hidden=true;
+  button.innerHTML='<span class="up-long"></span><span class="up-short" aria-hidden="true"></span>';
+  document.querySelector("#refresh").before(button);
+  let timer=0,leaving=false;
+  const paint=()=>{
+    const loading=now?.state==="loading",ready=now?.state==="ready";
+    const text=leaving?tr`Restarting…`:loading?tr`Downloading the new version, ${now.percent}%`:ready?tr`Update to ${now.next}`:"";
+    button.hidden=!text;button.disabled=!ready||leaving;button.title=ready&&!leaving?tr`Restart into ${now.next} and come back to this page`:text;
+    button.setAttribute("aria-label",text);
+    button.firstChild.textContent=text;button.lastChild.textContent=leaving?"…":loading?now.percent+"%":tr`Update`;
+    draw();
+  };
+  async function tick(){
+    clearTimeout(timer);
+    now=await desk.read().catch(()=>null);
+    paint();
+    timer=setTimeout(tick,["loading","asking"].includes(now?.state)?1000:15000);
+  }
+  restart=button.onclick=async()=>{
+    if(leaving||!await settle(tr`Update`))return;
+    leaving=true;paint();
+    const reason=await others();
+    const went=!reason&&putAside()&&await desk.install().catch(()=>false);
+    if(!went)toast(reason?tr`Mini chat: ${reason}`:tr`It could not be installed now. It will try again when you quit the program.`);
+    // The program ends within a moment. If it is still here, the button works again.
+    setTimeout(()=>{leaving=false;tick();},went?15000:0);
+  };
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden)tick();});
+  tick();
+}
+
+export function desktopRow(){
+  const box=document.createElement("section");
+  box.id="desktopRow";
+  const newest=api("client");
+  if(DESKTOP){
+    const running=new RegExp("\\b"+HUB+"(?:-desktop)?/([\\d.]+)","i").exec(navigator.userAgent)?.[1]??tr`unknown`;
+    let latest="…",said="";
+    box.innerHTML=`<h2>${tr`Windows app`}</h2><div><span></span><button type="button" class="soft" hidden></button></div><small role="status"></small>`;
+    const [facts]=box.querySelectorAll("span"),button=box.querySelector("button"),words=box.querySelector("small");
+    draw=()=>{
+      const ready=now?.state==="ready",busy=now?.state==="asking";
+      facts.textContent=(tr`Running ${running}`+" · "+tr`latest ${now?.next||latest}${desk&&now?` · ${now.looked?tr`checked ${age(now.looked/1000)}`:tr`not checked yet`}`:""}`);
+      button.hidden=!desk||!now;button.disabled=busy;button.textContent=ready?tr`Update to ${now.next}`:tr`Check for updates`;
+      const text=!desk?tr`New versions download in the background and install when you quit: right-click the small icon at the lower right of the screen, choose “Quit”, then open the app again. Closing the window does not quit it.`
+        :now&&(said||["loading","ready"].includes(now.state))?now.words:"";
+      if(words.textContent!==text)words.textContent=text;
+    };
+    button.onclick=async()=>{
+      if(now?.state==="ready")return restart();
+      said=true;button.disabled=true;words.textContent=tr`Checking…`;
+      now=await desk.look().catch(()=>null)??now;
+      draw();
+    };
+    newest.then(({version})=>{latest=version||tr`none yet`;}).catch(()=>{latest=tr`no answer`;}).finally(()=>draw());
+    draw();
+    return [box];
+  }
+  box.innerHTML=`<h2>${tr`Windows app`}</h2>
+    <div><span role="status">${tr`Reading the version…`}</span><a class="soft" href="/client/${SETUP}" download hidden>${tr`Download`}</a></div>
+    <small class="dt-phone" hidden>${tr`Open this page on a Windows computer to download it.`}</small>
+    <ol hidden><li>${tr`Connect the computer to Tailscale, download the file, then double-click ${SETUP}.`}</li><li>${tr`If a blue “Windows protected your PC” notice appears, choose “More info” → “Run anyway”. The app has no paid certificate, so Windows asks once.`}</li><li>${tr`It opens by itself after the setup, with the character on your desktop. New versions download by themselves, and one click installs them.`}</li></ol>`;
+  const [state]=box.querySelectorAll("span"),rest=box.querySelectorAll("[hidden]");
+  newest.then(({version,size})=>{
+    state.textContent=version?`${tr`Version ${version}`} · ${Math.round(size/1048576)} MB`:tr`The installer is not here yet.`;
+    if(version)for(const part of rest)part.hidden=false;
+  }).catch(()=>{state.textContent=tr`Could not read the version. Open the settings again later.`;});
+  return [box];
+}

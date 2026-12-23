@@ -1,0 +1,75 @@
+"""Small, read-only projection of published work orders for the home page."""
+import re
+from pathlib import Path
+
+from .extras import coded
+from .readonly import read_json
+from .system import timestamp
+
+# A work card is not a transcript. Never export events, paths, attachments,
+# private contact details, command lines, credentials or arbitrary metadata.
+PRIVATE = re.compile(
+    r"(?i)https?://|www\.|@|(?<!\d)/|/(?!\d)|\\|\.env\b|\.ssh\b|\b(?:bearer|password|passwd|cookie|credential|token|secret)\b"
+    r"|api[ _-]?key|[a-z0-9_.-]{32,}|[a-f0-9]{16,}|[\x00-\x1f\u202a-\u202e\u2066-\u2069]")
+HANDLE = re.compile(r"[a-zA-Z0-9_-]{1,30}(?::[a-zA-Z0-9_-]{1,36})?")
+LIMITS = {"active": 12, "blocked": 6, "review": 2, "done": 1}
+
+
+def plain(value, size=80):
+    if not isinstance(value, str):
+        return ""
+    line = value[:1000].strip().split("\n", 1)[0]
+    line = re.sub(r"\[([^\]\n]+)\]\([^()\n]+\)", r"\1", line)
+    line = re.sub(r"^[A-Z][A-Z0-9_-]+\s*·\s*", "", line)
+    if PRIVATE.search(line) or "`" in line or re.search(r"[a-zA-Z0-9]+\s*=|[{}<>]", line):
+        return ""
+    return line if len(line) <= size else line[:size-1].rstrip()+"…"
+
+
+def handle(value):
+    return value if isinstance(value, str) and HANDLE.fullmatch(value) and not PRIVATE.search(value) else ""
+
+
+def project_work(board, manager, now):
+    rows = board["tasks"]
+    if not isinstance(rows, list):
+        raise ValueError("invalid task board")
+    grouped = {state: [] for state in LIMITS}
+    report = None
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("invalid work order")
+        at = timestamp(row.get("updatedAt"))
+        if not at or at > now+30:
+            continue
+        if row.get("id") == manager:
+            report = {"at":at, "summary":plain(row.get("summary")), "next":plain(row.get("next"))}
+            continue
+        state = row.get("state")
+        if state in grouped and row.get("role") != "management" and row.get("owner") != "studio:inbox":
+            grouped[state].append((at, row))
+    result = {"report":report, "counts":{}}
+    for state, items in grouped.items():
+        result["counts"][state] = len(items)
+        result[state] = []
+        for at, row in sorted(items, key=lambda item:item[0], reverse=True)[:LIMITS[state]]:
+            result[state].append({"at":at, "id":handle(row.get("id")), "owner":handle(row.get("owner")),
+                                  "title":plain(row.get("title")), "summary":plain(row.get("summary")),
+                                  "next":plain(row.get("next")) if state != "done" else ""})
+    return result
+
+
+def collect(cfg, now):
+    """Called by the 30-second sampler only. One missing board cannot break the other."""
+    result = {}
+    for key, extra in coded().items():
+        try:
+            project = extra.target.folder.name
+            if project in cfg.get("exclude", ()) or cfg.get("projects", {}).get(project, {}).get("hidden"):
+                result[key] = None
+                continue
+            root = Path(cfg["project_root"])/project
+            result[key] = project_work(read_json(root/extra.board), extra.manager, now)
+        except (OSError, KeyError, TypeError, ValueError, OverflowError, AttributeError, RecursionError):
+            result[key] = None
+    return result

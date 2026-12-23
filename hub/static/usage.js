@@ -1,0 +1,274 @@
+// Usage: what is left of each account, and per channel which project used how much and when. usage-sums.js does the
+// arithmetic. The limits an account reports, the Token and the estimates between them stay apart.
+import {lower,many,number,say,tr} from "./lang.js";
+import {api,esc,opt,when,source,empty,table} from "./ui.js";
+import {paintSessions} from "./rules.js";
+import {targets} from "./targets.js";
+import {fillOf} from "./projectcolours.js";
+import {brief,clock,day,forecast,gaps,lead,makers,mark,percent,period,ranges,short,span,story,ticks} from "./usage-sums.js";
+
+const exact=n=>number.format(n);
+const state={period:"24h",open:new Set()};
+const explanations={
+  codex:tr`Running totals of the Codex threads on this computer, with sub-sessions and archived ones. Assigned by working folder. They can include repeated context, cache and what forked sessions inherited.`,
+  claude:tr`Only numbers, model, time and project folder are taken from the session records, never the text. Each answer counts once, and helpers count for the project of the session that sent them. The running controller sessions report the quota percentages.`,
+  gemini:tr`Antigravity reports quota per account and model group. Usage per project can be entered by hand. The Claude / GPT group here is not a Claude Code or Codex subscription.`,
+  grok:tr`Usage numbers of every Grok Build turn, assigned by working folder. Work in temporary folders has no project. Records of the earlier Grok access are included.`,
+  // What is paid by use belongs to one project. config/hub.json says which and how it is counted.
+  deepseek:tr`Receipts of pay-as-you-go use, input plus output.`,
+  openai:tr`Receipts of the OpenAI API, separate from Codex.`
+};
+
+const GROK=tr`This is the quota of the Grok command line on this server. The website may show another number.`;
+const GROK_BUTTON='<button type="button" class="grok-reading">'+tr`Enter a reading`+"</button>";
+
+// How the rest of the week looks: at the speed seen last, or against the share of the week that has passed.
+function pace(w,now,account){
+  if(!w.label.includes("7 days") || !w.reset)return "";
+  if(w.used>=100)return '<small class="pace">'+tr`Used up, waiting for the reset`+"</small>";
+  const f=forecast(account,now);
+  if(w.label==="7 days" && f?.short)return '<small class="pace">'+tr`At the speed of the last ${span(f.seen)}, it runs out in about ${span(f.lasts)}`+"</small>";
+  const passed=100-(w.reset-now)/6048;
+  if(!(passed>=0 && passed<=100))return "";
+  const gap=w.used-passed;
+  return '<small class="pace">'+tr`${Math.round(passed)}% of the week has passed. ${gap>8?tr`Going fast, assign with care`:gap<-8?tr`Going slowly, room for more work`:tr`On pace`}`+"</small>";
+}
+function readings(data){
+  const html=[];
+  if(!data.limits["grok-xai"])html.push('<article class="card quota" data-tone="old"><div class="row"><h3>'+esc(say(data.accounts["grok-xai"]))+'</h3></div><div class="row"><b>—</b></div><small>'+tr`No reading yet`+"</small><small>"+GROK+"</small>"+GROK_BUTTON+"</article>");
+  for(const [key,account] of Object.entries(data.limits)){
+    for(const w of account.windows){
+      const over=w.reset && w.reset<=data.now;
+      if(key==="grok-xai" && over){
+        html.push('<article class="card quota" data-tone="old"><div class="row"><h3>'+esc(say(data.accounts[key]))+'</h3><span class="meta">'+esc(say(w.label))+'</span></div><div class="row"><b>—</b></div><small>'+tr`past its reset time, no new reading yet`+"</small><small>"+GROK+"</small>"+GROK_BUTTON+"</article>");
+        continue;
+      }
+      // Nobody can ask Grok for its plan, so its last number stands until the plan starts anew.
+      const stale=key==="grok-xai" && w.reset?false:account.unavailable || data.now-account.at>600 || over;
+      const tone=stale?"old":w.used>=90?"high":w.used>=70?"medium":"ok";
+      const name=say(data.accounts[key]||key);
+      const estimated=Object.entries(w.estimated||{}).sort((a,b)=>b[1]-a[1]);
+      const approx=estimated.length?"<details><summary>"+tr`Estimate per project`+"</summary><small>"+tr`Since ${when(w.baseAt)} the account has used ${(w.used-w.baseUsed).toFixed(2)} more percentage points. They are divided by the tokens seen in this channel, without correcting for model weights, other devices or a change of account.`+"</small>"+estimated.map(([k,v])=>"<p>"+tr`${esc(k)} about ${v>0&&v<.01?tr`under 0.01`:v.toFixed(2)} percentage points`+"</p>").join("")+"</details>":"";
+      html.push('<article class="card quota" data-tone="'+tone+'"><div class="row"><h3>'+esc(name)+'</h3><span class="meta">'+esc(say(w.label))+'</span></div><div class="row"><b>'+Number((100-w.used).toFixed(1))+"%</b><span>"+(stale?tr`left at last reading`:tr`left`)+'</span><span class="push">'+tr`${w.used}% used`+'</span></div><progress aria-label="'+tr`Quota left`+'" max="100" value="'+(100-w.used)+'"></progress><small>'+(w.reset?(stale?"":tr`resets in ${span(w.reset-data.now)}`+" · ")+when(w.reset):tr`reset time unknown`)+"</small>"+(stale?"":pace(w,data.now,account))+(account.manual?("<small>"+tr`Entered by hand. The program cannot read it`+"</small>"):"")+source(account.at)+(key==="grok-xai"?'<small>'+GROK+'</small>'+(account.manual||stale?GROK_BUTTON:""):"")+approx+"</article>");
+    }
+  }
+  const b=data.balance;
+  html.push('<article class="card quota" data-tone="'+(b&&!b.old?"ok":"old")+'"><div class="row"><h3>'+esc(data.accounts.deepseek)+'</h3><span class="meta">'+tr`Pay as you go`+'</span></div><div class="row"><b>'+(b?esc(b.sign)+b.total.toFixed(2):"—")+"</b>"+(b?'<span>'+(b.old?tr`last balance`:tr`balance`)+'</span>':"")+"</div>"+(b?.old?("<small>"+tr`No newer balance could be read`+"</small>"):"")+(b?source(b.at):("<small>"+tr`balance not connected yet`+"</small>"))+"</article>");
+  return '<section><div class="section-head"><h2>'+tr`Account quota`+"</h2><small>"+tr`From the providers`+" · "+tr`per account`+"</small></div>"+(html.length?'<div class="grid quota-grid">'+html.join("")+'</div>':empty(tr`No account quota that can be verified`))+"</section>";
+}
+
+function grokForm(refresh){
+  const dialog=document.createElement("dialog");
+  dialog.className="rule-editor";
+  dialog.innerHTML=`<form class="stack"><h2>${tr`Enter the quota of Grok Build`}</h2>
+    <small>${tr`Open grok-xai on the server, type /usage and enter the two numbers you see. It shows how much is used, here you enter how much is left. If it is used up, enter 0. The reset time is in UTC.`}</small>
+    <label>${tr`Percent left`}<input name="left" type="number" required min="0" max="100" step="any"></label>
+    <label>${tr`Reset time (UTC)`}<input name="reset" type="datetime-local" required></label>
+    <output></output>
+    <div role="alert"></div><div class="row"><button type="button">${tr`Cancel`}</button><button class="primary">${tr`Save reading`}</button></div></form>`;
+  const form=dialog.querySelector("form");
+  dialog.onclose=()=>dialog.remove();
+  form.querySelector("button").onclick=()=>dialog.close();
+  const {left}=form.elements;
+  left.oninput=()=>{form.querySelector("output").textContent=left.value&&left.validity.valid?tr`After saving, the top bar shows Grok ${Number(Number(left.value).toFixed(1))}%`:"";};
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const button=form.querySelector(".primary");
+    button.disabled=true;
+    try{
+      await api("usage","POST",{account:"grok-xai",used:100-Number(left.value),reset:Math.round(Date.parse(form.elements.reset.value+"Z")/1000)});
+      dialog.close();await refresh();
+    }catch(e){form.querySelector('[role="alert"]').textContent=e.message;button.disabled=false;}
+  };
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+// Channels without automatic numbers per project.
+const byHand=data=>["claude","gemini"].filter(k=>!data.sources[k]||data.sources[k].manual);
+
+function manualForm(data,refresh){
+  const dialog=document.createElement("dialog");
+  dialog.className="rule-editor";
+  dialog.innerHTML=`<form class="stack"><h2>${tr`Enter total usage`}</h2>
+    <small>${tr`Only for channels without automatic records. Enter the project’s total tokens so far. The first entry only sets the starting point. After that, the increase between two entries counts at the time of the entry.`}</small>
+    <label>${tr`Project`}<select name="project">${data.projects.filter(p=>p!=="No project").map(p=>opt(p,p,p===data.payer)).join("")}</select></label>
+    <label>${tr`Channel`}<select name="provider">${byHand(data).map(k=>opt(k,data.providers[k])).join("")}</select></label>
+    <small id="prev"></small><label>${tr`Total tokens now`}<input name="total" type="number" required min="0" max="1000000000000000" step="1"></label>
+    <div role="alert"></div><div class="row"><button type="button">${tr`Cancel`}</button><button class="primary">${tr`Save reading`}</button></div></form>`;
+  const form=dialog.querySelector("form"),f=form.elements;
+  let previous;
+  function update(){
+    const s=data.sources[f.provider.value],p=f.project.value;
+    previous=s?.totals[p]??null;
+    dialog.querySelector("#prev").textContent=previous==null?tr`Nothing entered yet`:tr`Last time ${exact(previous)}`+" · "+when(s.dates[p]);
+    f.total.value="";
+  }
+  f.provider.onchange=f.project.onchange=update;
+  update();
+  dialog.onclose=()=>dialog.remove();
+  form.querySelector("button").onclick=()=>dialog.close();
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const total=Number(f.total.value);
+    if(previous!=null && total<previous && !confirm(tr`The new reading is lower. It becomes a new starting point, and earlier increases stay. Continue?`))return;
+    const button=form.querySelector(".primary");
+    button.disabled=true;
+    try{
+      await api("usage","POST",{project:f.project.value,provider:f.provider.value,total,previous});
+      dialog.close();await refresh();
+    }catch(e){form.querySelector('[role="alert"]').textContent=e.message;button.disabled=false;}
+  };
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+// ---- one card per channel: which project, and when
+
+const dot=space=>`<i class="use-dot" data-fill="${fillOf(space)}"></i>`;
+const about=(c,x)=>[tr`${brief(x.value)}, ${percent(x.value,c.value)} of all`,...(x.again?[tr`${brief(x.again)} read again`]:[]),...(x.calls&&x.context?[tr`${brief(x.calls)} ${many(brief(x.calls),"answer","answers")}, ${brief(x.context/x.calls)} of context read each time on average`]:[])];
+function bars(c){
+  const used=c.projects.filter(x=>x.value);
+  return `<div class="use-bars${c.split?" split":""}" role="list">
+    <div class="use-head" aria-hidden="true"><span>${tr`Project`}</span><span></span><span>${c.split?tr`New input and output`:tr`Total`}</span><span>${tr`Share`}</span>${c.split?("<span>"+tr`Read again`+"</span>"):""}</div>
+    ${used.map(x=>`<div class="use-row" role="listitem" tabindex="0" data-name="${esc(x.name)}" aria-label="${esc(tr`${x.title}: ${about(c,x).join(tr`, `)}`)}">
+      <span class="use-name">${dot(x.space)}${esc(x.title)}</span><span class="use-track"><span class="use-bar" data-width="${x.value/used[0].value}" data-fill="${fillOf(x.space)}"></span></span>
+      <b>${brief(x.value)}</b><span class="use-share">${percent(x.value,c.value)}</span>${c.split?`<span class="use-again"><small>${tr`Read again`} </small>${x.again?brief(x.again):"—"}</span>`:""}</div>`).join("")}</div>`;
+}
+// Bottom up in a fixed order. Projects without a workspace share the grey one at the top.
+function layers(c){
+  const own=c.projects.filter(x=>x.space),rest=c.projects.filter(x=>!x.space&&x.columns.some(Boolean));
+  const place=x=>{const i=targets.findIndex(t=>t.id===x.space);return i<0?99:i;};
+  own.sort((a,b)=>place(a)-place(b));
+  if(rest.length)own.push({space:"",title:rest.length>1?tr`Other projects`:rest[0].title,columns:rest[0].columns.map((_,i)=>rest.reduce((n,x)=>n+x.columns[i],0))});
+  return own.filter(x=>x.columns.some(Boolean));
+}
+const hourly=p=>p.key==="1h"||p.key==="24h";
+const step=p=>p.key==="1h"?tr`Every 5 minutes`:p.key==="24h"?tr`Per hour`:tr`Per day`;
+function slot(p,i){
+  const now=i===p.marks.length-2;
+  if(hourly(p))return clock(p.marks[i])+"–"+(now?tr`now`:clock(p.marks[i+1]));
+  return now?tr`Today so far`:day(p.marks[i]);
+}
+function columns(p,c){
+  const list=layers(c),count=p.marks.length-1,sums=Array.from({length:count},(_,i)=>list.reduce((n,x)=>n+x.columns[i],0));
+  if(!list.length)return "";
+  const lines=ticks(Math.max(...sums)),top=lines.at(-1),every={"1h":3,"24h":6,"7d":1}[p.key]||Math.ceil(count/7);
+  const name=i=>hourly(p)?clock(p.marks[i]):i===count-1?tr`Today`:mark(p.marks[i]);
+  return `<div class="use-when"><h4>${step(p)}</h4><div class="use-time"><div class="use-lines" aria-hidden="true">${[0,...lines].map(n=>`<span data-bottom="${n/top}"><small>${n?brief(n):"0"}</small></span>`).join("")}</div>
+    <div class="use-plot" tabindex="0" role="group" aria-label="${tr`${short[c.maker]} usage, ${lower(step(p))}. Use the left and right arrow keys to step through`}" data-count="${count}">
+    ${sums.map((n,i)=>`<div class="use-slot" data-i="${i}"><div class="use-column" data-height="${n/top}">${list.map(x=>x.columns[i]?`<span data-fill="${fillOf(x.space)}" data-grow="${x.columns[i]}"></span>`:"").join("")}</div>
+      ${(count-1-i)%every===0?`<small>${name(i)}</small>`:""}</div>`).join("")}</div></div><p class="use-spoken" aria-live="polite"></p></div>`;
+}
+function card(data,p,c){
+  return `<article class="card use-card" data-channel="${c.maker}"><div class="use-title"><h3>${short[c.maker]}</h3><b>${brief(c.value)}</b><small>${c.split?tr`tokens of new input, cache writes and output`:tr`tokens, not recorded separately`}</small>
+    ${c.again?`<small class="push">${tr`plus ${brief(c.again)} read again`}</small>`:""}</div>
+    <div class="use-story">${story(data,p,c).map(s=>`<p${s.tone?` data-tone="${s.tone}"`:""}>${s.tone==="warn"?('<span role="img" aria-label="'+tr`Note`+'">⚠</span> '):""}${esc(s.text)}</p>`).join("")}</div>
+    <div class="use-pictures"><div>${bars(c)}</div>${columns(p,c)}</div></article>`;
+}
+// Lengths and colours come from data. The page's rules allow no style in the markup, so they are set here.
+function measure(root){
+  const set=(name,change)=>{for(const e of root.querySelectorAll(`[data-${name}]`))change(e.style,e.dataset[name]);};
+  set("width",(s,v)=>s.width=100*v+"%");
+  set("fill",(s,v)=>s.backgroundColor=v);
+  set("grow",(s,v)=>s.flexGrow=v);
+  set("height",(s,v)=>s.height=100*v+"%");
+  set("bottom",(s,v)=>s.bottom=100*v+"%");
+  set("count",(s,v)=>s.gridTemplateColumns=`repeat(${v},minmax(0,1fr))`);
+}
+// One box for all pictures. It repeats what the rows and the table say, next to the pointer.
+function hints(root,p){
+  const tip=root.querySelector(".use-tip");
+  let on=null;
+  const show=(at,title,lines,end)=>{
+    tip.innerHTML=`<b>${esc(title)}</b>${lines.map(([space,n,name])=>`<span>${dot(space)}<b>${brief(n)}</b>${esc(name)}</span>`).join("")}${end.map(t=>`<small>${esc(t)}</small>`).join("")}`;
+    measure(tip);
+    if(!tip.matches(":popover-open"))tip.showPopover();
+    const box=at.getBoundingClientRect(),own=tip.getBoundingClientRect();
+    tip.style.left=Math.max(8,Math.min(innerWidth-own.width-8,box.left+box.width/2-own.width/2))+"px";
+    tip.style.top=(box.top-own.height-8>70?box.top-own.height-8:Math.min(innerHeight-own.height-8,box.bottom+8))+"px";
+  };
+  const hide=()=>{tip.hidePopover();on?.classList.remove("on");on=null;};
+  for(const c of p.channels){
+    const area=root.querySelector(`[data-channel="${c.maker}"]`),plot=area.querySelector(".use-plot"),list=layers(c),last=p.marks.length-2;
+    for(const row of area.querySelectorAll(".use-row")){
+      const x=c.projects.find(v=>v.name===row.dataset.name);
+      row.onpointerenter=row.onfocus=()=>show(row.querySelector(".use-bar"),x.title,[],[...about(c,x),exact(x.value)+" Token"]);
+      row.onpointerleave=row.onblur=hide;
+    }
+    if(!plot)continue;
+    const pick=i=>{
+      hide();on=plot.querySelector(`[data-i="${i}"]`);on.classList.add("on");
+      const lines=list.filter(x=>x.columns[i]).map(x=>[x.space,x.columns[i],x.title]).reverse();
+      show(on.firstElementChild,slot(p,i),lines,lines.length?lines.length>1?[tr`${brief(lines.reduce((n,x)=>n+x[1],0))} in all`]:[]:[tr`no usage`]);
+      area.querySelector(".use-spoken").textContent=tr`${slot(p,i)}: ${lines.map(x=>x[2]+" "+brief(x[1])).join(tr`, `)||tr`no usage`}`;
+    };
+    plot.onpointermove=plot.onpointerdown=e=>{const s=e.target.closest(".use-slot");if(s&&s!==on)pick(Number(s.dataset.i));};
+    plot.onpointerleave=plot.onblur=hide;
+    plot.onfocus=()=>{if(!on&&plot.matches(":focus-visible"))pick(last);};
+    plot.onkeydown=e=>{
+      const move={ArrowLeft:-1,ArrowRight:1}[e.key];
+      if(e.key==="Escape")hide();
+      if(!move)return;
+      e.preventDefault();pick(on?Math.max(0,Math.min(last,Number(on.dataset.i)+move)):last);
+    };
+  }
+}
+
+// ---- exact numbers and where they come from
+
+function tables(data,p){
+  return p.channels.map(c=>{
+    const s=data.sources[c.maker],list=layers(c);
+    const kinds=c.maker!=="claude"?[]:Object.entries(data.models||{}).map(([name,rows])=>[name,...[1,2,3].map(i=>rows.filter(r=>r[0]>=p.from).reduce((n,r)=>n+r[i],0))])
+      .filter(r=>r[1]).sort((a,b)=>b[1]-b[2]-a[1]+a[2]).map(([name,all,again,calls])=>[esc(name||tr`not named`),exact(all-again),exact(again),exact(calls)]);
+    const none='<span class="meta">'+tr`not recorded separately`+"</span>";
+    return `<h3>${short[c.maker]}</h3>`+table([tr`Project`,c.split?tr`New input and output`:tr`Total`,tr`Share`,tr`Read again`,tr`Answers`,tr`Average context per answer`],
+      c.projects.map(x=>[`<b>${esc(x.title)}</b>`+(s.manual?`<br><small>${tr`by hand`} · ${when(s.dates[x.name])}</small>`:""),exact(x.value),x.value?(100*x.value/c.value).toFixed(2)+"%":"—",
+        c.split?exact(x.again):none,c.calls?exact(x.calls):none,x.calls?exact(Math.round(x.context/x.calls)):c.calls?"—":none]),"")+
+      (kinds.length?table([tr`Model`,tr`New input and output`,tr`Read again`,tr`Answers`],kinds,""):"")+
+      (list.length?table([tr`Time`,...list.map(x=>x.title)],p.marks.slice(0,-1).map((_,i)=>[slot(p,i),...list.map(x=>exact(x.columns[i]))]),""):"");
+  }).join("");
+}
+function origin(data){
+  const missing=makers.filter(k=>!["grok","deepseek"].includes(k)&&!data.limits[k]?.windows?.length);
+  return `<p>${tr`Times and dates in the charts are in the time zone of this device. The unit is tokens. “Last hour” has a column for every 5 minutes, “Last 24 hours” one per full hour, and “Last 7 days” is today and the 6 days before. The last column is still running. “All” is the total each source can still find, and its start differs by project. Charts by day only cover what was recorded in the last 32 days.`}</p>
+    <p>${tr`The numbers of each provider are drawn apart and never added up. Their tokens differ in size, and some include context that was read again. Comparing them means little, and they cannot be turned into cost or quota.`}</p>
+    <p>${tr`For every answer, the AI reads the whole chat so far once more. That is context read again. Claude and Grok record it separately, and the charts show the rest: new input, cache writes and output. Reading again is much cheaper per token, but there is so much of it that it can still be the largest part of the cost, so it is listed beside the charts. The longer a session, the more is read again for each answer.`}</p>
+    <p>${tr`The sentences of the analysis follow from the same numbers by fixed rules, without AI. “Speeding up” means the latest stretch was at least 1.5 times as fast as before. How long the quota lasts is worked out from the percentages the account reports. When the speed changes, so does the result.`}</p>
+    <p>${tr`Quota also depends on models, cache and other devices, so it cannot be worked out from tokens. ${missing.length?tr`Channels without a quota percentage: ${missing.map(k=>esc(data.providers[k])).join(tr`, `)}.`:""}`}</p>
+    <div class="sources">${makers.map(k=>{
+      const s=data.sources[k];
+      return `<article><h3>${esc(data.providers[k])}</h3><p>${esc((say(data.notes?.[k])||explanations[k])+gaps(s))}</p><small>${s?.at?((s.manual?tr`Entered by hand`:s.records?tr`${s.records} ${many(s.records,"record","records")}`:tr`Counted per answer`)+(s.missing?" · "+tr`${s.missing} without readable usage`:"")+(s.unavailable?(" · "+tr`could not be read, last result kept`):""))+" · "+tr`since ${when(s.since)}`+" · "+tr`latest ${source(s.at)}`:tr`No records per project yet`}</small></article>`;}).join("")}</div>
+    ${byHand(data).length?`<p>${tr`For channels without automatic records you can enter totals yourself. `}<button type="button" class="record">${tr`Entered by hand`}</button></p>`:""}`;
+}
+
+export function usagePage(data,refresh){
+  const root=document.createElement("div");
+  root.className="usage-page";
+  const context='<section><div class="section-head"><h2>'+tr`How much the server’s controller can read at once`+'</h2><a href="#rules">'+tr`See details ↗`+'</a></div><div class="usage-context" data-context="host">'+tr`Waiting for an update`+"</div><small>"+tr`In tokens. This is how much was read last time. How much quota is left stands at the top.`+"</small></section>";
+  requestAnimationFrame(paintSessions);
+  if(!data.at){
+    root.innerHTML=context+empty(tr`Taking the first usage reading. This updates by itself soon.`);
+    return root;
+  }
+  // What the owner opens this page for comes first: how much of each account is left, then who used it.
+  root.innerHTML=(readings(data)+'<section><div class="section-head"><h2>'+tr`Which project uses the most`+'</h2>\n    <div class="usage-toolbar" role="group" aria-label="'+tr`Time range`+'">'+Object.entries(ranges).map(([k,s])=>`<button type="button" data-period="${k}">${s}</button>`).join("")+'</div></div>\n    <div class="use-body"></div></section>'+context);
+  const body=root.querySelector(".use-body");
+  function draw(){
+    const p=period(data,state.period);
+    root.querySelectorAll("[data-period]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.period===state.period)));
+    const fold=(name,title,html)=>`<details class="panel" data-fold="${name}"${state.open.has(name)?" open":""}><summary>${title}</summary>${html}</details>`;
+    body.innerHTML=`<p class="use-lead">${esc(lead(p))}</p>${p.channels.map(c=>card(data,p,c)).join("")}
+      ${p.unknown.length?`<p class="use-idle">${tr`No records per project yet: ${p.unknown.map(k=>short[k]).join(tr`, `)}`}</p>`:""}
+      ${p.channels.length?fold("table",tr`Exact numbers`,tables(data,p)):""}${fold("origin",tr`Where these numbers come from`,origin(data))}<div class="use-tip" popover="manual"></div>`;
+    measure(body);hints(body,p);
+    for(const d of body.querySelectorAll("[data-fold]"))d.ontoggle=()=>state.open[d.open?"add":"delete"](d.dataset.fold);
+    const record=body.querySelector(".record");
+    if(record)record.onclick=()=>manualForm(data,refresh);
+  }
+  root.querySelectorAll("[data-period]").forEach(b=>b.onclick=()=>{state.period=b.dataset.period;draw();});
+  for(const b of root.querySelectorAll(".grok-reading"))b.onclick=()=>grokForm(refresh);
+  draw();
+  return root;
+}

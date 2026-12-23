@@ -1,0 +1,275 @@
+import argparse
+import json
+import os
+from pathlib import Path
+import pwd
+import sys
+import uuid
+
+from .config import NO_WAY, ROOT, load_config
+from .collaboration import SPACES
+from .dashboard import brief, health
+from .names import LANGUAGE, WAY
+from .server import serve
+from .store import PRIORITIES, REQUEST_FIELDS, STATUSES, Problem, Store, require
+from .targets import AIS, BUILT_IN, EXAMPLE, TARGETS
+
+
+def main(argv=None, root=ROOT):
+    # Added projects are known to this call only, not to whoever imported the module.
+    with TARGETS.attached(None):
+        return run(argv, root)
+
+
+def run(argv, root):
+    parser = argparse.ArgumentParser(prog="hub")
+    subs = parser.add_subparsers(dest="cmd", required=True)
+    subs.add_parser("serve").add_argument("--tcp", metavar="127.0.0.1:8190")
+    login = subs.add_parser("login", help="With `sign_in: device`: a link that signs one browser in, once and for ten minutes")
+    login.add_argument("--list", action="store_true", help="Show the devices that are signed in")
+    login.add_argument("--remove", metavar="ID", help="Throw a device out, or all of them: --remove all")
+    subs.add_parser("health")
+    subs.add_parser("rules")
+    size = subs.add_parser("context", help="Show or set context sizes: context [space role provider [400k|1m|default]]")
+    size.add_argument("choice", nargs="*")
+    engine = subs.add_parser("engine", help="Show or set a controller's or agent's model and effort: engine space [model effort]")
+    engine.add_argument("space")
+    engine.add_argument("choice", nargs="*")
+    shift = subs.add_parser("shift", help="Who is on duty in a chat, or change it when the page cannot: shift WORKSPACE [codex|claude]")
+    shift.add_argument("space", metavar="WORKSPACE")
+    shift.add_argument("holder", nargs="?", choices=("codex", "claude"))
+    report = subs.add_parser("report", help="Tell the owner about one finished big task or important version")
+    # Added projects are known only after the database is open, so each command checks the id itself.
+    report.add_argument("space", metavar="WORKSPACE")
+    report.add_argument("--title", required=True, help="One line, at most 60 characters")
+    report.add_argument("--summary", required=True, help="Plain words, at most 600 characters")
+    report.add_argument("--picture", nargs="+", action="extend", default=[], metavar="FILE",
+                        help="At most 8 PNG, JPEG or WebP files, absolute or relative to the project folder")
+    report.add_argument("--task", nargs="+", action="extend", default=[], metavar="ID")
+    report.add_argument("--link", default="", metavar="ROUTE", help=f"A workspace page, such as pictures/{EXAMPLE}/head-1")
+    align = subs.add_parser("align", help="Correct which owner message led to which tasks. Without options: list recent messages")
+    align.add_argument("space", metavar="WORKSPACE")
+    align.add_argument("--message", type=int, metavar="ID", help="Message number, or 0 when no owner message led to the tasks")
+    align.add_argument("--task", nargs="+", action="extend", default=[], metavar="ID")
+    align.add_argument("--understood", metavar="SENTENCE", help="What you understood, in one sentence of at most 200 characters")
+    todo = subs.add_parser("todo", help="The host controller's own list of what the owner asked for").add_subparsers(dest="verb", required=True)
+    add = todo.add_parser("add", help="One or more tasks from one message")
+    add.add_argument("titles", nargs="+", metavar="TITLE", help=f"One short line in plain {LANGUAGE}, at most 60 characters")
+    for verb, about in (("start", "Someone works on it"), ("wait", "It waits for the owner"), ("done", "Finished"),
+                        ("drop", "It will not be done"), ("note", "Add to it without moving it")):
+        todo.add_parser(verb, help=about).add_argument("ids", nargs="+", metavar="ID")
+    for verb in ("add", "start", "wait", "done", "drop", "note"):
+        todo.choices[verb].add_argument("--from", type=int, dest="source", metavar="MESSAGE",
+                                        help="Number of the owner's message. 0 for a task that no message asked for")
+        todo.choices[verb].add_argument("--who", metavar="NAME", help="Who does it. Nobody named: the controller itself")
+        todo.choices[verb].add_argument("--note", metavar="TEXT", help="At most 500 characters")
+    todo.add_parser("nothing", help="These messages need no task").add_argument("messages", nargs="+", metavar="MESSAGE", help="12, or 3-12")
+    named = todo.add_parser("name", help=f"Give a helper of yours the name in {LANGUAGE} that the owner sees. Tasks with this --who are its tasks")
+    named.add_argument("agent", metavar="AGENT", help="Its id, or the first characters of it")
+    named.add_argument("name", metavar="NAME")
+    todo.add_parser("read", help="Show the owner's words again").add_argument("messages", nargs="+", metavar="MESSAGE")
+    todo.add_parser("list", help="Messages not sorted yet, and every open task").add_argument("--all", action="store_true", help="Also what is closed")
+    ask = subs.add_parser("ask", help="Ask the owner something, open or with options, and keep your questions up to date")
+    ask.add_argument("space", metavar="CHAT", help="Your own id: "+", ".join(BUILT_IN)+" or an added project")
+    ask.add_argument("--question", metavar="TEXT", help="One line in plain words, at most 120 characters")
+    ask.add_argument("--option", action="append", default=[], metavar="TEXT", help="Two to five short answers, or none for a free answer")
+    ask.add_argument("--recommend", type=int, metavar="N", help="Number of the option you recommend, from 1")
+    ask.add_argument("--why", default="", help="Why it matters, at most 300 characters")
+    ask.add_argument("--waiting", default="", metavar="TEXT", help="What stands still until the answer. Leave it out when nothing does")
+    ask.add_argument("--costs", default="", metavar="TEXT", help="Money this would spend, such as 'about 10 USD'")
+    ask.add_argument("--public", action="store_true", help="This would put something on the open internet")
+    ask.add_argument("--meanwhile", default="", help="What goes on without an answer, at most 200 characters")
+    ask.add_argument("--until", default="", metavar="'YYYY-MM-DD HH:MM'", help="Server time. Passing it is never a yes")
+    ask.add_argument("--task", nargs="+", action="extend", default=[], metavar="ID")
+    ask.add_argument("--picture", nargs="+", action="extend", default=[], metavar="FILE")
+    ask.add_argument("--list", action="store_true", help="Show your open questions and the latest answers")
+    ask.add_argument("--withdraw", type=int, metavar="ID")
+    ask.add_argument("--explain", nargs=2, metavar=("ID", "TEXT"), help="Add an explanation to an open question, at most 600 characters")
+    ask.add_argument("--answered", nargs=2, metavar=("ID", "WORDS"), help="The owner answered in the chat: close it with their words")
+    session = subs.add_parser("session", help="A session that a project runs itself and shows below its controller: docs/session-bridge.md")
+    session = session.add_subparsers(dest="verb", required=True)
+    verbs = {verb: session.add_parser(verb, help=about) for verb, about in (
+        ("open", "Show it, or change its title and words"), ("next", "Wait for the owner's next message and print it as JSON. Exit code 3: none came"),
+        ("say", "Show an answer or a progress note"), ("state", "Say how it is. After ten minutes without a sign the page says unknown"),
+        ("close", "Take it out of the list. Its messages are kept"))}
+    verbs["open"].add_argument("parent", metavar="WORKSPACE")
+    for verb in verbs.values():
+        verb.add_argument("id", metavar="ID")
+    verbs["open"].add_argument("--title", required=True, help="At most 16 characters")
+    verbs["open"].add_argument("--ai", required=True, choices=tuple(AIS), help="Whose face it wears")
+    verbs["open"].add_argument("--about", default="", metavar="TEXT", help="What the owner can talk about here, at most 120 characters")
+    verbs["next"].add_argument("--wait", type=int, default=0, metavar="SECONDS", help="At most 3600")
+    verbs["say"].add_argument("--file", required=True, metavar="TEXT.md",
+                              help="Markdown, at most 20000 characters, absolute or relative to the project folder. - reads standard input")
+    verbs["say"].add_argument("--picture", nargs="+", action="extend", default=[], metavar="FILE", help="As in a report")
+    verbs["say"].add_argument("--to", type=int, metavar="MESSAGE", help="The message it answers. Only then `next` goes on to the next one")
+    verbs["say"].add_argument("--key", default="", metavar="TEXT", help="The same key with the same text is stored once")
+    verbs["say"].add_argument("--note", action="store_true", help="Work goes on. The answer follows")
+    verbs["state"].add_argument("state", choices=("idle", "busy", "offline"))
+    subs.add_parser("wallpapers", help="The wallpapers that the owner deleted from the gallery")
+    usage_command = subs.add_parser("usage")
+    usage_command.add_argument("--refresh",action="store_true")
+    usage_command.add_argument("--grok",nargs=2,metavar=("USED","RESET"),help="What /usage shows inside grok-xai: percent used, and the reset as 2026-12-23T20:04Z")
+    usage_command.add_argument("--read-at",metavar="TIME",help="When --grok was read, as 2026-12-22T06:50Z. Default: now")
+    note = subs.add_parser("brief", help="Read or renew a workspace's brief. Without a workspace: what is new on the host")
+    note.add_argument("space", metavar="WORKSPACE", nargs="?")
+    note.add_argument("--since-cursor", default="default", metavar="NAME", help="Without a workspace: whose reading position to use")
+    note.add_argument("--goal", metavar="TEXT", help="What the workspace is working towards, one or two sentences")
+    for name, text in (("state", "What is reached, what runs and who does it. The first line sums it up"),
+                       ("next", "The next steps in order, three to seven"),
+                       ("decided", "A decision or limit of the owner in force: '2026-12-21 text'"),
+                       ("holds", "What must not be touched, known faults, what is unverified"),
+                       ("onward", "For a successor: branch, folder, service, command or document. Never a password")):
+        note.add_argument("--"+{"holds": "hold", "onward": "continue"}.get(name, name), dest=name, action="append", metavar="LINE",
+                          help=text+". Repeat for more lines, '' clears the section")
+    note.add_argument("--versions", action="store_true", help="List the kept versions")
+    plans = subs.add_parser("plan").add_subparsers(dest="verb", required=True)
+    add = plans.add_parser("add")
+    add.add_argument("title")
+    add.add_argument("--body", default="")
+    add.add_argument("--status", choices=STATUSES, default=STATUSES[0])
+    add.add_argument("--priority", choices=PRIORITIES, default=PRIORITIES[0])
+    add.add_argument("--project", default="")
+    add.add_argument("--target", default="")
+    add.add_argument("--tag", action="append", default=[])
+    add.add_argument("--key", help="Stable create idempotency key")
+    plans.add_parser("list").add_argument("--archived", action="store_true")
+    requests = subs.add_parser("request").add_subparsers(dest="verb", required=True)
+    add = requests.add_parser("add")
+    for field in REQUEST_FIELDS:
+        add.add_argument("--"+field.replace("_", "-"), required=True)
+    requests.add_parser("list")
+    project = subs.add_parser("project", help="Workspaces the owner asked for on the page. The host controller runs open and close")
+    project.add_argument("verb", choices=("list", "add", "open", "close"))
+    project.add_argument("id", nargs="?", default="", help="For add: the folder in the home directory")
+    project.add_argument("--from", type=int, dest="source", metavar="MESSAGE", help="For add: the owner's message that asks for it")
+    project.add_argument("--title")
+    project.add_argument("--model", default="claude-opus-5-6")
+    project.add_argument("--effort", default="xhigh")
+    args = parser.parse_args(argv)
+    try:
+        cfg = load_config(root)
+        store = Store(root/"data/hub.sqlite3")
+        TARGETS.attach(store, Path(cfg["project_root"]))
+        actor = "cli/"+pwd.getpwuid(os.getuid()).pw_name
+        if args.cmd == "serve":
+            if WAY == "device":
+                from controller import door
+                door.serve(store, cfg, args.tcp)
+                return 0
+            require(WAY == "tailscale", NO_WAY)
+            from controller.gateway import OwnerHandler
+            serve(store, cfg, args.tcp, unix_handler=OwnerHandler)
+            return 0
+        if args.cmd == "login":
+            from controller import door
+            return door.command(store, cfg, args)
+        if args.cmd == "usage":
+            from . import metering,usage
+            if args.refresh:
+                metering.collect(store,cfg)
+            if args.grok:
+                try:
+                    used=float(args.grok[0])
+                except ValueError:
+                    used=None
+                at=metering.stamp(args.read_at) if args.read_at else None
+                require(at or not args.read_at,"The time of the reading is wrong")
+                usage.limit_by_hand(store,{"account":"grok-xai","used":used,"reset":metering.stamp(args.grok[1])},at)
+            result=usage.report(store)
+        elif args.cmd == "context":
+            from . import contexts
+            if len(args.choice) == 3:
+                result = contexts.size(store, *args.choice)
+            elif len(args.choice) == 4:
+                result = contexts.save(store, actor, *args.choice[:3], contexts.parse(args.choice[3]))
+            else:
+                contexts.require(not args.choice, f"Usage: hub context [{'|'.join(SPACES)} manager|worker|reviewer claude|codex [400k|default]]{"".join( f", for an agent {t.id} manager claude" for t in BUILT_IN.values() if t.kind == "agent")}")
+                result = contexts.listing(store)
+        elif args.cmd == "report":
+            from . import reports
+            result = reports.add(store, cfg, actor, args.space, args.title, args.summary, args.picture, args.task, args.link)
+        elif args.cmd == "ask":
+            from . import asks
+            asks.require(args.space in TARGETS, "There is no such chat.")
+            noted = args.explain or args.answered
+            asks.require((args.question is not None)+args.list+(args.withdraw is not None)+bool(args.explain)+bool(args.answered) == 1,
+                         "Give exactly one of --question, --list, --explain, --answered or --withdraw.")
+            asks.require(not noted or noted[0].isascii() and noted[0].isdigit() and len(noted[0]) < 16, "The id is a number, see --list.")
+            result = (asks.listing(store, args.space) if args.list else
+                      asks.explain(store, actor, args.space, int(noted[0]), noted[1]) if args.explain else
+                      asks.answered(store, args.space, int(noted[0]), noted[1]) if args.answered else
+                      asks.withdraw(store, args.space, args.withdraw) if args.withdraw is not None else
+                      asks.add(store, cfg, actor, args.space, args.question, args.option, args.recommend, args.why,
+                               args.task, args.picture, args.until, args.meanwhile, args.waiting, args.costs, args.public))
+        elif args.cmd == "align":
+            from . import alignment
+            alignment.require(args.message is not None or not args.task and args.understood is None, "Give the number of a message with --message.")
+            result = (alignment.recent(store, cfg, args.space) if args.message is None else
+                      alignment.align(store, cfg, actor, args.space, args.message, args.task, args.understood))
+        elif args.cmd == "todo":
+            from . import todos
+            result = todos.run(store, actor, args)
+        elif args.cmd == "session":
+            from controller import bridge
+            result = bridge.run(store, cfg, actor, args)
+            if result is None:
+                return bridge.NOTHING
+        elif args.cmd == "engine":
+            from . import engines
+            engines.require(len(args.choice) in (0, 2), f"Usage: hub engine {'|'.join(BUILT_IN)} [model effort]")
+            result = engines.save(store, actor, args.space, *args.choice) if args.choice else engines.state(store, args.space)
+        elif args.cmd == "shift":
+            from . import shifts
+            result = shifts.view(store, args.space)
+            if args.holder:
+                result = shifts.ask(store, actor, args.space, args.holder, result["number"])
+        elif args.cmd == "rules":
+            from .rules import listing
+            result = listing(store)
+        elif args.cmd == "wallpapers":
+            from . import look
+            result = {"deleted": look.deleted(store, cfg["owners"])}
+        elif args.cmd == "health":
+            result = health(store)
+        elif args.cmd == "brief":
+            from . import briefs
+            given = {name: getattr(args, name) for name in briefs.NAMES if getattr(args, name) is not None}
+            briefs.require(args.space or not given and not args.versions, f'Name the workspace first, such as hub brief {EXAMPLE} --next "...".')
+            briefs.require(not given or not args.versions, "--versions only lists the versions. It cannot write a brief as well.")
+            if not given and not args.versions:
+                # The same file that a successor gets.
+                print(briefs.export(store, cfg, args.space)["text"] if args.space else brief(store, cfg, args.since_cursor))
+                return 0
+            result = briefs.write(store, actor, args.space, given) if given else briefs.versions(store, args.space)
+        elif args.cmd == "plan" and args.verb == "add":
+            fields = {k: getattr(args, k) for k in ("title", "body", "status", "priority", "project", "target")}
+            result = store.save(actor, {**fields, "tags": args.tag}, key=args.key or uuid.uuid4().hex)
+        elif args.cmd == "plan":
+            result = [p for p in store.plans() if bool(p["archived"]) == args.archived]
+        elif args.cmd == "project":
+            from controller import workspaces
+            if args.verb == "add":
+                require(args.source and args.title and args.id, "Give the folder, --title and --from.")
+                print(json.dumps(workspaces.add(store, cfg, actor, args.source, args.title, args.id, args.model, args.effort), ensure_ascii=False))
+                return 0
+            if args.verb != "list":
+                if args.verb == "open":
+                    workspaces.open_project(store, cfg, args.id)
+                else:
+                    workspaces.close_project(store, args.id)
+                return 0
+            result = workspaces.table(store)
+        elif args.verb == "add":
+            result = {"id": store.request_add(actor, {k: getattr(args, k) for k in REQUEST_FIELDS})}
+        else:
+            result = store.requests()
+        print(json.dumps(result, ensure_ascii=False))
+        return 0
+    except (Problem, ValueError, OSError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

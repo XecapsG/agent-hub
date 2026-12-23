@@ -1,0 +1,353 @@
+"""How long each AI session has worked and how often its context was compacted. Times and numbers only.
+
+Nothing here opens a conversation. The sources are:
+- Claude Code's own list of running sessions, ~/.claude/sessions/<pid>.json: folder, start, busy or idle and since when.
+- The seats, which count their compactions themselves (controller/desk.py, controller/hook.py).
+- controller/pulse.py, a hook that another project may give to the workers it starts.
+- Codex's table of threads: start, last sign and model. Its history: times of the turns and which entries are compactions.
+  That file also holds the conversations, so only the columns in NUMBERS can be read, never a text column.
+A value none of them tells is None. It means unknown and is never guessed.
+"""
+import hashlib
+import json
+from pathlib import Path
+import re
+import sqlite3
+import stat
+import time
+
+from .extras import extra
+from .projects import cgroup_unit
+from .readonly import read_rows
+from .store import Problem, require
+from .system import command, read_text
+from .targets import TARGETS
+from .work import HANDLE
+
+# From when to look at a session, and from when to suggest a new one with a brief. None: no limit. Hours count only
+# where the compactions are unknown. How full the context is, is shown but has no limit.
+LIMITS = {"unit": "share",  # `used` is a share of the context, not tokens.
+          "watch": {"worked": 12*3600, "compactions": 3, "used": None},
+          "fresh": {"worked": None, "compactions": 10, "used": None}}
+LEVELS = ("fresh", "watch", None, "fine")
+KEEP = 86400  # A session that ended stays in the answer for a day.
+GAP = 90  # Seconds between two readings after which something may have been missed.
+OLD = 600  # Seconds after which a busy session's reading counts as unknown.
+START = 60  # Seconds a new session may take until its first turn.
+PASS = "health/pass"
+SOURCES = "source NOT LIKE '%subagent%'"  # Codex's own approval helpers.
+NUMBERS = {"thread_turns": {"thread_id", "rollout_ordinal", "started_at", "completed_at", "duration_ms"},
+           "thread_items": {"thread_id", "item_type", "created_at_ms"}}
+
+
+def reference(provider, ident):
+    """A stable name for a session that tells nobody its id."""
+    return hashlib.sha256(f"session {provider} {ident}".encode()).hexdigest()[:24]
+
+
+def number(value):
+    return value if type(value) is int and 0 <= value < 10**12 else None
+
+
+# ---- reading
+
+def alive(pid, start):
+    fields = read_text(Path("/proc")/str(pid)/"stat").rsplit(")", 1)[-1].split()
+    return len(fields) > 19 and fields[19] == start
+
+
+def born(folder, ident):
+    """When the conversation file was made. The file is not opened."""
+    path = folder/(ident+".jsonl")
+    out = command(["stat", "-c", "%W", "--", str(path)], timeout=3)
+    return int(out) if out and out.strip().isdigit() and int(out) > 0 else None
+
+
+def running(home):
+    """The Claude Code sessions that run now. None when their list cannot be read."""
+    folder, found = home/".claude/sessions", []
+    try:
+        paths = [p for p in folder.iterdir() if re.fullmatch(r"[0-9]{1,10}\.json", p.name)]
+    except OSError:
+        return None
+    for path in paths:
+        try:
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 65536:
+                continue
+            row = json.loads(path.read_bytes())
+            item = {"session": row["sessionId"], "pid": row["pid"], "cwd": row["cwd"], "started": row["startedAt"]/1000,
+                    "busy": row["status"] == "busy", "changed": row["statusUpdatedAt"]/1000, "tmux": row.get("tmux")}
+            if (re.fullmatch(r"[0-9a-f-]{36}", item["session"]) and str(item["pid"]) == path.stem and
+                    Path(item["cwd"]).is_absolute() and alive(item["pid"], row["procStart"])):
+                found.append(item)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue  # Just written, just ended or of a newer kind.
+    return found
+
+
+def place(cwd):
+    """The workspace a folder belongs to: the innermost controller's folder around it."""
+    path = Path(cwd)
+    if ".." in path.parts:
+        return None
+    found = [t for t in TARGETS.values() if t.kind == "controller" and path.is_relative_to(t.folder)]
+    return max(found, key=lambda t: len(t.folder.parts)).id if found else None
+
+
+def windows(run=command):
+    out = run(["tmux", "list-windows", "-a", "-F", "#{session_name}:#{window_id} #{window_name}"], timeout=3) or ""
+    return dict(line.split(" ", 1) for line in out.splitlines() if " " in line)
+
+
+def worker(space, item, names):
+    """What the project calls this worker: a ticket or a window. A session's own title can hold words of the talk."""
+    unit = cgroup_unit(Path("/proc")/str(item["pid"])/"cgroup") or ""
+    for prefix, ticket, more in extra(space).services:
+        if match := re.fullmatch(f"{re.escape(prefix)}({ticket})\\.service", unit):
+            return match[1]+more, match[1]+more
+    where = str(item["tmux"] or "").rsplit(".", 1)[0]
+    name = names.get(where, "") if where.split(":")[0] == (extra(space).window or None) else ""
+    return (name, None) if HANDLE.fullmatch(name) else (None, None)
+
+
+def claude(home, pins, known=()):
+    """The running sessions with the place each has in the Hub. `pins` names the session of each chat, `known` the
+    references whose start is on record already."""
+    found = running(home)
+    if found is None:
+        return None
+    chats = {ident: chat for chat, ident in pins.items() if ident}
+    titles, rows = windows() if any(i["tmux"] for i in found) else {}, []
+    for item in found:
+        chat = chats.get(item["session"])
+        space = (TARGETS[chat].parent or chat) if chat else place(item["cwd"])
+        if not space:
+            continue
+        name, task = (TARGETS[chat].title, None) if chat else worker(space, item, titles)
+        role = TARGETS[chat].kind if chat else "reviewer" if re.search(r"(?i)review|\dR$", name or "") else "worker"
+        ref = reference("claude", item["session"])
+        made = None if ref in known else born(home/".claude/projects"/re.sub(r"[^A-Za-z0-9]", "-", item["cwd"]), item["session"])
+        rows.append({**item, "ref": ref, "space": space, "chat": chat, "name": name or "Claude session",
+                     "role": role, "provider": "claude", "model": None, "task": task,
+                     "started": min(made or item["started"], item["started"]), "process": item["started"]})
+    return rows
+
+
+def history(home, idents):
+    """Working time and compactions of these threads, from numbers only. Empty when the file cannot be read or has changed."""
+    path, marks, found = home/".codex/thread_history_1.sqlite", ",".join("?"*len(idents)), {}
+    if not idents:
+        return found
+    try:
+        turns = read_rows(path, "SELECT thread_id,min(rollout_ordinal),min(started_at),sum(duration_ms),"
+                          "max(CASE WHEN completed_at IS NULL THEN started_at END),max(started_at) "
+                          f"FROM thread_turns WHERE thread_id IN ({marks}) GROUP BY thread_id", idents, NUMBERS)
+        cuts = read_rows(path, "SELECT thread_id,created_at_ms FROM thread_items WHERE item_type='contextCompaction' "
+                         f"AND thread_id IN ({marks})", idents, NUMBERS)
+    except (OSError, sqlite3.Error):
+        return found
+    for ident, first, began, spent, running, last in turns:
+        if number(began) is not None:
+            # An open turn that is not the last one was cut off long ago.
+            found[ident] = {"worked": (number(spent) or 0)/1000, "since": None if first is not None and first < 10 else began,
+                            "busy": running if running == last else None, "cuts": []}
+    for ident, at in cuts:
+        if ident in found and type(at) is int:
+            found[ident]["cuts"].append(at/1000)
+    return found
+
+
+def codex(home, now, known=None):
+    """Codex threads with a sign in the last day. `known` holds the last sign on record of each: no news, no second look."""
+    rows, idents = [], {}
+    try:
+        found = read_rows(home/".codex/state_5.sqlite", "SELECT id,cwd,created_at,updated_at,model FROM threads "
+                          "WHERE archived=0 AND updated_at>? AND "+SOURCES, (now-KEEP,))
+    except (OSError, sqlite3.Error):
+        return rows
+    for ident, cwd, created, updated, model in found:
+        space, ref = place(cwd) if isinstance(cwd, str) else None, reference("codex", ident)
+        if space:
+            if (known or {}).get(ref) != updated:
+                idents[ident] = ref
+            rows.append({"ref": ref, "space": space, "chat": None, "name": "Codex session", "role": "worker",
+                         "provider": "codex", "model": model if isinstance(model, str) and len(model) < 60 else None,
+                         "task": None, "started": created, "changed": updated})
+    counts = {idents[ident]: numbers for ident, numbers in history(home, list(idents)).items()}
+    return [{**row, "counts": counts.get(row["ref"])} for row in rows]
+
+
+# ---- counting
+
+def first(item, now):
+    """Values of a session seen for the first time. Work done before that is unknown unless it had just begun."""
+    whole = item["process"]-item["started"] < START and (item["changed"]-item["started"] < START or now-item["started"] < START)
+    return {"worked": 0, "since": None if whole else item["changed"], "busy": item["changed"] if item["busy"] else None}
+
+
+def advance(row, item, last):
+    """Add the turn that ended since the last reading. After a gap only what was surely seen counts."""
+    if row["ended"] is None and item["changed"] == row["changed"]:
+        return {}
+    lost, worked = last is None or item["now"]-last > GAP, row["worked"]
+    if row["busy"] is not None:
+        until = min(last or row["busy"], item["changed"]) if lost else item["changed"]
+        worked += max(0, until-row["busy"])
+    return {"worked": worked, "busy": item["changed"] if item["busy"] else None, "ended": None,
+            "since": row["since"] or (item["changed"] if lost else None)}
+
+
+def store(db, ref, values):
+    db.execute(f"UPDATE session_health SET {','.join(k+'=?' for k in values)} WHERE ref=?", (*values.values(), ref))
+
+
+def record(hub, seen, threads, now):
+    """Bring the table up to date with one reading. `seen` is None when Claude Code's list could not be read."""
+    with hub.db(True) as db:
+        known = {r["ref"]: dict(r) for r in db.execute("SELECT * FROM session_health")}
+        mark = db.execute("SELECT at FROM cache WHERE name=?", (PASS,)).fetchone()
+        last = mark["at"] if mark else None
+        for item in [*(seen or ()), *threads]:
+            row = known.get(item["ref"])
+            if row is None:
+                db.execute("INSERT INTO session_health(ref,space,name,role,provider) VALUES(?,?,?,?,?)",
+                           [item[k] for k in ("ref", "space", "name", "role", "provider")])
+            if item["provider"] == "codex":
+                counts = item.get("counts")
+                values = {} if not counts else {k: counts[k] for k in ("worked", "since", "busy")}
+                if counts:
+                    db.executemany("INSERT OR IGNORE INTO session_compactions(ref,at) VALUES(?,?)", [(item["ref"], t) for t in counts["cuts"]])
+                    values["compactions"] = len(counts["cuts"])
+            elif row is None or row["changed"] is None:
+                values = first(item, now)
+            else:
+                values = advance(row, {**item, "now": now}, last)
+            values.update({k: item[k] for k in ("space", "chat", "name", "role", "model", "task", "changed")})
+            values["started"] = min(filter(None, (item["started"], row and row["started"])))
+            new = {k: v for k, v in values.items() if row is None or row[k] != v}
+            # Only the seat's own process knows its model. Do not wipe it.
+            if new.get("model", 0) is None:
+                del new["model"]
+            if new:
+                store(db, item["ref"], new)
+        if seen is None:
+            return
+        here, chats = {item["ref"] for item in seen}, {item["chat"]: item["ref"] for item in seen if item["chat"]}
+        for ref, row in known.items():
+            if chats.get(row["chat"], ref) != ref:
+                store(db, ref, {"chat": None})  # Another session answers in that chat now.
+        for ref, row in known.items():
+            if row["provider"] == "claude" and row["ended"] is None and row["changed"] is not None and ref not in here:
+                end = last or now
+                store(db, ref, {"ended": end, "busy": None,
+                                "worked": row["worked"]+(max(0, end-row["busy"]) if row["busy"] is not None else 0)})
+        db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,'true')", (PASS, now))
+
+
+def read(hub, home=None, now=None):
+    """One reading in the background, about every 20 seconds."""
+    from controller import seat
+    pins = {}
+    for chat in TARGETS:
+        try:
+            pins[chat] = seat.pin(chat).read_text().strip()
+        except (OSError, ValueError):
+            continue
+    home, now = home or Path.home(), now or time.time()
+    with hub.db() as db:
+        # Codex may write its history a moment after the last sign, so a thread counts as settled only later.
+        known = {r["ref"]: r["changed"] if r["worked"] is not None and r["busy"] is None and r["changed"] < now-2*GAP else None
+                 for r in db.execute("SELECT ref,changed,worked,busy FROM session_health WHERE changed IS NOT NULL")}
+    record(hub, claude(home, pins, known), codex(home, now, known), now)
+
+
+# ---- what a session says about itself
+
+def opened(hub, ident, space, new, *, chat=None, provider="claude", now=None):
+    """Compactions count from here. For a new conversation that is all of them, for an older one the rest is unknown."""
+    if chat:
+        space = TARGETS[chat].parent or chat
+    ref, now = reference(provider, ident), now or time.time()
+    with hub.db(True) as db:
+        db.execute("INSERT OR IGNORE INTO session_health(ref,space,chat,name,role,provider) VALUES(?,?,?,?,?,?)",
+                   (ref, space, chat, TARGETS[chat].title if chat else "Claude session" if provider == "claude" else "Codex session",
+                    TARGETS[chat].kind if chat else "worker", provider))
+        db.execute("UPDATE session_health SET compactions=0,counted=? WHERE ref=? AND compactions IS NULL", (None if new else now, ref))
+
+
+def compacted(db, ident, before=None, after=None, *, provider="claude", now=None):
+    """One compaction, on an open connection. It counts once, also when it is stored late or twice."""
+    ref, now = reference(provider, ident), now or time.time()
+    if not db.execute("SELECT 1 FROM session_health WHERE ref=?", (ref,)).fetchone():
+        return
+    if db.execute("INSERT OR IGNORE INTO session_compactions VALUES(?,?,?,?)", (ref, now, number(before), number(after))).rowcount:
+        db.execute("UPDATE session_health SET counted=CASE WHEN compactions IS NULL THEN ? ELSE counted END,"
+                   "compactions=coalesce(compactions,0)+1 WHERE ref=?", (now, ref))
+
+
+# ---- answering
+
+def judge(row):
+    """The level of one session and what caused it."""
+    share = row["used"]/row["size"] if row["used"] and row["size"] else None
+    values = {"compactions": row["compactions"], "used": share, "worked": row["worked"] if row["compactions"] is None else None}
+    for level in ("fresh", "watch"):
+        reasons = [k for k, limit in LIMITS[level].items() if limit is not None and values[k] is not None and values[k] >= limit]
+        if reasons:
+            return level, reasons
+    return ("fine" if row["compactions"] is not None and row["since"] is None else None), []
+
+
+def sessions(hub, now=None, **wanted):
+    """Every known session with its numbers. `wanted` narrows by space, role, provider, state or level."""
+    from . import contexts
+    now, rows = now or time.time(), []
+    with hub.db() as db:
+        mark = db.execute("SELECT at FROM cache WHERE name=?", (PASS,)).fetchone()
+        found = [dict(r) for r in db.execute("SELECT * FROM session_health WHERE changed IS NOT NULL AND "
+                                              "(ended>? OR ended IS NULL AND (provider='claude' OR changed>?))", (now-KEEP, now-KEEP))]
+        times = {}
+        for r in db.execute("SELECT ref,at,before FROM session_compactions ORDER BY at"):
+            times.setdefault(r["ref"], []).append((r["at"], r["before"]))
+    at = mark["at"] if mark else None
+    current = at is not None and -30 <= now-at <= GAP
+    for r in found:
+        marks, busy = times.get(r["ref"], []), r["busy"] is not None
+        live = contexts.live(hub, r["chat"], now) if r["chat"] and r["ended"] is None else None
+        if live and busy and not -30 <= now-live["at"] <= OLD:
+            live = None  # An idle session keeps its size, a busy one does not.
+        claude = r["provider"] == "claude"
+        # Claude Code's list is read again and again. A Codex thread tells only when it last did something.
+        shown = current if claude else r["worked"] is not None and -30 <= now-r["changed"] <= OLD
+        until = at if claude or shown else r["changed"]
+        row = {"id": r["ref"], **{k: r[k] for k in ("space", "chat", "name", "role", "provider", "model", "task", "started")},
+               "state": "gone" if r["ended"] is not None else None if not shown else "busy" if busy else "idle",
+               "worked": None if r["worked"] is None else int(r["worked"]+(max(0, until-r["busy"]) if busy and until else 0)),
+               "compactions": r["compactions"], "compacted": None if r["compactions"] is None else [t for t, _ in marks[-20:]],
+               "before": marks[-1][1] if marks else None, "used": live and live["used"], "size": live and live["size"],
+               "since": max(filter(None, (r["since"], r["counted"])), default=None),
+               "sign": r["ended"] or (at if claude and busy else r["changed"])}
+        if r["chat"] and r["ended"] is None:
+            row["model"] = (hub.cache("engine/live/"+r["chat"])[1] or [None])[0]  # What the seat says it runs.
+        row["level"], row["reasons"] = judge(row)
+        row["tired"] = None if row["level"] is None else row["level"] == "fresh"
+        if all(row[k] == v for k, v in wanted.items()):
+            rows.append(row)
+    rows.sort(key=lambda r: (LEVELS.index(r["level"]), r["state"] == "gone", -(r["compactions"] or 0), -(r["worked"] or 0), r["id"]))
+    return {"at": at, "limits": LIMITS, "sessions": rows}
+
+
+CHOICES = {"space": None, "role": ("controller", "agent", "worker", "reviewer"), "provider": ("claude", "codex"),
+           "state": ("busy", "idle", "gone", "unknown"), "level": ("fresh", "watch", "fine", "unknown")}
+
+
+def route(hub, query):
+    """GET /api/health/sessions?space=host&level=fresh. The word `unknown` asks for the sessions without a value."""
+    wanted = {}
+    for key, value in query:
+        require(key in CHOICES and key not in wanted, "There is no such filter")
+        if value not in (CHOICES[key] or TARGETS):
+            raise Problem(400, "The filter is not valid")
+        wanted[key] = None if value == "unknown" else value
+    return sessions(hub, **wanted)

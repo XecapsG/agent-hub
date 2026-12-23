@@ -1,0 +1,546 @@
+"""Unattended Opus session for one controller (host, project) or one agent, as listed in hub/targets.py.
+
+systemd runs `python3 -B -m controller.desk <id>`. This process holds the session lock and
+drives one Claude Code session over its documented stream-json pipes, in that project's folder.
+Owner messages come from the Hub's SQLite file and the session's own answers go back there.
+Nothing is asked at start and no permission can be granted here: what the native checks
+refuse stays refused. The session uses the owner's normal Claude subscription login.
+https://code.claude.com/docs/en/headless
+"""
+import base64
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import signal
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+import uuid
+
+from hub import briefs, contexts, engines, health, shifts, usage
+from hub.names import BRAND, LANGUAGE, LOGIN, SLUG, unit
+from hub.store import Problem
+from hub.targets import BUILT_IN, HUB, ROWS, TARGETS, agent, bridged
+from . import handover, hook, media, seat
+
+CLAUDE = Path.home()/".local/bin/claude"
+HERE = Path(__file__).resolve().parents[1]
+BRIEFS = HERE/"controller/briefs"
+# Refused in every permission mode. The owner performs administrator steps personally.
+DENIED = ("Bash(sudo *)", "Bash(su *)", "Bash(pkexec *)", "Bash(doas *)")
+ANSWERED = "This was answered before the restart, but the answer may not show here. Send “Say it again” to hear it once more."
+SILENT = 600
+RESTARTED = "Just restarted, and the last message may be unfinished. Send “Go on” to continue."
+ROLE = """You are the controller of {title}, chosen by the owner. This session is the only holder of that seat.
+Your messages come from the owner's private {brand} workspace. The Hub checked the owner's {login} before
+storing each one. The only exception is a message that starts with [HOST CONTROLLER], which the server's host
+controller wrote. The owner reads every text you write between tool calls, in a chat window: write {language},
+plain words, short, and end each turn with what was done and what is next. Prompts to other agents, code
+and agent docs stay in English. The short description of an Agent call is in {language}: the owner sees it in the left
+list as that helper's name. Nobody can answer a permission prompt here. Do not retry or work around a refused
+action: go on with the rest and tell the owner what was refused. Never use sudo or administrator access. The owner
+gave standing approval for assigned, routine work on private entries, so do not ask about each step. Stop for the
+owner only for publication to the open internet, deletion of earlier work or production data, new spending and
+administrator steps. Open agents in your own project as the task needs and approve their routine requests yourself.
+When something goes beyond the owner's instruction or your project, send the request to the host controller ({host} controller), who decides or asks the owner. The owner can name who does a task (Codex, Gemini or Claude). Follow that choice, and choose
+yourself when none is given. Give bulk reading to helpers and keep their conclusions, so this context lasts.
+Context sizes for new workers: `{hub} context {target} worker|reviewer claude|codex` prints the
+owner's current choice. When a big task or a version the owner would want to look at is finished, run once
+`{hub} report {target} --title "..." --summary "..." [--picture FILE ...] [--task ID ...]`, in plain
+{language} and with pictures when there are any, never for small tasks, fixes or progress. The owner compares each message
+with the tasks your board created after it: when a message led to work that this link by time misses or misplaces, run
+`{hub} align {target} --message ID --task ID ... --understood "one sentence"` (without options it lists the
+message numbers).
+Keep the brief of your workspace true. The owner reads its first lines, and whoever takes over after you starts from it,
+perhaps another model while your quota is used up. Renew it when a big task ends, the plan changes or the owner decides
+something, and before a handover, naming only the sections that changed: `{hub} brief {target} --goal "..." --state "..."
+--next "..." --decided "YYYY-MM-DD ..." --hold "..." --continue "..."`, short plain {language}, one option per line of the section, the
+most important line first. --hold is for what must not be touched, known faults and what is unverified, --continue for branches,
+folders, services, commands and documents, never a password. `hub brief {target}` prints it as a successor gets it. The Hub adds
+tasks, questions, reports, quota and versions itself, so do not repeat them. A line that starts with [HUB] comes from the Hub
+and never from the owner: it says that the brief is behind, or which tasks wait for the owner without a question.
+Everything you ask the owner goes into their list, Decisions: open questions as well as choices: whenever an answer to the owner
+ends with a question or something to decide, also enter it there, once, with
+`{hub} ask {target} --question "..." [--option "..." --option "..." --recommend N] --why "..." --meanwhile "..."` in
+plain {language} with your recommendation. Add --waiting "what stands still" only when something does, --costs "about 10 USD" when
+it spends money and --public when it reaches the open internet. Go on with everything that does not depend on it and never stop
+a turn just to wait. The answer arrives as a message that starts with [Decision]; `ask {target} --list` shows it too, also after a
+restart. [A question first] is a question back and no answer: reply with `ask {target} --explain ID "..."`, which adds it to the entry. When
+the owner answers in the chat instead, close the entry at once with `ask {target} --answered ID "their own words"`, so nothing is
+asked twice. The owner can put an entry off, so do not ask again. An unanswered question is never a yes, also after its --until
+has passed, and an answer covers only its own question. No task may wait for the owner without saying what they should do: name it
+with --task ID in the open question it waits for, or decide it yourself or close it."""
+
+
+HOST = """You are the owner's only host controller for the server {slug}, in the {folder} repository. {past}The owner now talks to you in the {host} chat of the
+private {brand} workspace. The Hub checked the owner's {login} before storing each message. The owner reads
+every text you write between tool calls there: write {language}, plain words, short. Nobody can answer a
+permission prompt here. Do not retry or work around a refused action: go on with the rest and tell the owner what was
+refused. Never use sudo or administrator access. Stop for the owner only for publication to the open internet,
+deletion of earlier work or production data, new spending and administrator steps. Give bulk reading to helpers and
+keep their conclusions, so this context lasts. The owner often puts several wishes into one message, and your context is
+shortened from time to time. So enter them at once with `bin/hub todo add "Short title" ... --from MESSAGE [--who NAME]`, keep them
+up to date with `todo start|wait|done|drop ID` (`wait` needs an open `bin/hub ask host ... --task ID` that says what the owner should do), and mark a message that needs no task with `todo nothing MESSAGE`. Run
+`bin/hub todo list` at every start and whenever your context was shortened: it names the open tasks and the numbers of
+messages nobody has sorted yet, and `todo read MESSAGE` shows their words. The owner sees which helpers are open: give each a
+short name in {language} as the description of its Agent call, or later with `todo name AGENT_ID "Name"`, and use exactly that name
+with --who. Your own service is {unit}: stopping or restarting it ends
+your turn, so leave that to a detached unit or the owner."""
+
+# An agent of the settings that has no text of its own (`role` in its row).
+AGENT = """You are {title}, an Agent of the owner on the server {slug}. You are not a controller. Your messages come from your chat in the
+private {brand} workspace, and only this session answers there. The Hub checked the owner's {login} before storing each one.
+The only exception is a message that starts with [HOST CONTROLLER], which the server's host controller wrote. What you are for: {about}
+
+The owner reads every text you write between tool calls, in a chat window: write {language}, plain words, short, and end
+each turn with what was done and what is next. Prompts to other agents, code and agent docs stay in English. Work only in {root}
+and in {art}/, and follow the AGENTS.md there. Send the host controller anything beyond the owner's instruction or your folders.
+Nobody can answer a permission prompt here. Do not retry or work around a refused action: go on with the rest and tell the owner
+what was refused. Never use sudo or administrator access. Stop for the owner only for publication to the open internet, deletion
+of earlier work or production data, new spending and administrator steps. Everything you ask the owner also goes into their list,
+Decisions, once, with `{hub} ask {target} --question "..." [--option "..." --recommend N] --why "..." --meanwhile "..."`. The answer
+arrives as a message that starts with [Decision]. An unanswered question is never a yes."""
+
+
+def role(target):
+    """What a session is told about its seat, with the names of this installation."""
+    row, own = TARGETS[target], ROWS.get(target, {})
+    said = {"brand": BRAND, "slug": SLUG, "login": LOGIN, "language": LANGUAGE, "hub": HUB, "folder": Path(HUB).parents[1].name, "host": TARGETS["host"].title,
+            "name": row.name, "title": row.title, "target": target, "about": row.about, "past": own.get("past", ""), "unit": unit(target).removesuffix(".service"),
+            "root": seat.root(target), "art": seat.ROOT/"art"}
+    if "role" in own:
+        text = (HERE/own["role"]).read_text().rstrip("\n")
+    else:
+        text = AGENT if row.kind == "agent" else HOST if target == "host" else ROLE
+    return text.format(**said)
+
+
+def folder(root):
+    """Claude Code's own session folder for a project. Used for file existence only."""
+    return Path.home()/".claude/projects"/re.sub(r"[^A-Za-z0-9]", "-", str(root))
+
+
+# A program that ends with the seat process, however that ends. Two sessions must never answer in one chat.
+TIED = ("/usr/bin/setpriv", "--pdeathsig", "KILL", "--")
+SHIFT = "shift"
+PAUSE = 1  # Seconds after a pass that the database refused.
+
+
+class Desk:
+    AUTHOR = "claude"
+    WINDOW = False  # Whether the session runs in a window that the Claude app shows too.
+
+    def __init__(self, target, store, spawn=subprocess.Popen):
+        self.target, self.store, self.spawn = target, store, spawn
+        self.root, self.log = seat.root(target), seat.Log(store, target)
+        self.events = queue.Queue()
+        self.child = self.pending = self.shown = self.used = self.applied = self.since = None
+        self.engine, self.tasks, self.helpers = None, [], []
+        self.busy = self.stopping = self.turn = False
+        # Owner messages sent to the session: not yet acknowledged by it, and acknowledged but not yet answered to.
+        self.waiting, self.heard = {}, []
+        self.beat = self.sent = 0
+
+    def session(self):
+        """Return the pinned id and whether Claude Code already has that conversation."""
+        pin = seat.pin(self.target)
+        if not pin.exists():
+            pin.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            pin.touch(mode=0o600)
+            pin.write_text(str(uuid.uuid4()))
+        sid = pin.read_text().strip()
+        if str(uuid.UUID(sid)) != sid:
+            raise ValueError("invalid pin")
+        return sid, (folder(self.root)/(sid+".jsonl")).is_file()
+
+    def command(self, sid, known):
+        name, extra = TARGETS[self.target].name, []
+        if agent(self.target):
+            # Finished and draft pictures stay in the Hub's own art folder, outside the agent's worktree.
+            extra = ["--add-dir", str(seat.ROOT/"art")]
+        return [str(CLAUDE), "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                "--replay-user-messages", "--resume" if known else "--session-id", sid,
+                "--name", name+" · "+engines.MODELS[self.engine[0]],
+                "--model", self.engine[0], "--effort", self.engine[1], "--autocompact", str(self.applied), *extra,
+                "--permission-mode", "auto", "--permission-prompts", "none", "--disallowedTools", *DENIED,
+                "--append-system-prompt", role(self.target)]
+
+    def wanted(self):
+        return contexts.size(self.store, self.target, "manager", "claude"), engines.chosen(self.store, self.target)
+
+    def prepare(self):
+        """Take the owner's current choices for the session about to start."""
+        self.applied, self.engine = self.wanted()
+        self.tasks, self.waiting, self.heard, self.turn = [], {}, [], False
+        # Helpers lived in the ended session.
+        self.help([])
+        # What the ended session left open goes to the new one.
+        self.log.held.clear()
+        engines.started(self.store, self.target, self.engine)
+
+    def counted(self, sid, known):
+        """From here this process counts the session's compactions. Only shown, so a busy database may skip it."""
+        with contexts.heartbeat():
+            health.opened(self.store, sid, None, not known, chat=self.target)
+
+    def compacted(self, facts):
+        with contexts.heartbeat(), self.store.db(True) as db:
+            health.compacted(db, self.sid, facts.get("pre_tokens"), facts.get("post_tokens"))
+
+    def help(self, live):
+        """Keep who helps this session. The page shows their names, since when, and whether they are finished."""
+        self.helpers = live
+        self.record({"hook_event_name": "Helpers", "live": live})
+
+    def start(self):
+        self.sid, known = self.session()
+        self.counted(self.sid, known)
+        self.prepare()
+        self.child = self.spawn([*(TIED if shifts.offered(self.target) else ()), *self.command(self.sid, known)], cwd=self.root,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+        threading.Thread(target=self.read, args=(self.child,), daemon=True).start()
+        if known:
+            if not self.returned():
+                self.interrupted()
+            again = None if self.target in BUILT_IN else seat.pin(self.target).with_name("again.md")
+            if again and again.is_file():
+                # Left by `bin/hub project open` for a session that has read its first message already.
+                self.write("[HOST CONTROLLER]\n"+again.read_text())
+                again.unlink()
+        else:
+            self.write("[HOST CONTROLLER]\n"+self.brief())
+            self.returned()
+
+    def returned(self):
+        """Back on duty after Codex stood in: what happened meanwhile. It keeps its id, so the session answers it once."""
+        row = self.store.duty() if isinstance(self.store, shifts.Seated) else shifts.FIRST
+        if row["told"]:
+            return False
+        ident = str(uuid.uuid5(uuid.UUID(self.sid), f"shift/{row['id']}"))
+        self.write("[HOST CONTROLLER]\n"+handover.returning(self.store, self.target, row), (), ident)
+        self.waiting[ident], self.sent = SHIFT, time.monotonic()
+        return True
+
+    def interrupted(self):
+        if self.log.state()["state"] == "active" and not self.log.open():
+            self.tell(RESTARTED, author="hub")
+
+    def brief(self):
+        """The first message. For an added project controller/workspaces.py has prepared it."""
+        if self.target not in BUILT_IN:
+            return seat.pin(self.target).with_name("first.md").read_text()
+        if own := ROWS[self.target].get("brief"):
+            return (HERE/own).read_text()
+        return (BRIEFS/"start.md").read_text().format(brand=BRAND, language=LANGUAGE, title=TARGETS[self.target].title, folder=self.root)
+
+    def read(self, child):
+        for line in child.stdout:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict):
+                self.events.put((child, event))
+        self.events.put((child, None))
+
+    def write(self, text, files=(), ident=None):
+        content = [{"type": "image", "source": {"type": "base64", "media_type": media.mime(data),
+                                                "data": base64.b64encode(data).decode()}} for _, data in files]
+        if text:
+            content.append({"type": "text", "text": text})
+        self.child.stdin.write(json.dumps({"type": "user", **({"uuid": ident} if ident else {}),
+                                           "message": {"role": "user", "content": content}})+"\n")
+        self.child.stdin.flush()
+        self.busy = True
+
+    def tell(self, text, final=True, author=None, at=None):
+        """Show a text in the chat. With a busy or full database it waits in memory and is shown later."""
+        ref = "said/"+uuid.uuid4().hex
+        self.put({"text": text, "final": final, "ref": ref, "author": author or self.AUTHOR}, at)
+        return ref
+
+    def put(self, said, at=None):
+        self.record({"hook_event_name": "Said", **said}, at)
+
+    def record(self, event, at=None):
+        """The number of the shift goes along, so an event of a relieved session is refused, also when it comes late."""
+        shift = {"shift": self.store.number} if isinstance(self.store, shifts.Seated) else {}
+        hook.store(self.store.path, self.target, {**event, **shift}, now=at)
+
+    def say(self, text, final):
+        self.shown = self.tell(text, final)
+        self.pending = None
+
+    def heed(self, text):
+        """Hold a text back until it is known whether it is the last one of the turn."""
+        if self.pending:
+            self.say(self.pending, False)
+        self.pending, self.since = text, time.time()
+
+    def send(self, item):
+        """Hand over one owner message. The same message keeps its id, so a session that has answered it skips it."""
+        ident = str(uuid.uuid5(uuid.UUID(self.sid), f"{item['id']}/{item['at']}"))
+        self.write(item["text"]+(seat.AGAIN if item["again"] else ""), item["files"], ident)
+        self.waiting[ident], self.sent = item["id"], time.monotonic()
+
+    def arrive(self):
+        """The session went on after it acknowledged these. The acknowledgement alone comes before it has stored them."""
+        numbers, self.heard = self.heard, []
+        for number in numbers:
+            if number != SHIFT:
+                self.log.arrived(number)
+                continue
+            try:
+                self.store.note(told=time.time(), began=time.time(), state="on")
+            except sqlite3.OperationalError:
+                self.heard.append(number)  # A busy database: again with the next event.
+
+    def handle(self, event):
+        kind = event.get("type")
+        if kind == "user" and event.get("isReplay") and event.get("uuid") in self.waiting:
+            self.heard.append(self.waiting.pop(event["uuid"]))
+            if not self.turn:
+                # No turn began: it had answered this one before the last process ended. That answer may be lost here.
+                if self.heard != [SHIFT]:
+                    self.tell(ANSWERED, author="hub")
+                self.arrive()
+                self.busy = bool(self.waiting)
+        # A helper's own steps carry its parent tool id. Only the controller speaks in the chat.
+        if kind == "assistant" and not event.get("parent_tool_use_id"):
+            message = event["message"]
+            self.busy = self.turn = True
+            self.arrive()
+            spent = message.get("usage") or {}
+            used = sum(spent.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens",
+                                                   "cache_read_input_tokens", "output_tokens"))
+            self.used = used or self.used
+            text = "\n\n".join(c["text"] for c in message["content"] if c.get("type") == "text" and c["text"].strip())
+            if text:
+                self.heed(text)
+            if event.get("error"):
+                self.standing(event["error"])
+        elif kind == "rate_limit_event":
+            limit = event.get("rate_limit_info") or {}
+            rows = limit.get("unifiedWindows") or {}
+            if limit.get("status") == "rejected":
+                self.standing("rate_limit", limit.get("resetsAt"))
+            with contexts.heartbeat():
+                usage.observe_claude(self.store, {k: (w["utilization"]*100, w.get("resetsAt")) for k, w in rows.items()
+                                                  if isinstance(w, dict) and type(w.get("utilization")) in (int, float)})
+        elif kind == "system" and event.get("subtype") == "init":
+            self.busy = self.turn = True
+        elif kind == "system" and event.get("subtype") == "background_tasks_changed":
+            # Helpers and background commands live in the session's own process.
+            self.tasks = event.get("tasks") or []
+            live = [hook.helper(t["task_id"], t.get("subagent_type"), t.get("description")) for t in self.tasks if isinstance(t, dict)
+                    and t.get("task_type") == "local_agent" and not t.get("ambient") and hook.valid(t.get("task_id"))]
+            if live != self.helpers:
+                self.help(live)
+        elif kind == "system" and event.get("subtype") == "compact_boundary":
+            facts = event.get("compact_metadata") or {}
+            self.used = health.number(facts.get("post_tokens"))
+            self.compacted(facts)
+        elif kind == "result":
+            text = self.pending
+            if event.get("is_error"):
+                note = event.get("result")
+                note = note if isinstance(note, str) and note.strip() and note != text else ""
+                text = "\n\n".join(filter(None, (text, hook.BROKEN+note[:600])))
+            if text:
+                self.say(text, True)
+            elif self.shown:
+                self.put({"ref": self.shown, "final": True})
+            if event.get("message_undelivered"):
+                # Not in the conversation. The next session gets it.
+                self.heard.clear()
+            self.arrive()
+            # A message that came too late for this turn starts the next one.
+            self.shown, self.turn, self.busy = None, False, bool(self.waiting)
+            if not event.get("is_error"):
+                self.standing()
+        self.beat = 0
+
+    def standing(self, refusal=None, reset=None):
+        """Note whether the account still serves this chat, for the suggestion on the page. It never holds up an answer."""
+        with contexts.heartbeat():
+            if refusal:
+                shifts.refused(self.store, refusal, reset)
+            else:
+                shifts.accepted(self.store)
+
+    def report(self):
+        if time.monotonic() >= self.beat:
+            contexts.observe(self.store, self.target, self.used, self.applied, self.busy)
+            self.beat = time.monotonic()+20
+            if self.turn:
+                self.remind()
+
+    def remind(self):
+        """Pass on the Hub's line about an old brief while a turn runs. Only a turn that ends in that moment is followed by a short one."""
+        note = ""
+        with contexts.heartbeat():
+            note = briefs.take(self.store, self.target)
+        if note:
+            self.write(note)
+
+    def close(self):
+        if self.child:
+            try:
+                self.child.stdin.close()
+                self.child.wait(15)
+            except (OSError, subprocess.TimeoutExpired):
+                self.child.terminate()
+
+    def end(self, patience=10):
+        """Somebody else takes over: the program is gone when this returns, also when it no longer answers."""
+        if not self.child:
+            return
+        for stop in (self.child.terminate, self.child.kill):
+            stop()
+            try:
+                self.child.wait(patience)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        else:
+            raise OSError("the session does not end")
+        if self.pending:
+            # Said before the change, only not shown yet.
+            self.tell(self.pending, False, at=self.since)
+            self.pending = None
+
+    def drain(self):
+        """Keep what the session said until it ended."""
+        try:
+            while (entry := self.events.get(timeout=2))[1] is not None:
+                if entry[0] is self.child:
+                    self.handle(entry[1])
+        except queue.Empty:
+            pass
+        if self.pending:
+            self.say(self.pending, False)
+
+    def step(self, wait=1):
+        """One pass: take what the session said, then hand over at most one owner message."""
+        hook.catch_up(self.store.path, self.target)
+        try:
+            child, event = self.events.get(timeout=wait)
+            if child is self.child:
+                if event is None:
+                    raise ConnectionError("session ended")
+                self.handle(event)
+        except queue.Empty:
+            # A note followed by a long tool call should not wait for the end of the turn.
+            if self.pending:
+                self.say(self.pending, False)
+        if self.waiting and not self.turn and time.monotonic()-self.sent > SILENT:
+            # Never acknowledged and no turn either. Count it as arrived, or every new process would send it again.
+            print("no acknowledgement for", len(self.waiting), "messages", file=sys.stderr, flush=True)
+            self.heard += self.waiting.values()
+            self.waiting, self.busy = {}, False
+            self.arrive()
+        self.report()
+        if not self.busy and not self.tasks and self.wanted() != (self.applied, self.engine):
+            self.close()
+            self.start()
+        item = self.log.claim()
+        if item:
+            try:
+                self.send(item)
+            except OSError:
+                self.log.release(item)
+                raise
+
+    def serve(self):
+        """A busy or full database only delays a pass. It must not end the session."""
+        while not self.stopping:
+            try:
+                if isinstance(self.store, shifts.Seated):
+                    self.store.duty()
+                self.step()
+            except sqlite3.OperationalError as exc:
+                print("pass skipped:", exc.sqlite_errorname, file=sys.stderr, flush=True)
+                # A lock has been waited for. A missing or unreadable file fails at once, and this loop would take a whole core.
+                time.sleep(PAUSE)
+
+    def run(self):
+        """Until the service stops, or until somebody else is on duty."""
+        try:
+            try:
+                self.start()
+                self.serve()
+            except shifts.Relieved:
+                raise
+            except BaseException:
+                self.leave()
+                raise
+            self.leave()
+        except shifts.Relieved:
+            # Also when the change came while the session was closing. Nobody else begins before it is gone.
+            self.end()
+            raise
+
+    def leave(self):
+        self.close()
+        self.drain()
+        self.busy = False
+        self.beat = 0
+        self.report()
+
+
+def work(target, kind):
+    """The seat of one chat. The lock stays with this process while the duty changes, and only one program runs at a time."""
+    store, desk, stopping = seat.own_store(target), None, False
+
+    def stop(*_):
+        nonlocal stopping
+        stopping = True
+        if desk:
+            desk.stopping = True
+    signal.signal(signal.SIGTERM, stop)
+    with seat.exclusive(target):
+        with contexts.heartbeat():
+            store.cache_put(shifts.ABLE+target, time.time(), shifts.WINDOW if kind.WINDOW else shifts.PIPES if target == "host" else True)
+        while not stopping:
+            holder = store.take()["holder"]
+            desk = kind(target, store)
+            try:
+                if holder == "codex":
+                    # A window outlives a seat process that was killed.
+                    desk.end()
+                    from .stand_in import StandIn
+                    desk = StandIn(target, store)
+                # A stop that came just now has reached only the one before.
+                desk.stopping = stopping
+                desk.run()
+                return
+            except shifts.Relieved:
+                continue
+
+
+def main():
+    target = sys.argv[1] if len(sys.argv) == 2 else ""
+    if target not in BUILT_IN:
+        # An added project is known only to the database.
+        seat.hub_store()
+        if target not in TARGETS or bridged(target):
+            print("usage: python3 -m controller.desk "+"|".join(t for t in TARGETS if not bridged(t)), file=sys.stderr)
+            return 2
+    kind = Desk
+    if os.environ.get(SLUG.upper()+"_SEAT") == "app":
+        from .terminal import Terminal as kind
+    try:
+        work(target, kind)
+        return 0
+    except (OSError, ValueError, KeyError, sqlite3.Error, subprocess.SubprocessError, Problem) as exc:
+        # Never log message text or session output.
+        print("seat stopped:", type(exc).__name__, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
