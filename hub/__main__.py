@@ -1,11 +1,10 @@
 import argparse
 import json
-import os
 from pathlib import Path
-import pwd
 import sys
 import uuid
 
+from . import machine
 from .config import NO_WAY, ROOT, load_config
 from .collaboration import SPACES
 from .dashboard import brief, health
@@ -158,7 +157,7 @@ def run(argv, root):
         cfg = load_config(root)
         store = Store(root/"data/hub.sqlite3")
         TARGETS.attach(store, Path(cfg["project_root"]))
-        actor = "cli/"+pwd.getpwuid(os.getuid()).pw_name
+        actor = "cli/"+machine.user()
         if args.cmd == "serve":
             if WAY == "device":
                 from controller import door
@@ -287,4 +286,5 @@ def run(argv, root):
 
 
 if __name__ == "__main__":
+    machine.started()
     sys.exit(main())

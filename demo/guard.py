@@ -11,7 +11,9 @@ protection: nothing in the demo knows a path outside. tests/test_demo.py checks 
 import os
 from pathlib import Path
 import sys
-import sysconfig
+from urllib.request import url2pathname
+
+from hub import machine
 
 ROOT = Path(__file__).resolve().parent.parent
 # Parts of the repository's folder that belong to the real Hub.
@@ -20,21 +22,16 @@ FILES = {"open", "os.listdir", "os.scandir", "os.chdir", "os.remove", "os.rmdir"
          "os.rename", "os.link", "os.symlink", "os.setxattr", "os.getxattr", "shutil.rmtree", "shutil.copyfile", "shutil.move", "shutil.copytree",
          "tempfile.mkstemp", "tempfile.mkdtemp", "glob.glob", "sqlite3.connect", "ctypes.dlopen"}
 NEVER = ("subprocess.", "os.system", "os.exec", "os.posix_spawn", "os.spawn", "os.fork", "os.startfile", "pty.", "socket.connect", "socket.send",
-         "socket.get", "urllib.", "http.client.", "ftplib.", "smtplib.", "webbrowser.", "ctypes.dlsym")
+         "socket.get", "urllib.", "http.client.", "ftplib.", "smtplib.", "webbrowser.", "ctypes.dlsym", "winreg.", "_winapi.")
 
 
 class Outside(PermissionError):
     """The demo tried to leave its folder. That is a fault of the demo, and nothing was read or changed."""
 
 
-def python():
-    """Where Python and its library lie."""
-    return {Path(sysconfig.get_path(name)).resolve() for name in ("stdlib", "platstdlib")}
-
-
 class Guard:
     def __init__(self, folder):
-        self.own, self.library, self.refused = Path(folder).resolve(), python(), []
+        self.own, self.library, self.refused = Path(folder).resolve(), machine.library(), []
 
     def inside(self, name):
         """A name without a folder belongs to the folder of this run: the demo works there, and it never holds another one open."""
@@ -56,7 +53,10 @@ class Guard:
         for name in names:
             if name is None or isinstance(name, int):
                 continue  # A file that is open already.
-            name = os.fsdecode(name).removeprefix("file:").split("?")[0] if event == "sqlite3.connect" else os.fsdecode(name)
+            name = os.fsdecode(name)
+            if event == "sqlite3.connect" and name.startswith("file:"):
+                # As SQLite reads it: file:///C:/a%20folder/x on Windows, file:///folder/x elsewhere.
+                name = url2pathname(name[5:].split("?")[0].split("#")[0].removeprefix("//"))
             if name != ":memory:" and not self.inside(name):
                 return False
         return True

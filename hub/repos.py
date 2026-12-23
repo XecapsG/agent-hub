@@ -7,12 +7,11 @@ The reading happens in the background, four repositories at a time, so a page re
 """
 from concurrent.futures import ThreadPoolExecutor
 import os
-import signal
 import subprocess
 import time
 from pathlib import Path
 
-from . import system
+from . import machine, system
 
 TIME = 10  # Seconds one git command may run.
 MAX = 1 << 20  # One megabyte of output at most.
@@ -27,19 +26,11 @@ GIT = ("git", "--no-optional-locks", "--no-pager", "-c", "core.fsmonitor=false",
 
 def environment(path):
     """A PATH for git and nothing else of the caller's settings. A broken repository must not lead to one in a folder above."""
-    return {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+    return {**machine.needed("USERPROFILE"), "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
             "HOME": os.environ.get("HOME") or str(Path.home()),
             "LC_ALL": "C", "TZ": "UTC", "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1",
             "GIT_CEILING_DIRECTORIES": str(Path(path).parent)}
-
-
-def end(proc):
-    """The command with everything it has started. Otherwise a child could hold the pipe open and block the reader."""
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
 
 
 def run(path, *args):
@@ -47,7 +38,7 @@ def run(path, *args):
     argv = (*GIT, "-C", str(path), *args)
     try:
         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, env=environment(path), start_new_session=True)
+                                stderr=subprocess.DEVNULL, env=environment(path), **machine.APART)
     except OSError:
         return None
     with ThreadPoolExecutor(max_workers=1) as pool:
@@ -57,11 +48,11 @@ def run(path, *args):
         except (TimeoutError, OSError):
             out = b""
         if reading.running() or len(out) > MAX:
-            end(proc)
+            machine.end_all(proc)  # Otherwise a child could hold the pipe open and block the reader.
     try:
         code = proc.wait(timeout=TIME)
     except subprocess.TimeoutExpired:
-        end(proc)
+        machine.end_all(proc)
         code = proc.wait()
     proc.stdout.close()
     return None if code or len(out) > MAX else out

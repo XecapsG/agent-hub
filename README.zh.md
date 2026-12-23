@@ -16,7 +16,7 @@
 
 ## 一分钟先看看
 
-有 Linux 和 Python 3.12 或更新的版本就够了（我们用 3.12 测试），[Windows 可以用 WSL 2](#在-windows-上)。什么都不用装，也不需要任何账号。
+有 Linux 和 Python 3.12 或更新的版本就够了（我们用 3.12 测试）。[在 Windows 上](#在-windows-上)，不用 WSL 的演示正在试用。什么都不用装，也不需要任何账号。
 
 ```
 git clone https://github.com/XecapsG/agent-hub.git
@@ -46,7 +46,21 @@ Agent Hub 演示已打开：http://127.0.0.1:8190/
 
 ## 在 Windows 上
 
-Hub 是 Linux 程序。在 Windows 上，它在 WSL 2 里运行，也就是微软给 Windows 10（2004 或更新的版本）和 11 提供的 Linux。
+### 只看演示，不用 WSL（试用中）
+
+Windows 10 和 11 都可以。先装 [Python 3.12 或更新的版本](https://www.python.org/downloads/windows/)和 [Git for Windows](https://git-scm.com/downloads/win)，再在 PowerShell 里输入：
+
+```
+git clone https://github.com/XecapsG/agent-hub.git
+cd agent-hub
+bin\hub.cmd demo --lang zh
+```
+
+不需要管理员。在浏览器里打开它打印的地址，按 Ctrl+C 结束。**这一部分是新的：** 我们在 GitHub 借出的 Windows 测试电脑上试它，还没有人在自己的电脑上用过。如果打不开，请把它说的话写进 issue 告诉我们。
+
+### 用在自己的项目上，要 WSL 2
+
+演示以外的部分暂时都要 Linux。在 Windows 上就是 WSL 2，微软给 Windows 10（2004 或更新的版本）和 11 提供的 Linux。
 
 1. [安装 WSL](https://learn.microsoft.com/zh-cn/windows/wsl/install)：用管理员身份打开 PowerShell，运行 `wsl --install`，然后重启。装好的是 Ubuntu 和 WSL 2。
 2. 打开 Ubuntu，在里面克隆和运行 Hub。放在自己的 Linux 主目录里，不要放在 `/mnt/c` 下面：从 Linux 读写 Windows 盘上的文件[比较慢](https://learn.microsoft.com/zh-cn/windows/wsl/filesystems)。
@@ -56,7 +70,7 @@ Hub 是 Linux 程序。在 Windows 上，它在 WSL 2 里运行，也就是微�
 
 有两件事要先知道：
 
-- **我们还没有在 Windows 电脑上试过。** 这一节是照微软的文档写的。
+- **WSL 我们还没有在 Windows 电脑上试过。** 这一部分是照微软的文档写的。
 - **没有终端开着的时候，WSL 可能会停掉里面的 Linux，Hub 也就跟着停了。** 微软写明，[systemd 服务不会让它一直开着](https://learn.microsoft.com/zh-cn/windows/wsl/systemd)。所以想让 Hub 运行，就留一个 Ubuntu 窗口开着。
 
 ## 能做什么
@@ -200,7 +214,7 @@ AI 给你写字用的语言由 `config/hub.json` 里的 `language` 决定，和�
 - **语音输入。** 页面能录音，也有按钮，但配套的语音识别不在这个版本里。
 - **多人使用。** 一台服务器只给一个人用。
 - **画好的角色。** 现在每个 AI 只有一张简单的脸。
-- **别的系统。** 只在一台 Linux 服务器上用 Chrome 试过，[Windows](#在-windows-上) 还没有试过。
+- **别的系统。** 只在一台 Linux 服务器上用 Chrome 试过，[Windows](#在-windows-上) 上不用 WSL 的只有演示，正在试用。
 
 ## 语言
 

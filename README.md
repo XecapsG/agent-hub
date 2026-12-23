@@ -17,8 +17,8 @@ to decide. So with several projects running at once you can see:
 
 ## Try it in one minute
 
-You need Linux and Python 3.12 or newer (we test with 3.12), or [Windows with WSL 2](#on-windows). There is nothing to install, and no
-account is asked for.
+You need Linux and Python 3.12 or newer (we test with 3.12). [On Windows](#on-windows) the demo is being tried without WSL. There is nothing to
+install, and no account is asked for.
 
 ```
 git clone https://github.com/XecapsG/agent-hub.git
@@ -54,7 +54,24 @@ Pages, and no server is needed.
 
 ## On Windows
 
-The Hub is a Linux program. On Windows it runs in WSL 2, the Linux that Microsoft provides for Windows 10 (version 2004 or newer) and 11.
+### The demo, without WSL (being tried)
+
+For Windows 10 and 11. Install [Python 3.12 or newer](https://www.python.org/downloads/windows/) and [Git for Windows](https://git-scm.com/downloads/win),
+then type in PowerShell:
+
+```
+git clone https://github.com/XecapsG/agent-hub.git
+cd agent-hub
+bin\hub.cmd demo
+```
+
+It needs no administrator. Open the address that it prints, and end it with Ctrl+C. **This is new:** we try it on
+the Windows computers that GitHub lends for tests, and nobody has used it on a computer of their own yet. If it does not start, please open an
+issue with what it said.
+
+### Your own projects, with WSL 2
+
+Everything after the demo needs Linux for now. On Windows that is WSL 2, which Microsoft provides for Windows 10 (version 2004 or newer) and 11.
 
 1. [Install WSL](https://learn.microsoft.com/windows/wsl/install): `wsl --install` in PowerShell as administrator, then restart. That sets up Ubuntu
    with WSL 2.
@@ -67,7 +84,7 @@ The services of `bin/hub setup` need systemd. It is [on by default](https://lear
 
 Two things to know first:
 
-- **We have not tried it on a Windows computer yet.** This section follows Microsoft's documentation.
+- **We have not tried WSL on a Windows computer yet.** This part follows Microsoft's documentation.
 - **WSL may stop its Linux part when no terminal is open, and the Hub ends with it.** Microsoft says that
   [systemd services do not keep it alive](https://learn.microsoft.com/windows/wsl/systemd#how-does-enabling-systemd-affect-wsl-architecture).
   So keep an Ubuntu window open while the Hub should run.
@@ -238,7 +255,7 @@ Read [docs/security.md](docs/security.md) before you do that. It also says what 
 - **Voice input.** The page can record and has the button, but the speech recognition that belongs to it is not part of this version.
 - **More people.** It is made for one person per server.
 - **Drawn characters.** Every AI has one simple face for now.
-- **Other systems.** It has been tried on one Linux server, with Chrome, and not yet [on Windows](#on-windows).
+- **Other systems.** It has been tried on one Linux server, with Chrome. [On Windows](#on-windows) only the demo runs without WSL, and that is being tried.
 
 ## Language
 

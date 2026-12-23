@@ -7,9 +7,7 @@ from pathlib import Path
 import re
 import secrets
 import select
-import socket
 import sqlite3
-import struct
 import subprocess
 import threading
 import time
@@ -21,7 +19,7 @@ from . import media as attachments
 from .lanes import MARK, Lanes
 from hub.names import HOST, ORIGIN
 from hub.server import Handler
-from hub import asks, collaboration, shifts, thumbnails
+from hub import asks, collaboration, machine, shifts, thumbnails
 from hub.extras import extra
 from hub.store import Problem, locked, require
 from hub.targets import BUILT_IN, TARGETS, agent, bridged
@@ -344,10 +342,7 @@ class OwnerHandler(Handler):
             self.reply(503, {"error": "The file was not saved. Please try again."})
 
     def trust(self):
-        if (self.connection.family != socket.AF_UNIX or
-                struct.unpack("3i", self.connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
-                not in (0, os.getuid()) or
-                not owner_origin(self.headers)):
+        if not machine.local_peer(self.connection) or not owner_origin(self.headers):
             raise Problem(403, "Controllers can only be reached from the workbench.")
 
     def shift(self, body):

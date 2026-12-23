@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import socket
@@ -15,7 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from hub.__main__ import main
-from hub import system
+from hub import machine, system
 from hub.config import ROOT, load_config
 from hub.names import HOST
 from hub.dashboard import Sampler, brief, dashboard, health
@@ -23,6 +24,7 @@ from hub.markdown import progress, render
 from hub import server
 from hub.server import ASSETS, Handler
 from hub.store import Problem, REQUEST_FIELDS, Store
+import ground
 
 
 class MemorySocket:
@@ -120,6 +122,7 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual((code, body[:21]), (200, b"export const targets="))
         self.assertEqual(self.http("GET","/targets.js",["Host: localhost:8190"])[0],403)
 
+    @unittest.skipUnless(machine.SOCKETS, ground.LINUX_ONLY)
     def test_many_connections_can_wait_at_once(self):
         # Nothing accepts here, as on a machine that is too busy for a moment.
         with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
@@ -342,9 +345,9 @@ class DashboardTests(unittest.TestCase):
     def test_installed_cli_wrapper_in_separate_processes(self):
         shutil.copytree(ROOT/"hub",self.root/"hub",ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copytree(ROOT/"bin",self.root/"bin")
-        exe=self.root/"bin/hub"
+        exe=self.root/"bin"/("hub.cmd" if os.name == "nt" else "hub")
         def cli(*args):
-            return subprocess.check_output([exe,*args],cwd=self.root.parent,text=True)
+            return subprocess.check_output([exe,*args],cwd=self.root.parent,text=True,encoding="utf-8")
         created=json.loads(cli("plan","add","A small plan","--key","cli","--tag","fixture"))
         self.assertEqual(json.loads(cli("plan","list"))[0]["id"],created["id"])
         self.assertIn("A small plan",cli("brief","--since-cursor","cli"))

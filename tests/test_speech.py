@@ -11,7 +11,9 @@ from unittest.mock import patch
 
 from controller import gateway, speech
 from controller.gateway import Gateway
+from hub import machine
 from hub.store import Problem
+import ground
 
 SOUND = base64.b64encode(b"\x01\x02"*800).decode()
 
@@ -37,6 +39,7 @@ class SpeechTests(unittest.TestCase):
         thread.start()
         self.addCleanup(thread.join, 5)
 
+    @unittest.skipUnless(machine.SOCKETS, ground.LINUX_ONLY)
     def test_words_come_back_for_exactly_the_sent_audio(self):
         self.serve(json.dumps({"text": "Hello there"}).encode()+b"\n")
         self.assertEqual(speech.transcribe(SOUND), "Hello there")
@@ -52,6 +55,8 @@ class SpeechTests(unittest.TestCase):
     def test_stopped_or_broken_recognizer_is_explained(self):
         with self.assertRaisesRegex(Problem, "does not respond"):
             speech.transcribe(SOUND)
+        if not machine.SOCKETS:
+            return
         self.serve(b"")
         with self.assertRaisesRegex(Problem, "does not respond"):
             speech.transcribe(SOUND)

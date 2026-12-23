@@ -8,6 +8,7 @@ import re
 import socket
 import struct
 
+from hub import machine
 from hub.names import BRAND, RUN
 from hub.store import Problem, require
 from hub.targets import BUILT_IN
@@ -44,6 +45,8 @@ def decode(audio):
 def transcribe(audio, path=None):
     pcm = decode(audio)
     try:
+        if not machine.SOCKETS:
+            raise ConnectionError("no recognizer here")
         with socket.socket(socket.AF_UNIX) as link:
             link.settimeout(20)
             link.connect(str(path or SOCKET))

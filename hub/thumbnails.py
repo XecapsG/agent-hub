@@ -3,7 +3,6 @@ import base64
 from collections import OrderedDict
 import ctypes
 import os
-import resource
 from hashlib import sha256
 from pathlib import Path
 import struct
@@ -13,7 +12,7 @@ import threading
 import time
 import zlib
 
-from . import deliveries
+from . import deliveries, machine
 
 MAGIC = b"\x89PNG\r\n\x1a\n"
 MAX = 16*1024*1024
@@ -242,11 +241,8 @@ def collect(store, cfg, stop):
 
 def main():
     from controller.media import mime
-    resource.setrlimit(resource.RLIMIT_AS, (384*1024**2, 384*1024**2))
-    resource.setrlimit(resource.RLIMIT_CPU, (30, 31))
     # Files in memory only: a decoded picture of 12 million pixels is the largest.
-    resource.setrlimit(resource.RLIMIT_FSIZE, (64*1024**2, 64*1024**2))
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    machine.limit(memory=384*1024**2, seconds=30, written=64*1024**2)
     data = sys.stdin.buffer.read(MAX+1)
     if len(data) > MAX:
         raise ValueError()

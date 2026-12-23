@@ -78,7 +78,7 @@ CODED = tuple(ident for ident, row in ROWS.items() if row.get("code"))
 
 def told(path):
     """A path of the Hub as the AIs and the owner read it."""
-    return "~/"+str(path.relative_to(Path.home())) if path.is_relative_to(Path.home()) else str(path)
+    return "~/"+path.relative_to(Path.home()).as_posix() if path.is_relative_to(Path.home()) else path.as_posix()
 
 
 HUB = told(BUILT_IN["host"].folder/"bin/hub")

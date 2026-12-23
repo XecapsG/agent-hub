@@ -12,6 +12,7 @@ import shutil
 import time
 import unicodedata
 
+from hub import machine
 from hub.store import Problem, require
 from . import media
 
@@ -73,7 +74,7 @@ def save(store, target, name, size, source):
     place.parent.mkdir(mode=0o700)
     try:
         digest, left = hashlib.sha256(), size
-        fd = os.open(place, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        fd = os.open(place, os.O_WRONLY | os.O_CREAT | os.O_EXCL | machine.OURS, 0o600)
         with os.fdopen(fd, "wb") as out:
             while left:
                 block = source.read(min(left, MIB))

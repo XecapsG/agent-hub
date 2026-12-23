@@ -8,6 +8,7 @@ import time
 from contextlib import contextmanager
 from datetime import date
 
+from . import machine
 from .markdown import progress, render
 
 STATUSES = ("Idea", "Planned", "In progress", "Done", "On hold")
@@ -189,7 +190,7 @@ class Store:
         self.path = path
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         try:
-            os.close(os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+            os.close(os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | machine.OURS, 0o600))
         except FileExistsError:
             # Never open an existing database here. Closing it again would drop every lock this process holds on
             # it, also those of a transaction in another thread, and other processes could write into that one.
@@ -253,6 +254,7 @@ class Store:
                 target.executescript("DROP TABLE IF EXISTS devices; DROP TABLE IF EXISTS device_code; DROP TABLE IF EXISTS device_home;")
                 if target.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                     raise sqlite3.DatabaseError("backup is damaged")
+                target.close()  # Windows renames no file that is open.
                 part.rename(copy)
             finally:
                 target.close()

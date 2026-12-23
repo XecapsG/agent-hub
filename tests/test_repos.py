@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from hub import repos
+from hub import machine, repos
 
 FOUR = {"status", "log", "rev-parse", "rev-list"}
 
@@ -161,6 +161,7 @@ class ReposTests(unittest.TestCase):
         self.assertEqual((row["ahead"], row["behind"]), (0, 0))
         self.assertNotIn(str(bare), json.dumps(row))  # The remote address is never shown.
 
+    @unittest.skipIf(machine.WINDOWS, "the stand-in for git is a script, which Windows does not start under this name")
     def test_a_slow_repository_does_not_wait(self):
         fake = self.root/"git"
         fake.write_text("#!/usr/bin/env python3\nimport time\ntime.sleep(60)\n")
@@ -172,6 +173,7 @@ class ReposTests(unittest.TestCase):
             self.assertEqual(repos.read(path, time.time())["error"], True)
             self.assertLess(time.monotonic()-began, 5)
 
+    @unittest.skipIf(machine.WINDOWS, "the stand-in for git is a script, which Windows does not start under this name")
     def test_no_command_but_the_four_starts(self):
         record = self.root/"record.jsonl"
         script = self.root/"git"

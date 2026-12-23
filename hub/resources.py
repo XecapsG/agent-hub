@@ -10,12 +10,11 @@ import os
 import re
 from pathlib import Path
 
-from . import names
+from . import machine, names
 from .projects import project_for
 from .system import command
 
-TICK = os.sysconf("SC_CLK_TCK")
-PAGE = os.sysconf("SC_PAGE_SIZE")
+TICK, PAGE = machine.TICK, machine.PAGE
 EVERY = 20  # Seconds between two passes.
 REVIEW = 15  # Passes after which the folder and the unit of a process are read again.
 SMOOTH = 3  # Passes that make up the share of the graphics card. nvidia-smi knows only the last second.

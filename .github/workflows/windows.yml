@@ -1,0 +1,34 @@
+# Tries the Hub on a real Windows, only for the branch `windows` or when somebody starts it by hand.
+# What fails is written as an annotation, because everybody can read those and only people with an account can read the log.
+name: Windows
+on:
+  push:
+    branches: [windows]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  tests:
+    name: ${{ matrix.tests }} (${{ matrix.python }})
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12"]
+        tests: [machine, demo, login, fresh, export, chinese, lanes media speech, dashboard glass quota repos rules sync heavy]
+        include:
+          # The newest one, which somebody who installs Python today gets.
+          - python: "3.14"
+            tests: machine demo
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -X utf8 -B tests/annotate.py ${{ matrix.tests }}

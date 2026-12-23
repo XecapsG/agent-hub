@@ -6,7 +6,6 @@ Hub's web process never calls open or close: it creates no folder and starts no 
 """
 from contextlib import contextmanager
 from datetime import datetime, timezone
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -17,7 +16,7 @@ import tempfile
 import time
 import uuid
 
-from hub import collaboration, engines, names, system
+from hub import collaboration, engines, machine, names, system
 from hub.store import Problem, require, string
 from hub.targets import BUILT_IN, COLOURS, HOST_LEDGER, HUB, IDENT, RESERVED, TARGETS, folder_name, title_name
 from hub.usage import NAMES
@@ -52,7 +51,7 @@ def allowed(name):
 def at(cfg, folder):
     """A project folder as the owner reads it. `home` is missing only in made-up settings, where the projects lie in it."""
     path, home = Path(cfg["project_root"])/folder, Path(cfg.get("home") or cfg["project_root"])
-    return "~/"+str(path.relative_to(home)) if path.is_relative_to(home) else str(path)
+    return "~/"+path.relative_to(home).as_posix() if path.is_relative_to(home) else str(path)
 
 
 def progress(store):
@@ -150,10 +149,10 @@ def systemctl(*args):
 def alone():
     """One command at a time. The kernel releases the lock with the process."""
     seat.LOCKS.mkdir(mode=0o711, parents=True, exist_ok=True)
-    fd = os.open(seat.LOCKS/"projects.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    fd = os.open(seat.LOCKS/"projects.lock", os.O_RDWR | os.O_CREAT | machine.OURS, 0o600)
     try:
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            machine.hold(fd)
         except BlockingIOError:
             raise Problem(409, "Another project command is still running. Try again when it has ended.") from None
         yield
@@ -200,7 +199,7 @@ def place(cfg, row):
 
 def own_folder(path):
     info = path.lstat()
-    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid(), f"{path.name} is not a plain folder of your own (it may be a link). Nothing was changed.")
+    require(stat.S_ISDIR(info.st_mode) and machine.mine(info), f"{path.name} is not a plain folder of your own (it may be a link). Nothing was changed.")
 
 
 def put(path, text):

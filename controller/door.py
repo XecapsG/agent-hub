@@ -15,7 +15,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from hub import devices, qr
+from hub import devices, machine, qr
 from hub.config import either, listen
 from hub.names import BRAND, ORIGIN, SLUG, WAY
 from hub.server import ASSETS, MOVED, PUBLIC, STATIC, Handler, entry, named, serve as run
@@ -323,8 +323,8 @@ def change(store, origin, here, body):
     return listing(store, here)
 
 
-class LocalServer(ThreadingHTTPServer):
-    request_queue_size = 512  # As in UnixServer.
+class LocalServer(machine.Loopback, ThreadingHTTPServer):
+    pass
 
 
 def serve(store, cfg, tcp=None):

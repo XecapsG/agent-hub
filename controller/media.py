@@ -9,6 +9,7 @@ import stat
 import struct
 from urllib.parse import unquote
 
+from hub import machine
 from hub.store import Problem
 
 MIB = 1024 * 1024
@@ -109,6 +110,7 @@ def validate(images):
 
 
 def relative(link,root, *, model=False):
+    link=machine.plain(link or "",root)
     if not link or "\\" in link or "?" in link or "://" in link:
         return None
     raw=unquote(link.split("#",1)[0])
@@ -133,16 +135,7 @@ def relative(link,root, *, model=False):
 
 def opened(root,path,limit=None):
     """Open one regular file. Reopen every component without following links, including the leaf."""
-    flags=os.O_RDONLY|os.O_NOFOLLOW
-    fd=os.open(root,flags|os.O_DIRECTORY)
-    try:
-        for part in path.parts[:-1]:
-            nxt=os.open(part,flags|os.O_DIRECTORY,dir_fd=fd)
-            os.close(fd)
-            fd=nxt
-        file_fd=os.open(path.name,flags|os.O_NONBLOCK,dir_fd=fd)
-    finally:
-        os.close(fd)
+    file_fd=machine.beneath(root,path)
     f=os.fdopen(file_fd,"rb")
     st=os.fstat(file_fd)
     if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or limit is not None and st.st_size>limit:

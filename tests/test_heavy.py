@@ -8,6 +8,9 @@ import threading
 import time
 import unittest
 
+from hub import machine
+import ground
+
 TOOL = str(Path(__file__).resolve().parents[1]/"bin/heavy")
 
 
@@ -16,6 +19,7 @@ def threads_of(part):
     return int(subprocess.run(["nproc"], capture_output=True, text=True).stdout)//part
 
 
+@unittest.skipIf(machine.WINDOWS, ground.LINUX_ONLY)
 class HeavyTests(unittest.TestCase):
     def setUp(self):
         folder = self.enterContext(tempfile.TemporaryDirectory())

@@ -11,7 +11,7 @@ It looks at the computer, asks for your name, the language and the folder of you
 and prints the link that lets your browser in. It asks before each change and shows what it will write. It installs nothing. Stop it with Ctrl+C
 whenever you like: the next run does what is still missing. `bin/hub setup claude` connects one AI only, `bin/hub setup --check` changes nothing.
 
-On Windows, run it inside WSL 2. The check then also says when systemd is off there, and when the folder lies on a Windows drive.
+On Windows, run it inside WSL 2: `bin\hub.cmd` starts only the demo so far. The check then also says when systemd is off there, and when the folder lies on a Windows drive.
 Services do not keep WSL running: [the README](../README.md#on-windows) says what that means.
 
 You still do by hand:

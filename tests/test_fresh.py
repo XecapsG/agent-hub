@@ -1,14 +1,13 @@
 """A fresh installation: the program without private/, with config/example.json as its settings and one ordinary project."""
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 
 from hub.server import STATIC
+import ground
 
 ROOT = Path(__file__).resolve().parents[1]
 # Serves the real handler on a free port, without the collectors that would look at this computer.
@@ -56,7 +55,10 @@ class FreshTests(unittest.TestCase):
         self.home, self.hub, self.speaks = base/"home", base/"home/hub", "zh_CN.UTF-8"
         for name in ("hub", "controller"):
             shutil.copytree(ROOT/name, self.hub/name, ignore=shutil.ignore_patterns("__pycache__", "img"))
-        (self.hub/"hub/static/img").symlink_to(STATIC/"img")
+        try:
+            (self.hub/"hub/static/img").symlink_to(STATIC/"img")
+        except OSError:  # Windows lets only some accounts make a link.
+            shutil.copytree(STATIC/"img", self.hub/"hub/static/img")
         (self.hub/"config").mkdir()
         self.settings = self.hub/"config/hub.json"
         shutil.copy(ROOT/"config/example.json", self.settings)
@@ -65,8 +67,8 @@ class FreshTests(unittest.TestCase):
         board.write_text(json.dumps({"tasks": [{"id": "A", "state": "active", "title": "The first card", "owner": "Codex", "updatedAt": 1.7e9}], "events": []}))
 
     def run_hub(self, *args):
-        return subprocess.run([sys.executable, "-s", "-B", *args], cwd=self.hub, capture_output=True, text=True, timeout=60,
-                              env={"HOME": str(self.home), "PATH": "/usr/bin:/bin", "TMPDIR": str(self.home), "LANG": self.speaks})
+        return subprocess.run([*ground.PYTHON, "-s", "-B", *args], cwd=self.hub, capture_output=True, text=True, timeout=60,
+                              env=ground.surroundings(self.home, LANG=self.speaks))
 
     def test_everything_starts_and_works_with_an_ordinary_workspace(self):
         done = self.run_hub("-c", ASK)

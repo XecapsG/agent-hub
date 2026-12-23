@@ -15,7 +15,7 @@ import time
 import traceback
 
 from controller import hook, seat, stand_in, workspaces
-from hub import asks, collaboration, reports, shifts, todos
+from hub import asks, collaboration, machine, reports, shifts, todos
 from hub.store import Problem
 from hub.targets import BUILT_IN, TARGETS
 from . import clock, content, outside
@@ -304,7 +304,7 @@ class Stage:
         path = content.board_file(self.story.home, space)
         draft = path.with_name("board.new")
         draft.write_text(json.dumps(data, ensure_ascii=False))
-        draft.replace(path)
+        machine.replace(draft, path)
 
     def move(self, space, ident, state, kind, summary="", next_=""):
         data, now = self.board(space), time.time()

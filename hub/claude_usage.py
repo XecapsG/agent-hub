@@ -20,6 +20,7 @@ import stat
 import sys
 import time
 
+from . import machine
 from .config import ROOT, load_config
 from .health import reference
 from .metering import studio
@@ -99,7 +100,7 @@ def files(home):
 def piece(path, inode, offset):
     """Answers from the next part of a file: rows, unreadable lines, new offset. A line still being written waits."""
     rows, bad, start = {}, 0, offset
-    with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC), "rb") as handle:
+    with open(os.open(path, os.O_RDONLY | machine.OURS), "rb") as handle:
         if os.fstat(handle.fileno()).st_ino != inode:
             return [], 0, None  # Replaced since the folder was read. The next pass takes the new file.
         handle.seek(offset)

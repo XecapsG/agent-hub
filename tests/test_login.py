@@ -19,6 +19,7 @@ from controller import door
 from controller.gateway import OwnerHandler
 from hub import devices, qr, server
 from hub.store import Problem, Store
+import ground
 
 HTTPS, LOCAL = "https://box.example.net:8443", "http://127.0.0.1:8190"
 JSON = {"X-Hub": "1", "Content-Type": "application/json"}
@@ -34,7 +35,7 @@ class Base(unittest.TestCase):
         self.door = door.Door(self.store, self.origin)
         self.log = self.enterContext(redirect_stderr(io.StringIO()))
         handler = type("Entrance", (door.DeviceHandler,), {"door": self.door})
-        self.web = server.UnixServer(str(self.root/"web.sock"), handler)
+        self.web = ground.listen(self.root, handler)
         self.web.cfg, self.web.store = {"owners": ["me"], "ultra_default": True}, self.store
         thread = threading.Thread(target=self.web.serve_forever, args=(.02,), daemon=True)
         thread.start()
@@ -52,10 +53,8 @@ class Base(unittest.TestCase):
             data = json.dumps(body).encode()
             fields |= {**JSON, "Origin": self.origin, "Sec-Fetch-Site": "same-origin", "Content-Length": len(data)}
         fields |= dict(change)
-        link = socket.socket(socket.AF_UNIX)
+        link = ground.connect(self.web)
         self.addCleanup(link.close)
-        link.settimeout(5)
-        link.connect(str(self.root/"web.sock"))
         lines = [f"{method} {path} HTTP/1.1", *(f"{k}: {v}" for k, values in fields.items() if values is not None for v in (values if isinstance(values, list) else [values]))]
         link.sendall("\r\n".join(lines).encode()+b"\r\n\r\n"+(b"" if hold else data))
         return (link, data) if hold else link
@@ -384,10 +383,8 @@ class DeviceTests(Base):
         with patch.object(door, "STRANGERS", 5):
             crowd = []
             for _ in range(20):
-                link = socket.socket(socket.AF_UNIX)
+                link = ground.connect(self.web)
                 self.addCleanup(link.close)
-                link.settimeout(5)
-                link.connect(str(self.root/"web.sock"))
                 link.sendall(b"GET /login HTTP/1.1\r\nX: ")
                 crowd.append(link)
             self.assertEqual([link.recv(1) for link in crowd[:15]], [b""]*15)  # The oldest had to go.

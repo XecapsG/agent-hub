@@ -2,8 +2,6 @@
 import csv
 import json
 import math
-import os
-import pwd
 import re
 import subprocess
 from datetime import datetime, timezone
@@ -11,14 +9,13 @@ from pathlib import Path
 from urllib.error import URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
+from . import machine
+
 
 def command(args, timeout=8):
     try:
         result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, timeout=timeout, check=False,
-                                env={"PATH": "/usr/local/bin:/usr/bin:/bin", "LC_ALL": "C", "TZ": "UTC",
-                                     "HOME": pwd.getpwuid(os.getuid()).pw_dir, "XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}",
-                                     "GIT_TERMINAL_PROMPT": "0"})
+                                stderr=subprocess.DEVNULL, timeout=timeout, check=False, env=machine.environment(), **machine.QUIET)
         if result.returncode == 0:
             return result.stdout.decode(errors="replace")
     except (OSError, subprocess.TimeoutExpired):

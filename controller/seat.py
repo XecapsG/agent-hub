@@ -9,7 +9,6 @@ https://code.claude.com/docs/en/channels-reference
 """
 import base64
 from contextlib import contextmanager
-import fcntl
 from functools import cache
 import json
 import os
@@ -20,7 +19,7 @@ import threading
 import time
 
 from hub.deliveries import fingerprint
-from hub import contexts, engines, shifts
+from hub import contexts, engines, machine, shifts
 from hub.names import BRAND, LANGUAGE, LOGIN, RUN, SLUG, unit
 from hub.store import Problem, Store, locked, string
 from hub.targets import BUILT_IN, TARGETS, bridged
@@ -101,12 +100,12 @@ def exclusive(target="host", patience=5):
     """Hold the seat for the life of its process. The kernel releases it on exit."""
     path = lock(target)
     path.parent.mkdir(mode=0o711, parents=True, exist_ok=True)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | machine.OURS, 0o600)
     try:
         deadline = time.monotonic()+patience
         while True:
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                machine.hold(fd)
                 break
             except BlockingIOError:
                 # A status probe holds the lock for an instant. Another channel keeps it.
@@ -120,11 +119,11 @@ def exclusive(target="host", patience=5):
 
 def alive(target="host"):
     try:
-        fd = os.open(lock(target), os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+        fd = os.open(lock(target), os.O_RDWR | machine.OURS)
     except FileNotFoundError:
         return False
     try:
-        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        machine.hold(fd, shared=True)
         return False
     except BlockingIOError:
         return True

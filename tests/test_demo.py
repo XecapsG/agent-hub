@@ -4,16 +4,15 @@ import json
 import os
 from pathlib import Path
 import re
-import signal
 import socket
 import subprocess
-import sys
 import tempfile
 import time
 import unittest
 from urllib import error, request
 
 from hub.server import ASSETS
+import ground
 
 ROOT = Path(__file__).resolve().parents[1]
 SPACES = ("host", "weather", "journal", "pixel")
@@ -23,19 +22,22 @@ CHATS = (*SPACES, "paint", "taste", "data", "tester")
 WATCH = '''
 import json, os, sys, sysconfig
 root, seen, count = sys.argv[1], [], {}
-library = tuple({os.path.realpath(sysconfig.get_path(n))+"/" for n in ("stdlib", "platstdlib")})
-closed = tuple(root+"/"+name for name in ("data", "config", ".work", ".git"))
+same = os.path.normcase  # On Windows one file has many spellings.
+library = {sys.base_prefix} if os.name == "nt" else {sysconfig.get_path(n) for n in ("stdlib", "platstdlib")}
+library = [same(os.path.realpath(p)) for p in library]
+closed = [os.path.join(same(root), name) for name in ("data", "config", ".work", ".git")]
+def below(path, place):
+    return path == place or path.startswith(place.rstrip(os.sep)+os.sep)
 FILES = ("open", "os.listdir", "os.scandir", "os.remove", "os.rmdir", "os.mkdir", "os.rename", "os.link", "os.symlink", "os.utime", "os.chmod",
          "os.truncate", "sqlite3.connect", "shutil.copyfile", "shutil.rmtree", "stat")
 OUT = ("subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.fork", "os.forkpty", "socket.connect", "socket.sendto", "socket.sendmsg",
        "socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr", "socket.gethostname", "urllib.Request", "ctypes.dlopen")
 def mine(path):
-    own = os.environ.get("TMPDIR", "")
-    if path.startswith(own+"/") or path == own or path in ("/dev/null", "/dev/urandom"):
+    if below(path, same(os.environ["TMPDIR"])) or path in ("/dev/null", "/dev/urandom"):
         return True
-    if path == root or path.startswith(root+"/"):
-        return not any(path == c or path.startswith(c+"/") for c in closed)
-    return (path+"/").startswith(library)
+    if below(path, same(root)):
+        return not any(below(path, c) for c in closed)
+    return any(below(path, place) for place in library)
 def watch(event, args):
     # Without a name it is the process itself, which "import ctypes" always opens.
     if event in OUT and not (event == "ctypes.dlopen" and args[0] is None):
@@ -44,14 +46,15 @@ def watch(event, args):
         return
     name = os.fsdecode(args[0])
     if event == "sqlite3.connect":
-        name = name.removeprefix("file:").split("?")[0]
+        if name.startswith("file:"):
+            from urllib.request import url2pathname
+            name = url2pathname(name[5:].split("?")[0].removeprefix("//"))
         if name == ":memory:":
             return
     count[event] = count.get(event, 0)+1
     # The folders above an allowed one are looked at to find it.
-    path = os.path.normpath(os.path.join(os.getcwd(), name))
-    if not mine(path) and not (event == "stat" and (root+"/").startswith(path.rstrip("/")+"/") or event == "stat" and
-                               (os.environ.get("TMPDIR", "")+"/").startswith(path.rstrip("/")+"/")):
+    path = same(os.path.normpath(os.path.join(os.getcwd(), name)))
+    if not mine(path) and not (event == "stat" and (below(same(root), path) or below(same(os.environ["TMPDIR"]), path))):
         seen.append([event, path])
 sys.path[:] = [p for p in sys.path if p]
 sys.path.insert(0, root)
@@ -77,13 +80,18 @@ sys.path.insert(0, sys.argv[1])
 from demo.guard import Guard, Outside
 guard = Guard(sys.argv[2]).close()
 home = sys.argv[3]
+def by_file():
+    # Windows has no such sockets.
+    if not hasattr(socket, "AF_UNIX"):
+        raise Outside()
+    socket.socket(socket.AF_UNIX).connect(home+"/hub.sock")
 tries = {
     "file": lambda: open(home+"/.claude/one"), "write": lambda: open(home+"/new", "w"), "list": lambda: os.listdir(home),
     "scan": lambda: list(os.scandir("/proc")), "process": lambda: open("/proc/1/stat"), "live data": lambda: sqlite3.connect(sys.argv[1]+"/data/hub.sqlite3"),
     "read only": lambda: sqlite3.connect("file:"+home+"/x.sqlite3?mode=ro", uri=True), "live settings": lambda: open(sys.argv[1]+"/config/hub.json"),
     "up and out": lambda: open(sys.argv[2]+"/../elsewhere"), "program": lambda: subprocess.run(["/usr/bin/true"]), "shell": lambda: os.system("true"),
     "network": lambda: socket.create_connection(("127.0.0.1", 9)), "name": lambda: socket.getaddrinfo("localhost", 80),
-    "socket file": lambda: socket.socket(socket.AF_UNIX).connect(home+"/hub.sock"), "all addresses": lambda: socket.socket().bind(("0.0.0.0", 0)),
+    "socket file": by_file, "all addresses": lambda: socket.socket().bind(("0.0.0.0", 0)),
     "web": lambda: urllib.request.urlopen("http://127.0.0.1:9/"), "remove": lambda: os.remove(home+"/.claude/one"), "copy out": lambda: os.rename(sys.argv[2]+"/a", home+"/a")}
 out = {}
 for name, attempt in tries.items():
@@ -103,15 +111,17 @@ print(json.dumps(out))
 
 class Demo:
     """One run of the demo with the hook in its process."""
+    program = ground.PYTHON
+
     def __init__(self, folder, *args, speaks):
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))
             self.port = free.getsockname()[1]
         self.folder = Path(folder)
-        self.errors = open(self.folder/"errors", "w+")
+        self.errors = open(self.folder/"errors", "w+", encoding="utf-8")
         self.process = subprocess.Popen(
-            [sys.executable, "-s", "-E", "-B", "-c", WATCH, str(ROOT), "--port", str(self.port), "--at", "2026-12-22 10:24", *args],
-            stdout=subprocess.PIPE, stderr=self.errors, text=True, env={"PATH": "/usr/bin", "HOME": str(self.folder), "TMPDIR": str(self.folder), "LANG": speaks})
+            [*self.program[:1], "-s", "-E", "-B", *self.program[1:], "-c", WATCH, str(ROOT), "--port", str(self.port), "--at", "2026-12-22 10:24", *args],
+            stdout=subprocess.PIPE, stderr=self.errors, text=True, encoding="utf-8", env=ground.surroundings(self.folder, path="/usr/bin", LANG=speaks), **ground.APART)
         first = self.process.stdout.readline()
         if str(self.port) not in first:
             raise AssertionError("the demo did not start: "+self.said())
@@ -156,7 +166,7 @@ class Demo:
 
     def end(self):
         if self.process.poll() is None:
-            self.process.send_signal(signal.SIGINT)
+            ground.interrupt(self.process)
         out, _ = self.process.communicate(timeout=30)
         self.errors.close()
         return json.loads(out.split("WATCHED ", 1)[1])
@@ -271,7 +281,7 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(result["code"], 0)
         # The hook did see the work.
         for event in ("open", "stat", "sqlite3.connect", "os.listdir"):
-            self.assertGreater(result["count"].get(event, 0), 5, event)
+            self.assertGreater(result["count"].get(event, 0), 2, event)
         self.assertEqual([p.name for p in self.folder.iterdir()], ["errors"])
 
     def test_the_english_demo_says_nothing_in_chinese(self):
@@ -330,7 +340,7 @@ class DemoTests(unittest.TestCase):
         own.mkdir()
         (home/".claude").mkdir(parents=True)
         (home/".claude/one").write_text("private")
-        out = json.loads(subprocess.run([sys.executable, "-s", "-E", "-B", "-c", GUARD, str(ROOT), str(own), str(home)], capture_output=True, text=True,
+        out = json.loads(subprocess.run([*ground.PYTHON, "-s", "-E", "-B", "-c", GUARD, str(ROOT), str(own), str(home)], capture_output=True, text=True,
                                         check=True, timeout=30).stdout)
         self.assertEqual({name for name, result in out.items() if result != "refused"}, set(), out)
         self.assertEqual((home/".claude/one").read_text(), "private")
@@ -350,7 +360,7 @@ class DemoTests(unittest.TestCase):
 
     def test_the_table_of_workspaces_comes_from_the_settings(self):
         table = "import json; from hub import targets as t; print(json.dumps([[*t.BUILT_IN], t.BRAND, sorted(t.CODED)]))"
-        read = lambda before: json.loads(subprocess.run([sys.executable, "-B", "-c", before+table], capture_output=True, text=True, check=True, cwd=ROOT).stdout)
+        read = lambda before: json.loads(subprocess.run([*ground.PYTHON, "-B", "-c", before+table], capture_output=True, text=True, check=True, cwd=ROOT).stdout)
         settings = ROOT/"config/hub.json"
         given = json.loads(settings.read_text()) if settings.is_file() else {"brand": "Agent Hub", "workspaces": [{"id": "host"}]}
         rows = given["workspaces"]

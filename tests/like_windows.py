@@ -1,0 +1,161 @@
+"""Run a Python program on Linux without what Windows does not have:
+
+    python3 -X utf8 tests/like_windows.py -m MODULE ARGUMENTS
+
+It takes away the modules, functions and constants that Python has only on UNIX, and says to be Windows. A file that is open cannot be
+replaced or deleted, and a folder in which the program stands stays. Paths, line ends and the calls of Windows itself are not
+imitated: .github/workflows/windows.yml tries those on a real one. Programs that the tests start by ground.PYTHON run like this too.
+"""
+import builtins
+import errno
+import io
+import os
+import runpy
+import select
+import shutil
+import signal
+import socket
+import socketserver
+import subprocess
+import sys
+from types import ModuleType, SimpleNamespace
+
+# These look at the system once, when they are loaded.
+import asyncio  # noqa: F401
+import concurrent.futures  # noqa: F401
+import ctypes.util  # noqa: F401
+import http.server  # noqa: F401
+import sqlite3  # noqa: F401
+import ssl  # noqa: F401
+import tempfile  # noqa: F401
+import unittest.mock  # noqa: F401
+import urllib.request  # noqa: F401
+import uuid  # noqa: F401
+import webbrowser  # noqa: F401
+
+import fcntl
+
+GONE = ("fcntl", "grp", "pty", "pwd", "resource", "termios", "tty", "syslog", "posix_ipc")
+def two_ends():
+    """Two connected ones over 127.0.0.1, as Python makes them where the system has no such call."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        one = socket.create_connection(server.getsockname())
+        return one, server.accept()[0]
+
+
+MISSING = {
+    os: "O_CLOEXEC O_DIRECTORY O_NOFOLLOW O_NONBLOCK chown fchown fchmod fork forkpty getegid geteuid getgid getgroups getloadavg getpgid "
+        "getpriority getsid getuid killpg lchown major memfd_create minor mkfifo nice openpty pread pwrite sched_getaffinity sched_setaffinity setgid "
+        "setpriority setsid setuid statvfs sysconf wait3 wait4",
+    socket: "AF_UNIX SO_PEERCRED SO_REUSEPORT", socketserver: "UnixStreamServer UnixDatagramServer ThreadingUnixStreamServer",
+    signal: "SIGHUP SIGQUIT SIGUSR2 SIGSTOP SIGCONT SIGPIPE pidfd_send_signal pthread_kill alarm setitimer"}
+
+
+def locking(fd, mode, count, lock=fcntl.flock):
+    """msvcrt.locking() for a look or a lock that does not wait. Another open file of the same process counts as somebody else."""
+    try:
+        lock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise PermissionError(errno.EACCES, "Permission denied") from None
+
+
+def open_here(path, readlink=os.readlink):
+    """Whether this program has the file open. Asked number by number, because the guard of the demo refuses to list a folder of the system."""
+    path = os.path.realpath(path)
+    for number in range(512):
+        try:
+            if readlink(f"/proc/self/fd/{number}") == path:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def stubborn(real, which):
+    def call(*args, **more):
+        if open_here(args[which]):
+            raise PermissionError(errno.EACCES, "The process cannot access the file because it is being used by another process", str(args[which]))
+        return real(*args, **more)
+    return call
+
+
+def standing(real):
+    def call(path, *args, **more):
+        try:
+            here = os.getcwd()
+        except FileNotFoundError:
+            here = ""
+        if os.path.realpath(path) == here:
+            raise PermissionError(errno.EACCES, "The process cannot access the file because it is being used by another process", str(path))
+        return real(path, *args, **more)
+    return call
+
+
+def without_folder(real):
+    def call(*args, dir_fd=None, **more):
+        if dir_fd is not None:
+            raise NotImplementedError("dir_fd unavailable on this platform")
+        return real(*args, **more)
+    return call
+
+
+HIDDEN = ("/proc", "/sys", "/run")
+
+
+def hidden(real, event=""):
+    """What only Linux has cannot be found."""
+    def call(path=".", *args, **more):
+        if isinstance(path, (str, os.PathLike)) and (str(path)+"/").startswith(tuple(place+"/" for place in HIDDEN)):
+            if event:
+                sys.audit(event, str(path))  # Python tells about the attempt before it looks.
+            raise FileNotFoundError(errno.ENOENT, "The system cannot find the path specified", str(path))
+        return real(path, *args, **more)
+    return call
+
+
+def sockets_only(real):
+    def call(*lists):
+        if any(not isinstance(item, (socket.socket, int)) for some in lists[:3] for item in some):
+            raise OSError(errno.ENOTSOCK, "An operation was attempted on something that is not a socket")
+        return real(*lists)
+    return call
+
+
+def become():
+    msvcrt = ModuleType("msvcrt")
+    msvcrt.LK_NBLCK, msvcrt.locking = 2, locking
+    sys.modules["msvcrt"] = msvcrt
+    for name in GONE:
+        sys.modules[name] = None
+    for module, names in MISSING.items():
+        for name in names.split():
+            if hasattr(module, name):
+                delattr(module, name)
+    os.O_BINARY, os.O_NOINHERIT = 0, 0
+    socket.SO_EXCLUSIVEADDRUSE = socket.SO_KEEPALIVE  # A harmless one. What it does cannot be tried here.
+    subprocess.CREATE_NO_WINDOW, subprocess.CREATE_NEW_PROCESS_GROUP = 0, 0
+    signal.SIGBREAK, signal.CTRL_BREAK_EVENT = signal.SIGUSR1, signal.SIGINT
+    shutil._use_fd_functions = False
+    shutil.sys = ssl.sys = SimpleNamespace(**vars(sys))  # These go on with what is really here.
+    os.replace, os.rename = stubborn(os.replace, 1), stubborn(stubborn(os.rename, 1), 0)
+    os.unlink, os.remove, os.rmdir = stubborn(os.unlink, 0), stubborn(os.remove, 0), standing(os.rmdir)
+    socket.socketpair = two_ends
+    os.open, select.select = without_folder(hidden(os.open, "open")), sockets_only(select.select)
+    os.stat, os.listdir, os.scandir = hidden(os.stat), hidden(os.listdir, "os.listdir"), hidden(os.scandir, "os.scandir")
+    io.open = builtins.open = hidden(open, "open")
+    sys.platform = "win32"
+
+
+if __name__ == "__main__":
+    while sys.argv[1:2] and sys.argv[1] in ("-s", "-E", "-B"):
+        del sys.argv[1]  # Where a test puts them for Python itself.
+    if len(sys.argv) < 3 or sys.argv[1] not in ("-m", "-c"):
+        raise SystemExit(__doc__)
+    become()
+    sys.path[0] = os.getcwd()
+    _, kind, what, *rest = sys.argv
+    sys.argv = [what if kind == "-m" else "-c", *rest]
+    if kind == "-m":
+        runpy.run_module(what, run_name="__main__", alter_sys=True)
+    else:
+        exec(compile(what, "<string>", "exec"), {"__name__": "__main__"})

@@ -1,5 +1,4 @@
 """Fixed-route HTTP API shared by the UNIX and loopback transports."""
-import fcntl
 import gzip
 import hashlib
 import json
@@ -15,7 +14,8 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
-from . import alignment, asks, client, collaboration, contexts, engines, health, look, pictures, reports, rules, targets, usage
+from . import alignment, asks, client, collaboration, contexts, engines, health, look, machine, pictures, reports, rules, targets, usage
+from .config import either
 from .dashboard import Sampler, mark_boot, web_dashboard
 from .extras import coded
 from .names import BRAND, HOSTNAME, RUN, SETTINGS, SLUG
@@ -443,7 +443,7 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = do_PATCH = do_DELETE = do_PUT = do_HEAD = do_OPTIONS = handle_route
 
 
-class UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+class UnixServer(socketserver.ThreadingMixIn, getattr(socketserver, "UnixStreamServer", socketserver.TCPServer)):
     daemon_threads = True
     # One page asks for more than twenty files at once. With the default queue of five, a busy machine refused some.
     request_queue_size = 512
@@ -468,11 +468,13 @@ def serve(store, cfg, tcp=None, directory=None, unix_handler=Handler, local=None
             raise ValueError('--tcp goes only with "sign_in": "device" in config/hub.json. With tailscale the Hub listens on its UNIX socket alone.')
         run(local(("127.0.0.1", int(tcp.split(":")[1]))))
         return
+    if not machine.SOCKETS:
+        raise ValueError('On Windows the Hub listens on 127.0.0.1 only, where any program could write a login in the name of Tailscale. Write "sign_in": "device" in config/hub.json.')
     directory = directory or RUN
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        machine.hold(fd)
         if os.fstat(fd).st_uid != os.getuid():
             raise ValueError("The folder of the socket belongs to somebody else")
         os.fchmod(fd, 0o711)

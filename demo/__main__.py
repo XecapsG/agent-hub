@@ -1,4 +1,5 @@
-"""`bin/hub demo`. The order matters: everything that could lead out of the folder is closed before the Hub is loaded."""
+"""`bin/hub demo`. The order matters: everything that could lead out of the folder is closed before the Hub is loaded.
+Only hub/machine.py comes earlier, which knows where a home folder is named and does nothing by itself."""
 import argparse
 import json
 import os
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import time
 
+from hub import machine
 from . import clock, guard, words
 
 
@@ -59,9 +61,9 @@ def main(argv=None):
         home = folder/"home"
         home.mkdir()
         # A home folder of its own. The Hub finds its settings, seats, sockets and accounts from there.
-        for key in [k for k in os.environ if k not in ("PATH", "LANG", "LC_ALL", "TZ")]:
+        for key in [k for k in os.environ if k not in ("PATH", "LANG", "LC_ALL", "TZ", *machine.NEEDED)]:
             del os.environ[key]
-        os.environ.update(HOME=str(home), TMPDIR=str(folder))
+        os.environ.update(machine.nest(home, folder))
         tempfile.tempdir = str(folder)
         os.chdir(folder)
         closed = guard.Guard(folder).close()
@@ -82,6 +84,8 @@ def remove(folder):
         shutil.rmtree(folder, ignore_errors=True)
         if not folder.exists():
             return
+        # Windows keeps a folder as long as a program stands in it.
+        os.chdir(guard.ROOT)
         time.sleep(.05)
     print(f"The temporary folder could not be removed. Please delete it yourself: {folder}", file=sys.stderr)
 
@@ -116,7 +120,8 @@ def play(args, home, closed):
 
     def leave(*_):
         raise KeyboardInterrupt
-    signal.signal(signal.SIGTERM, leave)
+    for sign in machine.ENDINGS:
+        signal.signal(sign, leave)
     print(f"The {BRAND} demo is open: http://127.0.0.1:{server.server_port}/\n"
               "Its projects, chats and numbers are invented. It connects to no AI, account or network. Ctrl+C ends it and removes its files.", flush=True)
     try:
@@ -133,4 +138,5 @@ def play(args, home, closed):
 
 
 if __name__ == "__main__":
+    machine.started()
     sys.exit(main())

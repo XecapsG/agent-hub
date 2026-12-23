@@ -3,13 +3,12 @@ private network can hand on requests as well, and only for the owners of this in
 from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
-import socketserver
 import threading
 from urllib.parse import urlsplit
 
 from controller import door
 from controller.gateway import OwnerHandler
-from hub import devices, server
+from hub import devices, machine, server
 from hub.store import Problem
 from . import clock, content, words
 
@@ -135,17 +134,9 @@ def pictures():
     return index
 
 
-class Server(ThreadingHTTPServer):
-    daemon_threads = True
-    request_queue_size = 512  # One page asks for more than twenty files at once.
-
+class Server(machine.Loopback, ThreadingHTTPServer):
     def __init__(self, port, stage, run, address="", owners=(), language="en"):
         self.address, self.owners, self.language = address, owners, language
         self.store, self.cfg, self.stage, self.run, self.pictures = stage.store, stage.cfg, stage, run, pictures()
         known(self.store, clock.now())
         super().__init__(("127.0.0.1", port), Handler)
-
-    def server_bind(self):
-        # The usual one asks the network for the name of this computer.
-        socketserver.TCPServer.server_bind(self)
-        self.server_name, self.server_port = self.server_address

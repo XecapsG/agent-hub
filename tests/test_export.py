@@ -5,11 +5,11 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 
 from demo import export, record
+import ground
 
 ROOT = Path(__file__).resolve().parents[1]
 STATIC = ROOT/"hub/static"
@@ -26,7 +26,7 @@ class Export(unittest.TestCase):
         cls.folder = Path(tempfile.mkdtemp())
         cls.addClassCleanup(shutil.rmtree, cls.folder)
         cls.recordings, ends = {}, {}
-        run = lambda *more: subprocess.Popen([sys.executable, "-s", "-E", "-B", "-m", "demo.record", *more], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        run = lambda *more: subprocess.Popen([*ground.PYTHON, "-s", "-E", "-B", "-m", "demo.record", *more], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         for language, only in (("en", "send/weather"), ("zh", "decide/2/1")):
             both = [run(language, "--only", only, "--ends"), run(language, "--probe")]
             said = [program.communicate() for program in both]
