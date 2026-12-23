@@ -4,6 +4,32 @@
  },
  "pictures": [
   {
+   "id": "astra-critical-line",
+   "title": "Meeting the cloud dragon \u00b7 starlight",
+   "who": [
+    "ChatGPT"
+   ],
+   "surface": "#26254c",
+   "p": {
+    "v": "cb92abb4",
+    "x": 66,
+    "y": 34,
+    "ratio": 0.562,
+    "dim": 0.45
+   },
+   "l": {
+    "v": "102bea3b",
+    "x": 70,
+    "y": 38,
+    "ratio": 1.778,
+    "dim": 0.43
+   },
+   "palette": {
+    "surface": "#26254c",
+    "glow": "#cd90f9"
+   }
+  },
+  {
    "id": "astra-star-crown",
    "title": "A crown of stars",
    "who": [
@@ -242,32 +268,6 @@
    "palette": {
     "surface": "#16182c",
     "glow": "#868ff9"
-   }
-  },
-  {
-   "id": "astra-critical-line",
-   "title": "Meeting the cloud dragon \u00b7 starlight",
-   "who": [
-    "ChatGPT"
-   ],
-   "surface": "#26254c",
-   "p": {
-    "v": "43403a9d",
-    "x": 66,
-    "y": 34,
-    "ratio": 0.562,
-    "dim": 0.44
-   },
-   "l": {
-    "v": "ec1d6c84",
-    "x": 70,
-    "y": 38,
-    "ratio": 1.778,
-    "dim": 0.42
-   },
-   "palette": {
-    "surface": "#26254c",
-    "glow": "#cd90f9"
    }
   },
   {

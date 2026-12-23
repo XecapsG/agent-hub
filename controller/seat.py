@@ -275,8 +275,10 @@ class Log:
                 message["duty"] = True
         files = [media.measured({"name": "Picture", "image": True}, head) for head in self.heads(number)] if row["files"] else []
         if row["role"] == "agent":
-            root = shelf(self.target)
-            files += [media.described(info, path, root) for info, path in media.sources({"type": "agentMessage", "text": row["text"]}, root)][:24]
+            files += [media.described(info, path, shelf(self.target)) for info, path in linked(self.target, row)]
+            for n, info in enumerate(files):
+                if mark := info.pop("mark", None):
+                    info["src"] = f"/plays/{self.target}/{number}/{n}/{mark}"
         files += [uploads.shown(self.store, item) for item in attached]
         if files:
             message["files"] = files
@@ -399,6 +401,28 @@ def follow(log, seat, poll=1, lifetime=600):
             yield {**state[0], **log.more(), "syncedAt": int(time.time()*1000)}
 
 
+def linked(target, row):
+    """The files that an answer links, in the order in which the page counts them."""
+    return list(media.sources({"type": "agentMessage", "text": row["text"]}, shelf(target), play=True))[:24]
+
+
+def played(store, target, number, position, mark):
+    """An open sound or film of one answer and its type. The answer says which file it is, and the database is closed before
+    anybody reads it. Every reason against it sounds the same."""
+    try:
+        row, = Log(store, target).rows("m.id=? AND m.role='agent'", (number,), "ASC", 1)
+        info, path = linked(target, row)[position-row["files"]] if position >= row["files"] else ({}, None)
+        if not info.get("play"):
+            raise ValueError("nothing to play")
+        file, kind, now = media.played(shelf(target), path)
+        if now != mark:
+            file.close()
+            raise ValueError("file has changed")
+        return file, kind
+    except (KeyError, IndexError, ValueError, OSError):
+        raise Problem(404, "This file is gone or has changed. Please refresh the page and try again.") from None
+
+
 def asset(log, reference):
     turn, ident, index = reference
     if turn != "m"+ident or not ident.isdigit():
@@ -415,7 +439,7 @@ def asset(log, reference):
         except Problem as problem:
             return {"error": str(problem)}
         return {"mime": kind, "content": base64.b64encode(data).decode()}
-    _, path = list(media.sources({"type": "agentMessage", "text": row["text"]}, shelf(log.target)))[index-row["files"]]
+    _, path = linked(log.target, row)[index-row["files"]]
     kind, data = media.local_file(shelf(log.target), path)
     return {"mime": kind, "content": base64.b64encode(data).decode()}
 

@@ -79,7 +79,7 @@
 /* Decisions: hub/static/asks.js */
 .reports-page .dc-native {display:flex;width:100%;justify-content:flex-start;margin:6px 0;min-height:42px;color:var(--gold)}
 .dc-open>.empty {font-size:var(--t-4);margin:26px 4px}
-.dc-card>p .ta-how {margin-left:0}
+:is(.dc-card>p,.dc-runs)>.ta-how {margin-left:0}
 .reports-page .dc-card>p {margin-top:8px}
 .reports-page .dc-until {font-size:var(--t-3);color:var(--soft)}
 .reports-page .dc-until[data-late=true] {color:var(--gold)}
@@ -92,6 +92,10 @@
 .dc-tags .dc-aged {background:none;box-shadow:inset 0 0 0 1px #ffffff24;color:var(--muted);font-weight:500}
 .reports-page .dc-card.dc-wanted {scroll-margin-top:12px;box-shadow:var(--rim),0 0 0 1.5px color-mix(in srgb,var(--gold) 70%,transparent)}
 .reports-page .dc-note {white-space:pre-line}
+.dc-runs {display:grid;gap:8px;margin:10px 0}
+.dc-runs>div {display:flex;align-items:center;gap:10px;padding:8px 8px 8px 14px;border-radius:14px;background:var(--drop)}
+.dc-runs code {flex:1;min-width:0;font-size:13px;line-height:1.5;overflow-wrap:anywhere;user-select:all}
+.dc-runs button {flex:none;min-height:42px;min-width:72px}
 .dc-later {font-size:var(--t-4)}
 .dc-later>div {margin-top:10px}
 .dc-options {display:grid;gap:8px;margin-top:14px}

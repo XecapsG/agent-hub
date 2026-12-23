@@ -80,6 +80,8 @@ def build():
 PUBLIC = {"/403.css": ("403.css", "text/css"), "/img/bg_403.webp": ("img/bg_403.webp", "image/webp")}
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; "
        "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+# For a file that somebody else made. Opened by itself, it can load and run nothing.
+SEALED = "default-src 'none'; frame-ancestors 'none'; sandbox"
 
 
 def authorize(headers, method, owners):
@@ -242,7 +244,7 @@ class Handler(BaseHTTPRequestHandler):
             pass  # The client left. There is nobody to answer and nothing to log.
 
     def end_headers(self):
-        for key, value in (("Content-Security-Policy", CSP), ("X-Frame-Options", "DENY"),
+        for key, value in (("Content-Security-Policy", getattr(self, "policy", CSP)), ("X-Frame-Options", "DENY"),
                            ("X-Content-Type-Options", "nosniff"),
                            ("Cache-Control", "private, max-age=86400" if getattr(self, "cacheable", False) else "no-store"),
                            ("Referrer-Policy", "no-referrer")):
@@ -276,9 +278,9 @@ class Handler(BaseHTTPRequestHandler):
               ascii(urlsplit(self.path).path[:80]), file=sys.stderr, flush=True)
         self.reply(500, {"error": message})
 
-    def stream(self, path, mime):
-        """A file in pieces, or the part of it that was asked for. Browsers fetch videos by parts."""
-        with path.open("rb") as file:
+    def stream(self, file, mime):
+        """An open file in pieces, or the part of it that was asked for. Browsers fetch videos by parts."""
+        with file:
             info = os.fstat(file.fileno())
             start, end, tag = 0, info.st_size-1, f'"{info.st_size:x}-{info.st_mtime_ns:x}"'
             asked = self.headers.get_all("Range", [])
@@ -384,7 +386,7 @@ class Handler(BaseHTTPRequestHandler):
                 if film.is_file():
                     self.cacheable = True
                     if film.suffix == ".mp4":
-                        self.stream(film, "video/mp4")
+                        self.stream(film.open("rb"), "video/mp4")
                     else:  # The parts of a live scene are small.
                         self.reply(200, film.read_bytes(), PARTS.get(film.suffix, "text/plain"))
                     return
@@ -406,10 +408,19 @@ class Handler(BaseHTTPRequestHandler):
                 self.cacheable = True
                 self.reply(200, data, mime)
                 return
+            # Sound and film in an answer. The last part changes with the file, so a browser never mixes two versions.
+            heard = re.fullmatch(r"/plays/([a-z0-9-]{1,24})/([1-9][0-9]{0,17})/([0-9]{1,2})/([0-9a-f]{1,16}-[0-9a-f]{1,16})", path)
+            if self.command == "GET" and heard:
+                from controller import seat
+                self.policy = SEALED
+                file, mime = seat.played(self.server.store, heard[1], int(heard[2]), int(heard[3]), heard[4])
+                self.cacheable = True
+                self.stream(file, mime)
+                return
             if self.command == "GET" and path in client.FILES:
                 name, mime = client.FILES[path]
                 try:
-                    self.stream(client.folder(self.server.store)/name, mime)
+                    self.stream((client.folder(self.server.store)/name).open("rb"), mime)
                 except FileNotFoundError:
                     raise Problem(404, "The installer is not here yet.") from None
                 return

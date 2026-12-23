@@ -35,10 +35,11 @@ function onlyPictures(line,ctx){
   const found=[...line.matchAll(PICTURE)].map(([,label,dest])=>[ctx.files.find(f=>f.link===dest && f.image),label]);
   return found.length && found.every(([file])=>file)?found:null;
 }
-// A picture inside a sentence stands between the words, not on their ground.
+// A picture or a player inside a sentence stands between the words, not on their ground.
+const BLOCK=":is(.chat-picture,.chat-player)";
 function apart(said){
   const parts=[[]];
-  for(const node of [...said.childNodes])if(node.classList?.contains("chat-picture"))parts.push(node,[]);else parts.at(-1).push(node);
+  for(const node of [...said.childNodes])if(node.nodeType===1&&node.matches(BLOCK))parts.push(node,[]);else parts.at(-1).push(node);
   const empty=node=>node&&(node.nodeName==="BR"||node.nodeType===3&&!node.data.trim());
   said.replaceWith(...parts.flatMap(part=>{
     if(!Array.isArray(part))return [part];
@@ -68,7 +69,8 @@ function inline(text,ctx){
       let raw=dest||whole.replace(/[.,;:!?\]]+$/,"");
       if(!dest && raw.endsWith(")") && !raw.includes("("))raw=raw.slice(0,-1);
       const file=ctx.files.find(f=>f.link===raw);
-      node=!file?linkNode(label||raw,raw):!file.image || !ctx.thumbs?attachment(file,ctx.open,label):
+      // With or without the mark of a picture. A second link to the same file is only its name: one player cannot stand twice.
+      node=!file?linkNode(label||raw,raw):file.play && ctx.thumbs?ctx.used.has(file.key)?document.createTextNode(label||file.name):ctx.thumbs.player(file,label):!file.image || !ctx.thumbs?attachment(file,ctx.open,label):
         whole[0]==="!"?ctx.thumbs.tile(file,label,opening(file,label,ctx)):attachment(file,opening(file,label,ctx),label,ctx.thumbs);
       if(!node)continue;
       if(file)ctx.used.add(file.key);
@@ -177,10 +179,10 @@ export function richText(body,text,files,open,format=true,thumbs=null){
     }
     flush();
   }
-  for(const said of result.querySelectorAll(".words"))if(said.querySelector(":scope>.chat-picture"))apart(said);
+  for(const said of result.querySelectorAll(".words"))if(said.querySelector(":scope>"+BLOCK))apart(said);
   const rest=files.filter(f=>!ctx.used.has(f.key)),drawn=thumbs?rest.filter(f=>f.image):[];
   if(drawn.length)result.append(gallery(drawn.map(f=>[f,""]),ctx));
-  for(const file of rest)if(!drawn.includes(file))result.append(" ",attachment(file,open));
+  for(const file of rest)if(!drawn.includes(file))result.append(" ",file.play&&thumbs?thumbs.player(file,""):attachment(file,open));
   body.classList.toggle("formatted",format);
   body.replaceChildren(result);
 }

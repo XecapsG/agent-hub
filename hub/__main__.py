@@ -80,6 +80,8 @@ def run(argv, root):
     ask.add_argument("--option", action="append", default=[], metavar="TEXT", help="Two to five short answers, or none for a free answer")
     ask.add_argument("--recommend", type=int, metavar="N", help="Number of the option you recommend, from 1")
     ask.add_argument("--why", default="", help="Why it matters, at most 300 characters")
+    ask.add_argument("--run", action="append", default=[], metavar="COMMAND",
+                     help="A command that the owner has to type in a terminal, one line. The card shows it with a copy button. Up to five times")
     ask.add_argument("--waiting", default="", metavar="TEXT", help="What stands still until the answer. Leave it out when nothing does")
     ask.add_argument("--costs", default="", metavar="TEXT", help="Money this would spend, such as 'about 10 USD'")
     ask.add_argument("--public", action="store_true", help="This would put something on the open internet")
@@ -216,7 +218,8 @@ def run(argv, root):
                       asks.answered(store, args.space, int(noted[0]), noted[1]) if args.answered else
                       asks.withdraw(store, args.space, args.withdraw) if args.withdraw is not None else
                       asks.add(store, cfg, actor, args.space, args.question, args.option, args.recommend, args.why,
-                               args.task, args.picture, args.until, args.meanwhile, args.waiting, args.costs, args.public))
+                               args.task, args.picture, args.until, args.meanwhile, args.waiting, args.costs, args.public,
+                               args.run))
         elif args.cmd == "align":
             from . import alignment
             alignment.require(args.message is not None or not args.task and args.understood is None, "Give the number of a message with --message.")

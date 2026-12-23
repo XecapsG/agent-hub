@@ -1,4 +1,4 @@
-// Pictures in a conversation: a small one in its message, the large one in a window of its own.
+// Pictures in a conversation: a small one in its message, the large one in a window of its own. Sound and film play in their message.
 // The server makes the small one. The page asks for it with the key of the file, once the message comes near the view.
 import {called,say,tr} from "./lang.js";
 const AT_ONCE=3,KEPT=120,WIDE=420,HIGH=260,AGAIN=[409,423,502,503];
@@ -6,6 +6,13 @@ const make=(tag,cls,...children)=>{const el=document.createElement(tag);if(cls)e
 const clamp=(n,low,high)=>Math.min(high,Math.max(low,n));
 const NEXT="M9.5 5.5 16 12l-6.5 6.5",BACK="M14.5 5.5 8 12l6.5 6.5",SHUT="M6 6l12 12M18 6 6 18";
 const sign=path=>{const box=make("span");box.innerHTML=`<svg class="i" aria-hidden="true" viewBox="0 0 24 24"><path d="${path}"/></svg>`;return box.firstChild;};
+
+// Only one plays at a time, whichever chat it belongs to.
+let playing=null;
+function alone(media){
+  if(playing!==media)playing?.pause();
+  playing=media;
+}
 
 // `ask(file,signal,small)` brings a file, or null while there is no connection. `pill(file,label)` draws one without a picture.
 export function thumbs(log,ask,pill){
@@ -116,7 +123,50 @@ export function thumbs(log,ask,pill){
     });
     return el;
   }
-  return {tile,row,tiny,known:file=>got.get(file.id)?.url||""};
+  // A sound or a film. The same player stays for the same file, so a message that is drawn again does not stop it: a browser
+  // only pauses what is still out of the page after the change.
+  const players=new Map(),close=new IntersectionObserver(seen=>{
+    for(const {target,isIntersecting} of seen)if(isIntersecting){close.unobserve(target);players.get(target.dataset.file)?.start();}
+  },{root:log,rootMargin:"400px 0px"});
+  const mute=(name,words)=>make("span","cp-lost",make("span","cp-name",name),make("span","cp-why",words));
+  function player(file,label){
+    const name=label&&label!==file.name?label+" · "+file.name:file.name;
+    if(!file.src)return mute(name,file.gone?tr`This file is gone`:tr`This file cannot be played here: wrong format, or larger than 400 MB.`);
+    const known=players.get(file.id);
+    if(known?.src===file.src)return known.el;
+    const media=document.createElement(file.play),el=make("span","chat-player "+file.play,make("span","cp-play",media),make("span","cp-name",name));
+    let tries=0;
+    el.dataset.file=file.id;
+    media.controls=true;
+    media.preload="metadata";
+    media.setAttribute("playsinline","");
+    media.setAttribute("aria-label",name);
+    media.onplay=()=>alone(media);
+    media.onplaying=()=>{tries=0;};
+    media.onloadedmetadata=()=>{
+      if(media.videoWidth)steady(el,()=>el.style.setProperty("--ratio",clamp(media.videoWidth/media.videoHeight,.3,5)));
+    };
+    // The element does not say why. A server that is away for a moment gets another try, and the place in the film is kept.
+    media.onerror=async()=>{
+      const res=await fetch(file.src,{headers:{Range:"bytes=0-0"}}).catch(()=>null);
+      if(res&&!AGAIN.includes(res.status)&&(!res.ok||tries>1)){
+        const lost=mute(name,res.ok?tr`This browser cannot play this file.`:say((await res.json().catch(()=>({}))).error)||tr`This file is gone`);
+        entry.el=lost;
+        if(el.parentNode)steady(el,()=>el.replaceWith(lost));
+      }else setTimeout(()=>close.observe(el),Math.min(15000,1500*++tries));
+    };
+    const entry={src:file.src,el,start(){
+      if(!media.src){media.src=file.src;return;}
+      const at=media.currentTime;
+      media.load();
+      media.currentTime=at;
+    }};
+    if(players.size>=KEPT)for(const [id,old] of players)if(!old.el.isConnected)players.delete(id);
+    players.set(file.id,entry);
+    close.observe(el);
+    return el;
+  }
+  return {tile,row,tiny,player,known:file=>got.get(file.id)?.url||""};
 }
 
 // The large picture: as large as the window allows. A click beside it, Esc or the cross closes it, the arrows go through the message.

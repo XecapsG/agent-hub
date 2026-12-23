@@ -30,6 +30,7 @@ from .words import upper
 
 HOLD, OPEN, BATCH, RECENT, NOTES = 20, 20, 10, 30, 20
 QUESTION, OPTION, WHY, LINE, WORDS = 120, 40, 300, 200, 16000  # An answer may be a whole report. The page has the same number.
+RUN, RUNS = 1000, 5  # Commands that the owner copies into a terminal. The Hub only shows them.
 WAITING = "decided IS NULL AND withdrawn IS NULL"
 DROPPED = 0  # The choice Never mind of a board decision. Options count from 1.
 CHAT = "chat"  # In place of the owner's login: the controller noted an answer from the chat.
@@ -68,7 +69,7 @@ def deadline(value, now):
 
 
 def add(store, cfg, actor, seat, question, options=(), recommend=None, why="", tasks=(), pictures=(), until="", meanwhile="",
-        waits="", costs="", public=False):
+        waits="", costs="", public=False, runs=()):
     require(seat in TARGETS)
     now = time.time()
     question, why = line(question, QUESTION, "the question", True), line(why, WHY, "the reason", breaks=True)
@@ -77,6 +78,8 @@ def add(store, cfg, actor, seat, question, options=(), recommend=None, why="", t
     options = [line(option, OPTION, "the option", True) for option in options]
     require(not options or 2 <= len(options) <= 5 and len(set(options)) == len(options), "Give 2 to 5 different options, or none.")
     require(recommend is None or type(recommend) is int and 1 <= recommend <= len(options), "--recommend is the number of an option, counted from 1.")
+    require(len(runs) <= RUNS, f"Give at most {RUNS} commands.")
+    runs = [line(run, RUN, "the command", True) for run in runs]
     until = deadline(until, now)
     named = alignment.named(store, cfg, workspace(seat), tasks)
     files = reports.gather(cfg, workspace(seat), pictures)
@@ -87,9 +90,9 @@ def add(store, cfg, actor, seat, question, options=(), recommend=None, why="", t
             raise Problem(409, f"This question is already waiting for the owner as number {same}. It was not sent again.")
         if len(waiting) >= OPEN:
             raise Problem(409, f"{OPEN} questions are already waiting for the owner. Combine or withdraw some first.")
-        number = db.execute("INSERT INTO asks(seat,question,options,recommend,why,meanwhile,waits,costs,public,tasks,until,at,actor) "
-                            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", (seat, question, dump(options), recommend, why, meanwhile, waits, costs,
-                                                                 int(public), dump(named), until, now, actor)).lastrowid
+        number = db.execute("INSERT INTO asks(seat,question,options,recommend,why,meanwhile,waits,costs,public,tasks,until,at,actor,runs) "
+                            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (seat, question, dump(options), recommend, why, meanwhile, waits, costs,
+                                                                 int(public), dump(named), until, now, actor, dump(runs))).lastrowid
         reports.keep(db, "ask_pictures", number, files)
     return {"id": number, "waiting": len(waiting)+1}
 
@@ -238,7 +241,7 @@ def overview(store, cfg):
         later, notes = asides(db)
         rows = [r for r in db.execute(f"SELECT * FROM asks WHERE board IS NULL AND {WAITING} ORDER BY waits='',id") if r["seat"] in chats]
         asked = [{**{k: r[k] for k in ("id", "seat", "question", "recommend", "why", "meanwhile", "waits", "costs", "until", "at")},
-                  "public": bool(r["public"]), "space": chats[r["seat"]], "options": json.loads(r["options"]),
+                  "public": bool(r["public"]), "space": chats[r["seat"]], "options": json.loads(r["options"]), "runs": json.loads(r["runs"]),
                   "tasks": json.loads(r["tasks"]), "pictures": reports.shown(db, "ask_pictures", r["id"]),
                   "later": str(r["id"]) in later, "notes": notes.get(str(r["id"]), [])} for r in rows]
         decided = [{**{k: r[k] for k in ("id", "seat", "question", "words", "decided", "delivered")}, "space": workspace(r["seat"]),
