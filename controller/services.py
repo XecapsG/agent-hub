@@ -151,7 +151,7 @@ def supervise():
     """The process that stays."""
     from . import seat
     try:
-        with seat.keeping(LOCK, 0):
+        with seat.keeping(LOCK, 2):  # Whoever looks whether one runs holds the lock for an instant.
             machine.gather()
             STOP.unlink(missing_ok=True)
             asked = []

@@ -631,7 +631,7 @@ def main(argv=None):
         say("\n"+str(exc))
         return 1
     except OSError as exc:
-        say("\n"+"Not finished: "+f"{type(exc).__name__} {exc.filename or ''}".strip())
+        say("\n"+"Not finished: "+f"{type(exc).__name__} {exc.filename or exc}".strip())
         return 1
 
 

@@ -294,7 +294,9 @@ class Life(unittest.TestCase):
 
         # After the next sign-in Windows starts the file in the startup folder.
         if os.name == "nt":
-            subprocess.run(["cmd", "/c", str(entry)], env=self.env, check=True, capture_output=True, timeout=60)
+            # With a second pair of quotes, because cmd.exe takes one away when there is a & in the name.
+            woken = subprocess.run(f'cmd /d /c ""{entry}""', env=self.env, capture_output=True, timeout=60)
+            self.assertEqual(woken.returncode, 0, (woken.stdout+woken.stderr).decode("utf-8", "replace")+self.everything())
         else:
             self.assertIn(f'"{str(self.hub).replace("%", "%%")}/bin/hub.cmd" start', entry.read_text())
             self.assertEqual(self.typed("start").returncode, 0)
