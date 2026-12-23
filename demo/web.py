@@ -18,6 +18,34 @@ EXTRA = {"/demo.js": "text/javascript", "/demo.css": "text/css"}
 # The picture behind each workspace. Moving ones are not part of the repository, so all stand still.
 WALLS = {"host": "salt-mirror", "weather": "mountain-break", "journal": "dunes-river", "pixel": "lava-aurora"}
 
+# What demo/page/alone.js and start.js say when the page stands without this server, see record.py.
+ALONE = {
+    "cannot": "This trial page has no server behind it. Try this step in a real installation.",
+    "sent": "The decision has already reached the chat and cannot be undone. To change it, write one more line there.",
+    "settled": "This one has been answered already.",
+    "question": "Write down your question first.",
+    "folder": "Name the folder with 2 to 24 small letters, digits or hyphens. Begin with a letter.",
+    "taken": "This name is taken. Please choose another one.",
+    "missing": "This entry was not found.",
+    "newer": "This entry was changed elsewhere just now. Refresh, then change it.",
+    "empty": "Something is still empty. Fill it in, then save.",
+    "percent": "The share that is used lies between 0 and 100 percent.",
+    "reset": "The reset has to be within the next 8 days.",
+    "sign": "The demo has no sign-in. Try this step in a real installation.",
+    "picture": "There is no small picture here.",
+    "shift": "The AI was changed just now. Look who is on duty.",
+    "part": "This trial page does not have this part.",
+    "starting": "It is still starting. Please wait a few seconds.",
+    "speech": "This trial page does not recognize speech. Please type instead.",
+    "files": "This trial page cannot take files. Please write instead.",
+    "wrong": "Something went wrong on this trial page.",
+    "close": "Got it",
+    "again": "Start again",
+    "note": "This is a demo with invented projects, chats and numbers. Click and write what you like. Nothing you type leaves this page.",
+    "mark": "Demo",
+    "about": "The projects, chats and numbers here are invented. No AI or account is connected.",
+}
+
 
 class Handler(OwnerHandler):
     def local(self):

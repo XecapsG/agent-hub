@@ -5,6 +5,7 @@ import {api,age,esc,when} from "./ui.js";
 import {targets} from "./targets.js";
 import {asksPage} from "./asks.js";
 import {gallery} from "./pictures.js";
+import {preview} from "./media.js";
 import {sayThis} from "./floating.js";
 
 const clock=at=>formats.time.format(at*1000);
@@ -26,6 +27,20 @@ const taskLink=(space,t)=>{
   const to=taskPath(space,t.id),text=t.title===t.id?esc(t.id):`<b>${esc(t.id)}</b>${esc(t.title)}`;
   return to?go(to,text):`<span class="rp-named">${text}</span>`;
 };
+
+// The links of a report, right under its title. A file opens in the same window as a file of a chat.
+export const reportLinks=r=>r.links?.length?`<div class="rp-ways">${r.links.map((l,n)=>{
+  const text=`<b>${esc(l.name||tr`Open`)}</b>${l.who?`<small>${esc(l.who)}</small>`:""}`;
+  if(l.kind==="web")return /^https?:\/\//i.test(l.to)?`<a class="rp-way" href="${esc(l.to)}" target="_blank" rel="noopener noreferrer" title="${esc(l.to)}">${text}<i aria-hidden="true">↗</i></a>`:"";
+  return `<button type="button" class="rp-way" ${l.kind==="file"?`data-way="${r.id}/link/${n}" data-name="${esc(l.to.split("/").at(-1))}"`:`data-go="${esc(l.to)}"`} title="${esc(l.to)}">${text}</button>`;
+}).join("")}</div>`:"";
+document.addEventListener("click",e=>{
+  const way=e.target.closest?.("[data-way]");
+  if(way)preview({name:way.dataset.name,link:true},async signal=>{
+    const answer=await fetch("/reports/"+way.dataset.way,{signal,redirect:"error",cache:"no-store"});
+    return answer.ok?answer.blob():answer.json();
+  });
+});
 
 const tabs={reports:tr`Reports`,tasks:tr`Requests`,decide:tr`Decisions`};
 export const tabName=tab=>tabs[tab]||tabs.reports;
@@ -105,9 +120,9 @@ function reports(body,page,{projects,name,toast,count,space,issues}){
   }
   const card=r=>`<article class="rp-card" data-space="${r.space}" data-report="${r.id}">
     <div class="rp-where"><b>${esc(name(r.space))}</b>${r.fresh?('<i class="rp-new">'+tr`New`+"</i>"):""}<time title="${esc(when(r.at))}">${clock(r.at)} · ${age(r.at)}</time>${sayThis(r.space,tr`Report “${r.title}”${r.tasks.length?" · "+tr`Task ${r.tasks.map(t=>t.id).join(tr`, `)}`:""}: `)}</div>
-    <h3>${esc(r.title)}</h3><p>${esc(r.summary)}</p>
+    <h3>${esc(r.title)}</h3>${reportLinks(r)}<p>${esc(r.summary)}</p>
     ${r.pictures.length?"<div data-gallery></div>":""}
-    ${r.tasks.length||r.link?`<div class="rp-links">${r.link?go(r.link,tr`Open →`,"rp-open"):""}${r.tasks.map(t=>taskLink(r.space,t)).join("")}</div>`:""}</article>`;
+    ${r.tasks.length?`<div class="rp-links">${r.tasks.map(t=>taskLink(r.space,t)).join("")}</div>`:""}</article>`;
   function draw(){
     let name="";
     const heading=r=>day(r.at)===name?"":`<h2 class="rp-day">${name=day(r.at)}</h2>`;

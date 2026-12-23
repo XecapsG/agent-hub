@@ -26,6 +26,7 @@ from pathlib import Path
 import re
 
 from .names import BRAND, SETTINGS
+from .providers import PROVIDERS, page
 from .store import Problem
 
 
@@ -60,6 +61,8 @@ def built_in(row):
     code = row.get("code", "")
     if code and not (re.fullmatch("[a-z_]+", code) and find_spec("private") and find_spec("private."+code)):
         raise ValueError(f"config/hub.json: {row['id']} asks for private/{code}.py, which this copy does not have. Leave `code` out for an ordinary workspace")
+    if not isinstance(row["folder"], str) or not row["folder"] or Path(row["folder"]).is_absolute() or ".." in Path(row["folder"]).parts:
+        raise ValueError(f"config/hub.json: the folder of {row['id']} is written from your home folder, such as projects/first-project")
     folder = Path(__file__).resolve().parent.parent if row["folder"] == "." else Path.home()/row["folder"]
     return Target(row["id"], "agent" if row.get("parent") else "controller", row.get("session", f"{row['title']} controller"),
                   row["title"], folder, row.get("parent"), row.get("about", ""), row.get("colour", ""), row.get("fill", ""),
@@ -92,8 +95,8 @@ MORE = {name: ident for ident, row in ROWS.items() for name in row.get("more", (
 # What a folder is called in the usage numbers.
 HOST_LEDGER = ROWS["host"].get("ledger", BUILT_IN["host"].title)
 LEDGER = {**{name: row.get("ledger", row["title"]) for row in ROWS.values() if row["id"] != "host" and not row.get("parent")
-             for name in (row["folder"], *row.get("more", ()))}, **SETTINGS["ledger"]}
-AIS = {"gemini": "Gemini", "codex": "Codex", "claude": "Claude", "grok": "Grok", "deepseek": "DeepSeek"}
+             for name in (Path(row["folder"]).name, *row.get("more", ()))}, **SETTINGS["ledger"]}
+AIS = {row.maker: row.called for row in PROVIDERS}
 ABOUT = 120
 STATES = ("submitted", "opening", "open", "failed", "closed")
 IDENT = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,22}[a-z0-9])?")
@@ -133,7 +136,7 @@ def connected(row):
 class Registry(Mapping):
     """The built-in table plus the projects and connected sessions of the attached database, read when asked."""
     def __init__(self):
-        self.store, self.home = None, Path.home()
+        self.store, self.home = None, Path(SETTINGS["project_root"] or Path.home())
 
     def attach(self, store, home=None):
         self.store, self.home = store, home or self.home
@@ -235,4 +238,4 @@ def script():
     rows = [{"id": t.id, "kind": t.kind, "title": t.title, "name": t.called, "parent": t.parent, "about": t.about, "colour": t.colour,
              "fill": t.fill, "ai": t.ai, "short": t.short, "pet": t.pet,
              **({"page": extra(t.id).page} if t.id in CODED else {})} for t in shown()]
-    return "export const targets="+json.dumps(rows)+";\n"
+    return "export const targets="+json.dumps(rows)+";\nexport const providers="+json.dumps(page())+";\n"

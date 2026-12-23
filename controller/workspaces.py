@@ -49,6 +49,12 @@ def allowed(name):
             name not in {t.folder.name for t in BUILT_IN.values() if t.kind == "controller"})
 
 
+def at(cfg, folder):
+    """A project folder as the owner reads it. `home` is missing only in made-up settings, where the projects lie in it."""
+    path, home = Path(cfg["project_root"])/folder, Path(cfg.get("home") or cfg["project_root"])
+    return "~/"+str(path.relative_to(home)) if path.is_relative_to(home) else str(path)
+
+
 def progress(store):
     """Requests and open projects for the page. The owner's own words and the folder stay out of it."""
     with store.db() as db:
@@ -110,8 +116,8 @@ def submit(store, cfg, actor, body, asked=None):
             return {"id": ident}
         db.execute("INSERT INTO seat_messages(seat,role,text,at,final) VALUES('host','owner',?,?,1)", (
             f"[New project] I submitted a new project on the page. Please check it and set up the workspace.\n\nName: {title}\nId: {ident}\nFolder: "
-            f"~/{folder} ({'new' if fresh else 'exists, leave its files alone'})\nModel: {engines.MODELS[body['model']]} · {body['effort']}\nWhat it "
-            f"is for:\n{quoted(purpose)}\n\nIf all is well, run `{HUB} project open {ident}` and tell me the result.", now))
+            f"{at(cfg, folder)} ({'new' if fresh else 'exists, leave its files alone'})\nModel: {engines.MODELS[body['model']]} · {body['effort']}\nWhat "
+            f"it is for:\n{quoted(purpose)}\n\nIf all is well, run `{HUB} project open {ident}` and tell me the result.", now))
     return {"id": ident, "online": seat.alive("host"), "items": progress(store)}
 
 
@@ -219,33 +225,41 @@ def starter(row, now):
                                   "next": "The controller reads the project, then agrees on the first step with you"}], "events": []}, ensure_ascii=False, indent=2)+"\n"
 
 
+def lay(path, title):
+    """The first task board of a project and the guide to it. What is there stays. Returns which of the two are new."""
+    base = (path/collaboration.BOARD).parent
+    if not os.path.lexists(base):
+        base.mkdir(mode=0o755)
+    own_folder(base)
+    return (put(path/collaboration.BOARD, starter({"title": title}, time.time())),
+            put(base/"BOARD.md", (BRIEFS/"board.md").read_text().replace("{brand}", names.BRAND).replace("{language}", names.LANGUAGE)))
+
+
 def prepare(store, cfg, row, say):
     """Folder, board, session and settings. Each step looks first, so a second run finds nothing to do."""
     path = place(cfg, row)
     ident = row["id"]
     require(ident in TARGETS, "The entry is not valid. Nothing was changed. Please submit again on the page.")
     if not os.path.lexists(path):
-        require(row["fresh"], f"The folder ~/{row['folder']} is gone. Nothing was changed.")
+        require(row["fresh"], f"The folder {at(cfg, row['folder'])} is gone. Nothing was changed.")
         mark(store, ident, made=1)
         path.mkdir(mode=0o755)
-        say(f"Created the folder ~/{row['folder']}")
+        say(f"Created the folder {at(cfg, row['folder'])}")
     else:
-        require(not row["fresh"] or row["made"], f"Someone created ~/{row['folder']} after you submitted. It was not touched. Choose it as an "
+        require(not row["fresh"] or row["made"], f"Someone created {at(cfg, row['folder'])} after you submitted. It was not touched. Choose it as an "
                                                  "existing folder and submit again.")
         own_folder(path)
     base = (path/collaboration.BOARD).parent
-    if not os.path.lexists(base):
-        base.mkdir(mode=0o755)
-    own_folder(base)
-    if put(path/collaboration.BOARD, starter(row, time.time())):
-        say(f"Added a first task board, ~/{row['folder']}/{collaboration.BOARD}")
-    if put(base/"BOARD.md", (BRIEFS/"board.md").read_text().replace("{brand}", names.BRAND).replace("{language}", names.LANGUAGE)):
-        say(f"Added the guide to the task board, ~/{row['folder']}/{base.name}/BOARD.md")
+    board, guide = lay(path, row["title"])
+    if board:
+        say(f"Added a first task board, {at(cfg, row['folder'])}/{collaboration.BOARD}")
+    if guide:
+        say(f"Added the guide to the task board, {at(cfg, row['folder'])}/{base.name}/BOARD.md")
     try:
         data = collaboration.board(store, cfg, ident)
         list(collaboration.cards(data, ident, time.time()))
     except (Problem, TypeError, AttributeError, KeyError):
-        raise Problem(409, f"~/{row['folder']}/{collaboration.BOARD} was there already, but its format is unreadable. It was not changed. Please check it first.") from None
+        raise Problem(409, f"{at(cfg, row['folder'])}/{collaboration.BOARD} was there already, but its format is unreadable. It was not changed. Please check it first.") from None
     pin = seat.pin(ident)
     pin.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     first = (BRIEFS/"project.md").read_text().format(
@@ -288,6 +302,42 @@ def said(store, ident, after=0):
         return [r["text"] for r in rows if not r["text"].endswith(desk.RESTARTED)]
 
 
+def start(ident, say, run):
+    # A unit that failed before would otherwise refuse to start for a while.
+    run("reset-failed", unit(ident))
+    require(run("enable", "--now", unit(ident)) == 0, f"The service {unit(ident)} did not start. See why with systemctl --user status.")
+    say(f"Started, and set to start with the computer: {unit(ident)}")
+
+
+def waits(ident):
+    """From its next start this chat says nothing before the owner does, see Desk.quiet()."""
+    note = seat.pin(ident).with_name("quiet")
+    note.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    note.touch(mode=0o600)
+
+
+def furnish(store, cfg, ident):
+    """A new project without its service, for a computer where the owner starts the chats by hand."""
+    with alone():
+        row = find(store, ident)
+        if row["state"] != "open":
+            mark(store, ident, state="opening", note="", opened=row["opened"] or time.time())
+            prepare(store, cfg, row, lambda text: None)
+            waits(ident)
+            mark(store, ident, state="open")
+
+
+def quietly(ident, say, run, patience=30):
+    """Start a chat that waits for the owner's first word."""
+    if not seat.alive(ident):
+        waits(ident)
+        start(ident, say, run)
+    deadline = time.monotonic()+patience
+    while not seat.alive(ident):
+        require(time.monotonic() < deadline, f"The service {unit(ident)} started but did not keep running. systemctl --user status shows why.")
+        time.sleep(.2)
+
+
 def launch(store, row, path, say, run, patience, poll):
     ident = row["id"]
     if seat.alive(ident) and any(FAILED not in text for text in said(store, ident)):
@@ -298,10 +348,7 @@ def launch(store, row, path, say, run, patience, poll):
         # The session has read its first message in an earlier run. Ask it for a sign of life.
         seat.pin(ident).with_name("again.md").write_text(
             AGAIN.format(language=names.LANGUAGE, date=datetime.now(timezone.utc).date(), words=quoted(row["purpose"]), board=collaboration.BOARD))
-    # A unit that failed before would otherwise refuse to start for a while.
-    run("reset-failed", unit(ident))
-    require(run("enable", "--now", unit(ident)) == 0, f"The service {unit(ident)} did not start. See why with systemctl --user status.")
-    say(f"Started, and set to start with the computer: {unit(ident)}")
+    start(ident, say, run)
     deadline = time.monotonic()+patience
     while True:
         texts = said(store, ident, before)
@@ -313,7 +360,8 @@ def launch(store, row, path, say, run, patience, poll):
         time.sleep(poll)
 
 
-def open_project(store, cfg, ident, say=print, run=None, patience=300, poll=2):
+def open_project(store, cfg, ident, say=print, run=None, patience=300, poll=2, quiet=False):
+    """`quiet`: the new controller waits for the owner's first message instead of answering now."""
     run = run or systemctl
     with alone():
         row = find(store, ident)
@@ -323,7 +371,10 @@ def open_project(store, cfg, ident, say=print, run=None, patience=300, poll=2):
         try:
             path = prepare(store, cfg, row, say)
             launched = True
-            launch(store, row, path, say, run, patience, poll)
+            if quiet:
+                quietly(ident, say, run)
+            else:
+                launch(store, row, path, say, run, patience, poll)
         except (Problem, OSError, ValueError, subprocess.SubprocessError) as exc:
             reason = str(exc) if isinstance(exc, Problem) else f"Something went wrong while setting it up: {type(exc).__name__}"
             if was != "open":
@@ -363,7 +414,7 @@ def close_project(store, ident, say=print, run=None):
             require(stop(ident, run), f"The service {unit(ident)} did not stop, so the workspace stays as it was. See systemctl --user status for the reason.")
             say(f"Stopped, and no longer starts with the computer: {unit(ident)}")
         mark(store, ident, state="closed", note="")
-        say(f"“{row['title']}” is hidden from the page. The folder ~/{row['folder']}, the task board and the chat are still there. Run open to go on with it")
+        say(f"“{row['title']}” is hidden from the page. The folder {row['folder']}, the task board and the chat are still there. Run open to go on with it")
 
 
 def table(store):

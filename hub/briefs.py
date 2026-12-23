@@ -132,7 +132,7 @@ def chores(store, now):
 def work(store, cfg, space, now):
     if space == "host":
         return chores(store, now)
-    return overview.card(store, cfg, space, now, overview.workers.current().get(space, {}))
+    return overview.card(store, cfg, space, now, overview.signs(space))
 
 
 def wear(store, space, now):
@@ -188,7 +188,7 @@ def view(store, cfg, space, now=None):
     news = since(store, cfg, space, brief["checked"], now) if brief else None
     busy = part(work, store, cfg, space, now)
     note = busy.get("now") or {}
-    told = [{k: r[k] for k in ("id", "title", "at")} for r in reports.listing(store, space)["items"][:3]]
+    told = [{k: r[k] for k in ("id", "title", "at", "links")} for r in reports.listing(store, space)["items"][:3]]
     first = {}
     for item in busy.get("open", ()):
         first.setdefault(item["state"], item["title"])
@@ -284,7 +284,7 @@ def markdown(data):
             return f" ({by} {ago(a['at'], now)}{', may be out of date' if a['old'] else ''})"
         rows = [f"- {name}: {a['left']}% left, resets {clock(a['reset'])}{read(a, 'entered by hand' if a.get('manual') else 'read')}" for name, a in q.items() if "left" in a]
         money = (q.get("deepseek") or {}).get("balance")
-        return rows+([f"- deepseek: balance {money['sign']}{money['total']:.2f}{read(money)}"] if money else []) or ["Unknown."]
+        return rows+([f"- deepseek: balance {' + '.join(m['sign']+format(m['total'], '.2f') for m in (money, *money.get('others', ())))}{read(money)}"] if money else []) or ["Unknown."]
 
     def chat(s):
         if "began" in s:
@@ -308,7 +308,7 @@ def markdown(data):
 def export(store, cfg, space):
     data = view(store, cfg, space)
     if space != "host":
-        rows = part(overview.tasks, store, cfg, space, data["at"], overview.workers.current().get(space, {}))
+        rows = part(overview.tasks, store, cfg, space, data["at"], overview.signs(space))
         if not isinstance(rows, dict):
             # The page shows a few. A successor needs everything that is under way.
             data["running"] = [t for t in rows[0] if t["group"] in ("working", "quiet")][:RUNNING]

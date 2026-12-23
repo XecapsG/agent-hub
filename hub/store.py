@@ -210,6 +210,13 @@ class Store:
                         # The service and the seats may start together after an update.
                         if "duplicate column" not in str(exc):
                             raise
+            if "links" not in {row["name"] for row in db.execute("PRAGMA table_info(reports)")}:
+                # Named addresses of a report. An older version leaves the column alone and shows only `link`.
+                try:
+                    db.execute("ALTER TABLE reports ADD COLUMN links TEXT NOT NULL DEFAULT '[]'")
+                except sqlite3.OperationalError as exc:
+                    if "duplicate column" not in str(exc):
+                        raise
             # Every seat asks for its next message once a second.
             db.execute("CREATE INDEX IF NOT EXISTS seat_waiting ON seat_messages(seat,id) WHERE role='owner' AND delivered IS NULL")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS seat_refs ON seat_messages(seat,ref) WHERE ref IS NOT NULL")

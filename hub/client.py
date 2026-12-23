@@ -33,7 +33,7 @@ def status(store, now=None):
     rows = []
     for target in shown():
         log = seat.Log(store, target.id)
-        if not (session.OPUS_SEAT.exists() if target.id == "host" else seat.seated(target.id)):
+        if not (session.claude_holds() if target.id == "host" else seat.seated(target.id)):
             state = "unknown"  # Held by another program that this reading cannot see.
         else:
             state = log.state()["state"] if seat.alive(target.id) else "offline"

@@ -138,8 +138,9 @@ def book(db, file, row, project):
                (project, at-at % SLOT, model, *more, 0 if old else 1))
 
 
-def collect(store, home, names=NAMES, pause=PAUSE):
-    """One pass over everything that was added since the last one."""
+def collect(store, home, names=NAMES, pause=PAUSE, root=None):
+    """One pass over everything that was added since the last one. `root` holds the projects, when that is not the home folder."""
+    root = root or home
     if not store.cache(STATE)[0]:
         store.cache_put(STATE, time.time(), {"complete": False, "since": None, "bad": 0})
     with store.db() as db:
@@ -152,7 +153,7 @@ def collect(store, home, names=NAMES, pause=PAUSE):
         done = row["done"] if same else 0
         if same and row["size"] == info.st_size:
             continue
-        project, session = owner(parts[0], home, names), Path(parts[1]).stem
+        project, session = owner(parts[0], root, names), Path(parts[1]).stem
         while True:
             try:
                 rows, bad, end = piece(path, info.st_ino, done)
@@ -170,7 +171,7 @@ def collect(store, home, names=NAMES, pause=PAUSE):
                            (name, reference("claude", session), len(parts) > 2, info.st_ino, end if last else None, end, bad))
                 file = db.execute("SELECT id FROM claude_files WHERE name=?", (name,)).fetchone()[0]
                 for item in rows:
-                    book(db, file, item, project or studio(item["cwd"], home, names))
+                    book(db, file, item, project or studio(item["cwd"], root, names))
             done = end
             if last:
                 break
@@ -191,7 +192,8 @@ def main():
     parser = argparse.ArgumentParser(prog="hub.claude_usage")
     parser.add_argument("--db", type=Path, default=ROOT/"data/hub.sqlite3")
     args = parser.parse_args()
-    collect(Store(args.db), Path(load_config()["project_root"]))
+    cfg = load_config()
+    collect(Store(args.db), Path(cfg["home"]), root=Path(cfg["project_root"]))
 
 
 if __name__ == "__main__":

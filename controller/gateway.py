@@ -82,7 +82,7 @@ def worker(payload):
 
 
 def opus(target):
-    return session.OPUS_SEAT.exists() if target == "host" else seat.seated(target)
+    return session.claude_holds() if target == "host" else seat.seated(target)
 
 
 def controller(payload):
@@ -280,7 +280,7 @@ class Gateway:
         if body.get("expectedTurn"):
             require(len(body["expectedTurn"]) <= 128 and not body["model"] and not body["effort"])
         require(len(body["ticket"]) == 32 and len(body["model"]) <= 128 and len(body["effort"]) <= 32)
-        require((body["text"].strip() or body.get("images") or attached) and len(body["text"]) <= 8000)
+        require((body["text"].strip() or body.get("images") or attached) and len(body["text"]) <= 16000)
         body["text"].encode("utf-8")
         with self.lock:
             grant = self.grants.pop(body["ticket"], None)
@@ -428,7 +428,7 @@ class OwnerHandler(Handler):
                 return self.lane(body)
             if self.path == "/controller/accounts":
                 require(set(body)=={"verify"} and type(body["verify"]) is bool)
-                return self.reply(200, accounts.catalog(body["verify"]))
+                return self.reply(200, accounts.catalog(body["verify"], self.server.store))
             if self.path == "/controller/decide":
                 body.pop("target", None)
                 return self.reply(200, asks.decide(self.server.store, self.server.cfg, self.actor, body))

@@ -12,7 +12,7 @@ from .work import PRIVATE, handle, plain
 
 PAGE = 100
 # The pages of the host. The tools of a project come from hub/extras.py.
-HOST = ("plan", "server", "projects", "storage", "requests", "usage", "contexts", "accounts", "rules")
+HOST = ("plan", "server", "projects", "storage", "requests", "usage", "contexts", "accounts", "rules", "git")
 
 
 def profile(store, actor, space, cards, now, action=None, lock=False):

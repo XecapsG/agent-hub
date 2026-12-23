@@ -78,22 +78,34 @@ def read(store, cfg, space):
 def running(row, load, seen):
     """What shows that this task's worker runs, or that somebody runs who has several active tasks.
 
-    A service is known by the task. A window, a helper and the controller itself are known by the owner of the task."""
-    if row["id"] in seen.get("service", ()):
-        return "service"
+    A service and a Codex thread are known by the task. A window, a helper and the controller itself are known by the owner of the task."""
+    for kind in ("service", "thread"):
+        if row["id"] in seen.get(kind, ()):
+            return kind
     for kind in ("window", "agent", "seat"):
         if row["owner"] and row["owner"] in seen.get(kind, ()):
             return kind if load[row["owner"]] == 1 else "unsure "+kind
     return ""
 
 
-def signals(store, space, found, help, now):
+def signs(space):
+    """Windows and services of a project (signs.py), and the tickets on which a thread of the Codex app server works (crew.py)."""
+    return part_time(space, {**workers.current().get(space, {}), "thread": {p["task"] for p in crew.workers.current() if p.get("thread") and p["space"] == space}})
+
+
+def part_time(space, found):
+    """The same with the tickets that a run of Gemini or DeepSeek works on. A first reading is no work on the ticket."""
+    busy = {p["task"] for p in crew.workers.current() if p.get("job") and p["space"] == space and p["task"] and not p.get("review")}
+    return {**found, "service": {*found.get("service", ()), *busy}} if busy else found
+
+
+def signals(store, space, help, now):
     """The signs of running workers for one workspace."""
     if space != "host":
-        return found.get(space, {})
+        return signs(space)
     seat = contexts.live(store, "host", now)
-    return {"agent": {h["title"] for h in help["rows"] if h["ended"] is None and h["title"]},
-            "seat": {"host"} if seat and seat["fresh"] and seat["busy"] else ()}
+    return part_time(space, {"agent": {h["title"] for h in help["rows"] if h["ended"] is None and h["title"]},
+                             "seat": {"host"} if seat and seat["fresh"] and seat["busy"] else ()})
 
 
 def group(row, now, sign=""):
@@ -171,7 +183,7 @@ def tasks(store, cfg, space, now, seen):
 
 def hub(store, cfg, now):
     """Next to the list of the host: reports, and the owner's messages whose work the controller named in words of its own."""
-    shown = [{"kind": "report", "id": str(r["id"]), "title": r["title"], "at": r["at"], "link": r["link"]}
+    shown = [{"kind": "report", "id": str(r["id"]), "title": r["title"], "at": r["at"], "link": r["link"], "links": r["links"]}
              for r in reports.listing(store, "host")["items"]]
     for m in alignment.view(store, cfg, "host", size=reports.PAGE, now=now)["messages"]:
         named = [t for t in m["tasks"] if t["confirmed"]]
@@ -221,12 +233,12 @@ def summary(store, cfg, now=None):
     now = now or time.time()
     # Projects first, the host last.
     order = sorted(workspaces(), key=lambda s: s == "host")
-    waiting, seen = questions(store), workers.current()
+    waiting = questions(store)
     help = {t.id: helpers.view(store, t.id, now) for t in shown()}
     spaces = []
     for space in order:
         near = [h for t in shown() if (t.parent or t.id) == space and t.id in help for h in help[t.id]["rows"]]
-        found = guarded(card, store, cfg, space, now, signals(store, space, seen, help[space], now), near)
+        found = guarded(card, store, cfg, space, now, signals(store, space, help[space], now), near)
         if "problem" in found:  # Without its board the workers are still known.
             found["crew"] = crew.join(space, crew.workers.current(), (), (), near, now)
         spaces.append({"space": space, "questions": waiting[space], **found})
@@ -238,9 +250,9 @@ def listed(store, cfg, space, stamp=None, now=None):
 
     def rows():
         if space == "host":
-            seen = signals(store, space, {}, helpers.view(store, space, now), now)
+            seen = signals(store, space, helpers.view(store, space, now), now)
             return {"tasks": tasks(store, cfg, space, now, seen)[0], "items": hub(store, cfg, now)}
-        return {"tasks": tasks(store, cfg, space, now, workers.current().get(space, {}))[0]}
+        return {"tasks": tasks(store, cfg, space, now, signs(space))[0]}
     result = {"space": space, **guarded(rows)}
     mark = deliveries.fingerprint(result)
     # An open page asks again and again. An unchanged list is not sent again.

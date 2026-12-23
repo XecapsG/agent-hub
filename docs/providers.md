@@ -1,0 +1,31 @@
+# The AI providers, and how to add one
+
+`hub/providers.py` holds one row for each provider. The page Settings → AI accounts, `bin/hub setup`, the usage numbers, the rules and the seats all read it.
+
+| Provider | In the Hub | Program | Official install page | Sign in | How the Hub sees it | Quota |
+|---|---|---|---|---|---|---|
+| Claude | **runs chats** and helps | `claude` | [Claude Code](https://code.claude.com/docs/en/setup) | `claude auth login` | `claude auth status` | from its own sessions |
+| Codex | helps, can stand in for Claude | `codex` | [Codex](https://github.com/openai/codex) | `codex login --device-auth` | its app-server, or `codex login status` | from its app-server |
+| Gemini | helps | `agy` | [Antigravity](https://antigravity.google/docs/getting-started) | `agy login --no-browser` | `agy login --status` | `agy usage --json` |
+| Grok | helps | `grok` | [Grok Build](https://docs.x.ai/build/overview) | `grok login --device-auth` | cannot be asked | typed in by you |
+| DeepSeek | helps, paid by use | `opencode`, optional | [OpenCode](https://opencode.ai/docs/) | `bin/hub setup deepseek` | asks for the balance | the balance |
+
+- **Runs chats:** `controller/desk.py` drives Claude Code. Nothing here drives another program as a controller.
+- **Stands in:** `controller/stand_in.py` lets Codex take over a chat while Claude is away, only in projects that `config/stand-in.json` names. That file says what stays closed to Codex.
+- **Helps:** a controller starts the program for a piece of work, or a project connects a session of it to the page, see [session-bridge.md](session-bridge.md).
+
+An account is not installed, signed out, ready, used up, or unknown. Unknown is an honest answer: a program that hangs or answers something else never counts as signed in or signed out.
+
+## Add a provider
+
+1. Add a `Provider` row in `hub/providers.py`. Every field is explained there. With `role=HELPER` that is enough for the card, for setup and for sessions that a project connects.
+   - `status`: only a command whose documentation says that exit code 0 means signed in and 1 signed out. Nobody reads its output, because it may name the account. Without such a command leave it empty.
+   - `install` and `guide`: official pages. The Hub never runs an installer.
+   - `places`: folders where its installer puts the program, if not `~/.local/bin`. Add them to the `PATH` in `config/units` as well.
+2. What is left of its quota: a function in `hub/metering.py` that returns `window(...)` rows, stored under the name in `reading`. Use numbers only, from a command or a file that the provider documents.
+3. Its figure: `titles` and `avatar` in `hub/static/faces.js` and pictures named after `maker`. Without them the page shows a letter.
+4. The Chinese sentences of the row need their English in `hub/static/english.js`, see [language.md](language.md).
+5. `python3 -B -m unittest discover -s tests`
+
+A provider that can **run chats** needs more than a row: a class like `Desk` that keeps one lasting session, hands it the messages of the owner, and marks what has arrived. Then set
+`role=CONTROLLER` and let `controller/desk.py` choose it. There is no plug-in system on purpose.

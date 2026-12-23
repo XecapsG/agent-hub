@@ -21,11 +21,14 @@ from hub.targets import BUILT_IN, TARGETS
 from . import clock, content, outside
 
 # What a controller says to words it knows: [words in the message, steps]. A step is (seconds, text), the last one is the
-# answer. {said} is the owner's first line.
+# answer. {said} is the owner's first line. {table} and the names in STAFF stand for the task boards at that moment.
 KNOWN = {
     "host": [
-        ("progress|status|update|how.s|doing|done|last night|report", [(1.4, "Reading the three task boards once more."), (4.2, "{table}\n\nWhat needs your decision is at the top right. I am keeping "
-                                                                                                                                "an eye on the quiet program of the Pixel Game.")]),
+        ("weather progress|weather.*(progress|status|summary|how.s|how is|doing)|(progress|status|summary|how.s|how is|doing).*weather", [(1.4, "Looking at its task board."), (4.2, "{weather}")]),
+        ("journal progress|journal.*(progress|status|summary|how.s|how is|doing)|(progress|status|summary|how.s|how is|doing).*journal", [(1.4, "Looking at its task board."), (4.2, "{journal}")]),
+        ("pixel progress|pixel.*(progress|status|summary|how.s|how is|doing)|(progress|status|summary|how.s|how is|doing).*pixel", [(1.4, "Looking at its task board."), (4.2, "{pixel}")]),
+        ("progress|status|summary|update|how.s|how is (?:it|every)|doing|done|last night|report", [(1.4, "Reading the three task boards once more."), (4.2, "{table}\n\nWhat needs your decision is at the top right. I am keeping "
+                                                                                                                                                            "an eye on the quiet program of the Pixel Game.")]),
         ("quota|usage|cost|spend|money|token", [(1.2, "Looking at the readings of all five accounts."), (3.8, """**Claude has only 6% left** and is back on Thursday morning. The others have plenty:
 
 | Account | Left | Who uses it now |
@@ -47,6 +50,7 @@ At this speed Claude lasts until this afternoon. Should Codex take over the Weat
         ("text|font|phone|cramped|bigger|feels", [(1.4, "Checking it at widths of 360, 390 and 430."), (4.6, "All done. Everything fits in one row even on the narrowest phone, "
                                                                                                              "without making the text smaller again.\n\n![Before and "
                                                                                                              "after](art/weather-week.jpg)")]),
+        ("progress|status|summary|how is it going|how.s it going", [(1.4, "Looking at the task board."), (4.2, "{weather}")]),
     ],
     "journal": [
         ("sticker|crooked|\\bturn|rotate", [(1.4, "Looking at the part that turns the stickers."), (3.4, "{task}"), (6.5, "Sure: close to straight, the sticker snaps gently into place, so you "
@@ -57,6 +61,7 @@ At this speed Claude lasts until this afternoon. Should Codex take over the Weat
                                                                                                                        "accident.\n\n![Calendar page](art/journal-calendar.jpg)")]),
         ("sync|cloud", [(1.6, "You decided against cloud sync for now, so I have not touched it.\n\nIf you change your mind, choose “In the next "
                               "version” under “Decisions”. I will first write down what it costs and where the data is kept.")]),
+        ("progress|status|summary|how is it going|how.s it going", [(1.4, "Looking at the task board."), (4.2, "{journal}")]),
     ],
     "pixel": [
         ("hard|easy|easier|level|jump", [(1.4, "First I am looking at where players fell in the last ten games."), (3.4, "{task}"), (6.5, "Four of ten games ended in the same gap. I am making it one tile "
@@ -64,6 +69,7 @@ At this speed Claude lasts until this afternoon. Should Codex take over the Weat
                                                                                                                                           "play ten more games, and I will send you the numbers.")]),
         ("hero|cute|cape|\\bcat\\b|blueberry", [(1.6, "All three versions are under “Picture review” on the left, where you can compare them side by "
                                                       "side.\n\nOnce you have chosen, click “Decisions” and both levels switch together.")]),
+        ("progress|status|summary|how is it going|how.s it going", [(1.4, "Looking at the task board."), (4.2, "{pixel}")]),
     ],
     "paint": [("", [(1.6, "I will do two sketches first, in the colors you described."), (6, "Two sketches are ready, one warmer and one calmer. Tell me which one, "
                                                                                              "and I will paint it in full size.")])],
@@ -76,6 +82,7 @@ FALLBACK = [(1.4, "Got it. Let me look at the parts this touches first."), (3.4,
                                                                                                   "to {who}. Nothing else has to wait for it, and you will get a report "
                                                                                                   "when it is done.")]
 STAFF = {"weather": "claude:layout", "journal": "codex:calendar", "pixel": "codex:feel"}
+LIVE = ("{table}", *("{"+space+"}" for space in STAFF))
 # What follows from an answer on the page: by question and option, then for an answer in words.
 DECIDED = {
     "hero": {None: "OK, I will change the hero the way you said and show you a picture first.", 1: "Settled: **A Round Ears** it is. Both levels switch together, and I "
@@ -92,11 +99,11 @@ TASKS = {"hero": ("pixel", "P5"), "source": ("weather", "W9"), "sync": ("journal
 
 
 def cut(text, most):
-    """The beginning of a long text. Words between spaces stay whole."""
+    """The beginning of a long text, with … at its end. Words between spaces stay whole."""
     if len(text) <= most:
         return text
     text = text[:most]
-    return text.rsplit(" ", 1)[0] if " " in text[most//2:] else text
+    return (text.rsplit(" ", 1)[0] if " " in text[most//2:] else text[:-1]).rstrip(" …")+"…"
 
 
 class Stage:
@@ -235,7 +242,7 @@ class Stage:
         board = target in STAFF
         made = self.file(target, said) if any("{task}" in text for _, text in steps) else None
         who = STAFF.get(target, "" if target == "host" else "me")
-        fill = {"{said}": said, "{id}": made or "", "{who}": who or "Layout agent", "{table}": self.table(),
+        fill = {"{said}": said, "{id}": made or "", "{who}": who or "Layout agent", "{table}": self.table(), **{"{"+space+"}": self.standing(space) for space in STAFF},
                 "{task}": f"On the board as task {made}, assigned to {who or 'Layout agent'}."}
         for name, value in fill.items():
             steps = [(seconds, text.replace(name, value)) for seconds, text in steps]
@@ -247,14 +254,29 @@ class Stage:
         for space in ("weather", "journal", "pixel"):
             tasks = [t for t in self.board(space)["tasks"] if t.get("role") != "management"]
             now = next((t["title"] for t in tasks if t["state"] == "active"), "")
+            if not now:
+                queued = next((t["title"] for t in tasks if t["state"] == "queued"), "")
+                now = f"Next: {queued}" if queued else "Nothing right now"
             done = max((t for t in tasks if t["state"] == "done"), key=lambda t: t["updatedAt"])
             rows.append(f"| {TARGETS[space].title} | {done['title']} | {now} |")
         return "\n".join(["| Project | Last finished | Now |", "|---|---|---|", *rows])
 
+    def standing(self, space):
+        """How things stand in one project."""
+        tasks = sorted((t for t in self.board(space)["tasks"] if t.get("role") != "management"), key=lambda t: -t["updatedAt"])
+        having = lambda state: [t["title"] for t in tasks if t["state"] == state]
+        active, waiting, queued, done = having("active"), having("blocked"), having("queued"), having("done")
+        lines = [f"- In progress: **{title}**" for title in active] or ["- Nothing in progress right now"]
+        lines += [f"- In review: {title}" for title in having("review")]
+        lines += [f"- Waiting for your decision: {title}" for title in waiting]
+        lines += [f"- Next: {title}" for title in queued[:1]]
+        lines += [f"- Last finished: {title}" for title in done[:1]]
+        return f"How **{TARGETS[space].title}** stands:\n\n{"\n".join(lines)}"
+
     def file(self, target, title):
         """A new task from a message, on the board of the project or in the host's list."""
         title = re.sub(r"[/\\`{}<>=;]", " ", title)
-        title = cut(title, 54 if title.isascii() else 36).strip()
+        title = cut(title, 54 if title.rstrip("…").isascii() else 36).strip()
         if target == "host" or target not in STAFF:
             if target != "host":
                 return ""

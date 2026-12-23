@@ -103,6 +103,11 @@ class QuotaTests(unittest.TestCase):
             # The main currency first, small rests of others beside it.
             path.write_text(json.dumps({"at": now-90000, "currency": "USD", "total": 20.5, "others": [{"currency": "CNY", "total": -0.5}]}))
             self.assertEqual(usage.balance(now=now), {"at": now-90000, "total": 20.5, "sign": "$", "old": True})
+            both = {"at": now-60, "currency": "USD", "total": 24.0, "others": [{"currency": "CNY", "total": 300}, {"currency": "EUR", "total": 5}, 7, {"currency": ["CNY"], "total": 5}]}
+            path.write_text(json.dumps(both))
+            self.assertEqual(usage.balance(now=now)["others"], [{"sign": "¥", "total": 300}])
+            path.write_text(json.dumps({**both, "others": "x"}))
+            self.assertNotIn("others", usage.balance(now=now))
             for age, old in ((3900, False), (3901, True)):
                 path.write_text(json.dumps({**good, "at": now-age}))
                 self.assertEqual(usage.balance(now=now)["old"], old)

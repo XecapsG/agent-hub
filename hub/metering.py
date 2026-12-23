@@ -13,6 +13,7 @@ import time
 from urllib.parse import unquote
 
 from .extras import coded
+from .providers import place
 from .readonly import read_rows
 from .system import discover, sensitive
 from .usage import Counter, INTERVAL, NAMES, PAID, UNKNOWN, valid, save_sample, save_slots
@@ -33,10 +34,10 @@ def studio(cwd,home,projects):
     return projects[parts[0]]
 
 
-def codex(home,projects):
+def codex(home,projects,root=None):
     rows=read_rows(home/".codex/state_5.sqlite",
                    "SELECT id,cwd,tokens_used,created_at FROM threads WHERE model_provider='openai'")
-    data=[Counter(i,studio(cwd,home,projects),total,created or 0)
+    data=[Counter(i,studio(cwd,root or home,projects),total,created or 0)
           for i,cwd,total,created in rows if valid(total)]
     return {"rows":data,"missing":len(rows)-len(data)+sum(r.total==0 for r in data)}
 
@@ -48,7 +49,7 @@ def document(path):
     return json.loads(path.read_bytes())
 
 
-def grok(home,projects):
+def grok(home,projects,root=None):
     folder=home/".grok/agent-host/sessions"
     if not folder.is_dir() or folder.resolve()!=folder:
         return None
@@ -64,7 +65,7 @@ def grok(home,projects):
             meta=document(path/"meta.json")
             if meta.get("sessionId")!=path.name:
                 raise ValueError()
-            roots={studio(p,home,projects) for p in meta.get("workspacePaths",[])}
+            roots={studio(p,root or home,projects) for p in meta.get("workspacePaths",[])}
             project=roots.pop() if len(roots)==1 else UNKNOWN
             total=counters["session"]["totalTokens"]
             if not valid(total):
@@ -75,11 +76,11 @@ def grok(home,projects):
     return {"rows":data,"missing":missing}
 
 
-def grok_build(home,projects):
+def grok_build(home,projects,root=None):
     """The xAI build keeps numbers per turn, with their time and with cached input apart. Its session folder lies in one named
     after the working directory. Gives whole five-minute slots, see usage.save_slots."""
-    folder=home/".grok-xai/sessions"
-    if not folder.is_dir() or folder.resolve()!=folder:
+    folder=next((f for f in (home/".grok-xai/sessions",home/".grok/sessions") if f.is_dir()),home)
+    if folder==home or not folder.is_dir() or folder.resolve()!=folder:
         return None
     rows,missing={},0
     for path in folder.glob("*/*/usage.json"):
@@ -89,7 +90,7 @@ def grok_build(home,projects):
             record=document(path)
             if record["sessionId"]!=path.parent.name:
                 raise ValueError()
-            project=studio(unquote(path.parent.parent.name),home,projects)
+            project=studio(unquote(path.parent.parent.name),root or home,projects)
             found=[]
             for turn in record["turns"]:
                 read,cached,write,output=(turn[k] for k in ("inputTokens","cachedReadTokens","cacheCreationTokens","outputTokens"))
@@ -163,7 +164,7 @@ def parse_grok(data):
 
 
 def cli_limits(home,provider):
-    binary=home/{"gemini":".local/bin/agy","grok-xai":".grok-xai/bin/grok-xai"}[provider]
+    binary=place({"gemini":"neon","grok-xai":"grok"}[provider],home)
     from controller.accounts import FILE_SIGN_IN
     result=subprocess.run([str(binary),"usage","--json"],cwd=home,timeout=12,check=True,env={**os.environ,**FILE_SIGN_IN},
                           stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
@@ -195,7 +196,8 @@ def claude_limits(store):
 
 
 def collect(store,cfg):
-    home=Path(cfg["project_root"])
+    root=Path(cfg["project_root"])
+    home=Path(cfg.get("home") or root)
     projects={p["name"]:NAMES.get(p["name"],p["name"]) for p in discover(cfg)
               if not sensitive(p["name"]) and p["name"] not in PAID["skip"]}
     with ThreadPoolExecutor(max_workers=3) as pool:
@@ -205,11 +207,13 @@ def collect(store,cfg):
                  "grok-xai":pool.submit(attempt,xai_limits,store,home)}
         receipts={}
         for project in coded().values():
-            receipts.update(attempt(project.receipts,home) or {})
-        readings={"codex":attempt(codex,home,projects),"grok":attempt(grok,home,projects),
+            receipts.update(attempt(project.receipts,root) or {})
+        readings={"codex":attempt(codex,home,projects,root),"grok":attempt(grok,home,projects,root),
                   "openai":receipts.get("openai"),"deepseek":receipts.get("deepseek")}
         limits={k:f.result() for k,f in waiting.items()}
-    build=attempt(grok_build,home,projects)
+    from controller import deepseek
+    attempt(deepseek.renew)
+    build=attempt(grok_build,home,projects,root)
     if build:
         with store.db(True) as db:
             save_slots(db,"grok",build["rows"])

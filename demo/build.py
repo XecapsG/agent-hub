@@ -23,8 +23,8 @@ def message(store, seat, role, text, at, final=True, author=None):
                  **({"handed": at, "delivered": at} if role == "owner" else {}))
 
 
-def report(store, cfg, actor, space, title, summary, at, pictures=(), tasks=(), link="", **times):
-    return moved(store, "reports", reports.add(store, cfg, actor, space, title, summary, pictures, tasks, link)["id"], at=at, **times)
+def report(store, cfg, actor, space, title, summary, at, pictures=(), tasks=(), link="", links=(), **times):
+    return moved(store, "reports", reports.add(store, cfg, actor, space, title, summary, pictures, tasks, link, links)["id"], at=at, **times)
 
 
 def ask(store, cfg, actor, seat, question, at, options=(), recommend=None, why="", tasks=(), pictures=(), meanwhile="", until=None, **more):

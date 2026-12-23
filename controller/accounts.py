@@ -1,57 +1,45 @@
-"""Fixed provider catalog. Never collect credentials or raw account details."""
+"""How each provider of hub/providers.py stands on this computer. Never collect credentials or raw account details."""
 from concurrent.futures import ThreadPoolExecutor
 import os
-from pathlib import Path
 import subprocess
 import time
 
+from hub import usage
+from hub.names import unit
+from hub.providers import CONTROLLER, PROVIDERS, BY_ID, find, typed
+from hub.targets import shown
+from . import deepseek
 from .transport import connect
-
-PROVIDERS = (
-    ("codex","OpenAI","Codex","codex","ChatGPT subscription or API","codex login --device-auth",
-     "https://learn.chatgpt.com/docs/auth",
-     "Start the device sign-in in a terminal on the server and confirm it on the official page. All controllers share this background service, so "
-     "another sign-in can affect them."),
-    ("claude","Anthropic","Claude Code","claude","Claude subscription or API","claude auth login",
-     "https://code.claude.com/docs/en/authentication",
-     "Start the official sign-in in a terminal on the server and open the browser when asked. Being signed in does not depend on whether the Claude "
-     "controller of the server is on duty."),
-    ("neon","Google","Antigravity · Gemini Neon","agy","Google account","agy login --no-browser",
-     "https://antigravity.google/docs/install/?tab=cli",
-     "Get the sign-in link in a terminal on the server. Finish the sign-in only on the official page and in that terminal. Neon is a choice of "
-     "model, and the account decides which levels are available."),
-    ("grok","xAI","Grok Build","grok-xai","Grok account","~/.grok-xai/bin/grok-xai login --device-auth",
-     "https://docs.grok.com/build/cli/reference",
-     "After the device sign-in, type /usage in grok-xai to check the quota. This page does not read account details."),
-    ("deepseek","DeepSeek","OpenCode adapter","opencode","API, pay as you go","opencode auth login --provider deepseek",
-     "https://api-docs.deepseek.com/",
-     "Can be connected through OpenCode. Manage API keys on the DeepSeek platform and set them up only in the official client on this server or in a "
-     "terminal you trust. Projects with their own access are not checked here."),
-)
-
 
 # agy 1.6.1 signs in to a file on a machine without a keyring, but looks for the keyring session unless told so.
 FILE_SIGN_IN = {"AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1"}
+# How an account stands, for the page and for setup: not installed, signed out, ready, ready but nothing left, or nobody can tell.
+MISSING, OUT, READY, EMPTY, UNKNOWN = "missing", "out", "ready", "empty", "unknown"
 
 
-def installed(binary):
-    for base in (Path.home()/".local/bin",Path("/usr/local/bin"),Path("/usr/bin"),Path.home()/".grok-xai/bin"):
-        path=base/binary
-        if path.is_file() and os.access(path,os.X_OK):
-            return path
-    return None
+def installed(key):
+    return find(BY_ID[key])
 
 
 def probe(key, binary):
     try:
         if key=="codex":
-            with connect() as client:
-                account=client.call("account/read",{"refreshToken":False}).get("account")
-            if account is None:
-                return "Signed out"
-            return {"chatgpt":"Signed in · ChatGPT","apiKey":"Set up · API"}.get(account.get("type"),"Connected")
-        flags={"claude":["auth","status"],"neon":["login","--status"]}.get(key)
-        if flags is None:
+            try:
+                with connect() as client:
+                    account=client.call("account/read",{"refreshToken":False}).get("account")
+                if account is None:
+                    return "Signed out"
+                return {"chatgpt":"Signed in · ChatGPT","apiKey":"Set up · API"}.get(account.get("type"),"Connected")
+            except FileNotFoundError:
+                # No app-server runs here, so the program itself is asked.
+                if binary is None:
+                    raise
+        if key=="deepseek" and deepseek.kept():
+            return {deepseek.FINE:"Set up · API",deepseek.REFUSED:"Key not accepted"}.get(deepseek.look(),"Not confirmed")
+        if key=="deepseek" and (money:=usage.balance()) and not money["old"]:
+            return "Set up · API"
+        flags=BY_ID[key].status
+        if not flags:
             return "Check in the client"
         # Use only documented status exit codes. Never capture output.
         result=subprocess.run([str(binary),*flags],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
@@ -65,14 +53,46 @@ def probe(key, binary):
     return "Not confirmed"
 
 
-def catalog(verify=False):
+def phase(state):
+    if state=="Client not found":
+        return MISSING
+    if state in ("Signed out","Key not accepted"):
+        return OUT
+    return READY if state in ("Signed in","Signed in · ChatGPT","Set up · API","Connected") else UNKNOWN
+
+
+def command(row, binary):
+    """The official sign-in, to be typed on the server."""
+    return typed(row,binary)+" "+row.login
+
+
+def card(row, binary, state, stands, there=True, until=None):
+    """What the page gets about one provider."""
+    return {"id":row.id,"company":row.company,"name":row.name,"billing":row.billing,"installed":there,"state":state,"phase":stands,
+            "until":until,"role":row.role,"does":row.does,"command":command(row,binary),"install":row.install,"guide":row.guide,"portal":row.portal,"help":row.help}
+
+
+def start():
+    """The command for each chat, for somebody who sets the Hub up. Nothing here runs it."""
+    return ["systemctl --user enable --now "+unit(t.id).removesuffix(".service") for t in shown() if t.kind=="controller"]
+
+
+def catalog(verify=False, store=None):
+    empty=usage.spent(store) if store else {}
+
     def item(row):
-        key,company,name,cli,billing,command,guide,help_text=row
-        binary=installed(cli)
-        state="Not checked" if binary else "Client not found"
-        if binary and verify:
-            state=probe(key,binary)
-        return {"id":key,"company":company,"name":name,"billing":billing,"cli":cli,
-                "installed":bool(binary),"state":state,"command":command,"guide":guide,"help":help_text}
+        binary=installed(row.id)
+        there=bool(binary) or row.id=="deepseek" and deepseek.kept()
+        state="Not checked" if there else "Client not found"
+        if there and verify:
+            state=probe(row.id,binary)
+        stands=phase(state)
+        # A quota that is used up belongs to an account, so somebody has signed in.
+        if stands in (READY,UNKNOWN) and there and row.maker in empty:
+            stands=EMPTY
+        return card(row,binary,state,stands,there,empty.get(row.maker))
     with ThreadPoolExecutor(max_workers=3) as pool:
-        return {"providers":list(pool.map(item,PROVIDERS)), "at":time.time(), "checked":verify}
+        rows=list(pool.map(item,PROVIDERS))
+    # Without one of these no chat can answer. When nobody can tell, the page does not claim that something is missing.
+    lead=[r for r in rows if r["role"]==CONTROLLER]
+    return {"providers":rows,"at":time.time(),"checked":verify,"start":start(),"alone":verify and all(r["phase"] in (MISSING,OUT) for r in lead)}

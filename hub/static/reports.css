@@ -22,7 +22,14 @@
 .rp-links {display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
 .reports-page .rp-links>* {display:inline-flex;gap:7px;max-width:100%;padding:6px 14px;border-radius:99px;background:var(--drop);box-shadow:var(--rim);font-size:var(--t-3);color:var(--ink);white-space:normal;text-align:left;overflow-wrap:anywhere}
 .rp-links b {color:var(--space);font-weight:600}
-.reports-page .rp-links .rp-open {color:color-mix(in srgb,var(--space) 70%,white);font-weight:650}
+/* The ways to open what a report is about: clear pills that stand out before the words. */
+.rp-ways {display:flex;flex-wrap:wrap;gap:8px;margin:2px 0 10px}
+.workspace .rp-way.rp-way {display:inline-flex;align-items:center;gap:8px;min-width:0;max-width:min(100%,30em);min-height:38px;padding:6px 16px;border-radius:99px;background:var(--light),color-mix(in srgb,var(--space) 26%,transparent);box-shadow:var(--rim);color:var(--ink);font-size:var(--t-3);line-height:1.5;text-decoration:none;cursor:pointer}
+.workspace .rp-way.rp-way:hover {filter:brightness(1.14)}
+.workspace .rp-way.rp-way:active {transform:scale(.97)}
+.rp-way b {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:650}
+.rp-way small {flex:none;font-size:var(--t-1);color:var(--soft)}
+.rp-way i {flex:none;font-style:normal;color:color-mix(in srgb,var(--space) 60%,white)}
 .rp-older {display:flex;margin:4px auto 16px;min-height:38px}
 .rp-old,.ta-others {margin-top:26px;color:var(--soft)}
 .reports-page summary {width:fit-content;font-size:var(--t-3);padding:4px 0}

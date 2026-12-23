@@ -7,6 +7,7 @@ import {rulesPage} from "./rules.js";
 import {usagePage} from "./usage.js";
 import {contextsPage} from "./contexts.js";
 import {loadPanel} from "./load.js";
+import {reposPage} from "./repos.js";
 
 // Reuse the actual plan editor, resource forms, history and checks in this document.
 export async function hostView(key,id,reload,toast,propose){
@@ -16,6 +17,7 @@ export async function hostView(key,id,reload,toast,propose){
   if(key==="usage")root.append(usagePage(await api("usage"),reload));
   else if(key==="contexts")root.append(await contextsPage(toast));
   else if(key==="accounts")root.append(await accountsPage());
+  else if(key==="git")root.innerHTML=reposPage(await api("git"));
   else if(key==="rules"){
     const data=await api("rules");
     for(const studio of data.studios)studio.url=null;

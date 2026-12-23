@@ -477,7 +477,7 @@ def snapshot(now, seed):
                      "claude": count(14+number*5, 30), "codex": {**count(6+number, 90), "threads": []}, "gemini": count(3, 4000),
                      "git": {"state": "Has commits", "branch": branch, "commit": now-(50+number*41)*MINUTE, "subject": subject, "dirty": dirty, "at": now}})
     services = [{"unit": unit, "scope": scope, "state": "active", "type": "simple", "result": "success", "substate": "running", "load": "loaded", "at": now}
-                for unit, scope in (("agent-hub.service", "user"), *((f"agents-seat@{i}.service", "user") for i in ("weather", "journal", "pixel")), ("backup.timer", "user"))]
+                for unit, scope in (("agents-hub.service", "user"), *((f"agents-seat@{i}.service", "user") for i in ("weather", "journal", "pixel")), ("backup.timer", "user"))]
     disk = lambda path, total, used: {"path": path, "at": now, "total": int(total*GB), "used": int(used*GB), "free": int((total-used)*GB),
                                       "pct": round(100*used/total), "mount": path}
     return {"hardware": {"at": now, "monitor": {"latest": latest, "board": None, "history": history},
@@ -510,6 +510,26 @@ def load(now, start, seed):
     return data, hour
 
 
+def repos(now, seed):
+    """The Git page: three repositories and one project that is no repository."""
+    minute, hour = 60, 3600
+
+    def made(subject, before):
+        return {"id": f"{(seed*1000003 + int(before)) % 0xfffffff:07x}", "at": now-before, "subject": subject}
+
+    def row(ident, branch, changed, new, deleted, ahead, behind, subject, files, hidden=0):
+        commits = [made(subject, 40*minute), made(f"{subject}, second round", 9*hour), made(f"{subject}, first version", 30*hour)]
+        return {"name": BUILT_IN[ident].folder.name, "title": BUILT_IN[ident].title, "at": now, "branch": branch,
+                "detached": False, "empty": False, "changed": changed, "new": new, "deleted": deleted,
+                "files": files, "more": 0, "hidden": hidden, "ahead": ahead, "behind": behind,
+                "last": commits[0], "commits": commits}
+    return {"at": now, "every": 60, "rows": [
+        row("host", "main", 2, 1, 0, 0, 0, "Morning update in three lines", ["bin/hub", "hub/static/load.css", "docs/language.md"]),
+        row("weather", "phone-week", 4, 0, 1, 3, 0, "One day per row in the 7-day forecast", ["src/forecast.ts", "src/rain.css", "art/weather-week.jpg", "src/old.ts"]),
+        row("journal", "calendar", 7, 2, 0, 1, 2, "Stickers of the day in the calendar", ["src/calendar.ts", "src/stickers.ts"], hidden=1),
+    ], "rest": [BUILT_IN["pixel"].title]}
+
+
 def pulse(story, now, working):
     """Everything that a page calls old after a minute or two. `working`: which chats work right now."""
     store = story.store
@@ -517,6 +537,7 @@ def pulse(story, now, working):
     data, hour = load(now, story.start, story.seed)
     store.cache_put("load", now, data)
     store.cache_put("load/hour", now, hour)
+    store.cache_put("git", now, repos(now, story.seed))
     store.cache_put("health/pass", now, True)
     for seat, (used, size, *_) in SEATS.items():
         contexts.observe(store, seat, used+int(max(0, now-story.start)*11), size, bool(working.get(seat)), now)

@@ -16,6 +16,7 @@ import time
 from urllib.parse import urlsplit
 
 from hub import devices, qr
+from hub.config import either, listen
 from hub.names import BRAND, ORIGIN, SLUG, WAY
 from hub.server import ASSETS, MOVED, PUBLIC, STATIC, Handler, entry, named, serve as run
 from hub.store import Problem, require
@@ -36,23 +37,6 @@ OPEN = {**PUBLIC, "/login": ("login.html", "text/html"), "/login.css": ("login.c
 # Tells the page that it has devices to show.
 MARK = b'<meta name="sign-in" content="device">\n<link rel="stylesheet" href="/devices.css">\n'
 BOOT = b'<script src="/boot.js">'
-
-
-def listen(origin, owners, tcp=None):
-    """Where to listen: 127.0.0.1:PORT, or None for the UNIX socket. Refuses what would carry the key in the open."""
-    def fits(ok, what):
-        if not ok:
-            raise ValueError("config/hub.json is wrong: "+what)
-    fits(len(owners) == 1, "with the sign-in `device` there is one person, so owners holds one name.")
-    local = re.fullmatch(r"http://(127\.0\.0\.1:([1-9][0-9]{0,4}))", origin)
-    fits(local and int(local[2]) <= 65535 or re.fullmatch(r"https://[a-z0-9][a-z0-9.-]*(:[1-9][0-9]{0,4})?", origin),
-         "with the sign-in `device`, address is https://NAME, or http://127.0.0.1:PORT for this server alone or an SSH tunnel. Plain http is not for other computers.")
-    fits(not origin.endswith(":443" if origin.startswith("https") else ":80"), "leave the usual port 443 or 80 out of address, because a browser does not send it.")
-    if local:
-        if tcp not in (None, local[1]):
-            raise ValueError(f"--tcp has to be the same as address in config/hub.json: {local[1]}")
-        return local[1]
-    return tcp
 
 
 class Door:

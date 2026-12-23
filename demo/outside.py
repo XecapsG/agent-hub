@@ -33,10 +33,9 @@ def spoken(audio):
     raise Problem(409, "The demo does not recognize speech. Please type instead.")
 
 
-def catalog(verify=False):
-    rows = [dict(zip(("id", "company", "name", "cli", "billing", "command", "guide", "help"), row)) for row in accounts.PROVIDERS]
-    return {"providers": [{**row, "installed": True, "state": "Signed in" if row["id"] != "deepseek" else "Set up · API"} for row in rows],
-            "at": time.time(), "checked": verify}
+def catalog(verify=False, store=None):
+    return {"providers": [accounts.card(row, Path.home()/".local/bin"/row.programs[-1], "Set up · API" if row.id == "deepseek" else "Signed in", accounts.READY)
+                          for row in accounts.PROVIDERS], "at": time.time(), "checked": verify, "start": [], "alone": False}
 
 
 class NoConsultations(temporary.Consultations):

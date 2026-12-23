@@ -4,8 +4,9 @@ import {api,age,esc,when} from "./ui.js";
 import {decisionCounts} from "./attention.js";
 import {face} from "./faces.js";
 import {sayThis} from "./floating.js";
+import {reportLinks} from "./reports.js";
 import {controllerStatus} from "./rules.js";
-import {targets} from "./targets.js";
+import {providers,targets} from "./targets.js";
 
 const titles=Object.fromEntries(targets.filter(t=>t.kind==="controller").map(t=>[t.id,t.title]));
 const short=Object.fromEntries(targets.filter(t=>t.short).map(t=>[t.id,t.short]));
@@ -20,7 +21,7 @@ const ownGroups={waiting:tr`To do`};
 // A task that waits for the owner with a question stands there, also while somebody works on it.
 const inGroup=t=>t.ask?"yours":["queued","paused"].includes(t.group)?"waiting":t.group;
 const live={active:tr`Controller working`,idle:tr`Controller idle`,offline:tr`Controller offline`};
-const makers={claude:"Claude",codex:"Codex",gemini:"Gemini",neon:"Gemini",grok:"Grok",deepseek:"DeepSeek"};
+const makers=Object.fromEntries(providers.flatMap(p=>[[p.maker,p.name],[p.id,p.name]]));
 
 const lists={},opened=new Set(),drawn=new WeakMap();
 let summary=null,failed="",query="",page=null,open=()=>{};
@@ -33,13 +34,13 @@ const after={"":x=>x,start:x=>tr`started ${x}`,sign:x=>tr`last active ${x}`,was:
 const ago=(at,kind="")=>`<time data-ago="${esc(at)}" data-after="${kind}" title="${esc(when(at))}"></time>`;
 const go=(path,html,cls="",key="")=>`<button type="button" class="${cls}" data-go="${esc(path)}"${key?` data-key="${esc(key)}"`:""}>${html}</button>`;
 const boards=()=>(summary?.spaces||[]).filter(s=>s.space!=="host").map(s=>s.space);
-function who(owner=""){
+export function who(owner=""){
   if(owner==="host")return tr`The controller itself`;
   const [maker,role]=owner.split(":");
   return owner?[makers[maker]||maker,role].filter(Boolean).join(" · "):tr`not assigned yet`;
 }
 // Some workers leave no events on purpose. Then only their window, service or helper shows that they run.
-const running={window:tr`its window is open`,service:tr`its process is running`,agent:tr`its agent is open`,seat:tr`Controller working`,"unsure window":tr`a window is open, unclear for which task`,
+const running={window:tr`its window is open`,service:tr`its process is running`,thread:tr`Codex is working on it`,agent:tr`its agent is open`,seat:tr`Controller working`,"unsure window":tr`a window is open, unclear for which task`,
   "unsure agent":tr`an agent is open, unclear for which task`,"unsure seat":tr`the controller is busy, unclear with which task`};
 // Who works right now, with which model and which effort. The controllers choose it, the page only shows it.
 const efforts={none:say("Off"),minimal:tr`Minimal`,low:tr`Low`,medium:tr`Medium`,high:tr`High`,xhigh:tr`Very high`,max:tr`Max`,ultra:tr`Max`},CREW=6;
@@ -206,11 +207,11 @@ export function tasksPage(asked,icon){
   // One worker. The number leads to the task, the dot tells whether there was a sign in the last ten minutes.
   function hand(s,r,part){
     const quiet=r.idle||r.sign&&seconds()-r.sign>OLD,name=r.helper?r.name||tr`Unnamed agent`:r.name?who(r.name):makers[r.ai]||"";
-    const title=r.task?`${r.review?tr`Review: `:""}${r.title?esc(r.title):`<i class="ov-hidden">${tr`The title contains something like a path, so it is not shown here`}</i>`}`:
-      r.several?tr`Has ${r.several} tasks, unclear which one is in work`:r.helper||r.name?esc(name):tr`No matching task on the board`;
-    const facts=[r.task&&`<b>${esc(r.task)}</b>`,(r.task||r.several||!r.name&&!r.helper)&&esc(name),r.model&&esc((r.usual?.includes("model")?tr`Default`+" ":"")+r.model),r.since&&ago(r.since,"start"),
+    const title=r.task?`${r.review?tr`Review: `:""}${r.about||r.title?esc(r.about||r.title):`<i class="ov-hidden">${tr`The title contains something like a path, so it is not shown here`}</i>`}`:
+      r.several?tr`Has ${r.several} tasks, unclear which one is in work`:r.about?esc(r.about):r.helper||r.name?esc(name):tr`No matching task on the board`;
+    const facts=[r.task&&`<b>${esc(r.task)}</b>`,(r.task||r.several||r.about||!r.name&&!r.helper)&&esc(name),r.model&&esc((r.usual?.includes("model")?tr`Default`+" ":"")+r.model),r.since&&ago(r.since,"start"),
       r.told&&tr`known only from the task board`,r.idle?tr`open, idle`:quiet&&ago(r.sign,"sign"),!r.task&&!r.several&&(r.helper||r.name)&&tr`no matching task`].filter(Boolean);
-    const key=[part,s,r.task||r.key].join("/"),html=`<span class="ov-face" data-state="${quiet?"quiet":"working"}">${face(r.name?.includes(":")?r.name:makers[r.ai]||"",r.task?`task/${s}/${r.task}`:key)}</span>
+    const key=[part,s,r.task||r.key,r.about&&r.key].filter(Boolean).join("/"),html=`<span class="ov-face" data-state="${quiet?"quiet":"working"}">${face(r.name?.includes(":")?r.name:makers[r.ai]||"",r.task?`task/${s}/${r.task}`:key)}</span>
       <span class="ov-what"><b>${title}</b><small>${facts.map(f=>`<span>${f}</span>`).join("")}</small></span>${effort(r)}`;
     return r.task?go(`task/${s}/${r.task}`,html,"ov-task",key):`<div class="ov-task" data-key="${esc(key)}">${html}</div>`;
   }
@@ -221,7 +222,7 @@ export function tasksPage(asked,icon){
   }
   const item=(i,part)=>i.kind==="mark"?
     row("briefing/tasks/host",part+"/"+i.id,`<span class="portrait">${icon("check")}</span>`,esc(i.title),[tr`Marked by the controller`,tr`you ${ago(i.at,"said")}`],i.note?tr`As the controller understood it: ${esc(i.note)}`:""):
-    row(i.link||"briefing/reports/host",part+"/"+i.id,`<span class="portrait">${icon("page")}</span>`,esc(i.title),[tr`Reports`,ago(i.at)]);
+    `<div class="ov-report">${row(i.link||"briefing/reports/host",part+"/"+i.id,`<span class="portrait">${icon("page")}</span>`,esc(i.title),[tr`Reports`,ago(i.at)])}${reportLinks(i)}</div>`;
   const noBoard='<p class="ov-by">'+tr`These tasks come from the controller’s own list. Reports of the last 7 days are below.`+"</p>";
   function helpers(s){
     const h=help(s),id="help/"+s;
@@ -235,7 +236,7 @@ export function tasksPage(asked,icon){
   function note(s){
     if(s.space==="host"){
       const last=s.items?.[0];
-      return last?`<p class="ov-now">${esc(last.title)}</p><p class="ov-by">${last.kind==="mark"?tr`Latest mark by the controller`:tr`Latest report`} · ${ago(last.at)}</p>`:`<p class="ov-now none">${tr`No reports or marks in the last 7 days.`}</p>`;
+      return last?`<p class="ov-now">${esc(last.title)}</p>${last.kind==="mark"?"":reportLinks(last)}<p class="ov-by">${last.kind==="mark"?tr`Latest mark by the controller`:tr`Latest report`} · ${ago(last.at)}</p>`:`<p class="ov-now none">${tr`No reports or marks in the last 7 days.`}</p>`;
     }
     if(!s.now)return `<p class="ov-now none">${tr`The controller has not written an update on the task board yet.`}</p>`;
     const aged=seconds()-s.now.at>86400;
@@ -320,9 +321,9 @@ export function tasksPage(asked,icon){
   };
   root.addEventListener("click",e=>{
     // Marking text on a card is not a tap on it.
-    if(String(getSelection())&&!e.target.closest("button"))return;
+    if(String(getSelection())&&!e.target.closest("button,a"))return;
     const card=e.target.closest("[data-path]"),rest=e.target.closest("[data-open],[data-older]"),jump=e.target.closest("[data-jump]");
-    if(card&&!e.target.closest("button"))open(card.dataset.path);
+    if(card&&!e.target.closest("button,a"))open(card.dataset.path);
     if(rest){const id=rest.dataset.open||"older/"+rest.dataset.older;opened.has(id)?opened.delete(id):opened.add(id);draw();}
     if(jump)body.querySelector(`[data-group="${jump.dataset.jump}"]`)?.scrollIntoView({block:"start"});
   });

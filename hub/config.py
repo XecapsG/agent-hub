@@ -1,6 +1,8 @@
 """The settings: config/hub.json over the defaults below, which name nobody and nothing of one server."""
 import json
+import os
 from pathlib import Path
+import re
 
 ROOT = Path(__file__).resolve().parent.parent
 # Where this program finds its settings. The demo names a folder of its own before it loads anything else of the Hub.
@@ -20,6 +22,35 @@ DEFAULTS = {
 WAYS = {"tailscale": "Tailscale login", "device": "device sign-in"}
 
 
+spoken = ""  # "zh" or "en" once somebody has chosen it in `bin/hub setup`. Until then the terminal decides.
+
+
+def tongue():
+    return spoken or ("zh" if next(filter(None, map(os.environ.get, ("LC_ALL", "LC_MESSAGES", "LANG"))), "").lower().startswith("zh") else "en")
+
+
+def either(chinese, english):
+    """A sentence for the terminal, in its language. Everything on the page goes by hub/static/lang.js instead."""
+    return chinese if tongue() == "zh" else english
+
+
+def listen(origin, owners, tcp=None):
+    """Where to listen: 127.0.0.1:PORT, or None for the UNIX socket. Refuses what would carry the key in the open."""
+    def fits(ok, what):
+        if not ok:
+            raise ValueError("config/hub.json is wrong: "+what)
+    fits(len(owners) == 1, "with the sign-in `device` there is one person, so owners holds one name.")
+    local = re.fullmatch(r"http://(127\.0\.0\.1:([1-9][0-9]{0,4}))", origin)
+    fits(local and int(local[2]) <= 65535 or re.fullmatch(r"https://[a-z0-9][a-z0-9.-]*(:[1-9][0-9]{0,4})?", origin),
+         "with the sign-in `device`, address is https://NAME, or http://127.0.0.1:PORT for this server alone or an SSH tunnel. Plain http is not for other computers.")
+    fits(not origin.endswith(":443" if origin.startswith("https") else ":80"), "leave the usual port 443 or 80 out of address, because a browser does not send it.")
+    if local:
+        if tcp not in (None, local[1]):
+            raise ValueError(f"--tcp has to be the same as address in config/hub.json: {local[1]}")
+        return local[1]
+    return tcp
+
+
 NO_WAY = ('config/hub.json does not say how to sign in, or says it wrong. Write "sign_in": "device" (sign in once, the Hub remembers the device). '
           'Write "sign_in": "tailscale" only when Tailscale Serve stands in front.')
 NOBODY = ("config/hub.json names no owners, so nobody can sign in yet. Copy config/example.json to config/hub.json and put your name into owners.")
@@ -34,7 +65,7 @@ def installed():
     except FileNotFoundError:
         given = {}
     return {"brand": given.get("brand", "Agent Hub"), "slug": given.get("slug", "agents"), "address": given.get("address", ""),
-            "sign_in": given.get("sign_in"), "language": given.get("language", "English"), "claude_only": given.get("claude_only", []), "rules": given.get("rules", ""),
+            "sign_in": given.get("sign_in"), "project_root": given.get("project_root", ""), "page": given.get("page", ""), "language": given.get("language", "English"), "claude_only": given.get("claude_only", []), "rules": given.get("rules", ""),
             "workspaces": given.get("workspaces", ALONE), "ledger": given.get("ledger", {}),
             "usage": {"skip": ["backups"], "balance": "", "payer": "", "notes": {}, **given.get("usage", {})}}
 
@@ -51,6 +82,8 @@ def load_config(root=ROOT):
         raise ValueError(NO_WAY)
     cfg = {**DEFAULTS, **user, "thresholds": {**DEFAULTS["thresholds"], **user.get("thresholds", {})}}
     cfg["project_root"] = cfg["project_root"] or str(Path.home())
+    # The AI programs keep their records here, wherever the projects lie.
+    cfg["home"] = str(Path.home())
     return private_links(cfg, root / PRIVATE_LINKS)
 
 

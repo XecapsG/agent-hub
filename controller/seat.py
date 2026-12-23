@@ -88,8 +88,7 @@ def shelf(target):
 
 
 def offline(target):
-    return TARGETS[target].called+OFFLINE+(f"If that does not help, look at {unit(target)} with systemctl --user status in a terminal on the server." if target == "host" else
-                                            f"If that does not help, say so in the chat of {TARGETS['host'].title}.")
+    return TARGETS[target].called+OFFLINE+f"If that does not help, run systemctl --user enable --now {unit(target).removesuffix('.service')} in a terminal on the server."
 
 
 def identity(target="host"):
@@ -451,7 +450,7 @@ def exchange(payload, store=None):
     action, target = payload.get("action"), payload.get("target", "host")
     try:
         log = Log(store or hub_store(), target)
-        if target not in ("host", *STUDIOS) and not pin(target).is_file():
+        if target not in STUDIOS and not pin(target).is_file():
             # Never started yet, so there is no session to name.
             yield {"error": offline(target), "attempted": False}
             return

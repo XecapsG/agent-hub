@@ -7,17 +7,19 @@ from pathlib import Path
 import stat
 import time
 
+from . import providers
+from .names import SLUG
 from .store import Problem,dump,require
 from .targets import HOST_LEDGER, LEDGER as NAMES, SETTINGS, shown
 
-PROVIDERS = {"codex":"Codex","claude":"Claude","gemini":"Gemini / Antigravity",
-             "grok":"Grok","deepseek":"DeepSeek","openai":"OpenAI API"}
+PROVIDERS = {**{row.maker:row.called for row in providers.PROVIDERS},"gemini":"Gemini / Antigravity","openai":"OpenAI API"}
 # Accounts with a limit of their own. Two programs are called Grok: only the plan of the one from xAI (~/.grok-xai) is shown. Tokens of
 # the other one (~/.grok) still count in the sums of Grok.
-ACCOUNTS = {**PROVIDERS,"gemini":"Gemini","grok-xai":"Grok Build · this server"}
-# A project that holds the key of DeepSeek writes only what is left on the account. The Hub never sees the key.
+ACCOUNTS = {**PROVIDERS,"gemini":providers.BY_ID["neon"].bar,"grok-xai":"Grok Build · this server"}
+# A project that holds the key of DeepSeek writes only what is left on the account, and `balance` names its file. Without one,
+# controller/deepseek.py writes it for the key that the owner gave to `bin/hub setup`. The server never sees either key.
 PAID = SETTINGS["usage"]
-BALANCE = Path.home()/(PAID["balance"] or ".local/share/none")
+BALANCE = Path.home()/(PAID["balance"] or f".local/share/{SLUG}-hub/deepseek-balance.json")
 CURRENCIES = {"CNY":"¥","USD":"$"}
 RENEWED = 65*60  # The project writes it every half hour and leaves the file alone when a request fails.
 UNKNOWN = "No project"
@@ -290,7 +292,12 @@ def balance(path=None, now=None):
     if (type(at) not in (int,float) or not now-366*86400<at<=now+30 or not isinstance(currency,str) or currency not in CURRENCIES
             or type(total) not in (int,float) or not -1e7<total<1e7):
         return None
-    return {"at":at,"total":round(total,2),"sign":CURRENCIES[currency],"old":now-at>RENEWED}
+    result={"at":at,"total":round(total,2),"sign":CURRENCIES[currency],"old":now-at>RENEWED}
+    # An account can hold money in both currencies. A rest of less than one is left out.
+    others=value.get("others")
+    more=[{"sign":CURRENCIES[o["currency"]],"total":round(o["total"],2)} for o in (others if isinstance(others,list) else [])[:4]
+          if isinstance(o,dict) and o.get("currency") in ("CNY","USD") and type(o.get("total")) in (int,float) and 1<=o["total"]<1e7]
+    return {**result,"others":more} if more else result
 
 
 def observe_claude(store, windows, now=None):
@@ -313,6 +320,32 @@ def observe_claude(store, windows, now=None):
 def claude_limits(store, now=None):
     at, rows = store.cache("usage/claude")
     return rows if rows and (now or time.time())-at < 1800 else None
+
+
+def spent(store, now=None):
+    """The AIs whose account has nothing left right now, with the time when it renews: {"claude": 1790000000}. None: nobody knows when."""
+    now, found = now or time.time(), {}
+    with store.db() as db:
+        limits = cached(db)["limits"]
+    at, rows = store.cache("usage/claude")
+    if rows:
+        limits["claude"] = {"at": at, "windows": rows}
+    for row in providers.PROVIDERS:
+        account = limits.get(row.reading) or {"windows": ()}
+        # A full window stays full until it renews. Without that time only a fresh reading counts.
+        full = [w["reset"] for w in account["windows"] if w["used"] >= 100 and (row.maker != "gemini" or w["label"].startswith("Gemini"))
+                and (w["reset"] > now if w.get("reset") else now-account["at"] <= 1800)]
+        if full:
+            found[row.maker] = max(full, key=lambda reset: reset or float("inf"))
+    # What Claude Code was told when it asked, whatever the figures say.
+    from .shifts import suggestion
+    note = suggestion(store, now)
+    if note and note["kind"] == "quota":
+        found["claude"] = note["reset"]
+    money = balance(now=now)
+    if money and not money["old"] and money["total"] <= 0 and not money.get("others"):
+        found["deepseek"] = None
+    return found
 
 
 def quota(store, now=None):

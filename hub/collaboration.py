@@ -29,7 +29,8 @@ def root_for(cfg, space):
     if (not cfg.get("project_root") or project in cfg.get("exclude", ()) or
             cfg.get("projects", {}).get(project, {}).get("hidden")):
         raise Problem(404, "The workbench is not available")
-    return Path(cfg["project_root"]) / project
+    # `home` is there only in settings that were read from the file, and then the table knows the place.
+    return TARGETS[space].folder if cfg.get("home") else Path(cfg["project_root"]) / project
 
 
 def board(store, cfg, space):

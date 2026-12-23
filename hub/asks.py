@@ -29,7 +29,7 @@ from .targets import HUB, TARGETS, shown, workspaces
 from .words import upper
 
 HOLD, OPEN, BATCH, RECENT, NOTES = 20, 20, 10, 30, 20
-QUESTION, OPTION, WHY, LINE, WORDS = 120, 40, 300, 200, 4000
+QUESTION, OPTION, WHY, LINE, WORDS = 120, 40, 300, 200, 16000  # An answer may be a whole report. The page has the same number.
 WAITING = "decided IS NULL AND withdrawn IS NULL"
 DROPPED = 0  # The choice Never mind of a board decision. Options count from 1.
 CHAT = "chat"  # In place of the owner's login: the controller noted an answer from the chat.
@@ -359,6 +359,16 @@ def undo(store, actor, number):
     return {"undone": number}
 
 
+def together(rows):
+    """As many of the first answers as one message can hold. The others follow in the next one."""
+    size = 0
+    for n, row in enumerate(rows):
+        size += len(row["words"])
+        if n and size > WORDS:
+            return rows[:n]
+    return rows
+
+
 def message(rows):
     parts = []
     for row in rows:
@@ -406,6 +416,7 @@ def release(store, now=None):
                 number = db.execute(put, (target, question(row), now)).lastrowid
                 db.execute("UPDATE ask_notes SET message=? WHERE id=?", (number, row["id"]))
             rows = db.execute(f"SELECT * FROM asks WHERE {due} AND seat=? ORDER BY decided,id LIMIT ?", (now-HOLD, target, BATCH)).fetchall()
+            rows = together(rows)
             if rows:
                 number = db.execute(put, (target, message(rows), now)).lastrowid
                 db.executemany("UPDATE asks SET message=? WHERE id=?", [(number, r["id"]) for r in rows])

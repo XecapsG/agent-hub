@@ -23,6 +23,11 @@ class Unavailable(Exception):
     pass
 
 
+def claude_holds():
+    """Whether Claude has the host chat. Only a server where Codex once had it has a pointer to that session, and there a file says who has it now."""
+    return OPUS_SEAT.exists() or not POINTER.exists()
+
+
 def duty():
     # systemd can still report the shared tmux server active after Codex left.
     if OPUS_SEAT.exists():

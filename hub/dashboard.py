@@ -15,7 +15,7 @@ from .words import many
 
 
 def collect(cfg, now):
-    home = Path(cfg["project_root"])
+    home = Path(cfg.get("home") or cfg["project_root"])
     projects = system.discover(cfg)
     hardware = system.hardware(cfg, now)
     disks = system.disks(cfg, now)
@@ -30,7 +30,7 @@ class Sampler:
     def __init__(self, store, cfg, collect_fn=collect, size_fn=system.size_project):
         self.store, self.cfg = store, cfg
         self.collect_fn, self.size_fn = collect_fn, size_fn
-        self.stop, self.watch = threading.Event(), None
+        self.stop, self.watch, self.repos = threading.Event(), None, None
 
     def sample(self):
         at = time.time()
@@ -93,6 +93,11 @@ class Sampler:
         self.watch = self.watch or Watch(self.store, self.cfg)
         self.watch.look()
 
+    def repos_pass(self):
+        from .repos import Watch
+        self.repos = self.repos or Watch(self.store, self.cfg)
+        self.repos.look()
+
     def health_pass(self):
         from .health import read
         read(self.store)
@@ -100,10 +105,11 @@ class Sampler:
     def start(self):
         from .usage import INTERVAL
         from .versions import Proof
+        from .repos import EVERY as REPOS_EVERY
         proof = Proof(self.store.path.parent.parent)
         for fn, interval in ((self.answers_pass, 2), (self.sample, 30), (self.size_pass, 300), (self.usage_pass, INTERVAL),
                              (self.claude_pass, INTERVAL), (self.preview_pass, 300), (self.briefs_pass, 600), (self.backup_pass, 3600),
-                             (self.health_pass, 20), (self.load_pass, resources.EVERY), (proof.step, 60)):
+                             (self.health_pass, 20), (self.load_pass, resources.EVERY), (self.repos_pass, REPOS_EVERY), (proof.step, 60)):
             threading.Thread(target=self.loop, args=(fn, interval), daemon=True).start()
 
 

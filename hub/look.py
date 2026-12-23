@@ -6,9 +6,9 @@ import threading
 import time
 
 from .store import require
-from .targets import IDENT
+from .targets import AIS, IDENT
 
-MODELS = {"claude", "codex", "gemini", "grok", "deepseek"}
+MODELS = set(AIS)
 INDEX = Path(__file__).parent/"static/img/bg/index.json"
 SEATS = 500  # Agents that keep their own face.
 FACE = re.compile("("+"|".join(sorted(MODELS))+")_[0-9]{1,2}")

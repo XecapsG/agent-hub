@@ -16,7 +16,7 @@
 
 ## 一分钟先看看
 
-有 Linux 和 Python 3.12 就够了，什么都不用装，也不需要任何账号。
+有 Linux 和 Python 3.12 或更新的版本就够了（我们用 3.12 测试），[Windows 可以用 WSL 2](#在-windows-上)。什么都不用装，也不需要任何账号。
 
 ```
 git clone https://github.com/XecapsG/agent-hub.git
@@ -24,9 +24,40 @@ cd agent-hub
 bin/hub demo --lang zh
 ```
 
-打开 `http://127.0.0.1:8190`。换端口加 `--port 8191`。如果演示开在远处的服务器上，先在自己电脑上运行 `ssh -L 8190:127.0.0.1:8190 you@server`，再在自己电脑上打开同一个地址。
+它会打印两行字，然后一直占着这个终端，直到你按 Ctrl+C：
 
-这是完整的页面，项目、对话和数字都是编的，回答来自事先写好的脚本，不连接任何 AI、账号或网络。按 Ctrl+C 结束，临时文件会一起删掉。不写 `--lang zh` 就是英文，这一页的图都来自英文的演示。
+```
+Agent Hub 演示已打开：http://127.0.0.1:8190/
+里面的项目、对话和数字都是编的，不连接任何 AI、账号或网络。按 Ctrl+C 结束，临时文件会一起删掉。
+```
+
+接着自己在浏览器里打开这个地址。换端口加 `--port 8191`。如果演示开在远处的服务器上，先在自己电脑上运行 `ssh -L 8190:127.0.0.1:8190 you@server`，再在自己电脑上打开同一个地址。
+
+这是完整的页面，但项目、对话、数字、设备，连时钟都是编的，回答来自事先写好的脚本。内容用哪种语言，在启动时就定了：写 `--lang zh` 是中文，不写是英文。设置里的语言开关只换页面本身的文字。这一页的图都来自英文的演示。
+
+**头五分钟可以这样看：**
+
+1. **回答一个问题。** 右上角的数字是等你定的事。点开，选一个，发送，总控会在对话里答复。
+2. **给总控写一句话。** 上面的圆环是各个项目。选一个，问问进展，或者提一个修改。任务由总控来建、来改，你只管说，所以没有“新建任务”的按钮。你在对话里写的话可能会变成任务，问句也一样。
+3. **打开上面的“任务”**，看谁在做什么。点一个任务能看到它的经过。
+4. **打开左下角的“设置”**（手机上先点菜单按钮）：语言、壁纸、AI 账号都在里面。
+
+`bin/hub demo --export 文件夹` 把同一个演示写成普通文件，中英文都在里面。放到任何能放网页的地方就能打开，比如 GitHub Pages，不用服务器。
+
+## 在 Windows 上
+
+Hub 是 Linux 程序。在 Windows 上，它在 WSL 2 里运行，也就是微软给 Windows 10（2004 或更新的版本）和 11 提供的 Linux。
+
+1. [安装 WSL](https://learn.microsoft.com/zh-cn/windows/wsl/install)：用管理员身份打开 PowerShell，运行 `wsl --install`，然后重启。装好的是 Ubuntu 和 WSL 2。
+2. 打开 Ubuntu，在里面克隆和运行 Hub。放在自己的 Linux 主目录里，不要放在 `/mnt/c` 下面：从 Linux 读写 Windows 盘上的文件[比较慢](https://learn.microsoft.com/zh-cn/windows/wsl/filesystems)。
+3. 在 Windows 的浏览器里打开它打印的地址。WSL 会[把 `localhost` 接过去](https://learn.microsoft.com/zh-cn/windows/wsl/networking)。
+
+`bin/hub setup` 的后台服务需要 systemd。`wsl --install` 装的当前版 Ubuntu [默认就开着](https://learn.microsoft.com/zh-cn/windows/wsl/systemd)。没开的话，`bin/hub setup --check` 会告诉你。
+
+有两件事要先知道：
+
+- **我们还没有在 Windows 电脑上试过。** 这一节是照微软的文档写的。
+- **没有终端开着的时候，WSL 可能会停掉里面的 Linux，Hub 也就跟着停了。** 微软写明，[systemd 服务不会让它一直开着](https://learn.microsoft.com/zh-cn/windows/wsl/systemd)。所以想让 Hub 运行，就留一个 Ubuntu 窗口开着。
 
 ## 能做什么
 
@@ -83,7 +114,7 @@ AI 的问题不会淹没在对话里。每一条都写明为什么要定、花�
 
 ### 自己的样子
 
-六张壁纸，可以用在整个 Hub、一个项目或者单独一个对话，也可以每天换一张。亮度和透明度自己调。壁纸都是风景，用 OpenAI 的画图功能按文字描述专门画的，许可证和代码相同。页面默认是英文，在设置里点一下就换成中文。
+54 张壁纸，可以用在整个 Hub、一个项目或者单独一个对话，也可以每天换一张，另外有 20 张对话头像，每家 AI 还有一个小人。亮度和透明度自己调。这些图是用 AI 为这个项目画的，其中一部分照着别的作者设计的人物画，所以有[单独的许可证](LICENSE-PICTURES.md)，不能商用。页面默认是英文，在设置里点一下就换成中文。
 
 ![设置：语言、壁纸、亮度和透明度](docs/pictures/wallpapers.webp)
 
@@ -99,30 +130,37 @@ AI 的问题不会淹没在对话里。每一条都写明为什么要定、花�
 
 ## 用在自己的项目上
 
-**这部分还没做完。** 演示今天就能用。接自己的项目还在做，之后的更新会带来一步步引导的 `bin/hub setup`。在那之前：
+```
+bin/hub setup
+```
 
-- **能用的：** 看自己项目的页面、登录、电脑占用、用量、计划。
-- **还不能用的：** 和服务器总控（`host`）的对话，所以也不能在页面上开新项目。项目的文件夹如果不是直接放在主目录下，Hub 会启动不了。
-- **还没在第二台服务器上试过的：** 和自己项目的对话。
+它先看看这台电脑，问你的名字、语言和放项目的文件夹，陪你登录每一家 AI，建好第一个项目，把一切启动起来，最后给出让浏览器进来的链接。每次改动之前都会先问，并给你看要写什么。它不安装任何东西，也不需要管理员权限。随时可以停下，再运行一次就接着做没做完的。
 
-想先试试的话，需要熟悉终端。
+[docs/setup.md](docs/setup.md)（英文）写了怎样自己一步步来，以及没有 systemd 时怎么办。
 
-1. 把 `config/example.json` 复制成 `config/hub.json`，在 `owners` 里写上自己，在 `workspaces` 里写上项目，`folder` 是主目录下那个文件夹的名字。把 `language` 改成 `"Simplified Chinese"`，AI 就用中文给你写。
-2. 运行 `bin/hub serve`。
-3. 在另一个终端运行 `bin/hub login`，打开它给的链接。这个浏览器会被记住。
-4. 项目的总控需要已经登录的 [Claude Code](https://code.claude.com/docs)，装在 `~/.local/bin/claude`。启动之前请先知道：
+**这部分是新的。** 整个过程用 AI 程序和 systemd 的替身从头到尾试过，还没有在第二台服务器上用真的账号试过。看演示用不着它。
 
-   - 它一启动就会开始一轮工作，用的是你 Claude 账号的额度，默认是 Opus 5.6、强度 `xhigh`，两样都能在页面上改。
-   - 它用 `auto` 权限模式：执行命令之前不会问任何人。一律拒绝的只有 `sudo`、`su`、`pkexec` 和 `doas`。
+### 接上你的 AI 账号
 
-   ```
-   python3 -B -m controller.desk first
-   ```
+Hub 自己不带 AI，也不卖 AI，用的是你在服务器上登录的账号，条款和费用按各家的来。
 
-   `first` 是工作区的 `id`。这条命令开着，总控就在。
-5. 想让 Codex 代班才需要 Codex。Hub 自己的工具给已配置的项目打开的 Codex 会话，能读写你所有的文件，不只是项目的文件夹。需要代班的话，写一份 `config/stand-in.json`，按项目列出 Codex 不能看的文件，例子在 `demo/config/stand-in.json`。没写进去的项目不能代班。
+| | 在 Hub 里 | 登录命令 |
+|---|---|---|
+| Claude | **对话由它来答**，所以先接它 | `claude auth login` |
+| Codex | 当助手，也能替 Claude 代班 | `codex login --device-auth` |
+| Gemini | 当助手 | `agy login --no-browser` |
+| Grok | 当助手 | `grok login --device-auth` |
+| DeepSeek | 当助手，按量付费 | `bin/hub setup deepseek` |
 
-AI 给你写字用的语言，和页面的语言是分开的。
+每家的程序要你自己从官方页面安装，也由你自己在终端或浏览器里登录。`bin/hub setup` 会替你打开这些登录，`bin/hub setup claude` 只接一家。页面的“设置 → AI 账号”里能看到每个账号的状态。Hub 从不接触这些程序的密码、验证码或令牌。只有 DeepSeek 的密钥要在 setup 里输入，存在只有你能读的文件里。官方安装页和怎样再加一家，见 [docs/providers.md](docs/providers.md)（英文）。
+
+### 开始对话之前
+
+- 总控用 Claude Code 的 `auto` 权限模式：执行命令之前不会问任何人。一律拒绝的有 `sudo`、`su`、`pkexec` 和 `doas`。
+- 它用的是你 Claude 账号的额度，默认是 Opus 5.6、强度 `xhigh`，两样都能在页面上改。setup 建好的对话会等你的第一条消息，在那之前不花额度。
+- 想让 Codex 代班才需要 Codex。Hub 自己的工具给已配置的项目打开的 Codex 会话，能读写你所有的文件，不只是项目的文件夹。需要代班的话，写一份 `config/stand-in.json`，按项目列出 Codex 不能看的文件，例子在 `demo/config/stand-in.json`。没写进去的项目不能代班。
+
+AI 给你写字用的语言由 `config/hub.json` 里的 `language` 决定，和页面的语言是分开的。
 
 页面会显示 Linux 能报告的温度和风扇。想自己挑几个、过热时收到提醒，就写在 `sensors` 里，例如 `{"label": "处理器", "chip": "coretemp", "sensor": "Package id 0", "warn": 85, "crit": 95}`。
 
@@ -159,11 +197,10 @@ AI 给你写字用的语言，和页面的语言是分开的。
 
 ## 还缺什么
 
-- **引导安装。** 接自己的项目还没做完，见[上面](#用在自己的项目上)。
 - **语音输入。** 页面能录音，也有按钮，但配套的语音识别不在这个版本里。
 - **多人使用。** 一台服务器只给一个人用。
 - **画好的角色。** 现在每个 AI 只有一张简单的脸。
-- **别的系统。** 只在一台 Linux 服务器上用 Chrome 试过。
+- **别的系统。** 只在一台 Linux 服务器上用 Chrome 试过，[Windows](#在-windows-上) 还没有试过。
 
 ## 语言
 
@@ -171,4 +208,4 @@ AI 给你写字用的语言，和页面的语言是分开的。
 
 ## 许可证
 
-[MIT](LICENSE)。Claude、Codex、Gemini、Grok、DeepSeek 是各家公司的名字，这个项目和它们没有关系。
+代码用 [MIT](LICENSE)。壁纸、头像和小人用 [CC BY-NC-SA 4.0](LICENSE-PICTURES.md)，人物照 [ZipZipPipe](https://space.bilibili.com/4168597) 的设计再创作，其中鲸鱼娘来自 [@上善无形](https://space.bilibili.com/4456176) 的原创角色。Claude、Codex、Gemini、Grok、DeepSeek 是各家公司的名字，这个项目和它们没有关系。

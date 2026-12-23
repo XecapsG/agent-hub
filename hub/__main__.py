@@ -25,6 +25,8 @@ def run(argv, root):
     parser = argparse.ArgumentParser(prog="hub")
     subs = parser.add_subparsers(dest="cmd", required=True)
     subs.add_parser("serve").add_argument("--tcp", metavar="127.0.0.1:8190")
+    # bin/hub starts controller/setup.py itself, because this program cannot be loaded without settings. Here it is only named.
+    subs.add_parser("setup", help="Connect your AIs, make the first project and start everything: bin/hub setup")
     login = subs.add_parser("login", help="With `sign_in: device`: a link that signs one browser in, once and for ten minutes")
     login.add_argument("--list", action="store_true", help="Show the devices that are signed in")
     login.add_argument("--remove", metavar="ID", help="Throw a device out, or all of them: --remove all")
@@ -40,13 +42,16 @@ def run(argv, root):
     shift.add_argument("holder", nargs="?", choices=("codex", "claude"))
     report = subs.add_parser("report", help="Tell the owner about one finished big task or important version")
     # Added projects are known only after the database is open, so each command checks the id itself.
-    report.add_argument("space", metavar="WORKSPACE")
-    report.add_argument("--title", required=True, help="One line, at most 60 characters")
-    report.add_argument("--summary", required=True, help="Plain words, at most 600 characters")
+    report.add_argument("space", metavar="WORKSPACE", nargs="?", help="Not needed with --add")
+    report.add_argument("--title", help="One line, at most 60 characters")
+    report.add_argument("--summary", help="Plain words, at most 600 characters")
     report.add_argument("--picture", nargs="+", action="extend", default=[], metavar="FILE",
                         help="At most 8 PNG, JPEG or WebP files, absolute or relative to the project folder")
     report.add_argument("--task", nargs="+", action="extend", default=[], metavar="ID")
-    report.add_argument("--link", default="", metavar="ROUTE", help=f"A workspace page, such as pictures/{EXAMPLE}/head-1")
+    report.add_argument("--link", action="append", default=[], metavar="NAME=ADDRESS[|WHO]",
+                        help=f"Up to five times: an https address, a workspace page such as pictures/{EXAMPLE}/head-1, or a file in a public "
+                             "folder of the project. WHO is a short word on who can open it. A workspace page may stand without a name")
+    report.add_argument("--add", type=int, metavar="ID", help="Add the --link to a report that exists. It does not become unread again")
     align = subs.add_parser("align", help="Correct which owner message led to which tasks. Without options: list recent messages")
     align.add_argument("space", metavar="WORKSPACE")
     align.add_argument("--message", type=int, metavar="ID", help="Message number, or 0 when no owner message led to the tasks")
@@ -147,6 +152,8 @@ def run(argv, root):
     project.add_argument("--model", default="claude-opus-5-6")
     project.add_argument("--effort", default="xhigh")
     args = parser.parse_args(argv)
+    if args.cmd == "setup":
+        parser.error("start it as bin/hub setup")
     try:
         cfg = load_config(root)
         store = Store(root/"data/hub.sqlite3")
@@ -188,7 +195,15 @@ def run(argv, root):
                 result = contexts.listing(store)
         elif args.cmd == "report":
             from . import reports
-            result = reports.add(store, cfg, actor, args.space, args.title, args.summary, args.picture, args.task, args.link)
+            if args.add is not None:
+                require(not (args.space or args.title or args.summary or args.picture or args.task), "--add goes only with --link.")
+                result = reports.add_links(store, cfg, args.add, args.link)
+            else:
+                require(args.space and args.title and args.summary, "Give the workspace, --title and --summary.")
+                result = reports.add(store, cfg, actor, args.space, args.title, args.summary, args.picture, args.task, links=args.link)
+                if not args.link:
+                    # Beside the JSON, which programs read.
+                    print(reports.HINT.format(result["id"]), file=sys.stderr)
         elif args.cmd == "ask":
             from . import asks
             asks.require(args.space in TARGETS, "There is no such chat.")

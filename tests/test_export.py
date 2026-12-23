@@ -1,0 +1,129 @@
+"""The demo as plain files. A few actions are recorded from the real demo in both languages. tests/alone_check.mjs then runs the script of
+the page and compares it with the server, document by document."""
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from demo import export, record
+
+ROOT = Path(__file__).resolve().parents[1]
+STATIC = ROOT/"hub/static"
+# A public copy has no pictures with figures and no tool that keeps them back.
+here = unittest.skipUnless((ROOT/"tools/public_copy.py").is_file(), "only where the pictures of this server are")
+# What the page asks for by name. alone.js answers these. A new one has to be taught there first, and to alone_check.mjs.
+API = {"alignment", "asks", "brief", "briefing", "client", "contexts", "engine", "git", "health", "load", "look", "overview", "pictures", "plans", "reports", "requests", "rules", "ultra", "usage"}
+CONTROLLER = {"accounts", "answer", "asset", "consult", "decide", "history", "project", "send", "shift", "status", "task", "voice", "watch", "upload", ""}
+
+
+class Export(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.folder = Path(tempfile.mkdtemp())
+        cls.addClassCleanup(shutil.rmtree, cls.folder)
+        cls.recordings, ends = {}, {}
+        run = lambda *more: subprocess.Popen([sys.executable, "-s", "-E", "-B", "-m", "demo.record", *more], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        for language, only in (("en", "send/weather"), ("zh", "decide/2/1")):
+            both = [run(language, "--only", only, "--ends"), run(language, "--probe")]
+            said = [program.communicate() for program in both]
+            if any(program.returncode for program in both):
+                raise AssertionError(said[0][1].decode()+said[1][1].decode())
+            now, later = (json.loads(output) for output, _ in said)
+            ends[language] = now.pop("ends")
+            cls.recordings[language] = [now, later]
+        cls.files = export.files(cls.recordings)
+        export.write(cls.folder/"out", cls.files)
+        (cls.folder/"ends.json").write_text(json.dumps(ends))
+
+    def test_nothing_was_refused(self):
+        for now, _ in self.recordings.values():
+            self.assertEqual(now["refused"], [])
+
+    def test_the_page_says_what_the_server_says(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        said = subprocess.run([node, ROOT/"tests/alone_check.mjs", self.folder/"out", self.folder/"ends.json"], capture_output=True, text=True, timeout=300)
+        self.assertEqual(said.returncode, 0, said.stderr)
+        out = json.loads(said.stdout.splitlines()[-1])
+        self.assertEqual(out["different"], [])
+        self.assertEqual(out["unanswered"], [])
+        self.assertGreater(out["compared"], 500)
+        self.assertGreater(out["asked"], 300)
+
+    def test_every_call_of_the_page_is_known(self):
+        text = "\n".join(content.decode() for name, content in self.files.items() if name.endswith(".js") and name not in ("alone.js", "english.js", "chinese.js"))
+        self.assertEqual({m.split("/")[0] for m in re.findall(r'\bapi\(\s*["`]([a-z/]+)', text)}-API, set())
+        self.assertEqual(set(re.findall(r'["`]/controller/([a-z]*)', text))-CONTROLLER, set())
+        # A file behind the link of a report is only on a server. The story has no such link, and alone.js says that the part is missing.
+        self.assertEqual({m for m in re.findall(r'fetch\(["`]/([a-z]+)', text)}-{"api", "controller", "login", "reports"}, set())
+        for now, _ in self.recordings.values():
+            self.assertEqual([link for item in now["docs"]["reports"]["items"] for link in item["links"] if link["kind"] == "file"], [])
+
+    def test_the_folder_can_go_out(self):
+        self.assertEqual([line for line in export.wrong(self.files) if "names.txt" not in line], [])
+        page = self.files["index.html"].decode()
+        self.assertTrue(page.startswith("<!DOCTYPE html>"))
+        self.assertRegex(page, r'<title>[^<]+</title>\n<meta name="claude:search" content="[^"]{50,600}">')
+        for name in re.findall(r'(?:src|href)="([^"#]+)"', page):
+            self.assertIn(name, self.files)
+        for name, content in self.files.items():
+            if name.endswith(".js"):
+                # Older versions of Safari start other modules too early when one of them waits.
+                self.assertNotRegex(content.decode(), r"(?m)^(?:export )?(?:const|let|var)[^\n=]*=\s*\(?await |^await ")
+            for used in re.findall(r"url\(([^)\"']+)\)", content.decode()) if name.endswith(".css") else ():
+                self.assertTrue(used.startswith(("data:", "#")) or used in self.files, f"{name}: {used}")
+
+    @here
+    def test_figures_are_only_there_when_asked_for(self):
+        with_them = export.files(self.recordings, figures=True)
+        listed = lambda files: {p["id"] for p in json.loads(files["img/bg/index.json"])["pictures"]}
+        self.assertEqual(listed(self.files), set(export.LANDSCAPES))
+        self.assertEqual(listed(with_them), set(export.LANDSCAPES+export.OLDER+export.WITH_FIGURES))
+        self.assertEqual(json.loads(self.files["img/pet/pet.json"])["characters"], {})
+        self.assertFalse([name for name in self.files if "/pet/" in name and name.endswith(".webp")])
+        # A drawn picture of this server under a name of the simple ones would be the worst mistake.
+        for name, content in self.files.items():
+            if name.startswith("img/") and not name.startswith("img/bg/") and (STATIC/name).is_file():
+                self.assertNotEqual(content, (STATIC/name).read_bytes(), name)
+        other = {name for name in {*self.files, *with_them} if self.files.get(name) != with_them.get(name)}
+        self.assertEqual({name for name in other if not name.startswith("img/")}, {"index.html", "alone.js", "app-192.png"})
+        self.assertIn(b'name="robots" content="noindex', with_them["index.html"])
+        self.assertEqual([line for line in export.wrong(with_them) if "names.txt" not in line], [])
+        self.assertTrue(all(p["who"] in ([], ["", ""]) for p in json.loads(with_them["img/bg/index.json"])["pictures"]))
+        self.assertTrue(set(export.WALLS.values()) <= set(export.LANDSCAPES))
+
+    @here
+    def test_wallpapers_have_english_names(self):
+        english = (STATIC/"english.js").read_text()
+        for picture in json.loads((STATIC/"img/bg/index.json").read_text())["pictures"]:
+            if picture["id"] in export.LANDSCAPES+export.OLDER+export.WITH_FIGURES:
+                self.assertIn(f'"{picture["title"]}":', english)
+
+    def test_a_foreign_folder_is_left_alone(self):
+        place = self.folder/"mine"
+        place.mkdir()
+        (place/"letter.txt").write_text("x")
+        with self.assertRaises(SystemExit):
+            export.write(place, {"index.html": b""})
+        self.assertTrue((place/"letter.txt").exists())
+
+
+class Differences(unittest.TestCase):
+    def test_lists_keep_their_order(self):
+        rows = lambda *names: [{"id": n} for n in names]
+        self.assertIsNone(record.difference(rows(1, 2), rows(1, 2)))
+        self.assertEqual(record.difference(rows(1, 2), rows(1, 2, 3))["at"], [[3, True, {"id": 3}]])
+        self.assertEqual(record.difference(rows(1, 2), rows(3, 1, 2))["at"], [[3, None, {"id": 3}]])
+        self.assertEqual(record.difference(rows(1, 2), rows(1, 3, 2))["at"], [[3, 1, {"id": 3}]])
+        self.assertEqual(record.difference(rows(1, 2, 3), rows(3, 1, 2))["at"], [[3, None]])
+        self.assertEqual(record.difference(rows(1, 2), rows(2))["-"], [1])
+        self.assertEqual(record.difference({"n": 1, "a": "x"}, {"n": 3, "b": True}), {"{": {"n": {"+": 2}}, "*": {"b": True}, "-": ["a"]})
+
+
+if __name__ == "__main__":
+    unittest.main()

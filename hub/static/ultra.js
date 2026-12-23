@@ -1,9 +1,9 @@
 import {english,language,large,lower,many,say,starter,tr} from "./lang.js";
 import {api,esc,age,when,source,tick,opt,empty} from "./ui.js";
 import {agentFor,controllerStatus,linkFor,sessionNote} from "./rules.js";
-import {targets} from "./targets.js";
+import {providers,targets} from "./targets.js";
 import {chat,noteOf,startChats} from "./chat.js";
-import {crewLine,helpersBox,helping,showHelpers,startOverview,tasksPage} from "./overview.js";
+import {crewLine,helpersBox,helping,showHelpers,startOverview,tasksPage,who} from "./overview.js";
 import {decisionCounts} from "./attention.js";
 import {hostView} from "./ultra-host.js";
 import {dispose,thumbnails,viewer} from "./ultra-viewer.js";
@@ -51,7 +51,7 @@ const icons = {
 const duo=new Set(["image","settings","pin","layers","agent","search","archive","clock","brush","book","page"]);
 const icon = name => '<svg class="i'+(duo.has(name)?' duo':'')+'" aria-hidden="true" viewBox="0 0 24 24"><path d="'+icons[name]+'"/></svg>';
 document.querySelectorAll("[data-icon]").forEach(node => node.innerHTML = icon(node.dataset.icon));
-if(/Mac|iPhone|iPad/.test(navigator.platform)) $("kbd").textContent = "⌘ K";
+if(/Mac|iPhone|iPad/.test(navigator.platform)){$("kbd").textContent="⌘ K";$("#searchOpen").title=$("#searchOpen").title.replace("Ctrl K","⌘ K");}
 
 
 // Each controller runs one workspace. An agent only has a chat inside its parent workspace: no tab, board or tools.
@@ -65,7 +65,7 @@ const chatFace=id=>agents.has(id)?agentFace(agents.get(id)):face(agentFor(id),"c
 const pages=Object.fromEntries(targets.map(t=>[t.id,t.page||{}]));
 const named=names=>Object.fromEntries(Object.entries(names||{}).map(([key,name])=>[key,say(name)]));
 const tools={
- host:{plan:tr`Plan`,requests:tr`Resource requests`,server:tr`Hardware and services`,projects:tr`Projects and agents`,storage:tr`Storage`,usage:tr`Usage and quota`,contexts:tr`Context size`,accounts:tr`AI accounts`,rules:tr`General rules`}
+ host:{plan:tr`Plan`,requests:tr`Resource requests`,server:tr`Hardware and services`,projects:tr`Projects and agents`,storage:tr`Storage`,usage:tr`Usage and quota`,contexts:tr`Context size`,accounts:tr`AI accounts`,rules:tr`General rules`,git:"Git"}
 };
 // Any other workspace starts without tools of its own. The colours come with the table.
 const shortNames=Object.fromEntries(targets.filter(t=>t.short).map(t=>[t.id,t.short]));
@@ -75,7 +75,7 @@ const brand=$("#home>span").textContent;
 const colours=new CSSStyleSheet();
 colours.replaceSync(targets.filter(t=>t.colour).map(t=>`[data-space="${t.id}"]{--space:${t.colour}}`).join(""));
 document.adoptedStyleSheets=[...document.adoptedStyleSheets,colours];
-const states={active:tr`In progress`,blocked:tr`Blocked`,review:tr`To review`,paused:tr`Paused`,queued:tr`Queued`,done:tr`Done`};
+const states={active:tr`In progress`,blocked:tr`Blocked`,review:tr`In review`,paused:tr`Paused`,queued:tr`Queued`,done:tr`Done`};
 const scopes=Object.keys(projects), store={}, offline={}, loads={}, draft=new Map(), positions=new Map(), temps=new Map();
 const view=$("#view"),sheet=$("#sheet"),panel=$("#panel"),main=$("main");
 const uid=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");
@@ -92,7 +92,10 @@ function label(t){
 const unfolded=new Set();
 // The owner mostly talks to the controller, so the task box starts shut and remembers being opened.
 try{if(localStorage.getItem(HUB+"-tasks")==="open")unfolded.add("tasks");}catch{/* Private window. */}
+// Tasks and reports have no workspace in their address, so a page that loads again asks for the last one.
+const LAST=HUB+"-space";
 let space="host",current="",previous="chat/host",epoch=0,editor=null,card=null,pinned=false,dashboard;
+try{if(scopes.includes(sessionStorage.getItem(LAST))){space=sessionStorage.getItem(LAST);previous=chatPath(space);}}catch{/* Private window: begin with the host. */}
 let toastId;
 function toast(text,undo){
   clearTimeout(toastId);
@@ -102,6 +105,13 @@ function toast(text,undo){
   $("#toast").hidden=false;
   toastId=setTimeout(()=>$("#toast").hidden=true,undo?9000:5500);
 }
+// A field takes only what fits and drops the end of a long text without a word.
+document.addEventListener("paste",e=>{
+  const field=e.target,most=field.maxLength;
+  if(!(most>0)||e.defaultPrevented)return;
+  const text=e.clipboardData.getData("text/plain").replaceAll("\r\n","\n"),room=most-field.value.length+field.selectionEnd-field.selectionStart;
+  if(text.length>room)toast(tr`Too long: ${most} characters fit here, the last ${text.length-room} were left out. You can save it as a file and drag it into the chat.`);
+});
 function modal(title,html){
   $("#heading").textContent=title;
   $("#problem").textContent="";
@@ -157,9 +167,8 @@ const statusText=s=>({idle:tr`Connected`,active:tr`Busy`,offline:tr`Disconnected
 const agentText=id=>linkFor(id)?agentFor(id)+" · "+linkFor(id).text:agentFor(id)+" · Agent · "+(controllerStatus(id).state==="active"?tr`Working`:statusText(id));
 // The mark before that line: at work, or cut off. Everyone else needs none.
 const liveMark=id=>({busy:"working",active:"working",offline:"off"})[linkFor(id)?.link||controllerStatus(id).state]||"";
-const providers={claude:"Claude",neon:"Gemini",codex:"Codex"};
 // Accounts in the top bar. The programs of Antigravity serve the Gemini models.
-const accounts={claude:"Claude",codex:"Codex",neon:"Gemini",grok:"Grok",deepseek:"DeepSeek"};
+const accounts=Object.fromEntries(providers.toSorted((a,b)=>(b.id==="claude")-(a.id==="claude")).map(p=>[p.id,p.bar])),makers=Object.fromEntries(providers.map(p=>[p.id,p.name]));
 let availability=null;
 function providerState(key){
   if(key==="deepseek")return dashboard?.quota?.deepseek?.day?dashboard.payer?`Connected · used by ${dashboard.payer}`:"Connected":"Pay as you go";
@@ -168,7 +177,7 @@ function providerState(key){
   const passed=Date.now()/1000-availability?.at;
   const state=passed>=-30&&passed<600?availability.providers?.find(p=>p.id===key)?.state:"";
   if(state)return state;
-  if(scopes.some(s=>agentFor(s)===providers[key]&&["idle","active"].includes(controllerStatus(s).state)))return "Controller connected";
+  if(scopes.some(s=>agentFor(s)===makers[key]&&["idle","active"].includes(controllerStatus(s).state)))return "Controller connected";
   return "Sign-in unknown";
 }
 async function checkProviders(){
@@ -191,7 +200,8 @@ const plan=(q,state)=>{
 const grokPlan=q=>[q&&!q.old?Math.round(q.left)+"%":"—",tr`${!q?(" · "+tr`No reading yet`):q.old?(" · "+tr`past its reset time, no new reading yet`):" · "+tr`${q.left}% left, ${q.manual?tr`entered`:tr`read`} ${age(q.at)}${renews(q)}`}. This is the quota of the Grok command line on this server. The website may show another number.`];
 const money=q=>{
   const b=q?.balance,used=q?.tokens?" · "+tr`${large(q.tokens,Math.round)} tokens recorded, ${large(q.day,Math.round)} in the last 24 hours`:"";
-  return [b?b.sign+(Math.abs(b.total)<100?b.total.toFixed(1):Math.round(b.total)):"—",(b?" · "+tr`balance ${b.sign}${b.total.toFixed(2)}, ${age(b.at)}${b.old?tr`, no newer balance`:""}`:(" · "+tr`balance not connected yet`))+used];
+  const all=b?[b,...b.others||[]]:[],each=f=>all.map(m=>m.sign+f(m.total));
+  return [b?each(n=>b.others||Math.abs(n)>=100?Math.round(n):n.toFixed(1)).join("+"):"—",(b?" · "+tr`balance ${each(n=>n.toFixed(2)).join(" + ")}, ${age(b.at)}${b.old?tr`, no newer balance`:""}`:(" · "+tr`balance not connected yet`))+used];
 };
 const permits=()=>Object.values(decisionCounts()).reduce((a,b)=>a+b,0);
 function status(){
@@ -393,7 +403,7 @@ function rail(){
   const local=[...temps.values()].filter(t=>t.space===space&&!t.archived&&filtered([t.title,t.model]));
   if(!query)seat([...local.map(t=>[t.model,"consult/"+space+"/"+t.id]),...recent.map(t=>[t.owner,taskPath(t)])],rows.filter(t=>!recent.includes(t)).map(t=>[t.owner,taskPath(t)]),space);
   // Folded groups sit behind one line. Nothing below the controller needs attention by default.
-  const folders=[["registered",tr`not started`],["review",tr`To review`],["queued",tr`Queued`],["paused",tr`Paused`]].map(([key,name])=>[key,name,open.filter(t=>waiting(t)===key)]).filter(g=>g[2].length);
+  const folders=[["registered",tr`not started`],["review",tr`In review`],["queued",tr`Queued`],["paused",tr`Paused`]].map(([key,name])=>[key,name,open.filter(t=>waiting(t)===key)]).filter(g=>g[2].length);
   const settled=rows.filter(t=>folder(t)).length+[...temps.values()].filter(t=>t.space===space&&t.archived).length;
   const others=folders.reduce((sum,g)=>sum+g[2].length,0)+settled;
   const shown=!!query||unfolded.has("tasks"),deep=!query&&shown&&unfolded.has("more");
@@ -523,13 +533,13 @@ function thumb(t){
 }
 function overview(s,kind,query=""){
   const rows=all().filter(t=>(!s||t.space===s)&&(kind!=="review"||t.delivery)&&
-    [t.id,t.title,t.owner,t.delivery?.version,t.delivery?.batch,t.state,label(t),t.summary].join(" ").toLowerCase().includes(query.toLowerCase()));
+    [t.id,t.title,t.owner,who(t.owner),t.delivery?.version,t.delivery?.batch,t.state,label(t),t.summary].join(" ").toLowerCase().includes(query.toLowerCase()));
   const group=new Set();
   return rows.map(t=>{
     if(kind==="review"&&group.has(t.delivery.pin))return "";
     if(kind==="review")group.add(t.delivery.pin);
     return `<button class="u-row" data-go="${esc(taskPath(t)+(kind==="review"?"/"+t.delivery.pin:""))}">
-    <div class="left"><small>${projects[t.space]} · ${esc(t.id)} · ${esc(t.owner||tr`Not assigned`)} · ${label(t)}</small>
+    <div class="left"><small>${projects[t.space]} · ${esc(t.id)} · ${esc(t.owner?who(t.owner):tr`Not assigned`)} · ${label(t)}</small>
     <h3>${esc(t.title)}</h3><p>${esc(t.summary||tr`No public progress yet`)}</p>
     <small>${esc([t.decision&&tr`To decide: ${t.decision}`,t.next&&tr`Next: ${t.next}`,t.delivery?.batch,t.delivery?.version].filter(Boolean).join(" · "))}</small>
     <div>${source(t.at)}</div></div>${thumb(t)}</button>`;
@@ -550,8 +560,8 @@ function eventPage(t,block,channel,first){
     const note=isEvent&&rows.length===24&&page.remaining?tr`Only the latest 24 are shown`:tr`${rows.length} shown`;
     block.innerHTML=`<h3>${isEvent?(tr`History`+" · "+tr`task activity`):tr`Public chat`}</h3>
       <small>${!isEvent&&!page.available?tr`The project has published no public chat. Only task activity is listed below.`:note}</small>&emsp;${earlier}`+
-      rows.map(r=>isEvent?`<p class="u-event">${esc(r.by||tr`Project`)}&emsp;${esc(say(r.label))}&emsp;${source(r.at)}</p>`:
-       `<article>${face(r.model,r.by||"")}<div><div class="by"><b>${esc(r.by)}</b><small>${esc(r.role)} · ${esc(r.model||tr`model not reported`)}</small>${source(r.at)}</div>
+      rows.map(r=>isEvent?`<p class="u-event">${esc(r.by?who(r.by):tr`Project`)}&emsp;${esc(say(r.label))}&emsp;${source(r.at)}</p>`:
+       `<article>${face(r.model,r.by||"")}<div><div class="by"><b>${esc(r.by&&who(r.by))}</b><small>${esc(r.role)} · ${esc(r.model||tr`model not reported`)}</small>${source(r.at)}</div>
         <p>${esc(r.text)}</p>${r.pin&&t.history.some(i=>i.pin===r.pin)?jump(taskPath(t)+"/"+r.pin,tr`See the delivery it refers to`):""}</div></article>`).join("");
     if(page.cursor)block.querySelector("[data-earlier]").onclick=guarded(async()=>{
       const path=isEvent?link(t.space,t.id):"ultra/"+t.space+"/"+t.id;
@@ -593,7 +603,7 @@ function coordinate(t,action){
   const options=(roles[review?"reviewer":"executor"]||[]).filter(m=>review?!t.ineligible?.includes(m):![t.owner,t.reviewer].includes(m));
   const title={review:tr`Name an independent reviewer`,handoff:tr`Hand over to someone else`,archive:tr`Ask for formal archiving`}[action];
   modal(title,`<form class="stack" id="coordinate"><p>${esc(t.brief)}</p><small>${esc(t.delivery?.batch)} · ${esc(t.delivery?.pin)}</small>
-   ${action==="archive"?"":`<label>${review?tr`Reviewer`:tr`Successor`}<select name="person" required>${opt("",tr`Please choose`)+options.map(m=>opt(m,m,m===t.reviewer)).join("")}</select></label>`}
+   ${action==="archive"?"":`<label>${review?tr`Reviewer`:tr`Successor`}<select name="person" required>${opt("",tr`Please choose`)+options.map(m=>opt(m,who(m),m===t.reviewer)).join("")}</select></label>`}
    <small>${tr`Only sends the brief, references to deliveries and this request. No private chats are copied and nothing is signed for you.`}</small><button class="primary">${tr`Send: ${title}`}</button></form>`);
   $("#coordinate").onsubmit=guarded(async e=>{
     e.preventDefault();
@@ -609,7 +619,7 @@ function taskDetail(t,historyPage,pin){
   t.startedAt=store[t.space]?.rows.find(row=>row.id===t.id)?.startedAt;
   t.acceptedAt=store[t.space]?.rows.find(row=>row.id===t.id)?.acceptedAt;
   card=t;
-  topic(t.title,t.id+" · "+label(t)+" · "+(t.owner||tr`Not assigned`),t.brief+"\n"+tr`Due\t${t.due?when(t.due):tr`not set`}`+"\n"+tr`By\t${t.owner||tr`Not assigned`}`+"\n"+tr`Reviewer\t${t.reviewer||tr`not set`}`,t.owner,()=>taskMenu(t));
+  topic(t.title,t.id+" · "+label(t)+" · "+(t.owner?who(t.owner):tr`Not assigned`),t.brief+"\n"+tr`Due\t${t.due?when(t.due):tr`not set`}`+"\n"+tr`By\t${t.owner?who(t.owner):tr`Not assigned`}`+"\n"+tr`Reviewer\t${t.reviewer?who(t.reviewer):tr`not set`}`,t.owner,()=>taskMenu(t));
   const roles=store[t.space]?.members?.executor||[];
   const locked=t.held||t.state==="paused"||t.state==="done";
   const canReview=!locked&&t.state==="review"&&t.delivery&&!t.delivery.retired&&!t.conflict;
@@ -630,13 +640,13 @@ function taskDetail(t,historyPage,pin){
    ${t.depends?.length?`<p>${tr`Depends on ${esc(t.depends.join(tr`, `))}`}</p>`:""}
    <p>${tr`Next step: ${esc(t.next||tr`waiting for the project`)}`}</p>
    ${t.decision?`<div class="gold">${tr`Needs your decision`} · ${esc(t.decision)} ${locked?"":('<button class="soft" id="choose">'+tr`Record choice`+"</button>")}</div>`:""}
-   ${t.review?`<p>${tr`Independent review`} · ${esc(t.review.reviewer)} · ${esc(t.review.verdict)}</p>`:""}${buttons}
+   ${t.review?`<p>${tr`Independent review`} · ${esc(who(t.review.reviewer))} · ${esc(t.review.verdict)}</p>`:""}${buttons}
    <div class="u-grid">${history}</div>
    <section id="public"></section><section id="events"></section>
    ${receipts.length?("<h3>"+tr`Deliveries`+"</h3>"):""}${receipts.map(r=>`<small>${esc(r.action)} · ${r.delivery==="sent"?tr`Sent`:tr`To be checked`} · ${esc(r.request)}</small>`).join("<br>")}
    </div></div>${locked?"":`<div id="dock"><div id="context" class="row"></div>
     <form id="compose"><button type="button" id="plus" title="${tr`Name a worker`}">${icon("plus")}</button>
-    <select id="target" aria-label="${tr`Name`}">${opt("",tr`Original task`)+roles.map(m=>opt(m)).join("")}</select>
+    <select id="target" aria-label="${tr`Name`}">${opt("",tr`Original task`)+roles.map(m=>opt(m,who(m))).join("")}</select>
     <textarea id="draft" rows="1" maxlength="2000" required aria-label="${tr`Task message`}" placeholder="${tr`Ask the controller to log a public message…`}"></textarea>
     <button class="primary" id="send" aria-label="${tr`Send`}">${icon("up")}</button></form><div id="receipt"></div></div>`}`;
   eventPage(t,$("#events"),"events",t);eventPage(t,$("#public"),"messages",historyPage);
@@ -690,7 +700,7 @@ async function chooseAgent(){
   if(!sheet.open||s!==space)return;
   const models=catalog?.models||[];
   modal(tr`New agent`,"<h3>"+tr`Quick consult`+"</h3>"+models.map(m=>`<button class="option" data-model="${esc(m)}">${face(m)}<b>${esc(m)}</b></button>`).join("")+(models.length?`<p>${tr`An assistant is only used once you send the first line, and released after ${Math.round(catalog.timeout/60)} idle minutes or when you archive it. A refresh keeps only the id, model, time and status. The text stays on this page.`}</p>`:
-     empty(tr`No subscription model is confirmed for quick consults, so no assistant was started.`))+"<h3>"+tr`Ask the ${projects[s]} controller for a new worker`+"</h3>\n    <small>"+tr`This takes you to the controller’s chat with the first words already in the box. Add the task and send it. The controller sees it only then.`+"</small>"+Object.entries(providers).map(([key,name])=>`<button class="option" data-worker="${name}">${face(name)}<b>${name}</b>
+     empty(tr`No subscription model is confirmed for quick consults, so no assistant was started.`))+"<h3>"+tr`Ask the ${projects[s]} controller for a new worker`+"</h3>\n    <small>"+tr`This takes you to the controller’s chat with the first words already in the box. Add the task and send it. The controller sees it only then.`+"</small>"+["claude","neon","codex"].map(id=>[id,makers[id]]).map(([key,name])=>`<button class="option" data-worker="${name}">${face(name)}<b>${name}</b>
         <small>${esc(say(providerState(key)))} · ${/Signed in|Connected/.test(providerState(key))?tr`Ask the controller to check the model`:tr`Waiting for a check. No work before that`}</small></button>`).join(""));
   panel.querySelectorAll("[data-worker]").forEach(b=>b.onclick=()=>propose(s,tr`Please open a new ${b.dataset.worker} worker for this task: `));
   panel.querySelectorAll("[data-model]").forEach(b=>b.onclick=()=>{
@@ -814,10 +824,14 @@ function decorateComposer(root,s){
   text.rows=1;text.placeholder=tr`Send a message…`;
   text.addEventListener("input",()=>{
     // Measured beside the buttons first, so the layout never flips back and forth. The style sheet holds the limit.
-    row.classList.remove("long");
+    // Three lines at full width never fit there. Then the width stays, or a long text jumps away from where somebody types.
     text.style.height="auto";
-    if(text.scrollHeight>40)row.classList.add("long");
+    if(!row.classList.contains("long")||text.scrollHeight<70){
+      row.classList.remove("long");
+      if(text.scrollHeight>40)row.classList.add("long");
+    }
     text.style.height=Math.max(36,text.scrollHeight)+"px";
+    if(text.selectionStart===text.value.length)text.scrollTop=text.scrollHeight;
   });
   row.append(text,mic,send);
   form.prepend(extra);
@@ -887,7 +901,15 @@ function quote(s,line,now){
   if(now)floating.talk(s);
   return true;
 }
+// The settings lie over a page and have no page of their own.
+async function settingsHere(){
+  history.replaceState(null,"","#"+(current||chatPath(space)));
+  if(!current)await route();
+  await initial;
+  settings();
+}
 async function route(){
+  if(location.hash==="#settings")return settingsHere();
   const n=++epoch,next=normalize();
   if(editor){
     if(!await editor.flush()){
@@ -906,6 +928,7 @@ async function route(){
   if(!scopes.includes(s)){go("chat/host");return;}
   if(space!==s)$("#find").value="";
   current=next;space=s;card=null;
+  try{sessionStorage.setItem(LAST,s);}catch{/* Private window. */}
   // Tasks, reports and the tools of the server keep the picture of the workspace.
   background(s,agent||key==="chat"?next:key==="pictures"?"pictures/"+a:key==="tool"&&s!=="host"?["tool",a,b].join("/"):"");
   $("#notice").textContent="";
@@ -1086,8 +1109,9 @@ if(location.pathname.startsWith("/studio")){
 if(normalize().startsWith("chat/"))route();
 else initial.then(()=>{if(!current)route();});
 setInterval(()=>{tick();status();},5000);
-// The sign-in lights check themselves. A reading counts for ten minutes.
-checkProviders();
+// The sign-in lights check themselves. A reading counts for ten minutes. Without an AI that can answer, the page begins with the accounts.
+const plain=!location.hash||location.hash==="#chat/host";
+checkProviders().then(()=>{if(plain&&availability?.alone&&current==="chat/host")go("accounts");});
 setInterval(()=>{if(!document.hidden)checkProviders();},480000);
 // Temperatures move faster than the boards.
 async function pulse(){

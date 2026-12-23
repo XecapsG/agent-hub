@@ -23,7 +23,13 @@ def arguments(argv):
     parser.add_argument("--freeze", action="store_true", help="The clock on the page stands still. Answers still arrive")
     parser.add_argument("--speed", type=float, default=1, help="2: answers and events come twice as fast")
     parser.add_argument("--lang", choices=("zh", "en"), default="en", help="Language of the story and of the page. zh: Chinese")
+    parser.add_argument("--export", metavar="FOLDER", help="Do not start a server. Write the demo in both languages as plain files that any place for web pages can "
+                        "hand out, and end")
+    parser.add_argument("--figures", action="store_true", help="With --export: take the characters of this server along. Never for a public place, see "
+                        "docs/picture-origins.md")
     args = parser.parse_args(argv)
+    if args.figures and not args.export:
+        parser.error("--figures belongs to --export")
     if not 0 <= args.port <= 65535 or not .1 <= args.speed <= 100:
         parser.error("--port 0 to 65535, --speed 0.1 to 100")
     try:
@@ -42,6 +48,9 @@ def arguments(argv):
 
 def main(argv=None):
     args = arguments(argv)
+    if args.export:
+        from . import export
+        return export.main(Path(args.export).resolve(), args.figures)
     # In memory when that is possible, because a story begins with several hundred small writes.
     memory = Path("/dev/shm")
     place = str(memory) if "TMPDIR" not in os.environ and os.access(memory, os.W_OK) else None
@@ -59,6 +68,9 @@ def main(argv=None):
         clock.install(args.at, args.freeze)
         from hub import config
         config.FOLDER = words.use(args.lang)
+        from hub import providers
+        # The demo does not look which programs this computer has.
+        providers.find = lambda row, home=None: None
         return play(args, home, closed)
     finally:
         remove(folder)
@@ -74,19 +86,26 @@ def remove(folder):
     print(f"The temporary folder could not be removed. Please delete it yourself: {folder}", file=sys.stderr)
 
 
-def play(args, home, closed):
+def begin(args, home):
+    """The story at its first moment. Nothing moves yet."""
     from . import outside
     outside.first()
     from hub.store import Store
-    from hub.targets import BRAND, TARGETS
-    from . import content, stage, web
+    from hub.targets import TARGETS
+    from . import content, stage
     store = Store(home.parent/"hub.sqlite3")
     TARGETS.attach(store, home)
     outside.replace(store)
     story = content.Story(store, home, clock.now(), args.seed)
     story.tell()
     content.sizes(store, clock.now())
-    life = stage.Stage(story, args.speed)
+    return stage.Stage(story, args.speed)
+
+
+def play(args, home, closed):
+    life = begin(args, home)
+    from hub.targets import BRAND
+    from . import web
     life.start()
     try:
         server = web.Server(args.port, life, home.parent.name, args.address, args.owners, args.lang)

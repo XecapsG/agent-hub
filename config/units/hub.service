@@ -1,0 +1,16 @@
+# The page. For a Hub in ~/agent-hub: copy this to ~/.config/systemd/user/agents-hub.service. "agents" is `slug` in config/hub.json.
+[Unit]
+Description=Agent Hub, the page
+
+[Service]
+WorkingDirectory=%h/agent-hub
+Environment="PATH=%h/.local/bin:/usr/local/bin:%h/.grok-xai/bin:%h/.grok/bin:%h/.opencode/bin:/usr/bin:/bin"
+ExecStart=/usr/bin/python3 -B -m hub serve
+Restart=on-failure
+RestartSec=5
+# The page must answer also while the AIs keep every core busy.
+CPUWeight=2000
+OOMPolicy=continue
+
+[Install]
+WantedBy=default.target

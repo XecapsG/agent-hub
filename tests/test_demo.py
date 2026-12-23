@@ -199,7 +199,7 @@ class DemoTests(unittest.TestCase):
 
         # Everything a page can read.
         answers = {}
-        api = ["ultra/host/dashboard", "usage", "look", "contexts", "rules", "rules/1", "collaboration", "load", "dashboard", "asks", "reports", "overview", "pet", "client",
+        api = ["ultra/host/dashboard", "usage", "look", "contexts", "rules", "rules/1", "collaboration", "load", "git", "dashboard", "asks", "reports", "overview", "pet", "client",
                "health/sessions", "pictures/pixel", "pictures/pixel/hero-1", "plans/1",
                *(f"{name}/{space}" for name in ("alignment", "overview", "brief") for space in SPACES),
                *(f"{name}/{space}/{end}" for space in SPACES for name, end in (("ultra", "index"), ("alignment", "others"), ("brief", "export")))]
@@ -281,8 +281,11 @@ class DemoTests(unittest.TestCase):
         # Words that the page translates. tests/test_chinese.py knows that each of them has its English.
         self.assertIn('"mark": ["Demo"', demo.ask("/demo.js")[1])
         ticket = lambda chat: demo.json("/controller/status", {"target": chat})["ticket"]
-        for chat, text, answer in (("host", "How long will the Claude quota last?", "lasts until this afternoon"), ("weather", "Add a UV warning for sunny days", "It is on the board as task"),
-                                   ("journal", "Why is a crooked sticker so hard to straighten?", "snaps gently"), ("pixel", "Level 2 should be easier", "ten more games")):
+        for chat, text, answer in (("host", "How long will the Claude quota last?", "lasts until this afternoon"),
+                                   ("host", "What is the current status of the Weather Site?", "How **Weather Site** stands:"),
+                                   ("host", "Please think about a friendly welcome page that explains the three projects to new visitors", "a friendly welcome page that explains…"),
+                                   ("weather", "Add a UV warning for sunny days", "It is on the board as task"),
+                                   ("journal", "Why is a crooked sticker so hard to straighten?", "snaps gently"), ("pixel", "How is it going?", "How **Pixel Game** stands:"), ("pixel", "Level 2 should be easier", "ten more games")):
             demo.json("/controller/send", {"target": chat, "ticket": ticket(chat), "text": text, "model": "", "effort": ""})
             demo.until(lambda: answer in demo.texts(chat), answer, 40)
         asked = {item["question"]: item["id"] for item in demo.json("/api/asks")["asked"]}

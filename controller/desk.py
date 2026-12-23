@@ -21,13 +21,14 @@ import threading
 import time
 import uuid
 
-from hub import briefs, contexts, engines, health, shifts, usage
+from hub import briefs, contexts, engines, health, providers, shifts, usage
+from hub.config import either
 from hub.names import BRAND, LANGUAGE, LOGIN, SLUG, unit
 from hub.store import Problem
 from hub.targets import BUILT_IN, HUB, ROWS, TARGETS, agent, bridged
 from . import handover, hook, media, seat
 
-CLAUDE = Path.home()/".local/bin/claude"
+CLAUDE = providers.place("claude")
 HERE = Path(__file__).resolve().parents[1]
 BRIEFS = HERE/"controller/briefs"
 # Refused in every permission mode. The owner performs administrator steps personally.
@@ -50,8 +51,10 @@ When something goes beyond the owner's instruction or your project, send the req
 yourself when none is given. Give bulk reading to helpers and keep their conclusions, so this context lasts.
 Context sizes for new workers: `{hub} context {target} worker|reviewer claude|codex` prints the
 owner's current choice. When a big task or a version the owner would want to look at is finished, run once
-`{hub} report {target} --title "..." --summary "..." [--picture FILE ...] [--task ID ...]`, in plain
-{language} and with pictures when there are any, never for small tasks, fixes or progress. The owner compares each message
+`{hub} report {target} --title "..." --summary "..." [--link "NAME=ADDRESS" ...] [--picture FILE ...] [--task ID ...]`, in plain
+{language} and with pictures when there are any, never for small tasks, fixes or progress. Whenever the owner can open the result, give
+its address with --link: https, a workspace page or a file in a public folder of your project, `|WHO` behind it says in a few words of
+{language} who can open it, and nothing with a password, key or token in it. `report --add ID --link ...` adds one later. The owner compares each message
 with the tasks your board created after it: when a message led to work that this link by time misses or misplaces, run
 `{hub} align {target} --message ID --task ID ... --understood "one sentence"` (without options it lists the
 message numbers).
@@ -140,6 +143,7 @@ class Desk:
         self.events = queue.Queue()
         self.child = self.pending = self.shown = self.used = self.applied = self.since = None
         self.engine, self.tasks, self.helpers = None, [], []
+        self.first = ""  # Goes ahead of the owner's first message in a chat that setup has opened.
         self.busy = self.stopping = self.turn = False
         # Owner messages sent to the session: not yet acknowledged by it, and acknowledged but not yet answered to.
         self.waiting, self.heard = {}, []
@@ -155,7 +159,20 @@ class Desk:
         sid = pin.read_text().strip()
         if str(uuid.UUID(sid)) != sid:
             raise ValueError("invalid pin")
-        return sid, (folder(self.root)/(sid+".jsonl")).is_file()
+        known = (folder(self.root)/(sid+".jsonl")).is_file()
+        if known and self.quiet() and not self.spoken():
+            # The program has made its file, but there is no conversation in it that could go on.
+            pin.write_text(str(uuid.uuid4()))
+            return pin.read_text(), False
+        return sid, known
+
+    def quiet(self):
+        """`bin/hub setup` opened this chat. Nothing is sent to the AI, and nothing is spent, before the owner has written."""
+        return seat.pin(self.target).with_name("quiet").exists()
+
+    def spoken(self):
+        with self.store.db() as db:
+            return bool(db.execute("SELECT 1 FROM seat_messages WHERE seat=? AND delivered IS NOT NULL LIMIT 1", (self.target,)).fetchone())
 
     def command(self, sid, known):
         name, extra = TARGETS[self.target].name, []
@@ -212,8 +229,15 @@ class Desk:
                 self.write("[HOST CONTROLLER]\n"+again.read_text())
                 again.unlink()
         else:
-            self.write("[HOST CONTROLLER]\n"+self.brief())
+            self.first = "[HOST CONTROLLER]\n"+self.brief()
+            if not self.quiet():
+                self.introduce()
             self.returned()
+
+    def introduce(self):
+        if self.first:
+            self.write(self.first)
+            self.first = ""
 
     def returned(self):
         """Back on duty after Codex stood in: what happened meanwhile. It keeps its id, so the session answers it once."""
@@ -284,6 +308,7 @@ class Desk:
     def send(self, item):
         """Hand over one owner message. The same message keeps its id, so a session that has answered it skips it."""
         ident = str(uuid.uuid5(uuid.UUID(self.sid), f"{item['id']}/{item['at']}"))
+        self.introduce()
         self.write(item["text"]+(seat.AGAIN if item["again"] else ""), item["files"], ident)
         self.waiting[ident], self.sent = item["id"], time.monotonic()
 
@@ -522,6 +547,15 @@ def work(target, kind):
                 continue
 
 
+def missing(target):
+    """What a person has to do before this chat can run, or nothing."""
+    if not CLAUDE.is_file():
+        return f"Claude Code is not installed: there is no {CLAUDE}. How to install it: {providers.BY_ID['claude'].install}"
+    if not seat.root(target).is_dir():
+        return f"The folder of this workspace is missing: {seat.root(target)}. Create it, or change `folder` in config/hub.json."
+    return ""
+
+
 def main():
     target = sys.argv[1] if len(sys.argv) == 2 else ""
     if target not in BUILT_IN:
@@ -533,6 +567,9 @@ def main():
     kind = Desk
     if os.environ.get(SLUG.upper()+"_SEAT") == "app":
         from .terminal import Terminal as kind
+    if lack := missing(target):
+        print(lack, file=sys.stderr)
+        return 1
     try:
         work(target, kind)
         return 0

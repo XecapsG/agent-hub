@@ -1,0 +1,21 @@
+# One chat with its controller, named by the id of its workspace. For a Hub in ~/agent-hub: copy this to
+# ~/.config/systemd/user/agents-seat@.service. "agents" is `slug` in config/hub.json.
+[Unit]
+Description=Agent Hub, the chat %i
+# Never give up: after some failed starts nobody would be there to take a message.
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=%h/agent-hub
+Environment="PATH=%h/.local/bin:/usr/local/bin:%h/.grok-xai/bin:%h/.grok/bin:%h/.opencode/bin:/usr/bin:/bin"
+# Antigravity keeps its sign-in in a file, because a service has no keyring.
+Environment=AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
+ExecStart=/usr/bin/python3 -B -m controller.desk %i
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=30
+# Builds of the project run inside this unit. When one is killed for memory, the chat goes on.
+OOMPolicy=continue
+
+[Install]
+WantedBy=default.target

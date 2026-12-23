@@ -1,6 +1,6 @@
 import {formats,many,number,say,tr} from "./lang.js";
 import {age,api,esc,opt,when,notice} from "./ui.js";
-import {targets} from "./targets.js";
+import {providers,targets} from "./targets.js";
 
 const controllers=targets.filter(t=>t.kind==="controller");
 const states=["Confirmed","On trial","To be confirmed","Exception","Archived"];
@@ -16,7 +16,7 @@ export function controllerStatus(id){
   return {state:age>=-30000 && age<600000?state:"unknown",started:seconds(turnStartedAt)};
 }
 // The server names the controller's provider. Until it answers, use the configured seat.
-const makers={gemini:"Gemini",codex:"Codex",claude:"Claude",grok:"Grok",deepseek:"DeepSeek"};
+const makers=Object.fromEntries(providers.map(p=>[p.maker,p.name]));
 // A session that a project connects itself names its model in the table.
 const guest=id=>targets.find(t=>t.id===id)?.ai;
 export const agentFor=id=>sessions.get(id)?.agent||makers[guest(id)]||"Claude";

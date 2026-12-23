@@ -5,4 +5,13 @@ if [ "$1" = demo ]; then
   shift
   exec /usr/bin/python3 -s -E -B -m demo "$@"
 fi
+if [ "$1" = setup ]; then
+  shift
+  if ! /usr/bin/python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))'; then
+    echo "The Hub needs Python 3.12 or newer at /usr/bin/python3: https://www.python.org/downloads/" >&2
+    exit 1
+  fi
+  # Before there are settings, most of the Hub cannot be loaded.
+  exec /usr/bin/python3 -B -m controller.setup "$@"
+fi
 exec /usr/bin/python3 -m hub "$@"

@@ -2,11 +2,13 @@
 import {english,large,many,say,starter,tr} from "./lang.js";
 import {api,age,esc,when} from "./ui.js";
 import {sayThis} from "./floating.js";
+import {reportLinks} from "./reports.js";
+import {providers} from "./targets.js";
 
 const told=at=>`<time title="${esc(when(at))}">${esc(at?age(at):tr`time unknown`)}</time>`;
 const go=(path,html,cls="soft")=>`<button type="button" class="${cls}" data-go="${esc(path)}">${html}</button>`;
 const tokens=n=>n>=(english?1e3:1e4)?large(n,Math.round):String(n);
-const makers={claude:"Claude",codex:"Codex",gemini:"Gemini",grok:"Grok"};
+const makers=Object.fromEntries(providers.map(p=>[p.maker,p.name]));
 const kinds={working:tr`In progress`,quiet:tr`Quiet`,yours:tr`Waiting for you`,blocked:tr`Blocked`,review:tr`In review`,queued:tr`Queued`,paused:tr`Paused`,done:tr`Done in the last 7 days`};
 const renew=tr`Please update the brief of this workspace: goal, progress, next steps, what I decided, what must not be touched and the risks, and what a successor needs.`;
 
@@ -43,7 +45,7 @@ function seen(d){
       list(w.working.map(t=>`<b>${esc(t.title||t.id)}</b>${esc(t.owner||tr`nobody named`)} · ${told(t.at)}`))+`<p>${count(Object.keys(kinds),tr`, `)}</p>`+go("tasks/"+d.space,tr`See the task list →`)]:
       [w.total?tr`${w.total} ${many(w.total,"entry","entries")} in 7 days`:tr`No entries`,"<p>"+tr`This workspace has no task board.`+"</p>"+go("tasks/"+d.space,tr`See reports and marks →`)];
   })+add(tr`Latest reports`,d.reports,r=>[r.length?cut(r[0].title,18)+" · "+told(r[0].at):tr`None`,
-    list(r.map(i=>`${esc(i.title)} · ${told(i.at)}`))+go("briefing/reports/"+d.space,tr`See reports →`)]
+    list(r.map(i=>`${esc(i.title)} · ${told(i.at)}${reportLinks(i)}`))+go("briefing/reports/"+d.space,tr`See reports →`)]
   )+add(tr`Your latest answers`,d.answers,a=>[a.length?told(a[0].at):tr`None`,list(a.map(i=>`${esc(i.question)} <b>${esc(i.answer)}</b>${told(i.at)}`))]
   )+add(tr`Quota`,d.quota,q=>{
     const all=Object.entries(q).filter(([,a])=>"left" in a),name=k=>makers[k]||esc(k),b=q.deepseek?.balance;

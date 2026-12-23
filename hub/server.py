@@ -18,7 +18,7 @@ from urllib.parse import parse_qsl, urlsplit
 from . import alignment, asks, client, collaboration, contexts, engines, health, look, pictures, reports, rules, targets, usage
 from .dashboard import Sampler, mark_boot, web_dashboard
 from .extras import coded
-from .names import BRAND, HOSTNAME, RUN, SLUG
+from .names import BRAND, HOSTNAME, RUN, SETTINGS, SLUG
 from .store import Problem, require
 
 # Addresses of pages that /ultra has replaced. The browser keeps the part after the #.
@@ -27,7 +27,7 @@ ASSETS = {"/app.css": ("app.css", "text/css")}
 for module in ("ui.js", "views.js", "plan.js", "chat.js", "lane.js", "dictation.js", "recorder.js", "uploads.js", "timeline.js", "attention.js", "media.js", "rules.js", "accounts.js", "usage.js", "usage-sums.js", "contexts.js", "pictures.js", "newproject.js", "shift.js"):
     ASSETS["/"+module] = (module, "text/javascript")
 ASSETS["/ultra"] = ("ultra.html", "text/html")
-for module in ("boot.js", "putaway.js", "ultra.js", "ultra-host.js", "ultra-viewer.js", "look.js", "motion.js", "scenes.js", "backgrounds.js", "faces.js", "load.js", "projectcolours.js", "ultra.css", "load.css"):
+for module in ("boot.js", "putaway.js", "ultra.js", "ultra-host.js", "ultra-viewer.js", "look.js", "motion.js", "scenes.js", "backgrounds.js", "faces.js", "load.js", "repos.js", "projectcolours.js", "ultra.css", "load.css", "repos.css"):
     ASSETS["/"+module] = (module, "text/css" if module.endswith(".css") else "text/javascript")
 for module in ("reports.js", "asks.js", "reports.css"):
     ASSETS["/"+module] = (module, "text/css" if module.endswith(".css") else "text/javascript")
@@ -65,6 +65,9 @@ def named(content):
     """The files that carry the name of this Hub, with the names from config/hub.json."""
     title = targets.BUILT_IN["host"].title
     whole = title if title == BRAND else BRAND+" "+title
+    if SETTINGS["page"] in ("en", "zh"):
+        # The language for a browser that has not chosen one, see boot.js.
+        content = content.replace(b' data-hub="%SLUG%"', b' data-hub="%SLUG%" data-language="'+SETTINGS["page"].encode()+b'"', 1)
     return content.replace(b"%HUB%", whole.encode()).replace(b"%BRAND%", BRAND.encode()).replace(b"%SLUG%", SLUG.encode())
 
 
@@ -156,6 +159,9 @@ def api(store, cfg, actor, method, path, body):
         return collaboration.detail(store, cfg, task[1], task[2])
     if method == "GET" and path == "/api/load":
         from .load import view
+        return view(store)
+    if method == "GET" and path == "/api/git":
+        from .repos import view
         return view(store)
     if method == "GET" and path == "/api/dashboard":
         return web_dashboard(store, cfg, actor)
@@ -387,6 +393,11 @@ class Handler(BaseHTTPRequestHandler):
                 space, ident, row, column, small = picture.groups()
                 mime, data = pictures.image(self.server.store, self.server.cfg, space, ident, int(row), int(column), bool(small))
                 self.cacheable = True
+                self.reply(200, data, mime)
+                return
+            linked = re.fullmatch(r"/reports/([1-9][0-9]{0,17})/link/([0-9])", path)
+            if self.command == "GET" and linked:
+                mime, data = reports.opened(self.server.store, self.server.cfg, int(linked[1]), int(linked[2]))
                 self.reply(200, data, mime)
                 return
             shown = re.fullmatch(r"/(report|ask)s/([1-9][0-9]{0,17})/([0-9])(/small)?", path)

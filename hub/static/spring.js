@@ -78,6 +78,8 @@ export function spring(draw){
     if(rest){const {hit:hardest,landed}=land();landed(hardest);}
   }
   function step(time){
+    // Asked for again at the end. Whatever fails on the way, the next pull starts her anew.
+    frame=0;
     // A slow page takes several small steps, so the spring never overshoots wildly.
     const gone=within((time-last)/1000,0,.064),steps=Math.max(1,Math.ceil(gone/.008)),[force,brake]=held?[1500,68]:[250,24];
     last=time;
@@ -93,7 +95,7 @@ export function spring(draw){
     at.press=soft.step(gone);
     if(!held&&!flight&&soft.still&&far<.4&&Math.hypot(speed.x,speed.y)<6&&Math.abs(at.turn)+Math.abs(speed.turn)/9<.25)return stop();
     draw(at,true);
-    frame=requestAnimationFrame(step);
+    frame||=requestAnimationFrame(step);
   }
   function run(){
     if(calm.matches||document.hidden)return held?(Object.assign(at,goal),draw(at,true)):stop();

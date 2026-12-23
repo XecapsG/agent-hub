@@ -318,6 +318,8 @@ export function startFloating({prepare,portrait,quote,go,toast}){
     Object.assign(spot,{x:share(x-area.left,area.width-w),y:share(y-area.top,area.height-h)});
     drag.pushed=fit(true);
   });
+  // The same as with her: selected text of the page must not be dragged in place of the window.
+  box.addEventListener("dragstart",e=>{if(drag)e.preventDefault();});
   for(const kind of ["pointerup","pointercancel"])box.addEventListener(kind,e=>{
     if(e.pointerId!==drag?.id)return;
     slid=drag.on;

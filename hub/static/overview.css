@@ -66,6 +66,9 @@
 .ov-page button.ov-task:hover {background:var(--fill-1)}
 .ov-line {display:flex;align-items:flex-end;gap:6px}
 .ov-line .ov-task {flex:1}
+/* The row of a report, and the ways to open it below its words. */
+.ov-report .rp-ways {margin:2px 8px 10px 51px}
+.ov-card>.rp-ways {margin:8px 0 6px}
 .ov-line .say-this {margin-bottom:8px}
 .ov-page button.ov-decide {flex:none;margin-bottom:8px;min-height:30px;padding:5px 16px;border-radius:99px;background:var(--light),#f6b36324;box-shadow:var(--rim);color:#ffd39b;font-size:var(--t-2);font-weight:650;white-space:nowrap}
 .ov-task .portrait {width:32px;height:32px;border-radius:9px;margin-top:2px}

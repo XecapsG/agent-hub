@@ -1,0 +1,24 @@
+/* The Git page (repos.js). Each repository is one glass card that opens to its files and commits. */
+.grid.repos {align-items:start}
+.repo>summary {display:flex;flex-wrap:wrap;align-items:baseline;gap:3px 10px}
+.repo>summary::before {content:"";flex:none;display:inline-block;width:6px;height:6px;margin:0 4px 2px 1px;border:solid currentColor;border-width:0 1.7px 1.7px 0;rotate:-45deg;opacity:.75;transition:rotate .15s}
+.repo[open]>summary::before {rotate:45deg}
+.repo-title {font-size:var(--t-4);color:var(--ink);font-weight:650}
+.repo-branch {color:var(--soft);font-weight:600}
+.repo-counts {color:var(--soft);font-weight:500;font-variant-numeric:tabular-nums}
+.repo-track {color:var(--muted)}
+.repo-last {color:var(--soft);font-weight:400}
+.repo>summary time {font-weight:400}
+.repo-files {display:flex;flex-wrap:wrap;gap:2px 12px}
+.repo-files code {color:var(--soft);font-size:var(--t-2)}
+.repo-files p {flex-basis:100%}
+.repo-commits {display:grid;gap:3px;margin-top:12px}
+.repo-commit {display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:0 12px;align-items:baseline;font-size:var(--t-2)}
+.repo-commit code {color:var(--muted);font-size:var(--t-1)}
+.repo-commit span {color:var(--soft);overflow-wrap:anywhere}
+.repos-rest {margin:12px 2px 0}
+@media(max-width:730px) {
+  .repo-commit {grid-template-columns:auto minmax(0,1fr)}
+  .repo-commit time {grid-column:2}
+  .repo-commits {gap:8px}
+}

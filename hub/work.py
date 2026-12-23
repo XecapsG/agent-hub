@@ -6,6 +6,11 @@ from .extras import coded
 from .readonly import read_json
 from .system import timestamp
 
+# Gemini and DeepSeek can work in closed boxes that hide the project from them, so neither folder nor window tells whose they are.
+# Each run is a service of its own: prefix, name, AI, and where NAME/ABOUT says "T12 | what it does" (the newest one counts).
+# Without such a place the name is a ticket with one more letter, a first reading of that ticket.
+# These are the runs of the host's controller. A project with code of its own has its `jobs`, see extras.py.
+JOBS = (("hub-gemini-", r"[A-Za-z0-9_-]{1,36}", "gemini", ".work/gemini"), ("hub-ds-", r"[A-Za-z0-9_-]{1,36}", "deepseek", ".work/deepseek"))
 # A work card is not a transcript. Never export events, paths, attachments,
 # private contact details, command lines, credentials or arbitrary metadata.
 PRIVATE = re.compile(

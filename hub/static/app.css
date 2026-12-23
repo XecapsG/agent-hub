@@ -1053,6 +1053,9 @@ body[data-view=accounts] header.hero .source {max-width:none}
 .accounts-page .provider-list {grid-template-columns:repeat(auto-fit,minmax(min(100%,335px),1fr));margin-top:1rem}
 .accounts-page .provider-card {display:flex;flex-direction:column;gap:.6rem;padding:1.25rem}
 .provider-card h3 {font-size:1.35rem}
+.accounts-page .welcome {margin-bottom:1rem;min-height:0}
+.accounts-page .welcome ol {margin:0;text-align:left;padding-left:1.4rem;display:grid;gap:.4rem}
+.accounts-page .starts code {display:block;margin-top:.3rem;font-size:.8rem;user-select:all;overflow-wrap:anywhere}
 .provider-card p {margin:0}
 .provider-card .command {display:flex;align-items:center;gap:.4rem;margin-top:auto;padding:.65rem;background:var(--bg);border-radius:.65rem}
 .command code {flex:1;font-size:.8rem;user-select:all;overflow-wrap:anywhere}

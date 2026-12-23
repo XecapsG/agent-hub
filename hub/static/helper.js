@@ -383,7 +383,10 @@ export function startHelper({targets,name,portrait,tap,pick,turn:change,resized,
     drag.to={x:drag.from.x+dx,y:drag.from.y+dy};
     stand(drag.to,[]);
   });
-  for(const kind of ["pointerup","pointercancel"])girl.addEventListener(kind,()=>{
+  // While text of the page is selected, the browser would drag that text instead of her and take the pointer away.
+  root.addEventListener("dragstart",e=>e.preventDefault());
+  // The last one comes alone when she is hidden under the hand.
+  for(const kind of ["pointerup","pointercancel","lostpointercapture"])girl.addEventListener(kind,()=>{
     if(!drag)return;
     clearTimeout(drag.hold);
     const {on,caught,way:arrow}=drag,way=hand.speed(performance.now());

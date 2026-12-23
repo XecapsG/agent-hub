@@ -25,7 +25,7 @@ import threading
 import time
 import tomllib
 
-from hub import asks, contexts, health, reports, shifts
+from hub import asks, contexts, health, providers, reports, shifts
 from hub.closed import closed, secret_words
 from hub.config import PRIVATE_LINKS, load_config
 from hub.names import BRAND, LANGUAGE, SLUG
@@ -34,7 +34,7 @@ from hub.targets import TARGETS
 from . import decisions, handover, hook, media, seat
 from .desk import TIED, Desk
 
-CODEX = Path.home()/".local/bin/codex"
+CODEX = providers.place("codex")
 SETTINGS = Path.home()/".codex/config.toml"
 ACTING = seat.ROOT/".work/acting"
 PROFILE = "standin"

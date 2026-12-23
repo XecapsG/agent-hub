@@ -1832,7 +1832,7 @@ dialog:is(.picture-viewer,.art-viewer,#viewer) {backdrop-filter:none;box-shadow:
 header .tools #pendingButton.active {--space:#f6b363;--glow:#f6b363;color:#ffdcae}
 :is(#switch,header .tools #pendingButton,#rail #create,#topic .mini-wrap #details):hover {filter:brightness(1.12)}
 :is(#switch,.sw-face,header .tools button,#rail #create,#topic .mini-wrap #details):active {transform:scale(.97)}
-:is(#switch,.sw-face,header .tools button,#rail #create,#topic .mini-wrap #details) {transition:filter .15s,transform .12s,font-size .15s}
+:is(#switch,.sw-face,header .tools button,#rail #create,#topic .mini-wrap #details) {transition:filter .15s,transform .12s}
 /* What fitBar() measures must not grow slowly. */
 header .tools button {transition:filter .15s,transform .12s}
 @media(prefers-reduced-motion:reduce){:is(#switch,.sw-face,header .tools button,#rail #create,#topic .mini-wrap #details):active {transform:none}}

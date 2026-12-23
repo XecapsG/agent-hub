@@ -4,6 +4,377 @@
  },
  "pictures": [
   {
+   "id": "astra-star-crown",
+   "title": "A crown of stars",
+   "who": [
+    "ChatGPT"
+   ],
+   "surface": "#28274c",
+   "p": {
+    "v": "8e4917c6",
+    "x": 56,
+    "y": 33,
+    "ratio": 0.562,
+    "dim": 0.38
+   },
+   "l": {
+    "v": "9376b632",
+    "x": 78,
+    "y": 33,
+    "ratio": 1.778,
+    "dim": 0.4
+   },
+   "palette": {
+    "surface": "#28274c",
+    "glow": "#cd90f9"
+   }
+  },
+  {
+   "id": "ice-cave",
+   "title": "Evening sky in an ice cave",
+   "who": [],
+   "p": {
+    "v": "1b67512c",
+    "x": 55,
+    "y": 42,
+    "ratio": 0.562,
+    "dim": 0.42
+   },
+   "l": {
+    "v": "470cda62",
+    "x": 68,
+    "y": 48,
+    "ratio": 1.778,
+    "dim": 0.44
+   },
+   "palette": {
+    "surface": "#102830",
+    "glow": "#34c4f4"
+   }
+  },
+  {
+   "id": "sea-glow",
+   "title": "Glowing bay at night",
+   "who": [],
+   "p": {
+    "v": "ef57b6b1",
+    "x": 55,
+    "y": 50,
+    "ratio": 0.562,
+    "dim": 0.44
+   },
+   "l": {
+    "v": "2477c5be",
+    "x": 60,
+    "y": 45,
+    "ratio": 1.778,
+    "dim": 0.46
+   },
+   "palette": {
+    "surface": "#151b2e",
+    "glow": "#f77064"
+   }
+  },
+  {
+   "id": "forest-light",
+   "title": "Morning mist in the forest",
+   "who": [],
+   "p": {
+    "v": "3118fc23",
+    "x": 65,
+    "y": 38,
+    "ratio": 0.562,
+    "dim": 0.41
+   },
+   "l": {
+    "v": "c1ece5de",
+    "x": 68,
+    "y": 45,
+    "ratio": 1.778,
+    "dim": 0.43
+   },
+   "palette": {
+    "surface": "#2a2411",
+    "glow": "#f4c434"
+   }
+  },
+  {
+   "id": "glass-light",
+   "title": "Flowing glass",
+   "who": [],
+   "p": {
+    "v": "60425011",
+    "x": 60,
+    "y": 40,
+    "ratio": 0.562,
+    "dim": 0.4
+   },
+   "l": {
+    "v": "6121505e",
+    "x": 65,
+    "y": 50,
+    "ratio": 1.778,
+    "dim": 0.43
+   },
+   "palette": {
+    "surface": "#121a30",
+    "glow": "#f48434"
+   }
+  },
+  {
+   "id": "silk-wave",
+   "title": "A wave of silk",
+   "who": [],
+   "p": {
+    "v": "a17765d0",
+    "x": 55,
+    "y": 40,
+    "ratio": 0.562,
+    "dim": 0.41
+   },
+   "l": {
+    "v": "087282e1",
+    "x": 68,
+    "y": 40,
+    "ratio": 1.778,
+    "dim": 0.42
+   },
+   "palette": {
+    "surface": "#14232f",
+    "glow": "#38a6f5"
+   }
+  },
+  {
+   "id": "astra-galaxy-qipao",
+   "title": "A galaxy in hand \u00b7 qipao",
+   "who": [
+    "ChatGPT"
+   ],
+   "p": {
+    "v": "72c3e646",
+    "x": 66,
+    "y": 22,
+    "ratio": 0.562,
+    "dim": 0.39
+   },
+   "l": {
+    "v": "71fe5437",
+    "x": 74,
+    "y": 28,
+    "ratio": 1.778,
+    "dim": 0.4
+   },
+   "palette": {
+    "surface": "#15172e",
+    "glow": "#948bf9"
+   }
+  },
+  {
+   "id": "astra-star-gate-hand",
+   "title": "A hand from the zodiac gate",
+   "who": [
+    "ChatGPT"
+   ],
+   "p": {
+    "v": "c214bfee",
+    "x": 62,
+    "y": 28,
+    "ratio": 0.562,
+    "dim": 0.39
+   },
+   "l": {
+    "v": "c25803f8",
+    "x": 72,
+    "y": 38,
+    "ratio": 1.778,
+    "dim": 0.4
+   },
+   "palette": {
+    "surface": "#15172e",
+    "glow": "#868ff9"
+   }
+  },
+  {
+   "id": "astra-star-loom",
+   "title": "Weaving a galaxy",
+   "who": [
+    "ChatGPT"
+   ],
+   "p": {
+    "v": "89a45344",
+    "x": 64,
+    "y": 28,
+    "ratio": 0.562,
+    "dim": 0.39
+   },
+   "l": {
+    "v": "89c4bf67",
+    "x": 77,
+    "y": 30,
+    "ratio": 1.778,
+    "dim": 0.38
+   },
+   "palette": {
+    "surface": "#15172d",
+    "glow": "#948bf9"
+   }
+  },
+  {
+   "id": "astra-star-tree",
+   "title": "Under the star blossom tree",
+   "who": [
+    "ChatGPT"
+   ],
+   "p": {
+    "v": "fd1a5aa4",
+    "x": 66,
+    "y": 34,
+    "ratio": 0.562,
+    "dim": 0.39
+   },
+   "l": {
+    "v": "d8cc3468",
+    "x": 74,
+    "y": 32,
+    "ratio": 1.778,
+    "dim": 0.4
+   },
+   "palette": {
+    "surface": "#16182c",
+    "glow": "#868ff9"
+   }
+  },
+  {
+   "id": "astra-critical-line",
+   "title": "Meeting the cloud dragon \u00b7 starlight",
+   "who": [
+    "ChatGPT"
+   ],
+   "surface": "#26254c",
+   "p": {
+    "v": "43403a9d",
+    "x": 66,
+    "y": 34,
+    "ratio": 0.562,
+    "dim": 0.44
+   },
+   "l": {
+    "v": "ec1d6c84",
+    "x": 70,
+    "y": 38,
+    "ratio": 1.778,
+    "dim": 0.42
+   },
+   "palette": {
+    "surface": "#26254c",
+    "glow": "#cd90f9"
+   }
+  },
+  {
+   "id": "dragon-line-b",
+   "title": "Meeting the cloud dragon \u00b7 brow to brow",
+   "who": [
+    "ChatGPT"
+   ],
+   "surface": "#29274c",
+   "p": {
+    "v": "c45a8f65",
+    "x": 66,
+    "y": 36,
+    "ratio": 0.562,
+    "dim": 0.42
+   },
+   "l": {
+    "v": "655c3aaf",
+    "x": 67,
+    "y": 48,
+    "ratio": 1.778,
+    "dim": 0.42
+   },
+   "palette": {
+    "surface": "#29274c",
+    "glow": "#f98b94"
+   }
+  },
+  {
+   "id": "whale-window",
+   "title": "The whale outside the window",
+   "who": [
+    "DeepSeek"
+   ],
+   "surface": "#42394c",
+   "p": {
+    "v": "10f45a1f",
+    "x": 66,
+    "y": 28,
+    "ratio": 0.562,
+    "dim": 0.53
+   },
+   "l": {
+    "v": "16aaece2",
+    "x": 68,
+    "y": 36,
+    "ratio": 1.778,
+    "dim": 0.51
+   },
+   "palette": {
+    "surface": "#42394c",
+    "glow": "#adc0fb"
+   }
+  },
+  {
+   "id": "tide-lantern",
+   "title": "A light in the rainy harbour",
+   "who": [
+    "DeepSeek"
+   ],
+   "surface": "#39374c",
+   "p": {
+    "v": "8e23bcb3",
+    "x": 58,
+    "y": 24,
+    "ratio": 0.562,
+    "dim": 0.52
+   },
+   "l": {
+    "v": "24099e73",
+    "x": 65,
+    "y": 46,
+    "ratio": 1.778,
+    "dim": 0.48
+   },
+   "palette": {
+    "surface": "#39374c",
+    "glow": "#b1b8fb"
+   }
+  },
+  {
+   "id": "star-tide",
+   "title": "A walk by the tide of stars",
+   "who": [
+    "DeepSeek"
+   ],
+   "surface": "#2f2d4c",
+   "p": {
+    "v": "e3568d6b",
+    "x": 62,
+    "y": 29,
+    "ratio": 0.562,
+    "dim": 0.44
+   },
+   "l": {
+    "v": "42e34d9b",
+    "x": 73,
+    "y": 40,
+    "ratio": 1.778,
+    "dim": 0.45
+   },
+   "palette": {
+    "surface": "#2f2d4c",
+    "glow": "#a3aafa"
+   }
+  },
+  {
    "id": "dunes-river",
    "title": "Dunes and a river",
    "who": [],
@@ -146,23 +517,861 @@
     "surface": "#0e313c",
     "glow": "#f69551"
    }
+  },
+  {
+   "id": "dragon-throne-6-near",
+   "title": "A galaxy in hand \u00b7 close-up",
+   "who": [
+    "ChatGPT"
+   ],
+   "surface": "#25294c",
+   "p": {
+    "v": "3eb809b7",
+    "x": 60,
+    "y": 39,
+    "ratio": 0.562,
+    "dim": 0.41
+   },
+   "l": {
+    "v": "bacd33f2",
+    "x": 77,
+    "y": 38,
+    "ratio": 1.778,
+    "dim": 0.41
+   },
+   "palette": {
+    "surface": "#25294c",
+    "glow": "#90aaf9"
+   }
+  },
+  {
+   "id": "stardust-palm-night",
+   "title": "Stardust in the palm \u00b7 night",
+   "who": [
+    "ChatGPT"
+   ],
+   "surface": "#312c50",
+   "p": {
+    "v": "c8ec2d0d",
+    "x": 72,
+    "y": 38,
+    "ratio": 0.562,
+    "dim": 0.44
+   },
+   "l": {
+    "v": "d06f844e",
+    "x": 79,
+    "y": 50,
+    "ratio": 1.778,
+    "dim": 0.47
+   },
+   "palette": {
+    "surface": "#312c50",
+    "glow": "#f9949d"
+   }
+  },
+  {
+   "id": "astra-star-harbour",
+   "title": "Harbor in the sea of stars",
+   "who": [
+    "ChatGPT"
+   ],
+   "p": {
+    "v": "c215874f",
+    "x": 74,
+    "y": 30,
+    "ratio": 0.562,
+    "dim": 0.42
+   },
+   "l": {
+    "v": "9960a63b",
+    "x": 70,
+    "y": 33,
+    "ratio": 1.778,
+    "dim": 0.41
+   },
+   "palette": {
+    "surface": "#14162e",
+    "glow": "#868ff9"
+   }
+  },
+  {
+   "id": "astra-dragon-nebula",
+   "title": "Dragon holding a galaxy",
+   "who": [],
+   "p": {
+    "v": "65ec5e1f",
+    "x": 52,
+    "y": 40,
+    "ratio": 0.562,
+    "dim": 0.46
+   },
+   "l": {
+    "v": "f3a927d2",
+    "x": 74,
+    "y": 45,
+    "ratio": 1.778,
+    "dim": 0.44
+   },
+   "palette": {
+    "surface": "#14162f",
+    "glow": "#868ff9"
+   }
+  },
+  {
+   "id": "star-grass-2",
+   "title": "Starry meadow \u00b7 new",
+   "who": [
+    "Gemini"
+   ],
+   "p": {
+    "v": "724bedba",
+    "x": 68,
+    "y": 30,
+    "ratio": 0.562,
+    "dim": 0.48
+   },
+   "l": {
+    "v": "188790e1",
+    "x": 78,
+    "y": 28,
+    "ratio": 1.778,
+    "dim": 0.52
+   },
+   "palette": {
+    "surface": "#121431",
+    "glow": "#868ff9"
+   }
+  },
+  {
+   "id": "dragon-throne-6-full",
+   "title": "A galaxy in hand \u00b7 full view",
+   "who": [
+    "ChatGPT"
+   ],
+   "surface": "#262a48",
+   "p": {
+    "v": "1da947f4",
+    "x": 60,
+    "y": 23,
+    "ratio": 0.562,
+    "dim": 0.39
+   },
+   "l": {
+    "v": "c1deceba",
+    "x": 72,
+    "y": 22,
+    "ratio": 1.778,
+    "dim": 0.41
+   },
+   "palette": {
+    "surface": "#262a48",
+    "glow": "#cf94f9"
+   }
+  },
+  {
+   "id": "dragon-throne-5",
+   "title": "Palace of dragon eggs",
+   "who": [
+    "ChatGPT"
+   ],
+   "p": {
+    "v": "4bc420ca",
+    "x": 62,
+    "y": 28,
+    "ratio": 0.562,
+    "dim": 0.41
+   },
+   "l": {
+    "v": "fad42328",
+    "x": 79,
+    "y": 35,
+    "ratio": 1.778,
+    "dim": 0.42
+   },
+   "palette": {
+    "surface": "#1f152d",
+    "glow": "#7294f8"
+   }
+  },
+  {
+   "id": "star-cloak",
+   "title": "One cloak of stars",
+   "who": [
+    "Claude",
+    "ChatGPT"
+   ],
+   "p": {
+    "v": "855efa03",
+    "x": 54,
+    "y": 24,
+    "ratio": 0.562,
+    "dim": 0.41
+   },
+   "l": {
+    "v": "926df1eb",
+    "x": 74,
+    "y": 27,
+    "ratio": 1.778,
+    "dim": 0.44
+   },
+   "palette": {
+    "surface": "#111332",
+    "glow": "#f56b3d"
+   }
+  },
+  {
+   "id": "lantern-palm",
+   "title": "A smile by lantern light",
+   "who": [
+    "Claude"
+   ],
+   "surface": "#342b47",
+   "p": {
+    "v": "fcc2d424",
+    "x": 63,
+    "y": 32,
+    "ratio": 0.562,
+    "dim": 0.52
+   },
+   "l": {
+    "v": "6b785a71",
+    "x": 78,
+    "y": 36,
+    "ratio": 1.778,
+    "dim": 0.53
+   },
+   "palette": {
+    "surface": "#342b47",
+    "glow": "#f89777"
+   }
+  },
+  {
+   "id": "ink-dragon-lady",
+   "title": "Meeting the cloud dragon",
+   "who": [
+    "ChatGPT"
+   ],
+   "p": {
+    "v": "64049910",
+    "x": 78,
+    "y": 42,
+    "ratio": 0.562,
+    "dim": 0.43
+   },
+   "l": {
+    "v": "f6e15d6b",
+    "x": 80,
+    "y": 42,
+    "ratio": 1.778,
+    "dim": 0.46
+   },
+   "palette": {
+    "surface": "#121f30",
+    "glow": "#5f9ef7"
+   }
+  },
+  {
+   "id": "crimson-court",
+   "title": "Throne under a red moon",
+   "who": [
+    "Grok"
+   ],
+   "p": {
+    "v": "4161f773",
+    "x": 68,
+    "y": 27,
+    "ratio": 0.562,
+    "dim": 0.38
+   },
+   "l": {
+    "v": "ebcdf7c4",
+    "x": 76,
+    "y": 32,
+    "ratio": 1.778,
+    "dim": 0.39
+   },
+   "palette": {
+    "surface": "#2f1a13",
+    "glow": "#f76ea7"
+   }
+  },
+  {
+   "id": "star-whale",
+   "title": "Whale of the stars",
+   "who": [
+    "DeepSeek"
+   ],
+   "p": {
+    "v": "b11940a0",
+    "x": 70,
+    "y": 31,
+    "ratio": 0.562,
+    "dim": 0.38
+   },
+   "l": {
+    "v": "aa1a034f",
+    "x": 74,
+    "y": 40,
+    "ratio": 1.778,
+    "dim": 0.39
+   },
+   "palette": {
+    "surface": "#131a2f",
+    "glow": "#7294f8"
+   }
+  },
+  {
+   "id": "deep-star-sea",
+   "title": "Stars in the deep sea",
+   "who": [
+    "DeepSeek"
+   ],
+   "p": {
+    "v": "7a91b9b4",
+    "x": 66,
+    "y": 26,
+    "ratio": 0.562,
+    "dim": 0.39
+   },
+   "l": {
+    "v": "6247ca74",
+    "x": 71,
+    "y": 38,
+    "ratio": 1.778,
+    "dim": 0.4
+   },
+   "palette": {
+    "surface": "#111931",
+    "glow": "#7294f8"
+   }
+  },
+  {
+   "id": "glow-forest",
+   "title": "Glowing forest",
+   "who": [
+    "Gemini"
+   ],
+   "p": {
+    "v": "d6c8652d",
+    "x": 72,
+    "y": 36,
+    "ratio": 0.562,
+    "dim": 0.46
+   },
+   "l": {
+    "v": "3b93c3a6",
+    "x": 72,
+    "y": 45,
+    "ratio": 1.778,
+    "dim": 0.46
+   },
+   "palette": {
+    "surface": "#111e32",
+    "glow": "#5f9ef7"
+   }
+  },
+  {
+   "id": "crystal-claude",
+   "title": "Crystals and Claude",
+   "who": [
+    "Claude"
+   ],
+   "p": {
+    "v": "8b39dec2",
+    "x": 52,
+    "y": 33,
+    "ratio": 0.562,
+    "dim": 0.39
+   },
+   "l": {
+    "v": "03a130e6",
+    "x": 69,
+    "y": 21,
+    "ratio": 1.778,
+    "dim": 0.39
+   },
+   "palette": {
+    "surface": "#311912",
+    "glow": "#8b94f9"
+   }
+  },
+  {
+   "id": "dragon-throne-6",
+   "title": "A galaxy in hand",
+   "who": [
+    "ChatGPT"
+   ],
+   "p": {
+    "v": "4cc6a6f4",
+    "x": 66,
+    "y": 29,
+    "ratio": 0.562,
+    "dim": 0.41
+   },
+   "l": {
+    "v": "089dd6f5",
+    "x": 76,
+    "y": 31,
+    "ratio": 1.778,
+    "dim": 0.41
+   },
+   "palette": {
+    "surface": "#15172d",
+    "glow": "#c277f8"
+   }
+  },
+  {
+   "id": "ink-galaxy",
+   "title": "Milky Way in ink",
+   "who": [],
+   "p": {
+    "v": "868cd2eb",
+    "x": 72,
+    "y": 24,
+    "ratio": 0.562,
+    "dim": 0.48
+   },
+   "l": {
+    "v": "68f6ce7a",
+    "x": 62,
+    "y": 25,
+    "ratio": 1.778,
+    "dim": 0.48
+   },
+   "palette": {
+    "surface": "#121f30",
+    "glow": "#5f9ef7"
+   }
+  },
+  {
+   "id": "storybook",
+   "title": "Reading fairy tales",
+   "who": [
+    "Claude",
+    "Gemini"
+   ],
+   "p": {
+    "v": "6c80d853",
+    "x": 67,
+    "y": 29,
+    "ratio": 0.562,
+    "dim": 0.44
+   },
+   "l": {
+    "v": "13253e8b",
+    "x": 76,
+    "y": 42,
+    "ratio": 1.778,
+    "dim": 0.47
+   },
+   "palette": {
+    "surface": "#111932",
+    "glow": "#f57247"
+   }
+  },
+  {
+   "id": "orrery-throne",
+   "title": "Seat among the orbits",
+   "who": [
+    "Claude"
+   ],
+   "p": {
+    "v": "6175b031",
+    "x": 68,
+    "y": 33,
+    "ratio": 0.562,
+    "dim": 0.48
+   },
+   "l": {
+    "v": "dffa7ce5",
+    "x": 76,
+    "y": 30,
+    "ratio": 1.778,
+    "dim": 0.5
+   },
+   "palette": {
+    "surface": "#111332",
+    "glow": "#f56b3d"
+   }
+  },
+  {
+   "id": "star-hill",
+   "title": "Stars from the flower hill",
+   "who": [
+    "Claude",
+    "ChatGPT",
+    "Gemini"
+   ],
+   "p": {
+    "v": "4c9c3c0e",
+    "x": 70,
+    "y": 34,
+    "ratio": 0.562,
+    "dim": 0.47
+   },
+   "l": {
+    "v": "1325336e",
+    "x": 78,
+    "y": 40,
+    "ratio": 1.778,
+    "dim": 0.48
+   },
+   "palette": {
+    "surface": "#111932",
+    "glow": "#5a9bf6"
+   }
+  },
+  {
+   "id": "moon-throne",
+   "title": "Seat on the moon",
+   "who": [
+    "Gemini"
+   ],
+   "p": {
+    "v": "ce51bf9c",
+    "x": 72,
+    "y": 30,
+    "ratio": 0.562,
+    "dim": 0.45
+   },
+   "l": {
+    "v": "c1f12de0",
+    "x": 76,
+    "y": 28,
+    "ratio": 1.778,
+    "dim": 0.54
+   },
+   "palette": {
+    "surface": "#111332",
+    "glow": "#c072f8"
+   }
+  },
+  {
+   "id": "moon-lake",
+   "title": "Lanterns under the moon",
+   "who": [
+    "Claude",
+    "ChatGPT"
+   ],
+   "p": {
+    "v": "3d5d45e2",
+    "x": 68,
+    "y": 48,
+    "ratio": 0.562,
+    "dim": 0.39
+   },
+   "l": {
+    "v": "6cbf1736",
+    "x": 74,
+    "y": 48,
+    "ratio": 1.778,
+    "dim": 0.4
+   },
+   "palette": {
+    "surface": "#111e32",
+    "glow": "#a68bf9"
+   }
+  },
+  {
+   "id": "star-library",
+   "title": "Library of stars",
+   "who": [
+    "Claude"
+   ],
+   "p": {
+    "v": "654ae54a",
+    "x": 72,
+    "y": 28,
+    "ratio": 0.562,
+    "dim": 0.57
+   },
+   "l": {
+    "v": "1b837493",
+    "x": 76,
+    "y": 42,
+    "ratio": 1.778,
+    "dim": 0.62
+   },
+   "palette": {
+    "surface": "#121530",
+    "glow": "#f56f42"
+   }
+  },
+  {
+   "id": "sky-city",
+   "title": "City in the sky",
+   "who": [],
+   "p": {
+    "v": "1988e1d3",
+    "x": 72,
+    "y": 20,
+    "ratio": 0.562,
+    "dim": 0.44
+   },
+   "l": {
+    "v": "2cd14171",
+    "x": 78,
+    "y": 32,
+    "ratio": 1.778,
+    "dim": 0.46
+   },
+   "palette": {
+    "surface": "#121a30",
+    "glow": "#7294f8"
+   }
+  },
+  {
+   "id": "crystal-canyon",
+   "title": "Crystal canyon",
+   "who": [],
+   "p": {
+    "v": "d7ad36cf",
+    "x": 75,
+    "y": 18,
+    "ratio": 0.562,
+    "dim": 0.4
+   },
+   "l": {
+    "v": "650a1333",
+    "x": 78,
+    "y": 28,
+    "ratio": 1.778,
+    "dim": 0.39
+   },
+   "palette": {
+    "surface": "#122430",
+    "glow": "#aa90f9"
+   }
+  },
+  {
+   "id": "star-sea",
+   "title": "Islands in a sea of stars",
+   "who": [],
+   "p": {
+    "v": "da89d291",
+    "x": 75,
+    "y": 22,
+    "ratio": 0.562,
+    "dim": 0.5
+   },
+   "l": {
+    "v": "5e858ef2",
+    "x": 82,
+    "y": 30,
+    "ratio": 1.778,
+    "dim": 0.48
+   },
+   "palette": {
+    "surface": "#111931",
+    "glow": "#7294f8"
+   }
+  },
+  {
+   "id": "shards-claude",
+   "title": "A hand from the library",
+   "who": [
+    "Claude"
+   ],
+   "p": {
+    "v": "8b32cbbb",
+    "x": 76,
+    "y": 20,
+    "ratio": 0.562,
+    "dim": 0.46
+   },
+   "l": {
+    "v": "06b09087",
+    "x": 68,
+    "y": 22,
+    "ratio": 1.778,
+    "dim": 0.44
+   },
+   "palette": {
+    "surface": "#301a12",
+    "glow": "#f67a51"
+   }
+  },
+  {
+   "id": "shards-gemini",
+   "title": "A hand from the observatory",
+   "who": [
+    "Gemini"
+   ],
+   "p": {
+    "v": "2dc7d111",
+    "x": 74,
+    "y": 20,
+    "ratio": 0.562,
+    "dim": 0.55
+   },
+   "l": {
+    "v": "4fa18944",
+    "x": 73,
+    "y": 31,
+    "ratio": 1.778,
+    "dim": 0.46
+   },
+   "palette": {
+    "surface": "#141131",
+    "glow": "#d469f7"
+   }
+  },
+  {
+   "id": "ink-moon-palace",
+   "title": "Moon palace above the clouds",
+   "who": [],
+   "p": {
+    "v": "a9ffae1f",
+    "x": 74,
+    "y": 22,
+    "ratio": 0.562,
+    "dim": 0.39
+   },
+   "l": {
+    "v": "d662d4ad",
+    "x": 80,
+    "y": 28,
+    "ratio": 1.778,
+    "dim": 0.38
+   },
+   "palette": {
+    "surface": "#121f30",
+    "glow": "#5f9ef7"
+   }
+  },
+  {
+   "id": "neon-rain",
+   "title": "Neon rain",
+   "who": [
+    "Claude"
+   ],
+   "p": {
+    "v": "77e548f0",
+    "x": 70,
+    "y": 28,
+    "ratio": 0.562,
+    "dim": 0.5
+   },
+   "l": {
+    "v": "ee276918",
+    "x": 84,
+    "y": 38,
+    "ratio": 1.778,
+    "dim": 0.61
+   },
+   "palette": {
+    "surface": "#111e31",
+    "glow": "#5f9ef7"
+   }
+  },
+  {
+   "id": "star-grass",
+   "title": "Starry meadow",
+   "who": [
+    "Gemini"
+   ],
+   "p": {
+    "v": "dcbaf733",
+    "x": 68,
+    "y": 30,
+    "ratio": 0.562,
+    "dim": 0.48
+   },
+   "l": {
+    "v": "bc37358b",
+    "x": 78,
+    "y": 28,
+    "ratio": 1.778,
+    "dim": 0.52
+   },
+   "palette": {
+    "surface": "#121431",
+    "glow": "#868ff9"
+   }
+  },
+  {
+   "id": "star-chart",
+   "title": "Star chart",
+   "who": [
+    "Gemini"
+   ],
+   "p": {
+    "v": "1f5115dd",
+    "x": 70,
+    "y": 30,
+    "ratio": 0.562,
+    "dim": 0.38
+   },
+   "l": {
+    "v": "ef5f5afe",
+    "x": 80,
+    "y": 28,
+    "ratio": 1.778,
+    "dim": 0.39
+   },
+   "palette": {
+    "surface": "#131a2f",
+    "glow": "#f48434"
+   }
+  },
+  {
+   "id": "stained-glass",
+   "title": "Stained glass of moon and stars",
+   "who": [
+    "ChatGPT",
+    "Grok"
+   ],
+   "p": {
+    "v": "8cc3da17",
+    "x": 70,
+    "y": 34,
+    "ratio": 0.562,
+    "dim": 0.48
+   },
+   "l": {
+    "v": "4c5d136e",
+    "x": 78,
+    "y": 45,
+    "ratio": 1.778,
+    "dim": 0.42
+   },
+   "palette": {
+    "surface": "#15172e",
+    "glow": "#f56f42"
+   }
   }
  ],
  "faces": {
   "claude": {
-   "0": "1"
+   "0": "37c3dfd6",
+   "3": "51ba87e5",
+   "4": "bf360216",
+   "6": "40ae815b"
   },
   "codex": {
-   "0": "1"
+   "2": "f4a4be4a",
+   "3": "dd0181af",
+   "4": "2edb3b29",
+   "5": "1059c55e",
+   "6": "85fd5798"
   },
   "gemini": {
-   "0": "1"
+   "4": "b0264f44",
+   "5": "4b964cf3",
+   "6": "9c367154"
   },
   "grok": {
-   "0": "1"
+   "1": "1f56e125",
+   "2": "fe75a6b7",
+   "3": "63913ea4"
   },
   "deepseek": {
-   "0": "1"
+   "1": "440b192a",
+   "2": "3dbc6781",
+   "3": "75e92a2c",
+   "4": "b702dddc",
+   "5": "ee4af566"
   }
  }
 }

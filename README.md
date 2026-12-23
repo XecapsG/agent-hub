@@ -17,7 +17,8 @@ to decide. So with several projects running at once you can see:
 
 ## Try it in one minute
 
-You need Linux and Python 3.12. There is nothing to install, and no account is asked for.
+You need Linux and Python 3.12 or newer (we test with 3.12), or [Windows with WSL 2](#on-windows). There is nothing to install, and no
+account is asked for.
 
 ```
 git clone https://github.com/XecapsG/agent-hub.git
@@ -25,11 +26,51 @@ cd agent-hub
 bin/hub demo
 ```
 
-Open `http://127.0.0.1:8190`. `--port 8191` takes another port. If the demo runs on a remote server, run
+It prints two lines and stays in this terminal until you press Ctrl+C:
+
+```
+The Agent Hub demo is open: http://127.0.0.1:8190/
+Its projects, chats and numbers are invented. It connects to no AI, account or network. Ctrl+C ends it and removes its files.
+```
+
+Now open that address in your browser. `--port 8191` takes another port. If the demo runs on a remote server, run
 `ssh -L 8190:127.0.0.1:8190 you@server` on your own computer first and open the same address there.
 
-It is the whole Hub with invented projects, chats and numbers. Answers come from a script. It connects to no AI, account or network. Ctrl+C ends
-it and removes its files. All pictures on this page show the demo.
+It is the whole Hub, but the projects, the chats, the numbers, the devices and even the clock are invented, and the answers come from a script. All
+pictures on this page show the demo. Its content has the language it was started with: `bin/hub demo --lang zh` tells the story in Chinese. The
+language switch in the settings changes only the page around it.
+
+**The first five minutes:**
+
+1. **Answer a question.** The number at the top right counts what waits for your decision. Open it, choose an option and send it. The controller
+   answers in its chat.
+2. **Write to a controller.** The rings at the top are the projects. Choose one and ask how it is going, or ask for a change. You talk, and the
+   controller makes and changes the tasks, so there is no "new task" button. What you write in a chat may become a task, also when it was a question.
+3. **Open Tasks** at the top to see who is working on what. Click a task for its history.
+4. **Open the settings** at the bottom left, on a phone behind the menu button: language, wallpapers, AI accounts.
+
+`bin/hub demo --export FOLDER` writes the same demo as plain files, in both languages. Any place for web pages can hand them out, such as GitHub
+Pages, and no server is needed.
+
+## On Windows
+
+The Hub is a Linux program. On Windows it runs in WSL 2, the Linux that Microsoft provides for Windows 10 (version 2004 or newer) and 11.
+
+1. [Install WSL](https://learn.microsoft.com/windows/wsl/install): `wsl --install` in PowerShell as administrator, then restart. That sets up Ubuntu
+   with WSL 2.
+2. Open Ubuntu and clone and run the Hub there, in your Linux home folder and not under `/mnt/c`. Files on the Windows drive are
+   [slower from Linux](https://learn.microsoft.com/windows/wsl/filesystems).
+3. Open the printed address in your Windows browser. WSL [passes `localhost` on](https://learn.microsoft.com/windows/wsl/networking).
+
+The services of `bin/hub setup` need systemd. It is [on by default](https://learn.microsoft.com/windows/wsl/systemd) in the current Ubuntu that
+`wsl --install` sets up. `bin/hub setup --check` says if it is off.
+
+Two things to know first:
+
+- **We have not tried it on a Windows computer yet.** This section follows Microsoft's documentation.
+- **WSL may stop its Linux part when no terminal is open, and the Hub ends with it.** Microsoft says that
+  [systemd services do not keep it alive](https://learn.microsoft.com/windows/wsl/systemd#how-does-enabling-systemd-affect-wsl-architecture).
+  So keep an Ubuntu window open while the Hub should run.
 
 ## What it does
 
@@ -97,8 +138,9 @@ its own. "New agent" asks a controller for another worker.
 
 ### Your own look
 
-Six wallpapers, for the whole Hub, one project or a single chat, or a new one each day. How bright they are and how much of them shows through
-the page is up to you. The wallpapers are landscapes made for this project with OpenAI's image generation, from written descriptions, and come under the same licence. The page is in English, and one click in the settings switches it to Chinese.
+54 wallpapers, for the whole Hub, one project or a single chat, or a new one each day, 20 faces for the chats, and a small helper for each AI. How bright they are and how much of them shows through
+the page is up to you. The pictures were made with AI for this project, some of them after the characters of other authors. They have [a licence of their own](LICENSE-PICTURES.md),
+which does not allow commercial use. The page is in English, and one click in the settings switches it to Chinese.
 
 ![The settings: language, wallpapers, brightness and transparency](docs/pictures/wallpapers.webp)
 
@@ -114,34 +156,45 @@ It is the same page with everything in it. A device signs in once, by link, QR c
 
 ## Use it for your own projects
 
-**This is not finished.** The demo works today. The set-up for your own projects is still being worked on, and a guided `bin/hub setup` will
-follow as an update. Until then:
+```
+bin/hub setup
+```
 
-- **Works:** the page with your projects, signing in, the load of the computer, usage, plans.
-- **Does not work yet:** the chat with the controller of the server itself (`host`), and so new projects from the page. A project whose folder
-  is not directly in your home folder keeps the Hub from starting.
-- **Not tried on a second server yet:** the chats of your projects.
+It looks at the computer, asks for your name, the language and the folder of your projects, helps you to sign in to each AI, makes the first
+project, starts everything and prints the link that lets your browser in. It asks before each change and shows what it will write. It installs
+nothing and needs no administrator. Stop it whenever you like: the next run does what is still missing.
 
-If you want to look at it already, you should be comfortable in a terminal.
+[docs/setup.md](docs/setup.md) has the same way by hand, and what to do without systemd.
 
-1. Copy `config/example.json` to `config/hub.json`. Put your name into `owners` and your projects into `workspaces`. `folder` is the name of a
-   folder directly in your home folder.
-2. Run `bin/hub serve`.
-3. Run `bin/hub login` in a second terminal and open its link. The Hub remembers this browser.
-4. A project's controller needs [Claude Code](https://code.claude.com/docs), signed in, at `~/.local/bin/claude`. Read this before you start one:
+**This part is new.** It has been tried from start to end with stand-ins for the AI programs and for systemd, not yet on a second server with
+real accounts. The demo needs none of it.
 
-   - It begins a turn at once and uses the quota of your Claude account, by default with Opus 5.6 at effort `xhigh`. You can change both on the
-     page.
-   - It works in the permission mode `auto`: nobody is asked before a command runs. Only `sudo`, `su`, `pkexec` and `doas` are always refused.
+### Connect your AI accounts
 
-   ```
-   python3 -B -m controller.desk first
-   ```
+The Hub brings no AI and sells none. It uses the accounts that you sign in to on your server, under the terms and at the costs of each provider.
 
-   `first` is the `id` of the workspace. The controller runs as long as this command does.
-5. Codex is needed only if you want it to stand in. A Codex session that the Hub's own tools open for a configured project has full access to
-   your files, not just to the project's folder. For the stand-in, write `config/stand-in.json`. It names the files that Codex must not see, project by project. The demo has an example in
-   `demo/config/stand-in.json`. A project that is not in it gets no stand-in.
+| | In the Hub | Sign in with |
+|---|---|---|
+| Claude | **runs the chats**, so connect it first | `claude auth login` |
+| Codex | helps, and can stand in for Claude | `codex login --device-auth` |
+| Gemini | helps | `agy login --no-browser` |
+| Grok | helps | `grok login --device-auth` |
+| DeepSeek | helps, paid by use | `bin/hub setup deepseek` |
+
+You install the program of each AI from its official page and sign in to it yourself, in the terminal or in your browser. `bin/hub setup` starts
+these sign-ins for you, `bin/hub setup claude` only one of them. The page shows the state of each account under Settings → AI accounts. The Hub never
+sees a password, a code or a token of these programs. Only the DeepSeek key is typed into setup, which keeps it in a file that only you can read.
+[docs/providers.md](docs/providers.md) has the official install pages and says how to add another provider.
+
+### Before you start a chat
+
+- A controller works in Claude Code's permission mode `auto`: nobody is asked before a command runs. `sudo`, `su`, `pkexec` and `doas` are always
+  refused.
+- It uses the quota of your Claude account, by default with Opus 5.6 at effort `xhigh`. You can change both on the page. A chat that setup has opened
+  waits for your first message and uses nothing before that.
+- Codex is needed only if you want it to stand in. A Codex session that the Hub's own tools open for a configured project has full access to
+  your files, not just to the project's folder. For the stand-in, write `config/stand-in.json`. It names the files that Codex must not see, project
+  by project. The demo has an example in `demo/config/stand-in.json`. A project that is not in it gets no stand-in.
 
 `language` in `config/hub.json` is the language in which the AIs write to you. It is separate from the language of the page.
 
@@ -182,11 +235,10 @@ Read [docs/security.md](docs/security.md) before you do that. It also says what 
 
 ## What is missing
 
-- **The guided set-up** for your own projects, see [above](#use-it-for-your-own-projects).
 - **Voice input.** The page can record and has the button, but the speech recognition that belongs to it is not part of this version.
 - **More people.** It is made for one person per server.
 - **Drawn characters.** Every AI has one simple face for now.
-- **Other systems.** It has been tried on one Linux server, with Chrome.
+- **Other systems.** It has been tried on one Linux server, with Chrome, and not yet [on Windows](#on-windows).
 
 ## Language
 
@@ -195,4 +247,5 @@ The page, the demo, the terminal and the code are in English. The page and the d
 
 ## Licence
 
-[MIT](LICENSE). Claude, Codex, Gemini, Grok and DeepSeek are names of their makers. This project is not connected with them.
+The code: [MIT](LICENSE). The wallpapers, faces and small figures: [CC BY-NC-SA 4.0](LICENSE-PICTURES.md), after characters of
+[ZipZipPipe](https://space.bilibili.com/4168597) and, for the whale girl, [Shangshan Wuxing](https://space.bilibili.com/4456176). Claude, Codex, Gemini, Grok and DeepSeek are names of their makers. This project is not connected with them.

@@ -53,7 +53,7 @@ panel.innerHTML = `
       <small>${tr`For small print, measurements and final checks, send the original or a full-size crop.`}</small>
     </div>
     <div class="attachment-tray"></div>
-    <textarea aria-label="${tr`Message the controller`}" maxlength="8000" rows="3" placeholder="${tr`Type or speak, check it, then send…`}"></textarea>
+    <textarea aria-label="${tr`Message the controller`}" maxlength="16000" rows="3" placeholder="${tr`Type or speak, check it, then send…`}"></textarea>
     <div class="compose-actions">
       <button type="button" id="mic" aria-pressed="false" disabled title="${tr`Tap to start speaking, tap again to stop. Chinese and English both work, and speech is recognized on your own server.`}">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="8.8" y="2.8" width="6.4" height="11.6" rx="3.2" fill="currentColor" fill-opacity=".17"/><path d="M5.3 11.2a6.7 6.7 0 0 0 13.4 0M12 17.9V21M9 21h6"/></svg>
@@ -470,6 +470,7 @@ async function submit(e){
       if(data.accepted){
         accepted=true;
         text.value="";
+        text.dispatchEvent(new Event("input"));  // The field gets low again.
         images.accepted();
         customized=false;
         if(!canSteer){

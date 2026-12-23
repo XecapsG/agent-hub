@@ -17,6 +17,7 @@ class Project:
     # How a project shows that a worker runs while its board is silent. window: a tmux session whose windows are named exactly like
     # the workers. services: user services as (prefix, pattern of the ticket, what the ticket adds). Both end with the worker.
     window, services = "", ()
+    jobs = ()  # Runs of Gemini and DeepSeek that are services, in the form of JOBS in hub/work.py.
     folders = frozenset(("docs", "hub", "tests", "controller", "tools"))  # Where the files of a submission may lie.
     tools = ()  # Pages of its own, read with read().
     page = {}  # What hub/static/ultra.js has to know about them.

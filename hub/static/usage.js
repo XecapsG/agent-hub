@@ -53,7 +53,7 @@ function readings(data){
     }
   }
   const b=data.balance;
-  html.push('<article class="card quota" data-tone="'+(b&&!b.old?"ok":"old")+'"><div class="row"><h3>'+esc(data.accounts.deepseek)+'</h3><span class="meta">'+tr`Pay as you go`+'</span></div><div class="row"><b>'+(b?esc(b.sign)+b.total.toFixed(2):"—")+"</b>"+(b?'<span>'+(b.old?tr`last balance`:tr`balance`)+'</span>':"")+"</div>"+(b?.old?("<small>"+tr`No newer balance could be read`+"</small>"):"")+(b?source(b.at):("<small>"+tr`balance not connected yet`+"</small>"))+"</article>");
+  html.push('<article class="card quota" data-tone="'+(b&&!b.old?"ok":"old")+'"><div class="row"><h3>'+esc(data.accounts.deepseek)+'</h3><span class="meta">'+tr`Pay as you go`+'</span></div><div class="row"><b>'+(b?[b,...b.others||[]].map(m=>esc(m.sign)+m.total.toFixed(2)).join(" + "):"—")+"</b>"+(b?'<span>'+(b.old?tr`last balance`:tr`balance`)+'</span>':"")+"</div>"+(b?.old?("<small>"+tr`No newer balance could be read`+"</small>"):"")+(b?source(b.at):("<small>"+tr`balance not connected yet`+"</small>"))+"</article>");
   return '<section><div class="section-head"><h2>'+tr`Account quota`+"</h2><small>"+tr`From the providers`+" · "+tr`per account`+"</small></div>"+(html.length?'<div class="grid quota-grid">'+html.join("")+'</div>':empty(tr`No account quota that can be verified`))+"</section>";
 }
 

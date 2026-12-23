@@ -1,0 +1,11 @@
+/* The demo without a server. The line that says so, and no controls for what a page alone cannot do: speech, files and downloads. */
+.alone-note {position:fixed;z-index:60;left:50%;bottom:calc(92px + env(safe-area-inset-bottom,0px));translate:-50%;display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:flex-end;
+  box-sizing:border-box;width:min(560px,calc(100vw - 24px));padding:12px 14px;border:1px solid rgb(255 224 184/.3);border-radius:16px;background:rgb(16 16 40/.96);color:#f3f0fb;box-shadow:0 12px 40px rgb(0 0 0/.45)}
+.alone-note[hidden] {display:none}
+.alone-note p {flex:1 1 100%;margin:0;font-size:14px;line-height:1.5}
+.demo-mark {pointer-events:auto;cursor:pointer}
+button.demo-mark.out {min-width:0;height:auto}
+.dc-mic,#mic,.choose-image,.original,#view .u-input .moreTools,.project-mic,.project-mic+.project-hint,#desktopRow {display:none!important}
+/* The microphone keeps the button at the right otherwise. */
+#view .u-input.long [type=submit] {margin-left:auto}
+.bf-hand [data-act=save] {display:none}

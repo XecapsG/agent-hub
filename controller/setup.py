@@ -1,0 +1,619 @@
+"""`bin/hub setup`: from a fresh copy to the first chat. Run it as often as you like: each step looks first and does only what is missing.
+
+It downloads and installs nothing, needs no administrator, and asks before each change, with the text that it would write. What is missing it
+names in one line with the official page. Signing in to an AI is done by the provider's own program in this terminal, and nothing here
+sees what is typed or printed there. Only the DeepSeek key is typed here, see controller/deepseek.py. No step sends a message to an AI:
+a new chat waits for the first word of its owner.
+
+hub/names.py reads the settings once at its import. So this file imports nothing of the Hub that needs them before they are written.
+"""
+import argparse
+import getpass
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+from hub import config, providers
+from hub.config import ROOT, either
+
+SETTINGS = ROOT/"config/hub.json"
+UNITS = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home()/".config")/"systemd/user"
+PORT = 8190
+# A key in this terminal would count as signed in here, but the services never see it. Its value is not looked at.
+HIDDEN = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_ACCESS_TOKEN")
+LANGUAGES = {"1": ("en", "English"), "2": ("zh", "Simplified Chinese")}
+TEMPLATES = ROOT/"config/units"
+
+
+class Stop(Exception):
+    """Nothing more can be done now. The text says what the person can do."""
+
+
+def say(text=""):
+    print(text, flush=True)
+
+
+def shown(text):
+    """What is about to be written."""
+    say("\n".join("     | "+line for line in text.rstrip("\n").splitlines()))
+
+
+def head(number, title):
+    say(f"\n{number}  "+title)
+
+
+def ask(question, default="", fits=None):
+    """One line. Enter takes the default. `fits` returns the value, or raises ValueError with a sentence."""
+    while True:
+        try:
+            given = input(f"   {question}"+(f" [{default}]" if default else "")+": ").strip() or default
+        except UnicodeDecodeError:
+            say("   "+"These characters cannot be read. Please type it again.")
+            continue
+        try:
+            return fits(given) if fits else given
+        except ValueError as exc:
+            say("   "+str(exc))
+
+
+def yes(question, default=True):
+    def fits(given):
+        if given.lower() in ("y", "yes"):
+            return True
+        if given.lower() in ("n", "no"):
+            return False
+        raise ValueError("Please type y or n.")
+    return ask(question+" (y/n)", "y" if default else "n", fits)
+
+
+def translated(text):
+    """A sentence of the server in the language of this terminal. A copy that is English throughout has no such table."""
+    table, key = ROOT/"hub/static/english.js", json.dumps(text, ensure_ascii=False)+":"
+    if config.tongue() == "en" and table.is_file():
+        for row in table.read_text().splitlines():
+            if row.startswith(key):
+                return json.loads(row[len(key):].rstrip().rstrip(","))
+    return text
+
+
+# ---- 1. this computer
+
+def managed():
+    """Whether user services work here."""
+    try:
+        return subprocess.run(["systemctl", "--user", "show-environment"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def lingers():
+    return Path("/var/lib/systemd/linger", getpass.getuser()).exists()
+
+
+def windows(release, booted, folder):
+    """What to look at in WSL, the Linux inside of Windows. `booted`: systemd runs there. Its kernel names Microsoft."""
+    if "microsoft" not in release.lower():
+        return []
+    return [(booted, "systemd in WSL", "how to turn it on: "+"https://learn.microsoft.com/windows/wsl/systemd"),
+            (not re.match(r"/mnt/[a-z](/|$)", str(folder)), "the folder is in the Linux part of WSL",
+             "it is on a Windows drive, which is slow. Clone it again into your Linux home folder: "
+             +"https://learn.microsoft.com/windows/wsl/filesystems")]
+
+
+def computer():
+    head(1, "This computer")
+    if os.getuid() == 0:
+        raise Stop("Run this as your usual user, not as root: the AIs can do whatever this user can.")
+    services = managed()
+    rows = [(True, "Python "+sys.version.split()[0], ""),
+            (bool(shutil.which("git")), "git", "the AIs keep their steps with it, and updates of the Hub need it: "+"https://git-scm.com/downloads/linux"),
+            (services, "systemd user services",
+             "without them you keep the page and the chats running in terminals yourself.")]
+    if services:
+        rows.append((lingers(), "keeps running after you log out", "if you want that, run: "+"loginctl enable-linger"))
+    rows += windows(platform.release(), Path("/run/systemd/system").is_dir(), ROOT)
+    for ok, name, hint in rows:
+        say(("   ✓ " if ok else "   – ")+name+("" if ok else ": no. "+hint))
+    found = [name for name in HIDDEN if name in os.environ]
+    for name in found:
+        # Also for the programs that are asked or started from here.
+        del os.environ[name]
+    if found:
+        names = ", ".join(found)
+        say("   "+f"This terminal sets {names}. The services do not see it, so the checks below leave it out.")
+    return services
+
+
+# ---- 2. the settings
+
+def given():
+    try:
+        data = json.loads(SETTINGS.read_text())
+        if isinstance(data, dict):
+            return data
+    except FileNotFoundError:
+        return {}
+    except ValueError:
+        pass
+    raise Stop("config/hub.json is not valid JSON. It was not changed. Please repair it first.")
+
+
+def write(path, text, mode=0o644):
+    """The whole new file or nothing."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        mode = path.stat().st_mode & 0o777
+    fd, draft = tempfile.mkstemp(dir=path.parent, prefix=".new-")
+    try:
+        with os.fdopen(fd, "w") as out:
+            out.write(text)
+        os.chmod(draft, mode)
+        os.replace(draft, path)
+    except BaseException:
+        Path(draft).unlink(missing_ok=True)
+        raise
+
+
+def printed(data):
+    return json.dumps(data, ensure_ascii=False, indent=2)+"\n"
+
+
+def free(port):
+    with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind(("127.0.0.1", port))
+            return True
+        except OSError:
+            return False
+
+
+def known_language(text):
+    if text in LANGUAGES:
+        return LANGUAGES[text]
+    if re.fullmatch(r"[^\W\d_]{2,}( [^\W\d_]+){0,3}", text):
+        # The page speaks two languages, the AIs any.
+        return ("zh" if text.lower().endswith("chinese") else "en"), text
+    raise ValueError("Type 1, 2 or the name of a language.")
+
+
+def a_name(text):
+    if text and len(text) <= 80 and text.isprintable():
+        return text
+    raise ValueError("Please write a name on one line.")
+
+
+def a_folder(text):
+    path = Path(text).expanduser()
+    if not path.is_absolute() or not path.is_dir():
+        raise ValueError("There is no such folder. Write the whole path, such as ~/projects.")
+    path = path.resolve()
+    if path.is_relative_to(ROOT):
+        raise ValueError("This is the folder of the Hub itself. Choose the one that holds your projects.")
+    if not os.access(path, os.W_OK):
+        raise ValueError("This folder cannot be written to.")
+    return str(path)
+
+
+def an_address(text):
+    config.listen(text.rstrip("/"), ["me"])
+    return text.rstrip("/")
+
+
+def settings():
+    head(2, "Settings (config/hub.json)")
+    data = given()
+    before = dict(data)
+    if data.get("page") in ("en", "zh"):
+        config.spoken = data["page"]
+    if not data.get("language"):
+        say("   "+"1  English\n   2  Simplified Chinese\n   The AIs can write another one: type its name, such as German.")
+        page, data["language"] = ask("Language of the page and of the AIs", "2" if config.tongue() == "zh" else "1", known_language)
+        data.setdefault("page", page)
+        config.spoken = data["page"]
+    if not data.get("owners"):
+        data["owners"] = [ask("Your name", getpass.getuser(), a_name)]
+    if "project_root" not in data:
+        home = Path.home()
+        usual = next((home/name for name in ("projects", "Projects", "code", "src", "dev", "git") if (home/name).is_dir()), home)
+        data["project_root"] = ask("The folder that holds your projects, one folder each", str(usual), a_folder)
+    if not data.get("sign_in"):
+        data["sign_in"] = "device"
+    if not data.get("address"):
+        port = next((port for port in range(PORT, PORT+50) if free(port)), PORT)
+        say("   "+"The page opens on this computer only. For other computers see docs/security.md, or type its https address now.")
+        data["address"] = ask("Address of the page", f"http://127.0.0.1:{port}", an_address)
+    if data == before:
+        say("   ✓ "+"complete, nothing changed")
+        return
+    say("   "+"This goes into config/hub.json:")
+    shown(printed({key: value for key, value in data.items() if before.get(key) != value}))
+    if not yes("Write it?"):
+        raise Stop("Nothing was written. The next steps need these settings.")
+    write(SETTINGS, printed(data))
+    say("   ✓ "+"wrote config/hub.json")
+
+
+# ---- 3. the AIs
+
+def role(row):
+    return {providers.CONTROLLER: "can run your chats", providers.STAND_IN: "helper, can also stand in",
+            providers.HELPER: "helper only"}[row.role]
+
+
+def words(stand):
+    return {"missing": "not installed", "out": "not signed in", "ready": "ready",
+            "unknown": "cannot tell whether it is signed in"}[stand]
+
+
+def stands(row):
+    """(how it stands, program) of one provider, asked in the way of the page."""
+    from . import accounts, deepseek
+    program = providers.find(row)
+    if not program and not (row.id == "deepseek" and deepseek.kept()):
+        return accounts.MISSING, None
+    return accounts.phase(accounts.probe(row.id, program)), program
+
+
+def tell(row, stand):
+    say(f"   {'✓' if stand == 'ready' else '–'} {row.called} · {role(row)} · {words(stand)}")
+
+
+def sign_in(row, program):
+    """The provider's own program with this terminal. Nothing of what it shows or reads passes through here."""
+    from .accounts import FILE_SIGN_IN
+    line = providers.typed(row, program)+" "+row.login
+    if not yes(f"Sign in to {row.called} now? This runs {line}", row.role == providers.CONTROLLER):
+        say("     "+"You can run it later: "+line)
+        return
+    say()
+    try:
+        subprocess.run([str(program), *row.login.split()], env={**os.environ, **FILE_SIGN_IN})
+    except KeyboardInterrupt:
+        pass
+    except OSError as exc:
+        say("   "+"It did not start: "+type(exc).__name__)
+    say()
+
+
+def deepseek_key():
+    from . import deepseek
+    say("     "+f"Make a key at https://platform.deepseek.com/. It is not shown while you type. DeepSeek is asked once for the balance, which is free. Then the key is kept in {deepseek.KEY}, which only you can read.")
+    for _ in range(3):
+        key = getpass.getpass("     "+"Key (Enter skips): ").strip()
+        if not key:
+            return
+        if not deepseek.SHAPE.fullmatch(key):
+            say("     "+"This does not look like a key.")
+            continue
+        try:
+            amount, currency, *others = deepseek.ask(key)
+        except deepseek.Refused:
+            say("     "+"DeepSeek does not accept this key. It was not kept.")
+            continue
+        except (OSError, ValueError):
+            say("     "+"DeepSeek did not answer, so the key was not kept. Run bin/hub setup deepseek later.")
+            return
+        deepseek.keep(key)
+        deepseek.note(amount, currency, *others)
+        say("   ✓ "+f"kept, balance {amount:.2f} {currency}")
+        return
+
+
+def connect(row):
+    """One provider as far as it goes now. Returns how it stands."""
+    stand, program = stands(row)
+    tell(row, stand)
+    if row.id == "deepseek":
+        from . import deepseek
+        if stand != "ready" and (stand == "out" or not deepseek.kept()) and yes("Enter a DeepSeek key now?", False):
+            deepseek_key()
+            stand, _ = stands(row)
+    elif stand == "missing":
+        say("     "+"Official page to install it: "+row.install)
+    elif stand == "out":
+        sign_in(row, program)
+        stand, _ = stands(row)
+        tell(row, stand)
+    elif stand == "unknown":
+        say("     "+"To sign in, run: "+providers.typed(row, program)+" "+row.login)
+    if program and program.parent not in providers.folders(row):
+        say("     "+f"It is {program}, where the services do not look. Please link it into ~/.local/bin.")
+    return stand
+
+
+def connections(only=None):
+    head(3, "Your AI accounts")
+    say("   "+"You sign in with each provider's own program. The Hub sees no password and no code. Each has its own terms and costs. Signing in to the page of the Hub is something else.")
+    rows = [only] if only else sorted(providers.PROVIDERS, key=lambda row: row.role != providers.CONTROLLER)
+    return {row.id: connect(row) for row in rows}
+
+
+# ---- 4. the first project
+
+def opened():
+    from hub.store import Store
+    from hub.targets import TARGETS
+    cfg = config.load_config(ROOT)
+    store = Store(ROOT/"data/hub.sqlite3")
+    TARGETS.attach(store, Path(cfg["project_root"]))
+    return store, cfg
+
+
+def begun(store):
+    with store.db() as db:
+        return [dict(row) for row in db.execute("SELECT id,title,folder,state,model,effort FROM projects WHERE state!='closed' ORDER BY at")]
+
+
+def controllers():
+    from hub.targets import TARGETS
+    return [t for t in TARGETS.values() if t.kind == "controller" and t.id != "host"]
+
+
+def new_project(store, cfg):
+    """Ask for one project and file it, as the form on the page does."""
+    from hub import collaboration, engines
+    from hub.store import Problem
+    from . import workspaces
+    there, (model, effort) = workspaces.folders(store, cfg), engines.DEFAULT
+    if there:
+        say("   "+"Folders that are there: "+", ".join(there[:12])+(" …" if len(there) > 12 else ""))
+    while True:
+        folder = ask("Folder of your first project (one that is there, or a new name)", "" if there else "first-project")
+        if not folder:
+            continue
+        title = ask("Its name on the page", re.sub(r"[\W_]+", " ", folder).strip().title()[:16].strip())
+        purpose = ask("What is it for? One sentence (Enter: you say so in the first message)")
+        base = workspaces.at(cfg, folder)
+        say("   "+f"This {'uses' if folder in there else 'creates'} the folder {base} and puts {collaboration.BOARD} and a guide to it inside. Files that are there stay as they are. "
+                         f"It uses {engines.MODELS[model]} · {effort}, which you can change in the settings of the chat.")
+        if not yes("Do this?"):
+            if yes("Choose another folder? Otherwise this step is skipped."):
+                continue
+            return
+        try:
+            workspaces.submit(store, cfg, "cli/setup", {
+                "title": title, "folder": folder, "fresh": folder not in there, "model": model, "effort": effort,
+                "purpose": purpose or "I will say so in my first message."}, asked=True)
+        except Problem as exc:
+            say("   "+translated(str(exc)))
+            continue
+        data = given()
+        if folder not in data.get("ledger", {}):
+            # Its name in the usage numbers.
+            write(SETTINGS, printed({**data, "ledger": {**data.get("ledger", {}), folder: title}}))
+        return
+
+
+def furnished(target):
+    """A workspace that was written into the settings by hand gets its folder and its task board. False: it cannot start."""
+    from hub import collaboration
+    from hub.extras import extra
+    from . import workspaces
+    board, fresh = target.folder/extra(target.id).board, not target.folder.is_dir()
+    if not fresh and (board.exists() or board != target.folder/collaboration.BOARD):
+        say(f"   ✓ {target.title} · {target.folder}")
+        return True
+    say("   – "+(f"The folder of {target.title} is missing: {target.folder}" if fresh else
+                 f"{target.title} has no task board yet."))
+    if not yes(f"Create {'it, with' if fresh else ''} {collaboration.BOARD} and a guide to it?"):
+        return not fresh
+    target.folder.mkdir(parents=True, exist_ok=True)
+    workspaces.lay(target.folder, target.title)
+    return True
+
+
+# ---- 5. services
+
+def quoted(text):
+    return str(text).replace("%", "%%")
+
+
+def units():
+    """The two user services from config/units. One that is there stays as it is. Returns the name of the page's, or None after a no."""
+    from hub.names import SEAT, SLUG
+    from . import workspaces
+    page, new = SLUG+"-hub.service", {}
+    for template, name in (("hub.service", page), ("seat@.service", SEAT+"@.service")):
+        path = UNITS/name
+        # What stands above the first section is for somebody who copies it by hand.
+        text = (TEMPLATES/template).read_text()
+        text = text[text.index("[Unit]"):].replace("%h/agent-hub", quoted(ROOT)).replace("%h", quoted(Path.home()))
+        if not path.exists():
+            new[path] = text
+        elif f"WorkingDirectory={quoted(ROOT)}\n" not in path.read_text().replace("%h", quoted(Path.home())):
+            raise Stop(f"{path} belongs to a Hub in another folder. It was not touched. To use both, give this one another `slug` in config/hub.json.")
+    if new:
+        say("   "+"The page and the chats run in the background. That needs these service files:")
+        for path, text in new.items():
+            say("   "+str(path))
+            shown(text)
+        if not yes("Write them?"):
+            return None
+        for path, text in new.items():
+            write(path, text)
+        workspaces.systemctl("daemon-reload")
+        say("   ✓ "+"written")
+    return page
+
+
+def rules(store, chats, unfinished):
+    """What somebody should know before an AI of theirs begins to work by itself."""
+    from hub import engines
+    from hub.targets import TARGETS
+    say("   "+"Each chat has a service of its own. The chat of the Hub itself sets up the projects that you ask for on the page later. Before your first message they only wait. From then on they use the quota of your Claude account:")
+    for title, (model, effort) in [*((TARGETS[ident].title, engines.chosen(store, ident)) for ident in chats), *((row["title"], (row["model"], row["effort"])) for row in unfinished)]:
+        say(f"     {title} · {engines.MODELS[model]} · {effort}")
+    say("   "+"They run in the permission mode `auto` of Claude Code: they change files and run commands by themselves, Claude Code checks each step, and nobody asks you or approves for you. "
+                     "What the check refuses is not done. Administrator commands (sudo, su, pkexec, doas) are refused outright.")
+
+
+def answers(address):
+    """Whether the page is there. Only a place on this computer can be tried."""
+    local = re.fullmatch(r"http://127\.0\.0\.1:([0-9]+)", address)
+    if not local:
+        return True
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        return probe.connect_ex(("127.0.0.1", int(local[1]))) == 0
+
+
+def by_hand(store, cfg, chats, unfinished):
+    from . import workspaces
+    for row in unfinished:
+        workspaces.furnish(store, cfg, row["id"])
+    for ident in chats:
+        workspaces.waits(ident)
+    if chats or unfinished:
+        rules(store, chats, unfinished)
+    say("   "+"Open a terminal for each of these and keep it open:")
+    if not answers(cfg["address"]):
+        say(f"     cd {ROOT} && bin/hub serve")
+    for ident in chats+[row["id"] for row in unfinished]:
+        say(f"     cd {ROOT} && /usr/bin/python3 -B -m controller.desk {ident}")
+
+
+def begin(store, cfg, services, ready):
+    """The project, the services and the chats."""
+    from hub.store import Problem
+    from hub.targets import BUILT_IN, TARGETS
+    from . import seat, workspaces
+    head(4, "Your first project")
+    if not ready:
+        say("   – "+"Skipped for now: only Claude can run a chat today. Install it and sign in, then run bin/hub setup again.")
+    elif not controllers() and not begun(store):
+        new_project(store, cfg)
+    rows, chats, unfinished = begun(store), [], []
+    if ready:
+        for t in controllers():
+            if t.id not in BUILT_IN:
+                say(f"   ✓ {t.title} · {t.folder}")
+            if t.id not in BUILT_IN or furnished(t):
+                chats.append(t.id)
+        unfinished = [row for row in rows if row["state"] != "open"]
+        chats = [ident for ident in ["host", *chats] if ident not in {row["id"] for row in unfinished} and not seat.alive(ident)]
+
+    head(5, "Start")
+    if not services:
+        if chats or unfinished or not answers(cfg["address"]):
+            by_hand(store, cfg, chats, unfinished)
+        else:
+            say("   ✓ "+"everything is running")
+        return
+    page = units()
+    if not page:
+        say("   – "+"Not written, so nothing was started.")
+        return
+    down = workspaces.systemctl("is-active", "--quiet", page) != 0
+    names = ([page] if down else [])+[workspaces.unit(ident) for ident in [*chats, *(row["id"] for row in unfinished)]]
+    if not names:
+        say("   ✓ "+"everything is running")
+        return
+    if ready:
+        rules(store, chats, unfinished)
+    say("   "+"This starts them, now and whenever this computer starts: "+", ".join(names))
+    if not yes("Start?"):
+        say("   – "+"Not started. Run bin/hub setup again when you want to.")
+        return
+    if down:
+        why = f"journalctl --user -u {page} -n 20"
+        workspaces.systemctl("reset-failed", page)
+        if workspaces.systemctl("enable", "--now", page):
+            raise Stop(f"{page} did not start. The reason: "+why)
+        limit = time.monotonic()+20
+        while not answers(cfg["address"]):
+            if time.monotonic() > limit:
+                raise Stop(f"{page} started, but the page does not answer. The reason: "+why)
+            time.sleep(.3)
+        say("   ✓ "+"the page is running")
+    try:
+        for ident in chats:
+            workspaces.quietly(ident, lambda text: None, workspaces.systemctl)
+            say("   ✓ "+f"the chat of {TARGETS[ident].title} is waiting for you")
+        for row in unfinished:
+            workspaces.open_project(store, cfg, row["id"], say=lambda text: None, quiet=True)
+            say("   ✓ "+f"the chat of {row['title']} is waiting for you")
+    except Problem as exc:
+        raise Stop(translated(str(exc))) from None
+
+
+def entrance(store, cfg):
+    """The way into the page, for somebody who has not come in yet."""
+    say()
+    if cfg["sign_in"] != "device":
+        say("Open "+cfg.get("address", ""))
+        return
+    from hub import devices
+    from . import door
+    devices.prepare(store)
+    here = len(devices.listing(store))
+    if here:
+        say(f"The page is at {cfg['address']}. Devices signed in: {here}. Another one: bin/hub login")
+        return
+    door.command(store, cfg, argparse.Namespace(remove=None, list=False))
+    port = re.fullmatch(r"http://127\.0\.0\.1:([0-9]+)", cfg["address"])
+    if port and os.environ.get("SSH_CONNECTION"):
+        say("You came by SSH. First run this on your own computer: "+
+            f"ssh -L {port[1]}:127.0.0.1:{port[1]} {getpass.getuser()}@{socket.gethostname()}")
+
+
+def check():
+    """What is there and what is missing. Asks nothing and changes nothing."""
+    data = given()
+    if data.get("page") in ("en", "zh"):
+        config.spoken = data["page"]
+    computer()
+    missing = [name for name in ("language", "owners", "sign_in", "address") if not data.get(name)]
+    head(2, "Settings (config/hub.json)")
+    say("   "+("– "+"missing: "+", ".join(missing) if missing else "✓ "+"complete"))
+    head(3, "Your AI accounts")
+    for row in providers.PROVIDERS:
+        tell(row, stands(row)[0])
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="hub setup", description="Set up the Hub step by step. Run it again at any time: it does only what is missing.")
+    parser.add_argument("provider", nargs="?", choices=[row.id for row in providers.PROVIDERS]+["gemini"], help="Connect only this AI")
+    parser.add_argument("--check", action="store_true", help="Show what is there and what is missing, change nothing")
+    args = parser.parse_args(argv)
+    try:
+        if args.check:
+            check()
+            return 0
+        if not sys.stdin.isatty():
+            raise Stop("bin/hub setup asks questions, so it needs a terminal. To see only what is missing: bin/hub setup --check")
+        if args.provider:
+            if given().get("page") in ("en", "zh"):
+                config.spoken = given()["page"]
+            connections(providers.BY_ID.get(args.provider) or providers.BY_MAKER[args.provider])
+            return 0
+        services = computer()
+        settings()
+        found = connections()
+        ready = any(found[row.id] in ("ready", "unknown") for row in providers.PROVIDERS if row.role == providers.CONTROLLER)
+        store, cfg = opened()
+        begin(store, cfg, services, ready)
+        entrance(store, cfg)
+        return 0
+    except (KeyboardInterrupt, EOFError):
+        say("\n"+"Stopped. What is done stays. Run bin/hub setup again to go on.")
+        return 130
+    except (Stop, ValueError) as exc:
+        say("\n"+str(exc))
+        return 1
+    except OSError as exc:
+        say("\n"+"Not finished: "+f"{type(exc).__name__} {exc.filename or ''}".strip())
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

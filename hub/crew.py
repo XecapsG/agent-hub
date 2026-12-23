@@ -1,14 +1,17 @@
 """Who works right now, with which model and which reasoning effort.
 
-Every worker is a process `claude` or `codex` of this user. Of its command line only the model, the effort and the kind of
+Most workers are a process `claude` or `codex` of this user. Of its command line only the model, the effort and the kind of
 run are taken. The rest can hold instructions: it is dropped at once and never stored, logged or shown. What a command line
 does not name stays unknown, with one exception: a new Codex run without them takes the two defaults of ~/.codex/config.toml.
-The processes are read in the background like the names in signs.py. join() puts them beside the tasks of one board.
+A Codex worker can also be a thread of the running app server and has no process of its own then, see threads().
+Gemini and DeepSeek run as services with a name that tells whose they are, see jobs().
+All are read in the background like the names in signs.py. join() puts them beside the tasks of one board.
 """
 from collections import Counter
 import os
 from pathlib import Path
 import re
+import sqlite3
 import time
 import tomllib
 
@@ -16,16 +19,22 @@ from . import health, load
 from .engines import MODELS
 from .extras import coded
 from .projects import cgroup_unit
+from .providers import PROVIDERS
+from .readonly import read_rows
 from .signs import TIMEOUT, Signs
 from .system import command, read_text
 from .targets import TARGETS
-from .work import HANDLE
+from .work import HANDLE, JOBS, plain
 
-AIS = ("claude", "codex")
+AIS = {"claude": "claude", "codex": "codex", "agy": "gemini"}  # The name of the program and the AI behind it.
 SERVERS = {"app-server", "mcp-server", "exec-server", "mcp"}  # These wait for others and do no work of their own.
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9.\[\]-]{0,59}")
-MAKERS = {"claude": "claude", "codex": "codex", "gemini": "gemini", "neon": "gemini", "grok": "grok", "deepseek": "deepseek"}
+# How a controller names a thread it starts: "Weather Site · codex:maps · MAP-3". The first part is the title of its workspace.
+SEAT, TICKET, BETWEEN = re.compile(r"codex:[A-Za-z0-9_-]{1,30}"), re.compile(r"[A-Z][A-Za-z0-9_-]{0,47}"), " · "
+NAMED = {"threads": {"id", "name", "model", "reasoning_effort", "updated_at", "archived"}}
+SILENT = 600  # Seconds without a sign after which an open turn no longer counts. One that was cut off stays open for ever.
+MAKERS = {name: row.maker for row in PROVIDERS for name in (row.maker, row.id)}
 
 
 def flags(ai, line):
@@ -46,9 +55,14 @@ def flags(ai, line):
             key, _, value = text.partition("=")
             if key.strip() in ("model", "model_reasoning_effort"):
                 found["model" if key.strip() == "model" else "effort"] = value.strip().strip("\"'")
+    if ai == "gemini":
+        # Its effort is the end of the model's name.
+        model, _, last = found.get("model", "").rpartition("-")
+        if model and last in EFFORTS:
+            found = {"model": model, "effort": last}
     return {"model": found["model"] if MODEL.fullmatch(found.get("model", "")) else None,
             "effort": found["effort"] if found.get("effort") in EFFORTS else None,
-            "server": bool(SERVERS & set(words[:12])), "exec": "exec" in words,
+            "server": bool(SERVERS & set(words[:12])), "exec": "exec" in words or ai == "gemini" and any(w.partition("=")[0] == "--print" for w in words),
             # Another set of defaults, or those the thread was begun with.
             "own": "resume" in words or bool({"-p", "--profile"} & set(words)) or any(w.startswith("--profile=") for w in words)}
 
@@ -65,9 +79,9 @@ def defaults(home):
 
 
 def processes(proc=Path("/proc")):
-    """Running `claude` and `codex` processes of this user, and the parent of every process on the way up."""
+    """Running AIs of this user, the parent of every process on the way up, and the services of jobs() with what their AI's line tells."""
     boot = re.search(r"^btime (\d+)$", read_text(proc/"stat"), re.M)
-    parents, found = {}, []
+    parents, found, ais, services = {}, [], {}, {}
     for place in proc.iterdir():
         if not place.name.isdigit():
             continue
@@ -76,19 +90,55 @@ def processes(proc=Path("/proc")):
                 continue
             fields = read_text(place/"stat").rsplit(")", 1)[-1].split()
             parents[int(place.name)] = int(fields[1])
-            ai = read_text(place/"comm").strip()
-            if ai not in AIS or fields[0] == "Z":
+            ai, unit = AIS.get(read_text(place/"comm").strip()), cgroup_unit(place/"cgroup") or ""
+            since = int(boot[1])+int(fields[19])/os.sysconf("SC_CLK_TCK") if boot else None
+            job = services.setdefault(unit, {"since": since, "model": None, "effort": None}) if run_of(unit) else None
+            if job and since:
+                job["since"] = min(since, job["since"])
+            if not ai or fields[0] == "Z":
                 continue
-            told = flags(ai, (place/"cmdline").read_bytes())
-            if not told["server"]:
-                found.append({"pid": int(place.name), "ai": ai, "cwd": os.readlink(place/"cwd"), "unit": cgroup_unit(place/"cgroup") or "",
-                              "since": int(boot[1])+int(fields[19])/os.sysconf("SC_CLK_TCK") if boot else None, **told})
+            told, ais[int(place.name)] = flags(ai, (place/"cmdline").read_bytes()), ai
+            if job:
+                job.update({k: told[k] for k in ("model", "effort") if told[k]})
+            elif not told["server"]:
+                found.append({"pid": int(place.name), "ai": ai, "cwd": os.readlink(place/"cwd"), "unit": unit, "since": since, **told})
         except (OSError, ValueError, IndexError):
             continue  # It ended meanwhile.
-    ais = {p["pid"]: p["ai"] for p in found}
     for p in found:
+        # What the app server starts belongs to one of its threads.
         p["inner"] = any(ais.get(pid) == p["ai"] for pid in above(p["pid"], parents))
-    return found, parents
+    return found, parents, services
+
+
+def run_of(unit):
+    """Workspace, AI, place of its notes and name of a run that is a service (JOBS in work.py, `jobs` in extras.py), or None for any other service."""
+    for space, kinds in (("host", JOBS), *((space, extra.jobs) for space, extra in coded().items())):
+        for prefix, pattern, ai, notes in kinds:
+            if match := re.fullmatch(f"{re.escape(prefix)}({pattern})\\.service", unit):
+                return space, ai, notes, match[1]
+    return None
+
+
+def about(folder, notes, name):
+    """Ticket and title of one run, from the line that its controller has left beside it."""
+    try:
+        places = sorted(folder.glob(f"{notes}/{name}/ABOUT"), key=lambda p: p.stat().st_mtime)
+        with open(places[-1], encoding="utf-8", errors="replace") as file:
+            ticket, _, title = file.readline(400).partition("|")
+    except (OSError, IndexError):
+        return None, ""
+    return ticket.strip() if TICKET.fullmatch(ticket.strip()) else None, plain(title)
+
+
+def jobs(services):
+    """Runs of Gemini and DeepSeek. One works until its service ends, also while a script between two rounds checks what the AI has made."""
+    rows = []
+    for unit, told in services.items():
+        space, ai, notes, name = run_of(unit)
+        task, title = about(TARGETS[space].folder, notes, name) if notes else (name[:-1], "")
+        rows.append({"key": f"{unit}-{int(told['since'] or 0)}", "space": space, "chat": None, "ai": ai, "name": f"{ai}:{name}" if notes else None,
+                     "task": task, "title": title, "sign": None, "busy": True, "job": True, "review": not notes, **told})
+    return rows
 
 
 def above(pid, parents):
@@ -129,10 +179,45 @@ def pins():
     return found
 
 
+def threads(home, now):
+    """Codex threads that work on a ticket right now: a turn is open and something was entered in the last ten minutes.
+
+    Codex's table of threads gives the name, its table of turns and entries the times, both through a list of columns. A name
+    may repeat what the owner wrote. Only names that begin with a workspace are asked for, and one that does not have
+    exactly the form above is dropped here."""
+    spaces, rows = {t.title: t.id for t in TARGETS.values() if t.kind == "controller"}, []
+    if not spaces:
+        return rows
+    begin = " OR ".join("name>=? AND name<?" for _ in spaces)
+    try:
+        found = read_rows(home/".codex/state_5.sqlite", "SELECT id,name,model,reasoning_effort,updated_at FROM threads WHERE archived=0 "
+                          f"AND updated_at>? AND ({begin})", (now-health.KEEP, *(v for t in spaces for v in (t+BETWEEN, t+BETWEEN[:-1]+"!"))), NAMED)
+        named = []
+        for ident, name, model, effort, updated in found:
+            title, seat, ticket = parts if len(parts := name.split(BETWEEN)) == 3 else ("", "", "")
+            if title in spaces and SEAT.fullmatch(seat) and TICKET.fullmatch(ticket):
+                named.append((ident, spaces[title], seat, ticket, model, effort, updated))
+        turns = health.history(home, [n[0] for n in named])
+        for ident, space, seat, ticket, model, effort, updated in named:
+            began = turns.get(ident, {}).get("busy")
+            if not began:
+                continue  # Only open.
+            last = read_rows(home/".codex/thread_history_1.sqlite", "SELECT max(created_at_ms) FROM thread_items WHERE thread_id=?",
+                             (ident,), health.NUMBERS)[0][0]
+            sign = max(began, updated or 0, (last or 0)/1000)
+            if -30 <= now-sign < SILENT:
+                rows.append({"key": health.reference("codex", ident), "space": space, "chat": None, "ai": "codex", "name": seat, "task": ticket,
+                             "model": model if isinstance(model, str) and MODEL.fullmatch(model) else None,
+                             "effort": effort if effort in EFFORTS else None, "since": began, "sign": sign, "busy": True, "thread": True})
+    except (OSError, sqlite3.Error, TypeError, AttributeError):
+        return []  # Missing, busy or of a newer kind.
+    return rows
+
+
 def look(proc=Path("/proc"), home=None, run=command, sessions=None, chats=pins):
     """Every worker and controller that runs in a workspace of the Hub."""
     home = home or Path.home()
-    found, parents = processes(proc)
+    found, parents, services = processes(proc)
     windows, usual, chats = panes(run) if found else {}, defaults(home), chats()
     open_ = {s["pid"]: s for s in (sessions or health.running)(home) or ()}
     rows = []
@@ -148,14 +233,16 @@ def look(proc=Path("/proc"), home=None, run=command, sessions=None, chats=pins):
         row = {"key": f"{p['pid']}-{int(p['since'] or 0)}", "space": space, "chat": chat, "ai": p["ai"], "name": name, "task": task,
                "model": p["model"], "effort": p["effort"], "since": p["since"], "sign": None,
                # Codex does not tell. A run without a person at the keyboard works until it ends.
-               "busy": session["busy"] if session else True if p["ai"] == "codex" and p["exec"] else None}
+               "busy": session["busy"] if session else True if p["ai"] != "claude" and p["exec"] else None}
         if session:
             row["sign"] = max(filter(None, (load.written(home, session["cwd"], session["session"]), session["changed"])))
         if p["ai"] == "codex" and not p["own"]:
             row["usual"] = [k for k in ("model", "effort") if not row[k] and usual.get(k)]
             row.update({k: usual[k] for k in row["usual"]})
         rows.append(row)
-    return rows
+    rows += jobs(services)
+    seen = {(r["space"], r["ai"], r["task"]) for r in rows}
+    return rows+[t for t in threads(home, time.time()) if (t["space"], t["ai"], t["task"]) not in seen]
 
 
 class Crew(Signs):
@@ -212,14 +299,18 @@ def join(space, found, board, tasks, help, now):
         if p["chat"] and TARGETS[p["chat"]].kind == "controller":
             lead = p
             continue
-        ident, name = p["task"], p["name"]
+        ident, name, does = p["task"], p["name"], {"about": p["title"]} if p.get("title") else {}
         if ident:
             # The review of a ticket may have none of its own.
             first = ident if ident in titles else ident.removesuffix("R")
-            review = {"review": True} if re.fullmatch(r".*\dR", ident) else {}
+            review = {"review": True} if p.get("review") or re.fullmatch(r".*\dR", ident) else {}
             if first in titles:
                 task = shown.get(first) or {k: titles[first][k] for k in ("id", "title", "owner")}
-                add(p, task, first == ident, **review)
+                # Gemini or DeepSeek often does one part of somebody else's ticket.
+                own = not review and MAKERS.get(task["owner"].split(":")[0].lower()) == p["ai"] if p.get("job") else first == ident
+                add(p, task, own, **review, **does)
+            elif p.get("job"):
+                add(p, **review, **does)
             else:
                 add({**p, "name": ident if HANDLE.fullmatch(ident) else None}, **review)
         elif p["chat"]:
@@ -230,7 +321,7 @@ def join(space, found, board, tasks, help, now):
             for task in mine:
                 add(p, task)
             if not mine:
-                add(p, **({"several": unsure[name]} if name and unsure[name] else {}))
+                add(p, **does, **({"several": unsure[name]} if name and unsure[name] else {}))
     for number, h in enumerate(h for h in help if h["ended"] is None):
         worker = {"key": f"help-{number}", "ai": "claude", "name": h["title"], "since": h["since"], "sign": h["sign"], "busy": True,
                   "model": h.get("model"), "effort": h.get("effort"), "helper": True}

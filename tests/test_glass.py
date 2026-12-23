@@ -9,6 +9,14 @@ STATIC = Path(server.__file__).parent/"static"
 
 
 class Glass(unittest.TestCase):
+    def test_nothing_in_the_top_bar_changes_its_size_slowly(self):
+        """fitBar in ultra.js measures the bar. A size that is still on its way lets it jump between two forms for ever."""
+        css = (STATIC/"ultra.css").read_text()
+        rows = [m[0] for m in re.finditer(r"[^{}]*(?:#switch|header|#status|#connections|#hardware|#recent)[^{}]*\{[^}]*transition:[^;}]*", css)]
+        self.assertTrue(rows)
+        for row in rows:
+            self.assertNotRegex(row.split("transition:")[1], r"font|width|padding|margin|gap|\ball\b", row[-160:])
+
     def test_every_blur_can_be_switched_off_at_once(self):
         self.assertEqual(server.ASSETS["/glass.js"], ("glass.js", "text/javascript"))
         for name in ("ultra.css", "floating.css", "reports.css", "switcher.css"):
