@@ -45,9 +45,10 @@ function prompts(q){
     <small>${q.speech?tr`Speech becomes text on this server's own graphics card and uses no tokens. `:""}${tr`Each prompt carries about 700 tokens of instructions, which DeepSeek mostly reads from its cache at a much lower price. `}${q.all.claude?tr`Claude did ${exact(q.all.claude)} of these tokens. They are part of the subscription.`:""}</small></article></section>`;
 }
 function readings(data){
-  const html=[];
-  if(!data.limits["grok-xai"])html.push('<article class="card quota" data-tone="old"><div class="row"><h3>'+esc(say(data.accounts["grok-xai"]))+'</h3></div><div class="row"><b>—</b></div><small>'+tr`No reading yet`+"</small><small>"+GROK+"</small>"+GROK_BUTTON+"</article>");
+  const html=[],hidden=key=>data.hide?.includes(key==="grok-xai"?"grok":key);
+  if(!data.limits["grok-xai"]&&!hidden("grok"))html.push('<article class="card quota" data-tone="old"><div class="row"><h3>'+esc(say(data.accounts["grok-xai"]))+'</h3></div><div class="row"><b>—</b></div><small>'+tr`No reading yet`+"</small><small>"+GROK+"</small>"+GROK_BUTTON+"</article>");
   for(const [key,account] of Object.entries(data.limits)){
+    if(hidden(key))continue;
     for(const w of account.windows){
       const over=w.reset && w.reset<=data.now;
       if(key==="grok-xai" && over){
@@ -63,7 +64,7 @@ function readings(data){
     }
   }
   const b=data.balance;
-  html.push('<article class="card quota" data-tone="'+(isOld(b)?"old":"ok")+'"'+(b?" "+holds(b):"")+'><div class="row"><h3>'+esc(data.accounts.deepseek)+'</h3><span class="meta">'+tr`Pay as you go`+'</span></div><div class="row"><b>'+(b?[b,...b.others||[]].map(m=>esc(m.sign)+m.total.toFixed(2)).join(" + "):"—")+"</b>"+(b?'<span>'+tr`balance`+old()+'</span>':"")+"</div>"+(b?source(b.at):("<small>"+tr`balance not connected yet`+"</small>"))+"</article>");
+  if(!hidden("deepseek"))html.push('<article class="card quota" data-tone="'+(isOld(b)?"old":"ok")+'"'+(b?" "+holds(b):"")+'><div class="row"><h3>'+esc(data.accounts.deepseek)+'</h3><span class="meta">'+tr`Pay as you go`+'</span></div><div class="row"><b>'+(b?[b,...b.others||[]].map(m=>esc(m.sign)+m.total.toFixed(2)).join(" + "):"—")+"</b>"+(b?'<span>'+tr`balance`+old()+'</span>':"")+"</div>"+(b?source(b.at):("<small>"+tr`balance not connected yet`+"</small>"))+"</article>");
   return '<section><div class="section-head"><h2>'+tr`Account quota`+"</h2><small>"+tr`From the providers`+" · "+tr`per account`+"</small></div>"+(html.length?'<div class="grid quota-grid">'+html.join("")+'</div>':empty(tr`No account quota that can be verified`))+"</section>";
 }
 

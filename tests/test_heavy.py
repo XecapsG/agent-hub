@@ -1,4 +1,5 @@
 """Heavy jobs share a fixed number of slots."""
+import fcntl
 import os
 from pathlib import Path
 import re
@@ -46,6 +47,35 @@ class HeavyTests(unittest.TestCase):
                 self.assertIn(f"jobs running: {number},", said)
                 return
             time.sleep(.02)
+
+    def proc(self, slots):
+        """/proc, or a folder in its place with the locks of this test. Inside a container the kernel leaves out every lock whose taker has ended, as the
+        `flock` of the tool has, and some have no such list at all."""
+        probe = self.memory/"probe"
+        with probe.open("w") as file:
+            subprocess.run(["flock", "0"], stdin=file, check=True)
+            info = probe.stat()
+            try:
+                if f"{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino} " in Path("/proc/locks").read_text():
+                    return lambda: "/proc"
+            except OSError:
+                pass
+
+        def made():
+            rows = []
+            for path in (*slots.glob("slot-*"), *(slots/"line").glob("*")):
+                try:
+                    with path.open() as file:
+                        info = os.fstat(file.fileno())
+                        try:
+                            fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            rows.append(f"{len(rows)+1}: FLOCK  ADVISORY  WRITE 1 {os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino} 0 EOF\n")
+                except FileNotFoundError:
+                    pass
+            (self.memory/"locks").write_text("".join(rows))
+            return self.memory
+        return made
 
     def test_only_two_run_at_once_and_exit_codes_pass_through(self):
         log = Path(self.env["HEAVY_DIR"]+".log")
@@ -143,7 +173,7 @@ class HeavyTests(unittest.TestCase):
     def test_the_page_can_tell_whose_jobs_run_and_wait(self):
         from hub.resources import queue
         env, folder = {**self.env, "HEAVY_SLOTS": "1", "HEAVY_MOST": "1"}, Path(self.env["HEAVY_DIR"])
-        begin = time.time()
+        proc, begin = self.proc(folder), time.time()
         first = subprocess.Popen([TOOL, "sleep", "60"], env=env)
         self.addCleanup(first.wait)
         self.addCleanup(first.kill)
@@ -151,7 +181,7 @@ class HeavyTests(unittest.TestCase):
         second = subprocess.Popen([TOOL, "true"], env=env, stderr=subprocess.PIPE, text=True)
         second.stderr.readline()
         end = time.monotonic()+20
-        while (line := queue("/proc", folder)) and not (line["running"] and line["running"][0][0]) and time.monotonic() < end:
+        while (line := queue(proc(), folder)) and not (line["running"] and line["running"][0][0]) and time.monotonic() < end:
             time.sleep(.02)
         # The job took over the process of the tool, so its number is the one the caller knows.
         self.assertEqual([[pid for pid, _ in line[k]] for k in ("running", "waiting")], [[first.pid], [second.pid]])
@@ -160,8 +190,8 @@ class HeavyTests(unittest.TestCase):
         self.assertEqual(second.wait(20), 0)
         second.stderr.close()
         # The number of the last job stays in the file and means nothing without its lock.
-        self.assertEqual(queue("/proc", folder), {"running": [], "waiting": []})
-        self.assertIsNone(queue("/proc", folder/"nowhere"))
+        self.assertEqual(queue(proc(), folder), {"running": [], "waiting": []})
+        self.assertIsNone(queue(proc(), folder/"nowhere"))
 
     def test_jobs_above_the_fixed_number_start_one_by_one(self):
         env, log = {**self.env, "HEAVY_BUSY": "100000", "HEAVY_PAUSE": "700"}, Path(self.env["HEAVY_DIR"]+".log")

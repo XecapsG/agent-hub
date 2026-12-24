@@ -191,7 +191,7 @@ class Recorder:
         """What the pages read, besides what each answer leads to. A page that asks for something else fails tests/test_export.py."""
         from hub.targets import TARGETS
         spaces = [t.id for t in TARGETS.values() if t.kind == "controller"]
-        yield from ("ultra/host/dashboard", "usage", "contexts", "rules", "load", "asks", "reports", "overview", "pet", "client", "health/sessions", "git", "files", "mcp")
+        yield from ("ultra/host/dashboard", "usage", "contexts", "rules", "load", "asks", "reports", "overview", "pet", "client", "health/sessions", "git", "files", "mcp", "plugins")
         for space in spaces:
             yield from (f"ultra/{space}/index", f"alignment/{space}", f"alignment/{space}/others", f"overview/{space}", f"brief/{space}", f"brief/{space}/export",
                         f"reports/{space}")

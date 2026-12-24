@@ -229,7 +229,7 @@ def report(store,now=None):
                 if total:
                     w["estimated"]={k:round(pct*v/total,3) for k,v in by_project.items()}
         return {**data,"projects":sorted(names),"periods":periods,"providers":PROVIDERS,"accounts":ACCOUNTS,"balance":balance(now=now),"prompts":prompting.view(store,now),
-                "interval":INTERVAL,"now":now,"spaces":spaces(),"notes":PAID["notes"],
+                "interval":INTERVAL,"now":now,"spaces":spaces(),"notes":PAID["notes"],"hide":PAID["hide"],
                 "hours":slots(db,now-RETENTION,3600),"minutes":slots(db,now-2.5*3600,INTERVAL),"models":models(db,now-RETENTION)}
 
 
@@ -370,12 +370,14 @@ def quota(store, now=None):
         data["limits"]["claude"] = {"at": at, "windows": rows}
     total = sum(data["sources"].get("deepseek", {}).get("totals", {}).values())
     money = balance(now=now)
-    if total or money:
+    if (total or money) and "deepseek" not in PAID["hide"]:
         # Paid per use, so there is no share to show but the money that is left. Recent receipts prove that the connection works.
         result["deepseek"] = {"tokens": total, "day": sum(day.values()), "at": data["sources"].get("deepseek", {}).get("at"), "balance": money}
     if prompts := prompting.view(store, now):
         result["prompts"] = {"since": prompts["since"], "speech": prompts["speech"], **prompts["day"]}
     for key, account in data["limits"].items():
+        if ("grok" if key == "grok-xai" else key) in PAID["hide"]:
+            continue
         rows = [w for w in account["windows"] if key != "gemini" or w["label"].startswith("Gemini")]
         week = next((w for w in rows if "7 days" in w["label"]), rows[0] if rows else None)
         if week:

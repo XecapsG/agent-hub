@@ -1,6 +1,6 @@
 # Agent Hub
 
-[English](README.md)
+[English](README.md) · [更新了什么](CHANGELOG.zh.md)
 
 把自己服务器上干活的所有 AI Agent 放进同一个页面。
 
@@ -117,9 +117,19 @@ AI 的问题不会淹没在对话里。每一条都写明为什么要定、花�
 
 需要的话，Hub 每天问一次各个总控：做完了什么，试了什么、结果怎样，卡在哪里，然后在你定的时间合成一份汇报。在 `config/hub.json` 里写 `"morning": {"at": "08:00", "zone": "Asia/Shanghai"}` 就打开。
 
-### 你说中文，AI 用英文干活
+### 插件“中英互译”：你说中文，AI 用英文干活
 
-有两个设置。写上 `"prompts": "en"`，你用中文打的话会变成英文提示词发出去，原话跟着消息一起保留。写上 `"shown": "zh"`，AI 用英文写的回答、问题和任务在页面上显示成中文，点一下可以看原文。填了 DeepSeek 的密钥就由它的 API 翻译，没有就由 Claude 翻译。也就是说，这些文字会发给那一家；写进 `claude_only` 的项目只交给 Claude。详见 [docs/language.md](docs/language.md)（英文）。
+**有什么用。** 同样的内容，写成英文用的 Token 通常少一些，翻译本身也要用一点。你照样说中文、读中文：你打的中文会写成英文提示词再发出去，原话跟着消息一起保留；AI 用英文写的回答、问题和任务在页面上显示成中文，点一下可以看原文。两半各有一个开关，可以只用一半。
+
+**怎么打开。** 在 Hub 自己的对话里打开“设置 → 插件”，点一下开关，页面马上就变。也可以在终端运行 `bin/hub plugin language on`。第一次运行 `bin/hub setup` 选了中文的话，它会问你一次。打开“AI 写英文，我读中文”以后，每个对话从下次启动起用英文写。
+
+**谁会看到这些文字。** 填了 DeepSeek 的密钥（`bin/hub setup deepseek`），就由它的 API 翻译，文字会发给 DeepSeek。没有密钥就都由 Claude 翻译，文字会发给 Claude，算在它的额度里。有密钥时，如果 DeepSeek 没有回答，你写的话也会交给 Claude。标明是代码的内容两家都不发。写进 `config/hub.json` 里 `claude_only` 的项目只交给 Claude。
+
+**花多少钱。** DeepSeek 按量收费，卡片上写着近 24 小时用了多少。把 AI 写的变成中文，24 小时最多花 3 美元，到了就先显示英文。Claude 翻译的算在你的订阅额度里。
+
+**怎么关掉。** 还是那个开关，或者 `bin/hub plugin language off`。如果是在 `bin/hub setup` 里打开的，AI 的语言也设成了英文，想让它们用中文写，就把 `config/hub.json` 里的 `language` 写成 `"Simplified Chinese"`，再重启 Hub 和对话。
+
+不用开关，在 `config/hub.json` 里写 `"prompts": "en"` 和 `"shown": "zh"` 也一样，直到有人动过开关，之后以开关为准。详见 [docs/language.md](docs/language.md)（英文）。
 
 ### 文件、Git 和 MCP 工具
 
@@ -140,7 +150,7 @@ AI 的问题不会淹没在对话里。每一条都写明为什么要定、花�
 
 ![Claude、Codex、Gemini、Grok 和 DeepSeek 的额度卡片](docs/pictures/usage.webp)
 
-### 每个项目占了多少电脑
+### 每个项目占用多少电脑资源
 
 按项目看 CPU、内存和 NVIDIA 显卡，带最近一小时的曲线，还会列出可能卡住的任务。`bin/heavy 命令` 让编译和测试排队，十个 Agent 就不会同时开十个编译。
 

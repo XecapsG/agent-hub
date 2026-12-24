@@ -20,17 +20,27 @@ import json
 import os
 import re
 from pathlib import Path, PurePosixPath
+import unicodedata
 
 from .config import FOLDER
 
 LISTS = FOLDER/"stand-in.json"
 # By name, at any depth, in small letters. The history in .git may hold what was removed long ago, and its settings a password.
-FOLDERS = frozenset((".git", ".aws", ".azure", ".cache", ".claude", ".codex", ".docker", ".gemini", ".gnupg", ".handoff", ".kube", ".ssh",
+FOLDERS = frozenset((".git", ".aws", ".azure", ".bundle", ".cache", ".claude", ".codex", ".docker", ".gemini", ".gnupg", ".handoff", ".kube", ".ssh",
+                     ".fly", ".gcloud", ".huggingface", ".kaggle", ".m2", ".pulumi", ".terraform.d", ".wrangler",
                      ".tools", ".work", "credentials", "private", "secrets", "uploads"))
-FILES = (".env", ".env.*", "*.env", ".git-credentials", ".netrc", ".npmrc", ".pgpass", ".pypirc", "*.pem", "*.key", "*.p12", "*.pfx", "*.ppk",
+FILES = (".env", ".env.*", "*.env", ".git-credentials", ".netrc", "netrc", "_netrc", ".npmrc", ".yarnrc*", ".pgpass", "pgpass.conf", ".pypirc", ".claude.json*",
+         ".dockercfg", ".dockerconfigjson", "*.kubeconfig", "kubeconfig", "application_default_credentials.json", ".terraformrc", "terraform.rc", "*.tfrc.json",
+         ".dev.vars*", ".vault-token", ".databrickscfg", ".sentryclirc", ".cdsapirc", "kaggle.json", "ngrok.yml", ".passwd-s3fs", ".mylogin.cnf", ".authinfo", "token", "stored_tokens", "*.pem", "*.key", "*.p12", "*.pfx", "*.ppk",
          "*.kdbx", "id_rsa*", "id_ed25519*", "id_ecdsa*", "auth.json", "*_key", "*_token", "token.txt", "credentials", "secrets",
          *(f"{name}.{kind}" for name in ("credentials", "secrets") for kind in ("json", "txt", "yml", "yaml", "toml", "ini")),
          "cookies.*", "*.sqlite", "*.sqlite-*", "*.sqlite3", "*.sqlite3-*", "*.db", "*.db-*")
+
+
+def plain(path):
+    """The names of a path as somebody reads them, in small letters: wide letters, invisible signs and spaces around a name hide nothing."""
+    return [unicodedata.normalize("NFKC", "".join(c for c in unicodedata.normalize("NFKC", part) if unicodedata.category(c) != "Cf")).strip().lower()
+            for part in PurePosixPath(path).parts]
 
 
 def fits(pattern, parts):
@@ -71,7 +81,7 @@ class Closed:
         self.names = names
 
     def named(self, name):
-        return any(fnmatchcase(name.lower(), pattern.lower()) for pattern in self.files)
+        return any(fnmatchcase(word, pattern.lower()) for word in {name.lower(), *plain(name)} for pattern in self.files)
 
     def added(self, path):
         """Is it one of the files that the entry opens again?"""
@@ -80,7 +90,7 @@ class Closed:
     def shut(self, path):
         """Is this path of the project closed, itself or by a folder above it?"""
         path = PurePosixPath(path)
-        small = [part.lower() for part in path.parts]
+        small = plain(path)
         return (any(part in FOLDERS for part in small) or self.named(path.name) or
                 any(fits(pattern, small[:i]) for pattern in self.never for i in range(1, len(small)+1)) or
                 any(path == p or p in path.parents for p in self.paths) and not self.added(path))

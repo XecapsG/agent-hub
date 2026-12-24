@@ -107,9 +107,11 @@ CREATE TABLE IF NOT EXISTS brief_reminders (space TEXT PRIMARY KEY, at REAL NOT 
 CREATE TABLE IF NOT EXISTS wait_reminders (space TEXT PRIMARY KEY, at REAL NOT NULL, text TEXT NOT NULL, sent REAL);
 CREATE TABLE IF NOT EXISTS prompt_calls (at REAL NOT NULL, kind TEXT NOT NULL, ai TEXT NOT NULL, cached INTEGER NOT NULL, fresh INTEGER NOT NULL, written INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS shown (digest TEXT PRIMARY KEY, text TEXT NOT NULL, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS shown_failed (digest TEXT PRIMARY KEY, asked TEXT NOT NULL, times INTEGER NOT NULL, until REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS mornings (day TEXT NOT NULL, space TEXT NOT NULL, lines TEXT NOT NULL, at REAL NOT NULL, actor TEXT NOT NULL, PRIMARY KEY(day,space));
 CREATE TABLE IF NOT EXISTS morning_days (day TEXT PRIMARY KEY, asked REAL, report INTEGER REFERENCES reports(id));
 CREATE TABLE IF NOT EXISTS owed (id INTEGER PRIMARY KEY AUTOINCREMENT, space TEXT NOT NULL, title TEXT NOT NULL, ask INTEGER, at REAL NOT NULL, closed REAL);
+CREATE TABLE IF NOT EXISTS plugin_choices (id INTEGER PRIMARY KEY AUTOINCREMENT, plugin TEXT NOT NULL, parts TEXT NOT NULL, at REAL NOT NULL, actor TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS task_origins (
  space TEXT NOT NULL, task TEXT NOT NULL, message INTEGER REFERENCES seat_messages(id), at REAL NOT NULL,
  actor TEXT NOT NULL, PRIMARY KEY(space,task));
@@ -194,7 +196,7 @@ def locked(exc, step):
 class Store:
     patience = 10  # Seconds to wait for another writer.
     threads = {}  # By file: what each thread has open there.
-    wrote = 0  # Transactions of this process, over all databases.
+    open, opening = {}, threading.Lock()  # By device and inode: the file that stamp() reads. See there.
 
     def __init__(self, path):
         # The server and the chats (controller/seat.py) each have a Store of the same file, and one calls the other. The open read of a
@@ -267,13 +269,27 @@ class Store:
         finally:
             self.reading.db, self.reading.write = outer, inside
             db.close()
-            if write:
-                Store.wrote += 1
 
     def stamp(self):
-        """Changes with every write of any process, and costs next to nothing."""
-        # The clock of an older kernel misses a second write within a few milliseconds. The own ones are counted.
-        return machine.version(self.path), Store.wrote
+        """Changes with every write of any process, and costs next to nothing.
+
+        The time of the file misses a second write within a few milliseconds, so SQLite's own count of the writes is read too, at byte 24.
+        Opening the file does no harm, closing it would, see __init__. So each file is opened once and stays open as long as it exists."""
+        if machine.WINDOWS:
+            return machine.version(self.path)
+        info = os.stat(self.path)
+        file = Store.open.get((info.st_dev, info.st_ino))
+        if file is None:
+            with Store.opening:
+                file = Store.open.get((info.st_dev, info.st_ino))
+                if file is None:
+                    # A deleted database has no other process that could still find it.
+                    for key in [key for key, old in Store.open.items() if not os.fstat(old).st_nlink]:
+                        os.close(Store.open.pop(key))
+                    file = os.open(self.path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+                    info = os.fstat(file)  # Another file may have taken its place just now. One that is known already is never closed.
+                    file = Store.open.setdefault((info.st_dev, info.st_ino), file)
+        return info.st_ino, info.st_size, info.st_mtime_ns, os.pread(file, 4, 24)
 
     def writing(self):
         """Whether this thread is inside a transaction, so that it may see what no stamp tells."""

@@ -43,6 +43,39 @@ document.addEventListener("click",e=>{
   });
 });
 
+// The morning report, see rows() in hub/morning.py. What the program says stands here in both languages, and the words of each AI are shown
+// for the project they come from.
+const heads={done:tr`Finished and checked`,tried:tr`Tried, and what came out`,stuck:tr`Stuck or late, and why`,today:tr`Today`,waits:tr`Waits for you`,news:tr`Reports of the last day`,
+  owed:tr`Results you were promised and do not have yet`,quota:tr`Quota`};
+// The server writes the time of the owner's zone, "Dec 29, 14:00". The year does not show.
+const moment=text=>{const at=new Date(text.replace(",",", 2024"));return isNaN(at)?esc(text):formats.day.format(at);};
+function morningLine(r,n,seek){
+  const words=`<span data-words="${n}"></span>`,number=esc(r.number||"");
+  if(r.kind==="ask")return `${go(`briefing/decide/${r.space||""}/${number}`,"#"+number,"rp-to")} ${words}`;
+  if(r.kind==="report")return words+" "+(seek?`<button type="button" class="rp-to" data-seek="${number}">${tr`report ${number}`}</button>`:`<small>${tr`report ${number}`}</small>`);
+  if(r.kind==="owed")return `<b>${esc(r.name)}</b> ${words} <small>${tr`promised ${moment(r.when)}`}</small>${number?` <small>#${number}</small>`:""}`;
+  if(r.kind==="week")return tr`${esc(r.name)}: a new week began on ${moment(r.when)}, no reading since`;
+  if(r.kind==="left")return tr`${esc(r.name)} ${esc(r.left)}% left`+(r.when?tr`, resets ${moment(r.when)}`:"")+(r.old?tr` (old reading)`:"");
+  if(r.kind==="money")return tr`${esc(r.name)} ${esc(r.left)} left`;
+  return r.kind==="more"?tr`${number} more`:words;
+}
+const notes={silent:tr`The controller gave no lines. This is what its board says.`,broken:tr`Its board could not be read, so finished and stuck work is missing here.`};
+function morningBody(box,report,seek){
+  let html="<section>",list=false;
+  report.morning.rows.forEach((r,n)=>{
+    const item=!["name","part","same","silent","broken"].includes(r.kind);
+    if(item!==list)html+=item?"<ul>":"</ul>";
+    list=item;
+    html+=item?`<li>${morningLine(r,n,seek)}</li>`:r.kind==="name"?`</section><section data-space="${esc(r.space||"")}"><h4>${esc(r.words)}</h4>`:
+      r.kind==="part"?`<h5>${heads[r.part]}</h5>`:r.kind==="same"?`</section><section><p>${tr`Nothing new: ${esc(english?r.words:r.words.replaceAll(", ","\u3001"))}`}</p>`:`<p>${notes[r.kind]}</p>`;
+  });
+  box.innerHTML=html+(list?"</ul>":"")+"</section>";
+  for(const spot of box.querySelectorAll("[data-words]")){
+    const r=report.morning.rows[spot.dataset.words];
+    whenShown(spot,r.words,r.space,text=>richText(spot,text,[],()=>{},false),{item:"report/"+report.id});
+  }
+}
+
 // Where somebody reads: the first row in sight and how far it is from the top, and what they opened. New reports above it do not
 // move it, and pages of older ones are read again until it is there.
 const nameOf=row=>row.dataset.report?`[data-report="${row.dataset.report}"]`:`.ta-space[data-space="${row.closest(".ta-space").dataset.space}"] [data-message="${row.dataset.message}"]`;
@@ -126,6 +159,10 @@ function reports(body,page,{projects,name,toast,count,space,issues}){
       box.hidden=!issues.length;
     }catch(err){b.disabled=false;toast(err.message);}
   });
+  body.addEventListener("click",e=>{
+    const seek=e.target.closest("[data-seek]");
+    if(seek)backTo(body.closest(".reports-page"),{top:body.closest(".reports-page").scrollTop,row:`[data-report="${seek.dataset.seek}"]`,off:12,opened:[]});
+  });
   count(page.unread);
 
   // Read means the title stayed on screen for a second. The "new" mark stays until the next visit.
@@ -152,7 +189,7 @@ function reports(body,page,{projects,name,toast,count,space,issues}){
   }
   // The body stays as it was written, so that a picture of the screen can go to others. The morning report is for the owner alone.
   const card=r=>{
-    const item="report/"+r.id,title=toRead(r.title,r.space,{item}),gist=!r.morning&&toRead(r.summary,r.space,{item,kind:"gist"});
+    const item="report/"+r.id,title=r.morning?.day?tr`Morning report · ${date(new Date(r.morning.day+"T12:00")/1000)}`:toRead(r.title,r.space,{item}),gist=!r.morning&&toRead(r.summary,r.space,{item,kind:"gist"});
     return `<article class="rp-card" data-space="${r.space}" data-report="${r.id}">
     <div class="rp-where"><b>${esc(name(r.space))}</b>${r.fresh?('<i class="rp-new">'+tr`New`+"</i>"):""}<small>${clock(r.at)} · ${ago(r.at)}</small>${r.morning?"<span data-other></span>":other(item)}${sayThis(r.space,tr`Report “${r.title}”${r.tasks.length?" · "+tr`Task ${r.tasks.map(t=>t.id).join(tr`, `)}`:""}: `)}</div>
     <h3>${title}</h3>${gist?`<p class="rp-gist">${gist}</p>`:""}${reportLinks(r)}${r.morning?"<div class=\"rp-morning\"></div>":`<p>${esc(r.summary)}</p>`}
@@ -170,9 +207,8 @@ function reports(body,page,{projects,name,toast,count,space,issues}){
       if(item.fresh&&!item.read)watch.observe(node.querySelector("h3"));
       const long=node.querySelector(".rp-morning");
       if(long){
-        const name="report/"+item.id;
-        whenShown(long,item.summary,item.space,text=>richText(long,text,[],()=>{}),{item:name});
-        node.querySelector("[data-other]").outerHTML=other(name);
+        morningBody(long,item,!space);
+        node.querySelector("[data-other]").outerHTML=other("report/"+item.id);
       }
       node.querySelector("[data-gallery]")?.replaceWith(gallery("/reports/"+item.id,item.title,item.space,item.pictures));
     }

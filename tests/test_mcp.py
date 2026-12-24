@@ -57,8 +57,8 @@ class McpTests(unittest.TestCase):
         with mock.patch.object(os, "open", lambda name, *a, **k: seen.append(str(name)) or real(name, *a, **k)), \
                 mock.patch("builtins.open", side_effect=AssertionError):
             got = mcp.look(self.cfg)
-        # On Windows the whole way is opened in one step, and the database says by its head whether it has changed.
-        self.assertEqual(set(seen), {str(self.home/name) for name in ("one/.mcp.json", "Diary/.mcp.json", "hub.sqlite3")} if machine.WINDOWS else
+        # The Hub's own database is opened for its stamp, see hub/store.py. On Windows the whole way is opened in one step.
+        self.assertEqual({name for name in seen if not name.endswith("hub.sqlite3")}, {str(self.home/name) for name in ("one/.mcp.json", "Diary/.mcp.json")} if machine.WINDOWS else
                          {".mcp.json", str(self.home/"one"), str(self.home/"Diary")})
         self.assertEqual(list(got.values()), [[], []])
 

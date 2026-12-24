@@ -496,6 +496,7 @@
       case "/controller/asset":return picture(body.key,body.small);
       case "/controller/accounts":return reply(read("accounts"));
       case "/controller/consult":return body.op==="index"?reply({items:[]}):body.op==="models"?reply({models:[],timeout:1800}):cannot();
+      case "/controller/plugins":return cannot();
       case "/controller/voice":return "report" in body?reply({}):refuse(409,"speech");
       case "/controller/shift":if(body.op==="form")return reply({...read("shift/"+name)});
     }

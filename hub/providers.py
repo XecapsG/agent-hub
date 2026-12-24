@@ -112,6 +112,6 @@ def typed(row, path):
     return machine.typed(path)
 
 
-def page():
-    """What the scripts of the page need: names only."""
-    return [{"id": row.id, "maker": row.maker, "name": row.called, "bar": row.bar or row.called} for row in PROVIDERS]
+def page(hidden=()):
+    """What the scripts of the page need: names only, and whose quota the owner does not want to see."""
+    return [{"id": row.id, "maker": row.maker, "name": row.called, "bar": row.bar or row.called, **({"quiet": True} if row.maker in hidden else {})} for row in PROVIDERS]

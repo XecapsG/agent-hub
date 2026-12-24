@@ -95,7 +95,7 @@ NOBODY = (f"config/hub.json names no owners, so nobody can sign in yet. Run {mac
 def installed():
     """What belongs to the program as a whole and is read once at its start, see hub/names.py: the name, the address, how
     people sign in, the language in which the AIs write to the owner, the workspaces, what folders are called in the usage numbers, and who pays by use: a file with the
-    balance, the workspace it belongs to and what to say about it."""
+    balance, the workspace it belongs to, what to say about it, and `hide`: AIs ("grok") whose quota is shown nowhere."""
     try:
         given = json.loads((FOLDER/"hub.json").read_text())
     except FileNotFoundError:
@@ -103,7 +103,7 @@ def installed():
     return {"brand": given.get("brand", "Agent Hub"), "slug": given.get("slug", "agents"), "address": given.get("address", ""),
             "sign_in": given.get("sign_in"), "project_root": given.get("project_root", ""), "heard": given.get("heard", []), "page": given.get("page", ""), "prompts": given.get("prompts", ""), "shown": given.get("shown", ""), "as_is": given.get("as_is", []), "terms": given.get("terms", ""), "morning": given.get("morning", {}), "language": given.get("language", "English"), "claude_only": given.get("claude_only", []), "rules": given.get("rules", ""),
             "workspaces": given.get("workspaces", ALONE), "ledger": given.get("ledger", {}),
-            "usage": {"skip": ["backups"], "balance": "", "payer": "", "notes": {}, **given.get("usage", {})}}
+            "usage": {"skip": ["backups"], "balance": "", "payer": "", "notes": {}, "hide": [], **given.get("usage", {})}}
 
 
 def load_config(root=ROOT):

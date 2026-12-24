@@ -38,12 +38,17 @@ main:is(.showList,.showBrief)~#helper {visibility:hidden}
 /* The end of a page can be scrolled out from under her. */
 body {--mini-room:72px}
 body:has(#helper:not([hidden],.plain)) {--mini-room:156px}
-#helperSettings {display:grid;gap:14px}
-dialog #helperSettings label {display:flex;flex-wrap:wrap;align-items:center;gap:5px 10px;font-size:var(--t-3);color:var(--ink)}
-#helperSettings label small {flex-basis:100%}
+#helperSettings,#plugins,#plugins .pg-one {display:grid;gap:14px}
+dialog :is(#helperSettings,#plugins) label {display:flex;flex-wrap:wrap;align-items:center;gap:5px 10px;font-size:var(--t-3);color:var(--ink)}
+#helperSettings label small,#plugins label small {flex-basis:100%}
 #helperSettings .hp-cast {display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px 16px}
 #helperSettings .hp-cast label {flex-wrap:nowrap;justify-content:space-between}
 dialog #helperSettings select {width:auto;max-width:170px;padding:6px 9px}
+/* The part Plugins of the settings, see plugins.js. */
+#plugins .pg-parts {display:grid;gap:14px;padding-left:16px;border-left:2px solid var(--line)}
+#plugins ul {display:grid;gap:4px;margin:0;padding-left:1.3em;color:var(--soft);font-size:var(--t-2);line-height:1.6}
+#plugins {scroll-margin-top:12px}
+#plugins small:empty {display:none}
 #desktopRow {display:grid;gap:10px}
 #desktopRow>div {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:var(--t-3)}
 #desktopRow a {display:inline-flex;align-items:center;text-decoration:none}

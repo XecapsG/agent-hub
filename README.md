@@ -1,6 +1,6 @@
 # Agent Hub
 
-[中文](README.zh.md)
+[中文](README.zh.md) · [What is new](CHANGELOG.md)
 
 One page for all the AI agents that work on your own server.
 
@@ -145,9 +145,13 @@ at the hour you choose: `"morning": {"at": "08:00", "zone": "Europe/Berlin"}` in
 
 ### Speak your language, while the AIs read English
 
-Two settings for people who read and speak Chinese. With `"prompts": "en"` what you type in Chinese goes out as an English prompt, and your own words
-stay with the message. With `"shown": "zh"` the page shows the English answers, questions and tasks in Chinese, with a button for the original. DeepSeek's
-API translates if you gave its key, or else Claude. So the texts go to that provider, except for projects that you list in `claude_only`:
+A plugin for people who read and speak Chinese, off until you switch it on in Settings → Plugins of the Hub's own chat, or with
+`bin/hub plugin language on`. What you type in Chinese goes out as an English prompt, and your own words stay with the message. The page shows the English
+answers, questions and tasks in Chinese, with a button for the original. Each half has a switch of its own.
+
+DeepSeek's API translates if you gave its key, or else Claude, which counts in its quota. So the texts go to that provider. When DeepSeek does not
+answer, Claude gets what you wrote. Code that is marked as code goes to neither. Projects that you list in
+`claude_only` go to Claude alone. The lines `"prompts": "en"` and `"shown": "zh"` in `config/hub.json` do the same until somebody uses the switch:
 [docs/language.md](docs/language.md).
 
 ### Files, Git and MCP tools

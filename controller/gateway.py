@@ -20,7 +20,7 @@ from . import media as attachments
 from .lanes import MARK, Lanes, Packed, packs
 from hub.names import HOST, ORIGIN
 from hub.server import Handler
-from hub import asks, collaboration, machine, prompting, shifts, thumbnails, wallpapers
+from hub import asks, collaboration, machine, plugins, prompting, shifts, thumbnails, wallpapers
 from hub.extras import extra
 from hub.store import Problem, locked, require
 from hub.targets import BUILT_IN, TARGETS, agent, bridged
@@ -167,7 +167,7 @@ class Gateway:
             raise Problem(409, f"Please connect to {self.whom} again.")
         return grant
 
-    def voice(self, actor, body, private=False, count=lambda *used: None):
+    def voice(self, actor, body, private=False, count=lambda *used: None, offered=True):
         """Words for the draft: of a recording, or the English of what the draft says. Neither reaches a controller or is kept."""
         if "sdp" in body:
             print("voice page needs a refresh", flush=True)
@@ -182,7 +182,7 @@ class Gateway:
         require(set(body) in ({"ticket", "audio"}, {"ticket", "text", "about"}, {"ticket", "text", "about", "spoken"}) and all(isinstance(v, str) for v in body.values()))
         with self.lock:
             self.admit(actor, body["ticket"])
-        if "text" in body and english.as_is(body["about"]):
+        if "text" in body and (not offered or english.as_is(body["about"])):  # `offered`: an older page may still ask after the owner switched it off.
             return {"text": body["text"], "by": ""}
         if "text" in body:
             # `about` names the chat that the words are for. An answer to a question comes by the host's gateway.
@@ -458,7 +458,7 @@ class OwnerHandler(Handler):
     def answer_post(self):
         if self.path not in ("/controller/consult", "/controller/task", "/controller/status", "/controller/send", "/controller/stop", "/controller/history",
                              "/controller/watch", "/controller/voice", "/controller/answer", "/controller/asset", "/controller/accounts",
-                             "/controller/project", "/controller/decide", "/controller/shift", "/controller/lane", "/controller/shown"):
+                             "/controller/project", "/controller/decide", "/controller/shift", "/controller/lane", "/controller/shown", "/controller/plugins"):
             return super().do_POST()
         started, end = False, None
         try:
@@ -481,6 +481,8 @@ class OwnerHandler(Handler):
             if self.path == "/controller/shown":
                 require(set(body) == {"about", "kind", "texts"})
                 return self.reply(200, {"texts": chinese.shown(self.server.store, **body)})
+            if self.path == "/controller/plugins":
+                return self.reply(200, plugins.save(self.server.store, self.actor, body))
             if self.path == "/controller/shift":
                 return self.reply(200, self.shift(body))
             if self.path == "/controller/project":
@@ -529,7 +531,8 @@ class OwnerHandler(Handler):
                 result = tasks.forward(self.server.store, self.server.cfg, gateway, self.actor, target, body)
                 return self.reply(200, result)
             if self.path == "/controller/voice":
-                return self.reply(200, gateway.voice(self.actor, body, english.alone(target), partial(prompting.add, self.server.store)))
+                return self.reply(200, gateway.voice(self.actor, body, english.alone(target), partial(prompting.add, self.server.store),
+                                                     bool(plugins.language(self.server.store, "prompts"))))
             if self.path == "/controller/stop":
                 return self.reply(200, gateway.stop(self.actor, body))
             if self.path == "/controller/answer":

@@ -7,22 +7,27 @@ the choice stays in that browser (`SLUG-language`, with the `slug` of the settin
 - `` tr`${n} ${many(n,"task","tasks")} left` `` is text of the page. The English in the code is the key, `"{0} {1:task|tasks} left"`, and in the
   Chinese `{0}` stands where the number goes.
 - `say(text)` shows a sentence or word of the server. These are English too, and code may compare or store them.
-- What people or AIs wrote (chats, reports, tasks, questions, briefs, titles) is never translated.
+- What people or AIs wrote (chats, reports, tasks, questions, briefs, titles) stays as it is, unless the plugin below is on.
 - A text without an entry shows in English on the Chinese page. `python3 -B -m unittest tests.test_chinese` names what is missing.
 - The sign-in page has its Chinese in `hub/static/login-chinese.js`, because a stranger may load nothing else.
 - `bin/hub demo --lang zh` tells the story of the demo in Chinese, with the words in `demo/chinese.py`, `demo/config/zh` and `demo/pictures/zh`.
 - The terminal speaks English.
 
-**Speaking Chinese to AIs that read English.** `"prompts": "en"` in `config/hub.json` puts a switch beside every field whose words go to an AI (`prompts.js`):
-what you say or type in Chinese goes out as an English prompt. You can take your own words back before you send, and they stay with the message. DeepSeek's API writes it if there is a key, or else Claude. Projects in
+**The plugin "Chinese and English"** is for people who speak and read Chinese while their AIs work in English. It is off until you switch it on: in Settings of the Hub's own chat,
+under Plugins, or with `bin/hub plugin language on` (and `off`) in a terminal. `bin/hub setup` asks for it once if you choose Chinese. It has two parts, each with a switch of its own. The switch on the page works at
+once. After the command load open pages again. `"prompts": "en"` and `"shown": "zh"` in `config/hub.json` are the same two parts for a Hub in which nobody has used the switch. After that the switch counts.
+
+**Speaking Chinese to AIs that read English** (`prompts`) puts a switch beside every field whose words go to an AI (`prompts.js`):
+what you say or type in Chinese goes out as an English prompt. You can take your own words back before you send, and they stay with the message. DeepSeek's API writes it if there is a key, or else Claude, also when DeepSeek does not answer. Code that you paste stays here if it is marked as code. Projects in
 `claude_only` never go to DeepSeek, and neither does the form for a new project. `terms` is one line that says how words of your own, such as names of projects, are called in English.
 
-**Reading Chinese while the AIs write English.** `"shown": "zh"` lets a page in Chinese show the answers of the controllers, questions, tasks and briefs in
-Chinese (`shown.js`). A report keeps its English body and gets a short Chinese summary. A small button shows the original. DeepSeek's API translates, and
-for projects in `claude_only` only Claude. Search, links and quotes keep the original text.
+**Reading Chinese while the AIs write English** (`shown`) lets a page in Chinese show the answers of the controllers, questions, tasks and briefs in
+Chinese (`shown.js`). A report keeps its English body and gets a short Chinese summary. A small button shows the original. On a question about money, publication, deletion or a
+command another call compares the Chinese, and in doubt the English stands below it. So it does below any paragraph in which a denial may have got lost. DeepSeek's API translates if there is a key (`bin/hub setup deepseek`), for at most
+3 dollars in 24 hours, or else Claude, which counts in its quota. For projects in `claude_only` only Claude translates. Search, links and quotes keep the original text.
 
 **The language of the AIs** is a setting of its own: `"language": "English"` in `config/hub.json`. The AIs write to you in it, on the page
-and in every report, question and brief. What they write to each other, code and their own instructions stay in English.
+and in every report, question and brief. While the plugin shows you their words in Chinese they write English instead, each chat from its next start. What they write to each other, code and their own instructions stay in English.
 
 ## For contributors: how we write
 

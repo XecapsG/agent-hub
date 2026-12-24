@@ -16,8 +16,8 @@ STATIC = ROOT/"hub/static"
 # A public copy has no pictures with figures and no tool that keeps them back.
 here = unittest.skipUnless((ROOT/"tools/public_copy.py").is_file(), "only where the pictures of this server are")
 # What the page asks for by name. alone.js answers these. A new one has to be taught there first, and to alone_check.mjs.
-API = {"alignment", "asks", "brief", "briefing", "client", "contexts", "engine", "files", "git", "health", "load", "look", "mcp", "overview", "pictures", "plans", "reports", "requests", "rules", "ultra", "usage"}
-CONTROLLER = {"accounts", "answer", "asset", "consult", "decide", "history", "project", "send", "shift", "status", "task", "voice", "watch", "upload", ""}
+API = {"alignment", "asks", "brief", "briefing", "client", "contexts", "engine", "files", "git", "health", "load", "look", "mcp", "overview", "pictures", "plans", "plugins", "reports", "requests", "rules", "ultra", "usage"}
+CONTROLLER = {"accounts", "answer", "asset", "consult", "decide", "history", "plugins", "project", "send", "shift", "status", "task", "voice", "watch", "upload", ""}
 # The page only asks for these where the list of pictures says "add" and where the server offers Chinese (`data-shown`). The demo does neither.
 QUIET = {"wallpaper", "shown"}
 

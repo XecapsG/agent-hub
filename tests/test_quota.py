@@ -8,13 +8,14 @@ import unittest
 from unittest.mock import patch
 
 from controller import statusline
-from hub import machine, metering, usage
+from hub import machine, metering, providers, usage
 from hub.store import Problem, Store
 
 
 class QuotaTests(unittest.TestCase):
     def setUp(self):
         self.store = Store(Path(self.enterContext(tempfile.TemporaryDirectory()))/"test.sqlite3")
+        self.enterContext(patch.dict(usage.PAID, {"hide": []}))  # Whatever the settings of this Hub hide.
 
     def test_status_line_keeps_only_known_percentages(self):
         text = '{"rate_limits":{"seven_day":{"used_percentage":4.2,"resets_at":1797976800},"other":{"used_percentage":1},"five_hour":null}}'
@@ -63,6 +64,18 @@ class QuotaTests(unittest.TestCase):
             usage.save_sample(self.store, {"deepseek": {"rows": [usage.Counter("r", "Journal", total, at)], "missing": 0}}, {}, [], at)
         row = usage.quota(self.store, now)["deepseek"]
         self.assertEqual((row["tokens"], row["day"]), (1500, 500))
+        with patch.dict(usage.PAID, {"hide": ["deepseek"]}):
+            self.assertNotIn("deepseek", usage.quota(self.store, now))
+
+    def test_a_quota_that_the_owner_does_not_want_to_see(self):
+        now = time.time()
+        rows = [{"label": "7 days", "used": 40, "reset": now+86400}]
+        usage.save_sample(self.store, {}, {"grok-xai": rows, "codex": rows}, [], now)
+        with patch.dict(usage.PAID, {"hide": ["grok"]}):
+            self.assertEqual(sorted({*usage.quota(self.store, now)}-{"deepseek"}), ["codex"])
+            self.assertEqual(usage.report(self.store, now)["hide"], ["grok"])
+        self.assertEqual([row["id"] for row in providers.page(["grok"]) if row.get("quiet")], ["grok"])
+        self.assertEqual(sorted({*usage.quota(self.store, now)}-{"deepseek"}), ["codex", "grok"])
 
     def test_a_plan_that_is_no_longer_read_is_gone(self):
         now = 1797923000

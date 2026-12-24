@@ -214,6 +214,11 @@ def settings():
         page, data["language"] = ask("Language of the page and of the AIs", "2" if config.tongue() == "zh" else "1", known_language)
         data.setdefault("page", page)
         config.spoken = data["page"]
+        if data["page"] == "zh" and not {"prompts", "shown"} & set(data):
+            say("   "+"The plugin “Chinese and English”: you speak and read Chinese while the AIs work in English. The same text usually takes fewer tokens in English. "
+                             "The texts go to DeepSeek or Claude to be translated. DeepSeek does it if you give its key, which the next step asks for, or else Claude, which counts in its quota. You can switch it at any time in Settings on the page.")
+            if yes("Switch it on?", False):
+                data.update(prompts="en", shown="zh", language="English")
     if not data.get("owners"):
         data["owners"] = [ask("Your name", machine.user(), a_name)]
     if "project_root" not in data:

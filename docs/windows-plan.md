@@ -87,7 +87,8 @@ Found and repaired: DeepSeek's balance and the English prompts started Python wi
 morning report used a zone and a date sign that Windows does not have; the usage page spoke of a graphics card for speech; the sign-in page named only `bin/hub login`.
 
 On 2026-12-24 everything up to 1987ec8 of `second` came in: Chinese speech as English prompts, the Chinese page, Files, Git and MCP tools, Stop, drafts, the phone, packed
-streams. Repaired for Windows on the way, tried on Linux and under the imitation only: `serve` asked the C library of Linux for its heaps and would not have
+streams. Later that day the translation as a plugin, the number of open decisions in the tab and the list of what is new followed. There the stamp of the database is still
+its own counter, read by opening the file for a moment: on Windows that ends nobody's lock. Repaired for Windows on the way, tried on Linux and under the imitation only: `serve` asked the C library of Linux for its heaps and would not have
 started; a file of a project was opened folder by folder; a folder counted for its project only when it was the project itself; the token counter was started
 through `nice` and `ionice`, so it never counted; the Chinese page and `demo --export` started Python without UTF-8. The next run covers `test_files` and `test_mcp` too.
 

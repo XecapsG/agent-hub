@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
-from . import alignment, asks, client, collaboration, contexts, engines, files, health, look, machine, pictures, reports, rules, targets, usage, wallpapers
+from . import alignment, asks, client, collaboration, contexts, engines, files, health, look, machine, pictures, plugins, reports, rules, targets, usage, wallpapers
 from .config import either
 from .dashboard import Sampler, mark_boot, web_dashboard
 from .extras import coded
@@ -25,7 +25,7 @@ from .store import Problem, require
 # Addresses of pages that /ultra has replaced. The browser keeps the part after the #.
 MOVED = ("/", "/collaboration")
 ASSETS = {"/app.css": ("app.css", "text/css")}
-for module in ("ui.js", "views.js", "plan.js", "chat.js", "lane.js", "dictation.js", "hearing.js", "prompts.js", "recorder.js", "uploads.js", "timeline.js", "attention.js", "shown.js", "media.js", "rules.js", "accounts.js", "usage.js", "usage-sums.js", "contexts.js", "pictures.js", "newproject.js", "shift.js"):
+for module in ("ui.js", "views.js", "plan.js", "chat.js", "lane.js", "dictation.js", "hearing.js", "prompts.js", "recorder.js", "uploads.js", "timeline.js", "attention.js", "shown.js", "media.js", "rules.js", "accounts.js", "usage.js", "usage-sums.js", "contexts.js", "pictures.js", "newproject.js", "shift.js", "plugins.js"):
     ASSETS["/"+module] = (module, "text/javascript")
 ASSETS["/ultra"] = ("ultra.html", "text/html")
 for module in ("boot.js", "putaway.js", "ultra.js", "ultra-host.js", "ultra-viewer.js", "look.js", "motion.js", "scenes.js", "backgrounds.js", "faces.js", "load.js", "repos.js", "files.js", "mcp.js", "ultra.css", "load.css", "repos.css", "files.css"):
@@ -62,17 +62,18 @@ STATIC = Path(__file__).parent / "static"
 NAMED = ("ultra.html", "app.webmanifest")
 
 
-def named(content):
-    """The files that carry the name of this Hub, with the names from config/hub.json."""
+def named(content, store):
+    """The files that carry the name of this Hub, with the names from config/hub.json. `store` has what the owner
+    switched on, see hub/plugins.py. The pages for strangers go without: None."""
     title = targets.BUILT_IN["host"].title
     whole = title if title == BRAND else BRAND+" "+title
     if SETTINGS["page"] in ("en", "zh"):
         # The language for a browser that has not chosen one, see boot.js.
         content = content.replace(b' data-hub="%SLUG%"', b' data-hub="%SLUG%" data-language="'+SETTINGS["page"].encode()+b'"', 1)
-    if SETTINGS["prompts"] in ("en", "as-said"):
+    if prompts := plugins.language(store, "prompts"):
         # What is said or typed in Chinese can go out as an English prompt, see prompts.js.
-        content = content.replace(b' data-hub="%SLUG%"', b' data-hub="%SLUG%" data-prompts="'+SETTINGS["prompts"].encode()+b'"', 1)
-    if SETTINGS["shown"] == "zh":
+        content = content.replace(b' data-hub="%SLUG%"', b' data-hub="%SLUG%" data-prompts="'+prompts.encode()+b'"', 1)
+    if plugins.language(store, "shown"):
         # A page in Chinese shows what the AIs wrote in Chinese too, see shown.js.
         content = content.replace(b' data-hub="%SLUG%"', b' data-hub="%SLUG%" data-shown="zh"', 1)
     if SETTINGS["as_is"]:
@@ -156,6 +157,8 @@ def api(store, cfg, actor, method, path, body):
         return engines.save(store, actor, body["space"], body["model"], body["effort"])
     if path == "/api/look":
         return look.route(store, actor, method, body)
+    if path == "/api/plugins" and method == "GET":
+        return plugins.view(store)
     if path.startswith("/api/pictures/"):
         return pictures.route(store, cfg, actor, method, path, body)
     if path.startswith("/api/reports"):
@@ -383,7 +386,7 @@ class Handler(BaseHTTPRequestHandler):
                 filename, mime = PUBLIC[path]
                 self.reply(200, (STATIC/filename).read_bytes(), mime)
             elif self.command == "GET" and path == "/" and exc.status == 403:
-                self.reply(403, named((STATIC/"403.html").read_bytes()), "text/html")
+                self.reply(403, named((STATIC/"403.html").read_bytes(), None), "text/html")
             else:
                 self.reply(exc.status, {"error": str(exc)})
             return False
@@ -406,7 +409,7 @@ class Handler(BaseHTTPRequestHandler):
                 filename, mime = asset or ("targets.js", "text/javascript")
                 content = (STATIC/filename).read_bytes() if asset else targets.script().encode()
                 if filename in NAMED:
-                    content = named(content)
+                    content = named(content, self.server.store)
                 if filename == "ultra.html":
                     content = versioned(content)
                 # Asked after reading: an old page that meets new files must not keep them under the old version.

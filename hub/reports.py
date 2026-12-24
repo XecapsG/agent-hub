@@ -267,13 +267,14 @@ def unread(store):
 
 
 def listing(store, space=None, before=None):
+    from .morning import rows as told
     with store.db() as db:
-        rows = db.execute("SELECT * FROM reports WHERE (? IS NULL OR space=?) AND id<? ORDER BY id DESC LIMIT ?",
+        rows = db.execute("SELECT *,(SELECT day FROM morning_days WHERE report=reports.id) AS day FROM reports WHERE (? IS NULL OR space=?) AND id<? ORDER BY id DESC LIMIT ?",
                           (space, space, before or 1 << 62, PAGE+1)).fetchall()
         items = []
         for row in rows[:PAGE]:
             items.append({**{k: row[k] for k in ("id", "space", "title", "summary", "link", "at")},
-                          **({"morning": True} if row["actor"] == "hub" else {}), "links": linked(row), "fresh": row["seen"] is None, "tasks": json.loads(row["tasks"]),
+                          **({"morning": {"day": row["day"], "rows": told(row["summary"])}} if row["day"] else {}), "links": linked(row), "fresh": row["seen"] is None, "tasks": json.loads(row["tasks"]),
                           "pictures": shown(db, "report_pictures", row["id"])})
     return {"items": items, "next": items[-1]["id"] if len(rows) > PAGE else None, "unread": unread(store)}
 

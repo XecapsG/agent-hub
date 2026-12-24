@@ -24,6 +24,7 @@ from . import desk, seat
 
 BRIEFS = Path(__file__).resolve().parent/"briefs"
 NEW_FOLDER = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,23}")
+WINDOWS = re.compile(r"(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?", re.I)  # Windows cannot have such a folder. Refused everywhere, because a project may move there.
 # Folders that already belong to one of the built-in workspaces, whatever they are called.
 THEIRS = (HOST_LEDGER, *(NAMES[t.folder.name] for t in BUILT_IN.values() if t.kind == "controller" and t.id != "host"))
 FAILED = "This turn did not finish."
@@ -97,6 +98,9 @@ def submit(store, cfg, actor, body, asked=None):
     require(all(c.isprintable() or c in "\n\t" for c in purpose), "The description contains characters that cannot be saved.")
     require(body["model"] in engines.MODELS and body["effort"] in engines.EFFORTS, "Please choose the model and reasoning effort again.")
     if fresh:
+        if device := WINDOWS.fullmatch(folder):
+            raise Problem(400, f"Windows keeps the name “{device[1]}” for itself, so no folder can have it. Please add a word, such as {device[1]}-project.")
+        require(not folder.endswith("."), "The name of a folder cannot end in a dot. Please leave out the last dot.")
         require(NEW_FOLDER.fullmatch(folder), "A new folder starts with a letter and has only letters, digits, - and _, at most 24.")
         require(allowed(folder), refused(folder))
     now = time.time()

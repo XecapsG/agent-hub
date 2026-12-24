@@ -476,7 +476,7 @@ async function* deliver(body){
 // A message that did not get out waits here for the network, as long as the page is open and nobody changes it. It then goes the usual
 // way with the number it has, so it cannot arrive twice. `tries`: how often it went out by itself. `sent`: an earlier try may have arrived.
 const TRIES=3;
-const written=()=>JSON.stringify([prompts.unturned(text.value,own.kept.pairs),images.list().map(f=>[f.name,f.size]),images.look()]);
+const written=()=>JSON.stringify([prompts.unturned(text.value,own.kept.pairs),images.list().map(f=>f.name+"/"+f.size).sort(),images.look()]);
 // Only a seat of Claude, or a session of the project itself, knows the number of a message again.
 const knows=()=>agentFor(target)==="Claude"||!!ai;
 function hold(tries,sent=false){
@@ -509,13 +509,22 @@ async function submit(e,tries=0){
   if(gone && !stale && !voice.current()){hold(0);check();return;}
   // Bind the click to the task the owner saw, even while finalizing speech.
   const expectedTurn=activeTurn;
-  if(checking){
+  // The files of a stored draft may still be on their way into the tray. The message never leaves without them.
+  if(checking || images.pending()){
     queued=true;
     controls();
     hint(tr`Checking the connection, then sending…`);
     await checked;
+    const refused=ticket && !stale && await images.settled();
     queued=false;
+    if(refused || images.undecided()){controls();return;}  // The picker has said why.
   }
+  const complete=()=>{
+    if(images.whole())return true;
+    hint(tr`An attachment is not ready, so this was not sent. Look at the attachments, add them again or remove them, then send.`);
+    return false;
+  };
+  if(ticket && !stale && !complete()){controls();return;}
   sending=true;
   controls();
   let posted=false;
@@ -539,6 +548,7 @@ async function submit(e,tries=0){
     const said=own.said(),message=whole();
     if(message.length>text.maxLength){hint(tr`Too long with the picture notes. Please shorten the draft.`);return;}
     if(!message && !images.has())return;
+    if(!complete())return;  // Added while the words were turned into English.
     const attachments=images.values(),files=images.files();
     const override=customized && !expectedTurn;
     posted=true;

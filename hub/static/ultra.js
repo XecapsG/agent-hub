@@ -22,8 +22,9 @@ import {backTo,placeOf,reportsPage,tabName} from "./reports.js";
 import {sayThis,startFloating} from "./floating.js";
 import {desktopRow,startDesktop} from "./desktop.js";
 import {devicesRow} from "./devices.js";
+import {pluginsPanel} from "./plugins.js";
 import {startSwitcher} from "./switcher.js";
-import {alsoCalled,inChinese,other,renew,toRead,whenShown} from "./shown.js";
+import {alsoCalled,called as titleOf,other,renew,toRead,whenShown} from "./shown.js";
 import {sunSwitch} from "./phone.js";
 
 // What this page keeps in the browser begins with the short name of the Hub.
@@ -63,8 +64,6 @@ if(/Mac|iPhone|iPad/.test(navigator.platform)){$("kbd").textContent="⌘ K";$("#
 // Each controller runs one workspace. An agent only has a chat inside its parent workspace: no tab, board or tools.
 const projects=Object.fromEntries(targets.filter(t=>t.kind==="controller").map(t=>[t.id,t.title]));
 const agents=new Map(targets.filter(t=>t.kind==="agent").map(t=>[t.id,t]));
-// An agent has the name that its controller gave it. For places that hold plain text only.
-const titleOf=a=>inChinese(a.title,a.parent)||a.title;
 const agentsOf=s=>[...agents.values()].filter(a=>a.parent===s);
 // The picture agent has a brush until the owner gives it a face. A session that a project connects itself wears one of its model.
 const agentFace=a=>a.ai?face(a.ai,"chat/"+a.id):face(agentFor(a.id),"chat/"+a.id,icon("brush"));
@@ -194,7 +193,7 @@ const agentText=id=>linkFor(id)?agentFor(id)+" · "+linkFor(id).text:agentFor(id
 // The mark before that line: at work, or cut off. Everyone else needs none.
 const liveMark=id=>({busy:"working",active:"working",offline:"off"})[linkFor(id)?.link||controllerStatus(id).state]||"";
 // Accounts in the top bar. The programs of Antigravity serve the Gemini models.
-const accounts=Object.fromEntries(providers.toSorted((a,b)=>(b.id==="claude")-(a.id==="claude")).map(p=>[p.id,p.bar])),makers=Object.fromEntries(providers.map(p=>[p.id,p.name]));
+const accounts=Object.fromEntries(providers.filter(p=>!p.quiet).toSorted((a,b)=>(b.id==="claude")-(a.id==="claude")).map(p=>[p.id,p.bar])),makers=Object.fromEntries(providers.map(p=>[p.id,p.name]));
 let availability=null;
 function providerState(key){
   if(key==="deepseek")return dashboard?.quota?.deepseek?.day?dashboard.payer?`Connected · used by ${dashboard.payer}`:"Connected":"Pay as you go";
@@ -232,6 +231,9 @@ const money=q=>{
 // What the English prompts of the last day took. The usage page has the parts.
 const few=n=>n<1000?String(n):large(n,v=>String(Number(v.toFixed(v>=100?0:1))));
 const prompted=q=>q?`<span class="signal prompts" title="${esc(tr`English prompts, last 24 hours: Chinese to English ${q.english.calls} ${many(q.english.calls,"time","times")}, ${few(q.english.tokens)} tokens; English polished ${q.polish.calls} ${many(q.polish.calls,"time","times")}, ${few(q.polish.tokens)} tokens; about $${q.dollars.toFixed(4)}`+(q.speech?tr`. Speech becomes text on this server and uses no tokens`:""))}">${tr`Prompts`}<b>${few(q.tokens)}</b></span>`:"";
+// The title of the browser's tab: the number of the Decisions button goes first, so that it is seen while another tab is open.
+let heading=document.title,undecided=0;
+const tabTitle=()=>{const text=(undecided?`(${undecided}) `:"")+heading;if(document.title!==text)document.title=text;};
 const permits=()=>Object.values(decisionCounts()).reduce((a,b)=>a+b,0);
 // Every chat reports several times a minute, and most reports change nothing up here. Writing the same again draws the bar and its glass anew.
 const drawn=new WeakMap(),fill=(el,html)=>{if(drawn.get(el)!==html){drawn.set(el,html);el.innerHTML=html;}},words=(el,text)=>{if(el.textContent!==String(text))el.textContent=text;};
@@ -262,6 +264,7 @@ function status(){
   const n=(dashboard?.asks||0)+permits();
   $("#pendingButton").classList.toggle("active",!!n);
   words($("#decisionCount"),n||"");
+  undecided=n;tabTitle();
   const news=dashboard?.reports||0;
   $("#reportCount").hidden=!news;
   words($("#reportCount"),news>99?"99+":news);
@@ -518,7 +521,7 @@ function settings(){
   <select id="frequency">${[24,12,0].map(n=>opt(n,n?tr`Archive ${n} hours after finishing`:tr`By hand`,p?.frequency===n)).join("")}</select>
   <small>${tr`Last tidied`} · ${when(p?.last)}</small><div class="row"><button class="soft" id="tidyNow">${tr`Tidy up now`}</button>
   <button id="restore" ${Object.keys(p?.undo||{}).length?"":"disabled"}>${tr`Undo last tidy-up`}</button></div></div>`);
-  $("#settings").prepend(languagePanel(),...own?[own()]:[],looksPanel(s,projects[s],{id:chatId,title:agents.has(chatId)?titleOf(agents.get(chatId)):tr`${projects[chatId]} controller`,who:avatar(agentFor(chatId))}),floating.settings(),...devicesRow(),...desktopRow());
+  $("#settings").prepend(languagePanel(),...own?[own()]:[],looksPanel(s,projects[s],{id:chatId,title:agents.has(chatId)?titleOf(agents.get(chatId)):tr`${projects[chatId]} controller`,who:avatar(agentFor(chatId))}),floating.settings(),...s==="host"?[pluginsPanel(settle,()=>{try{sessionStorage.setItem(REOPEN,"plugins");}catch{/* The settings stay closed. */}location.reload();})]:[],...devicesRow(),...desktopRow());
   panel.querySelectorAll("[data-tool]").forEach(b=>b.onclick=guarded(async()=>{await prefs(s,"tool",b.dataset.tool);settings();}));
   $("#frequency").onchange=guarded(async e=>{await prefs(s,"frequency",Number(e.target.value));settings();});
   $("#restore").onclick=guarded(async()=>{await prefs(s,"undo",null);settings();});
@@ -553,7 +556,7 @@ const opening=brief=>brief.split("\n")[0].split("\t").map((part,i)=>i?part:say(p
 function topic(title,meta,brief,who="Codex",menu=null){
   own=menu;
   document.body.dataset.model=avatar(who)||"";
-  document.title=title+" · "+brand;
+  heading=title+" · "+brand;tabTitle();
   $("#topic").innerHTML=`${current.startsWith("chat/")?chatFace(current.slice(5)):face(who,card||current.startsWith("consult/")?current:"")}<div class="topic-name fill"><h1 class="fade">${esc(title)}</h1><div class="meta"><span class="fade">${esc(meta)}</span></div></div>
     <div class="mini-wrap"><button id="details" aria-expanded="${pinned}"><span>${tr`Brief`}</span><span class="mini-version fade">${esc(say(card?.delivery?.version)||projects[space])}</span>${icon("down")}<span class="mini-next fade">${toRead(say(card?.next)||opening(brief),space)}</span></button></div>`;
   if(card)whenShown($("#topic h1"),title,card.space,text=>{const h=$("#topic h1");h.classList.add("long");h.textContent=h.title=text;},{item:taskPath(card)});
@@ -707,7 +710,7 @@ function taskDetail(t,historyPage,pin){
     <form id="compose"><button type="button" id="plus" title="${tr`Choose a worker`}">${icon("plus")}</button>
     <select id="target" aria-label="${tr`Send to`}">${opt("",tr`No one named`)+roles.map(m=>opt(m,who(m))).join("")}</select>
     <textarea id="draft" rows="1" maxlength="2000" required aria-label="${tr`Task message`}" placeholder="${tr`Ask the controller to log a public message…`}"></textarea>
-    <button class="primary" id="send" aria-label="${tr`Send`}">${icon("up")}</button></form><div class="c-under"><span class="c-tongue"></span><small role="status"></small><button type="button" class="soft c-swap" hidden></button></div><div id="receipt"></div></div>`}`;
+    <span class="c-tongue"></span><button class="primary" id="send" aria-label="${tr`Send`}">${icon("up")}</button></form><div class="c-under"><small role="status"></small><button type="button" class="soft c-swap" hidden></button></div><div id="receipt"></div></div>`}`;
   eventPage(t,$("#events"),"events",t);eventPage(t,$("#public"),"messages",historyPage);
   const open=key=>viewer(t,key,post,canReview?()=>coordinate(t,"review"):null);
   if(t.delivery){
@@ -843,7 +846,7 @@ function consult(t){
   view.innerHTML=`<div class="stream"><div id="flow">${t.started?`<small>${tr`Question ${t.id.slice(0,8)}`} · ${when(t.created)} · ${esc(t.status)}</small>`:""}
    ${thread&&thread+(t.problem?`<p class="gold">${esc(t.problem)}</p>`:"")||empty(t.started?tr`Only this entry was kept. The text was not saved.`:tr`Type the first line to start a quick question. The assistant starts then.`)}</div></div>
    <div id="dock"><div id="actions" class="row">${!t.busy&&!t.closed?('<button class="soft" id="promote">'+tr`Give to the controller`+"</button>"):""}<small>${esc(t.status)} · ${tr`read-only question`}</small></div>
-   ${t.closed?t.sending?`<button class="soft" id="askAgain">${tr`Ask this in a new one`}</button>`:"":`<form id="compose"><textarea required rows="1" id="draft" maxlength="4000" placeholder="${tr`Read-only question…`}">${esc(t.draft)}</textarea><button class="primary" id="send" ${t.busy?"disabled":""}>${tr`Send`}</button></form><div class="c-under"><span class="c-tongue"></span><small role="status"></small><button type="button" class="soft c-swap" hidden></button></div>`}</div>`;
+   ${t.closed?t.sending?`<button class="soft" id="askAgain">${tr`Ask this in a new one`}</button>`:"":`<form id="compose"><textarea required rows="1" id="draft" maxlength="4000" placeholder="${tr`Read-only question…`}">${esc(t.draft)}</textarea><span class="c-tongue"></span><button class="primary" id="send" ${t.busy?"disabled":""}>${tr`Send`}</button></form><div class="c-under"><small role="status"></small><button type="button" class="soft c-swap" hidden></button></div>`}</div>`;
   const answers=t.messages.filter(m=>m.model);
   view.querySelectorAll(".rich").forEach((box,i)=>{
     const item=askedAt(t)+"/"+i;
@@ -1338,4 +1341,4 @@ setInterval(async()=>{
   }
 },60000);
 document.documentElement.dataset.ready="1";
-try{if(sessionStorage.getItem(REOPEN)){sessionStorage.removeItem(REOPEN);initial.then(settings);}}catch{/* Nothing was kept. */}
+try{const part=sessionStorage.getItem(REOPEN);if(part){sessionStorage.removeItem(REOPEN);initial.then(settings).then(()=>document.getElementById(part)?.scrollIntoView());}}catch{/* Nothing was kept. */}

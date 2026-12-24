@@ -16,7 +16,8 @@ body {scroll-padding-bottom:env(safe-area-inset-bottom);padding:env(safe-area-in
   /* The field of a task takes the whole width, with who it is for below. */
   #compose {flex-wrap:wrap}
   #compose textarea {order:-1;flex-basis:100%}
-  #compose #send {margin-left:auto}
+  #compose .tongue,#compose #send:not(.tongue+*) {margin-left:auto}
+  #compose .tongue {align-self:center;margin-block:0}
   #compose #target {flex:0 1 auto;width:auto;max-width:none}
   /* Above the keyboard there is room for what was found, or for the usual rows. */
   #rail:has(#find:not(:placeholder-shown)) #hosted {display:none}

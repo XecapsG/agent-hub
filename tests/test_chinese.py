@@ -16,9 +16,9 @@ from test_demo import Demo
 
 ROOT = Path(__file__).resolve().parents[1]
 HAN = re.compile(r"[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]")
-PLACES = ("hub/static/chinese.js", "hub/static/login-chinese.js", "demo/chinese.py", "demo/config/zh/hub.json", "README.zh.md", "tests/test_chinese.py")
-# The switch and the link in the README name the language in its own word.
-SWITCH = ("hub/static/ultra.js", "hub/static/login.html", "README.md")
+PLACES = ("hub/static/chinese.js", "hub/static/login-chinese.js", "demo/chinese.py", "demo/config/zh/hub.json", "README.zh.md", "CHANGELOG.zh.md", "tests/test_chinese.py")
+# The switch and the links in the README and the list of what is new name the language in its own word.
+SWITCH = ("hub/static/ultra.js", "hub/static/login.html", "README.md", "CHANGELOG.md")
 TEXT = (".py", ".js", ".mjs", ".css", ".html", ".md", ".json", ".webmanifest", ".service")
 
 

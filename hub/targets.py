@@ -264,4 +264,4 @@ def script():
     rows = [{"id": t.id, "kind": t.kind, "title": t.title, "name": t.called, "parent": t.parent, "about": t.about, "colour": t.colour,
              "fill": t.fill, "ai": t.ai, "short": t.short, "pet": t.pet,
              **({"page": extra(t.id).page} if t.id in CODED else {})} for t in shown()]
-    return "export const targets="+json.dumps(rows)+";\nexport const providers="+json.dumps(page())+";\n"
+    return "export const targets="+json.dumps(rows)+";\nexport const providers="+json.dumps(page(SETTINGS["usage"]["hide"]))+";\n"

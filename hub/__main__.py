@@ -127,6 +127,9 @@ def run(argv, root):
     usage_command.add_argument("--refresh",action="store_true")
     usage_command.add_argument("--grok",nargs=2,metavar=("USED","RESET"),help="What /usage shows inside grok-xai: percent used, and the reset as 2026-12-23T20:04Z")
     usage_command.add_argument("--read-at",metavar="TIME",help="When --grok was read, as 2026-12-22T06:50Z. Default: now")
+    plugin = subs.add_parser("plugin", help="List what can be switched on, or switch it: plugin language on|off. Open pages show it once they are loaded again")
+    plugin.add_argument("id", nargs="?", choices=("language",))
+    plugin.add_argument("state", nargs="?", choices=("on", "off"))
     note = subs.add_parser("brief", help="Read or renew a workspace's brief. Without a workspace: what is new on the host")
     note.add_argument("space", metavar="WORKSPACE", nargs="?")
     note.add_argument("--since-cursor", default="default", metavar="NAME", help="Without a workspace: whose reading position to use")
@@ -258,6 +261,12 @@ def run(argv, root):
         elif args.cmd == "rules":
             from .rules import listing
             result = listing(store)
+        elif args.cmd == "plugin":
+            from . import plugins
+            require(bool(args.id) == bool(args.state), "Give the plugin and on or off: hub plugin language on")
+            if args.id:
+                plugins.save(store, actor, {"id": args.id, "parts": dict.fromkeys(plugins.VALUES, args.state == "on")})
+            result = [{**row, **{key: english(row[key]) for key in ("name", "about")}} for row in plugins.view(store)["plugins"]]
         elif args.cmd == "wallpapers":
             from . import look
             result = {"deleted": look.deleted(store, cfg["owners"])}

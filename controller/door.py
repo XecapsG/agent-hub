@@ -228,7 +228,7 @@ class DeviceHandler(OwnerHandler):
             if self.command == "GET" and path in OPEN:
                 filename, mime = OPEN[path]
                 content = (STATIC/filename).read_bytes()
-                self.reply(200, named(content) if filename in ("login.html", "app.webmanifest") else content, mime)
+                self.reply(200, named(content, None) if filename in ("login.html", "app.webmanifest") else content, mime)
                 return False
             if self.command == "POST" and path == "/login":
                 self.sign_in()
@@ -280,7 +280,7 @@ class DeviceHandler(OwnerHandler):
         path = urlsplit(self.path).path
         if self.page(path):
             self.extra = [self.door.baked(self.key)]
-            return self.reply(200, versioned(named((STATIC/"ultra.html").read_bytes())).replace(b'<script src=', MARK+b'<script src=', 1), "text/html")
+            return self.reply(200, versioned(named((STATIC/"ultra.html").read_bytes(), self.server.store)).replace(b'<script src=', MARK+b'<script src=', 1), "text/html")
         if path == "/login/devices":
             with self.told():
                 self.reply(200, listing(self.server.store, self.device["id"]))

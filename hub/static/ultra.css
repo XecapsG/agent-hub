@@ -1207,8 +1207,9 @@ select option {background:var(--panel);color:white}
 #view .u-input .tongue[aria-pressed=true] {color:#10101c;background:var(--gold)}
 #view .u-input.long .tongue {margin-left:auto}
 #view .u-input.long .tongue+#mic {margin-left:0}
-:is(.c-under,#projectForm,#requests) .tongue {flex:none;align-self:center;min-height:0;height:32px;padding:0 11px;border-radius:99px;font-size:var(--t-2);font-weight:600;white-space:nowrap;color:var(--soft);background:var(--fill-1)}
-:is(.c-under,#projectForm,#requests) .tongue[aria-pressed=true] {color:#10101c;background:var(--gold)}
+:is(#compose,#projectForm,#requests) .tongue {flex:none;align-self:center;min-height:0;height:32px;padding:0 11px;border-radius:99px;font-size:var(--t-2);font-weight:600;white-space:nowrap;color:var(--soft);background:var(--fill-1)}
+:is(#compose,#projectForm,#requests) .tongue[aria-pressed=true] {color:#10101c;background:var(--gold)}
+#compose .tongue {align-self:flex-end;margin:6px 4px}
 .c-under {display:flex;align-items:center;gap:10px;margin-top:7px;padding-inline:9px}
 .c-under:not(:has(:not([hidden]):not(:empty))) {display:none}
 .c-under button {min-height:32px;font-size:var(--t-2)}
