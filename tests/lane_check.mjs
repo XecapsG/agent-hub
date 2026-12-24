@@ -76,6 +76,7 @@ await again("hidden",async()=>{chats.forEach(leave);await say("streams 0");chats
 must(counts.lanes===lanes+1,"one new lane");
 // The phone slept: the connection is dead, and nobody says so.
 await say("still");
+await sleep(1000);  // What was still under way counts as a sign of life, and then the page waits 25 seconds more.
 await again("slept",async()=>{ahead+=30000;},15000);
 await say("quiet");
 await sleep(700);

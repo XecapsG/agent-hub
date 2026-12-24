@@ -5,7 +5,7 @@ from datetime import datetime
 import errno
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import sqlite3
 import subprocess
@@ -206,7 +206,7 @@ class Files(unittest.TestCase):
     def test_the_line_for_a_terminal(self):
         home = Path("/home/x")
         with patch.object(machine, "WINDOWS", False):
-            self.assertEqual([machine.there(folder, home, "claude mcp list") for folder in (home/"a b", Path("/srv/it's"))],
+            self.assertEqual([machine.there(folder, home, "claude mcp list") for folder in (home/"a b", PurePosixPath("/srv/it's"))],
                              ["cd ~/'a b' && claude mcp list", "cd '/srv/it'\"'\"'s' && claude mcp list"])
         with patch.object(machine, "WINDOWS", True):
             self.assertEqual(machine.there(home/"it's", home, "claude mcp list"), f"cd '{home/"it''s"}'; claude mcp list")
