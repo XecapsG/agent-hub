@@ -286,8 +286,11 @@ export function picker(form,zone,hint,controls,transfer,whom=tr`Controller`){
   let items=[],loading=false,enabled=false,locked=true;
   const others=uploads(transfer,()=>render());
   let edge=512,raw=false;
-  // `coming`: files that are being prepared. `later`: what came while nothing could be added. `gone`: names of what this browser did not keep.
-  let coming=[],later=[],gone=[];
+  // `coming`: files that are being prepared. `later`: what came while nothing could be added. `gone`: names of what this browser did not
+  // keep or cannot read. `awaited`: names of a stored draft whose files are still being read. A message waits for all of them, see settled().
+  let coming=[],later=[],gone=[],awaited=[],refused="";
+  const waiters=[],unready=()=>!!awaited.length||loading||others.busy();
+  const settle=()=>{if(!unready()&&!(enabled&&later.length))for(const done of waiters.splice(0))done();};
   function slip(file,note,drop){
     const box=document.createElement("div"),name=document.createElement("b"),line=document.createElement("small"),remove=document.createElement("button");
     box.className="picked-file";
@@ -297,7 +300,7 @@ export function picker(form,zone,hint,controls,transfer,whom=tr`Controller`){
     remove.textContent="×";
     remove.setAttribute("aria-label",tr`Remove ${file.name}`);
     remove.onclick=()=>{drop();render();};
-    box.append(name,line,remove);
+    box.append(name,line,...drop?[remove]:[]);
     return box;
   }
   const undecided=()=>items.some(i=>i.choice==="ask");
@@ -344,9 +347,10 @@ export function picker(form,zone,hint,controls,transfer,whom=tr`Controller`){
       }
       tray.append(row);
     }
-    tray.append(...others.rows(locked),...later.map(f=>slip(f,tr`Waits to be added`,()=>{later=later.filter(o=>o!==f);})),
+    tray.append(...others.rows(locked),...awaited.map(f=>slip(f,tr`Loading…`)),...later.map(f=>slip(f,tr`Waits to be added`,()=>{later=later.filter(o=>o!==f);})),
       ...gone.map(f=>slip(f,tr`Could not be kept. Please add it again`,()=>{gone=gone.filter(o=>o!==f);})));
     controls();
+    settle();
   }
   function resetMode(){
     edge=512;raw=false;
@@ -368,14 +372,20 @@ export function picker(form,zone,hint,controls,transfer,whom=tr`Controller`){
     coming=[...files,...spare];
     controls();
     if(files.length)hint(tr`Preparing pictures…`);
-    const prepared=[];
+    const prepared=[],lost=[];
     const nextRaw=original.checked,nextEdge=Number(scale.value);
     let duplicates=0;
     try{
       const keep=replace?[]:items;
       let room=MAX-keep.reduce((sum,i)=>sum+i.size,0);
       for(const file of files){
-        const sha=await digest(file);
+        let sha;
+        try{sha=await digest(file);}
+        catch(err){
+          if(replace)throw err;
+          lost.push({name:file.name,size:file.size});
+          continue;
+        }
         const key=sha?sha+":"+(nextRaw?"original":nextEdge):null;
         if(key && [...keep,...prepared].some(i=>i.key===key)){duplicates++;continue;}
         let item;
@@ -396,7 +406,10 @@ export function picker(form,zone,hint,controls,transfer,whom=tr`Controller`){
       raw=nextRaw;edge=nextEdge;
       const note=!globalThis.crypto?.subtle?tr`This browser cannot check for duplicates.`:duplicates?tr`${duplicates} repeated ${many(duplicates,"picture was","pictures were")} merged.`:"";
       const problem=spare.length?others.add(spare):"";
-      if(!items.length && !spare.length)hint(note,true);
+      if(problem)refused=problem;
+      gone.push(...lost);
+      if(lost.length)hint(tr`An attachment cannot be read. Add it again or remove it.`);
+      else if(!items.length && !spare.length)hint(note,true);
       else hint(problem||note+(undecided()?tr`This chat already has the same picture. Refer to it or send it again.`:
         spare.length?tr`Files go to your server as they are. ${whom} sees them only after you send.`:
         raw?tr`The original is kept, with any camera data.`:tr`Pictures are scaled down to ${edge} pixels on the longest side. For small print, choose a larger size above.`));
@@ -436,20 +449,31 @@ export function picker(form,zone,hint,controls,transfer,whom=tr`Controller`){
       choose.disabled=!enabled || busy || loading;
       for(const b of tray.querySelectorAll("button"))b.disabled=busy||loading;
       if(enabled && !locked && !loading && later.length)queueMicrotask(()=>add(later.splice(0)));
+      settle();
     },
     choose:()=>{if(!choose.disabled)input.click();},
     loading:()=>loading||!others.ready(),undecided,
-    has:()=>!!items.length||others.has(),
+    has:()=>!!(items.length||awaited.length||later.length||gone.length)||others.has(),
+    // Before sending: what is still being read or added, and whether everything in the tray can go out.
+    pending:()=>unready()||!!later.length,
+    whole:()=>!unready()&&!later.length&&!gone.length&&others.ready(),
+    // Resolves when nothing is on its way any more, with the reason why a file was left out, if any was.
+    async settled(){refused="";await new Promise(done=>{waiters.push(done);settle();});return refused;},
     files:()=>others.ids(),
     values:()=>items.filter(i=>i.choice==="send").map(i=>i.value),
     references:()=>items.filter(i=>i.choice==="reference").map(i=>
       tr`See ${i.prior} in this chat (${i.width}×${i.height}). If you cannot see it, please ask me to send it again.`),
     forget(){receipts.clear();},
     // For the draft: every file that is not sent yet, and how the pictures are to be made.
-    list:()=>[...new Set([...items.map(i=>i.file),...others.list(),...coming,...later,...gone])],
+    list:()=>[...new Set([...items.map(i=>i.file),...others.list(),...coming,...awaited,...later,...gone])],
     look:()=>({raw:original.checked,edge:Number(scale.value)}),
-    restore(files,missing,look){
+    expect(files,look){
       if(look){original.checked=look.raw;scale.value=String(look.edge);}
+      awaited=files;
+      render();
+    },
+    restore(files,missing){
+      awaited=[];
       later.push(...files);gone.push(...missing);
       render();
     },

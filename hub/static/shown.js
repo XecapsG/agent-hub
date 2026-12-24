@@ -20,11 +20,13 @@ const places=[],known=new Map();  // Where it stands: {one,text,item,cut,base}. 
 const items=new Map(),turned=new Set(),draws=new WeakMap();
 let queue=[],timer=0,running=0;
 
-// English that somebody would have to read: two words that are no code, address or path, and not in the middle of Chinese. As in controller/chinese.py.
-const KEEP=/```[^]*?(?:```|$)|`[^`\n]+`|https?:\/\/[^\s<>)\]\u3000-\u9fff\uff00-\uffef]+|[\w@.~-]*\/[\w@./-]*/g;
+// English that somebody would have to read: two words that are no code, address or path, and not in the middle of Chinese, or one alone such as
+// "Delete" (but "maker" is the id of somebody). As in controller/chinese.py, which also knows the names.
+const KEEP=/```[^]*?(?:```|$)|`[^`\n]+`|https?:\/\/[^\s<>)\]\u3000-\u9fff\uff00-\uffef]+|(?<![\w/.<])[~.]*\/[\w@./-]+|(?=[\w@./-]*(?:\d|[._@-]\w)|[\w@.-]+\/(?:[\w@.-]+\/|(?![\w@.-])))[\w@.-]+\/[\w@./-]*/g;
 function foreign(text){
   const bare=text.replace(KEEP,""),words=(bare.match(/[A-Za-z][a-z'’]+/g)||[]).length;
-  return words>=2&&(bare.match(/[\u3400-\u9fff]/g)||[]).length<2*words;
+  const signs=(bare.match(/[\u3400-\u9fff]/g)||[]).length;
+  return words>=2&&signs<2*words||words===1&&!signs&&!/^\s*[a-z]+\s*$/.test(bare)&&bare.trim().split(/\s+/).length<=3;
 }
 const short=(text,cut)=>cut&&text.length>cut?text.slice(0,cut)+"…":text;
 
@@ -158,6 +160,12 @@ export function inChinese(text,about,kind="text"){
   const one=entry(text,about,kind);
   if(one)ask(one);
   return one?.chinese??null;
+}
+// A chat by the name that the big list shows. The page hears "translated" once its Chinese is there.
+export function called(chat){
+  const one=chat.parent&&entry(chat.title,chat.parent,"text");
+  if(one){one.wanted=true;ask(one);}
+  return one?.chinese||chat.title;
 }
 // For a search: the Chinese as far as it is known. Chinese words in the search ask for the rest, because a list never shows all of its
 // titles. The page hears of each part that comes ("translated") and searches again.

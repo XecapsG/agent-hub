@@ -62,7 +62,7 @@ of the installation. The browser still sends both keys to either server.
 
 The page Files shows files of the projects that the settings name, read only (`hub/files.py`). It lists what Git names. `hub/shut.py` leaves out keys, `.env`, databases,
 logs, mail, records of chats, private folders and what `config/stand-in.json` closes, on the page Git as well. A file with a private key is not shown. In other files
-what looks like a key of a known service, a Bearer token or a password in an address is covered. A password without such a form is shown to you like any other word. A
+what looks like a key of a known service, a Bearer token, a password in an address or the value of `accessToken`, `refreshToken` and the like is covered. A password without such a form is shown to you like any other word. A
 project whose Git folder lies elsewhere shows nothing, and neither do projects in `claude_only`.
 
 The page MCP tools (`hub/mcp.py`) shows what the Claude chats of the Hub report, and names and kinds from the `.mcp.json` of each project. No settings file of a person or

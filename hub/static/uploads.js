@@ -1,5 +1,5 @@
 // Any file the owner attaches. Each one streams to the server right away and is sent as a reference.
-import {say,tr} from "./lang.js";
+import {english,say,tr} from "./lang.js";
 // Without any progress for this long the connection is dead. The server may need a moment to store what has arrived.
 const LIMIT=500*1024*1024,COUNT=10,STILL=25000,STORING=90000;
 export const readable=size=>size>=1048576?(size/1048576).toFixed(1)+" MB":Math.max(1,Math.round(size/1024))+" KB";
@@ -13,7 +13,7 @@ export function uploads(transfer,changed){
     transfer(item.file,item.cancel.signal,sent=>{item.sent=sent;item.show?.();}).then(result=>{
       item.id=result.id;
       item.name=result.name;
-    },err=>{item.error=err.message||tr`Not uploaded`;}).finally(()=>{if(items.includes(item))changed();});
+    },err=>{item.error=err.message||tr`Not uploaded. Please try again.`;}).finally(()=>{if(items.includes(item))changed();});
   }
   function row(item,locked){
     const box=document.createElement("div"),name=document.createElement("b"),note=document.createElement("small");
@@ -26,7 +26,7 @@ export function uploads(transfer,changed){
     bar.hidden=!!(item.id||item.error);
     item.show=()=>{
       bar.value=item.sent;
-      note.textContent=item.error?item.error+" "+tr`Nothing can be sent while it is here.`:(item.id?readable(item.file.size):
+      note.textContent=item.error?item.error+(english?" ":"")+tr`Nothing can be sent while it is here.`:(item.id?readable(item.file.size):
         Math.floor(item.sent/item.file.size*100)+"% · "+readable(item.file.size));
     };
     item.show();
@@ -66,6 +66,7 @@ export function uploads(transfer,changed){
     rows:locked=>items.map(item=>row(item,locked)),
     has:()=>!!items.length,
     ready:()=>items.every(i=>i.id),
+    busy:()=>items.some(i=>!i.id&&!i.error),
     ids:()=>items.map(i=>i.id),
     list:()=>items.map(i=>i.file),
     clear(){items=[];}

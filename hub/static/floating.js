@@ -6,6 +6,7 @@ import {startHelper} from "./helper.js";
 import {controllerStatus,linkFor} from "./rules.js";
 import {esc,opt} from "./ui.js";
 import {high} from "./phone.js";
+import {called} from "./shown.js";
 import {meets,rect,within} from "./spring.js";
 
 const KEY=document.documentElement.dataset.hub+"-floating",GAP=10,WIDTH=300,HEIGHT=250;
@@ -18,7 +19,7 @@ const svg=path=>`<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="
 const marks={small:"M6 4.5h12A2.5 2.5 0 0 1 20.5 7v10a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 17V7A2.5 2.5 0 0 1 6 4.5zM12.5 12H17v4h-4.5z",line:"M6 12h12",open:"m6 14.5 6-6 6 6",
   full:"M4.5 9.5v-3a2 2 0 0 1 2-2h3m5 0h3a2 2 0 0 1 2 2v3m0 5v3a2 2 0 0 1-2 2h-3m-5 0h-3a2 2 0 0 1-2-2v-3",shut:"M6.5 6.5l11 11M17.5 6.5l-11 11"};
 const find=id=>targets.find(t=>t.id===id);
-const name=id=>find(id).name;
+const nameOf=t=>t.parent?called(t):t.name,name=id=>nameOf(find(id));
 
 // A button that puts a reference into the draft of one chat. The words of the owner follow it.
 export const sayThis=(to,line,label=tr`Discuss`)=>`<button type="button" class="soft say-this" data-to="${esc(to)}" data-say="${esc(line)}" title="${tr`Puts it into the mini chat’s draft, so you can go on from there`}"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 5.5h13A2.5 2.5 0 0 1 21 8v6.5a2.5 2.5 0 0 1-2.5 2.5H12l-4.5 3.5V17h-2A2.5 2.5 0 0 1 3 14.5V8a2.5 2.5 0 0 1 2.5-2.5zM8 11.2h.01M12 11.2h.01M16 11.2h.01"/></svg>${label}</button>`;
@@ -58,7 +59,11 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
     tap:()=>box.hidden?choose(next()):shut(),
     resized:()=>fit(),switched:()=>place(),taken:()=>stay(),dropped(){fit(true);helper.rest();}});
   document.body.append(helper.root,box);
-  document.addEventListener("joined",({detail:t})=>{box.querySelector("select").insertAdjacentHTML("beforeend",opt(t.id,t.name));});
+  document.addEventListener("joined",({detail:t})=>{box.querySelector("select").insertAdjacentHTML("beforeend",opt(t.id,nameOf(t)));});
+  document.addEventListener("translated",()=>{
+    for(const one of box.querySelector("select").options)one.textContent=name(one.value);
+    paint();
+  });
   const chat=box.querySelector(".fl-chat"),select=box.querySelector("select"),state=box.querySelector(".fl-state");
   const face=box.querySelector(".fl-face"),last=box.querySelector(".fl-last"),line=last.firstElementChild;
   const part=selector=>root.querySelector(selector);

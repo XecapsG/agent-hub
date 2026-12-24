@@ -79,7 +79,7 @@ class Handler(OwnerHandler):
             return self.reply(200, data, EXTRA[path])
         if path in ("/ultra", "/studio.html", "/studio", "/tasks"):
             self.server.stage.first_look()
-            page = server.named((server.STATIC/"ultra.html").read_bytes()).replace(door.BOOT, door.MARK+door.BOOT, 1)
+            page = server.named((server.STATIC/"ultra.html").read_bytes(), self.server.store).replace(door.BOOT, door.MARK+door.BOOT, 1)
             page = page.replace(b'<html ', b'<html data-language="'+self.server.language.encode()+b'" ', 1)
             return self.reply(200, page.replace(b'<script src="/boot.js">', b'<link rel="stylesheet" href="/demo.css">\n<script src="/demo.js"></script>\n'
                                                 b'<script src="/boot.js">', 1), "text/html")
@@ -100,6 +100,8 @@ class Handler(OwnerHandler):
             return threading.Thread(target=self.server.shutdown).start()
         if self.path == "/controller/wallpaper":
             return self.reply(403, {"error": "Pictures cannot be uploaded in the demo."})
+        if self.path == "/controller/plugins":
+            return self.reply(409, {"error": "The demo is connected to no AI, so it translates nothing. Try this step in a real installation."})
         if self.path != "/login/devices":
             return super().do_POST()
         # Names can be changed and the others removed. The demo has no sign-in that a new device could use.

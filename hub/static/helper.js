@@ -2,6 +2,7 @@
 // She only knows what the page already knows. Her lines are fixed and say nothing about the work.
 import {tr} from "./lang.js";
 import {controllerStatus} from "./rules.js";
+import {called,toRead} from "./shown.js";
 import {esc,opt} from "./ui.js";
 import {DESKTOP} from "./desktop.js";
 import {film} from "./film.js";
@@ -148,7 +149,7 @@ export function startHelper({targets,name,portrait,wears,tap,pick,turn:change,re
     const what=now.open?tr`Close the mini chat`:now.same?tr`Go on talking to ${name(now.id)}`:tr`Open the mini chat and talk to ${name(now.id)}`;
     // No title: its box would lie over the arrows.
     girl.setAttribute("aria-label",what+(news?tr`. New answer`:moods[mood]?tr`. ${moods[mood]}`:"")+(mine.on?tr`. Scroll or use the left and right keys to switch, right-click or press the menu key to see everyone`:""));
-    chats.paint(targets.map(t=>({id:t.id,title:t.title,name:t.short||t.ai&&t.title.split(" · ")[0],space:t.parent,
+    chats.paint(targets.map(t=>({id:t.id,title:called(t),name:t.short||t.ai&&called(t).split(" · ")[0],space:t.parent,
       dot:now.fresh.has(t.id)?"new":controllerStatus(t.id).state==="active"?"busy":""})),now.id);
     // Out of sight, as in a chat on a phone, she needs no pictures. After show() comes another call.
     if(root.hidden)return;
@@ -497,7 +498,7 @@ export function startHelper({targets,name,portrait,wears,tap,pick,turn:change,re
         <label><span>${tr`Playfulness`}</span><select data-set="feel">${Object.entries(LEVELS).map(([id,{label}])=>opt(id,label,id===mine.feel)).join("")}</select><small>${tr`She bounces and reacts when you click her. With “Lively” you can throw her across the page. With “Off” you can still drag her.`}</small></label>
         <label><input type="checkbox" data-set="sound">${tr`A soft sound when you click her`}</label>
         <label><span>${tr`Size`}</span><input type="range" min="90" max="130" step="5" aria-label="${tr`Size of the character`}"></label>
-        <div class="hp-cast">${targets.map(t=>`<label><span>${esc(t.title)}</span><select data-cast="${esc(t.id)}">${Object.entries(characters).map(([id,label])=>opt(id,label,id===who(t.id))).join("")}</select></label>`).join("")}</div>
+        <div class="hp-cast">${targets.map(t=>`<label><span>${toRead(t.title,t.parent)}</span><select data-cast="${esc(t.id)}">${Object.entries(characters).map(([id,label])=>opt(id,label,id===who(t.id))).join("")}</select></label>`).join("")}</div>
         <small>${tr`This only changes her looks. Which model answers is shown in the chat.`}</small>`;
       const [on,chats,walks,sound,size]=box.querySelectorAll("input"),[feel,...picks]=box.querySelectorAll("select");
       const sync=()=>{on.checked=mine.on;chats.checked=chatty();walks.checked=mine.walks;sound.checked=mine.sound;size.value=mine.size;for(const field of [chats,walks,feel,sound,size,...picks])field.disabled=!mine.on;};

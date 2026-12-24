@@ -193,9 +193,12 @@ class ListTests(Case):
                "oauth_creds.json", "my-oauth2-creds.json", "storageState.json", "kubeconfig-prod", "terraform.tfstate.backup", "prod.tfvars", ".my.cnf", "rclone.conf", "wg0.conf",
                ".dockercfg", ".docker/config.json", ".config/gh/hosts.yml", ".vault-pass", ".mcp.json", ".bash_history", "app.db.old", "a.har", "a.eml", "a.mbox", "chat.json",
                "conversations.json", "a.log", "dump.sql", "db-backup-3.sql", "all.sql.gz", "api-key.txt", "storage_state.json", "oauth.json", "session.json",
-               "x-firebase-adminsdk-1.json", ".s3cfg", ".boto", "my.cnf", "passwd", "recovery-codes.txt", ".claude/settings.local.json", "logs.log/a.txt", "sk-"+"a1"*12+".txt")
+               "x-firebase-adminsdk-1.json", ".s3cfg", ".boto", "my.cnf", "passwd", "recovery-codes.txt", ".claude/settings.local.json", "logs.log/a.txt", ".yarnrc", ".yarnrc.yml", ".claude.json", ".claude.json.backup", ".bundle/config", "netrc", "_netrc",
+               ".terraformrc", ".terraform.d/credentials.tfrc.json", "a.tfvars.json", ".wrangler/config/default.toml", ".dev.vars", ".huggingface/token", "prod.kubeconfig",
+               ".config/gcloud/application_default_credentials.json", ".cargo/credentials.toml", ".gem/credentials", ".composer/auth.json", ".m2/settings.xml", "kaggle.json",
+               "\uff0eenv", ".e\u200bnv", " .ssh /config", "\uff53ecrets/a.txt", "netrc\u2060", "sk-"+"a1"*12+".txt")
         good = ("environment.py", "history.py", "chat.js", "schema.sql", "env.d.ts", "alembic/env.py", "vite.env.js", "api_keys.py", "service-account.ts", "changelog.md", "logs/a.py",
-                "keys.py", "mock.db.ts", ".config/app.yml", "migrations/001.sql", "catalog.json", "docs/sk-learn/a-long-name-of-a-page-2.md", "session.py", "passwd.go")
+                "keys.py", "mock.db.ts", ".config/app.yml", "migrations/001.sql", "catalog.json", "docs/sk-learn/a-long-name-of-a-page-2.md", "session.py", "passwd.go", "yarn.lock", "bundle/a.js", ".cargo/config.toml", "main.tf", "wrangler.toml")
         for name in (*bad, *good):
             self.put(path, name)
         self.assertEqual(set(self.seen()), {"keep.txt", *good})
@@ -350,6 +353,18 @@ class OpenTests(Case):
             self.assertEqual((self.show("cut.txt")["text"], self.last["state"]), ("abc "+shut.MARK, "open"))
         begun = time.monotonic()
         for line in ("a"*300000, "://"*100000, "bearer "*50000, "eyJ"*100000, "://a:"*60000):
+            shut.cover(line, True)
+        self.assertLess(time.monotonic()-begun, 5)
+
+    def test_what_stands_after_the_key_of_a_login_is_covered(self):
+        for text in ('npmAuthToken: "abcdef"', "npmAuthIdent: dXNlcjpwYXNz", "//registry.example.com/:_authToken=abcdef", '{"accessToken": "abcdef", "x": 1}', "refreshToken: 'abcdef'",
+                     '\\"refresh_token\\":\\"abcdef\\"', "access_token = abcdef123456"):
+            shown, found = shut.cover(text)
+            self.assertEqual((found, "abcdef" in shown or "dXNl" in shown), (1, False), text)
+        for text in ('npmAuthToken: "${NPM_TOKEN}"', "_authToken=${NPM_TOKEN}", "accessToken: string;", "const accessToken = await read();", "refreshToken: this.refreshToken,", 'accessToken: ""'):
+            self.assertEqual(shut.cover(text), (text, 0))
+        begun = time.monotonic()
+        for line in ("accessToken="*20000, "access_token: "*20000, "npmAuthToken"+" "*200000):
             shut.cover(line, True)
         self.assertLess(time.monotonic()-begun, 5)
 

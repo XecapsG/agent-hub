@@ -93,16 +93,20 @@ export function tongue({text,swap,kept,changed=()=>{},hint=()=>{},...way}){
   const data={...fresh(),...usable(kept)?kept:{}};
   const plain=asIs(way.about);
   let coming=null;  // The English of what was just dictated, while it is being written.
+  let heard=false;
   const held=()=>data.own>touched;
   const back=value=>unturned(value,data.pairs);
-  const forth=value=>data.pairs.reduce((all,[own,words])=>all.replace(own,()=>words),value);
+  // In a page in Chinese the parts lie side by side, and the English of one may quote the words of the next. Elsewhere one is made from the other.
+  const forth=value=>chineseView?data.pairs.reduce((all,[own],n)=>all.replace(own,()=>`\0${n}\0`),value).replace(/\0(\d+)\0/g,(_,n)=>data.pairs[n][1]):
+    data.pairs.reduce((all,[own,words])=>all.replace(own,()=>words),value);
   function offer(){
     const translated=back(text.value)!==text.value;
-    swap.hidden=!translated&&(plain||forth(text.value)===text.value);
+    swap.hidden=!translated&&(plain||forth(text.value)===text.value||edited(text.value));
     swap.textContent=translated?tr`Back to my own words`:tr`Use the English`;
   }
+  const long=words=>{if(words.length>text.maxLength)throw new Error(tr`The English is longer than the ${text.maxLength} characters allowed here. Please make it shorter.`);};
   function put(value){
-    if(value.length>text.maxLength)throw new Error(tr`The English is longer than the ${text.maxLength} characters allowed here. Please make it shorter.`);
+    long(value);
     text.value=value;
     text.dispatchEvent(new Event("input"));
   }
@@ -112,7 +116,7 @@ export function tongue({text,swap,kept,changed=()=>{},hint=()=>{},...way}){
     offer();
     changed();
   };
-  text.addEventListener("input",()=>{if(!text.value)Object.assign(data,fresh());offer();changed();});
+  text.addEventListener("input",()=>{if(!text.value){Object.assign(data,fresh());heard=false;}offer();changed();});
   swap.onclick=()=>{
     if(text.readOnly)return;
     const own=back(text.value),translated=own!==text.value;
@@ -123,12 +127,15 @@ export function tongue({text,swap,kept,changed=()=>{},hint=()=>{},...way}){
   };
   // A page in Chinese keeps the words as they were said. Their English is made meanwhile, waits in `pairs` and goes out on sending.
   function prepare(said){
+    heard=true;
     const before=coming?.done,one=coming={said:said=said.trim(),done:english(said,way,undefined,true).then(words=>{if(text.value.includes(said))turned(said,words);})
       .catch(()=>{/* Sending asks once more. */}).then(()=>before).then(()=>{if(coming===one)coming=null;})};
   }
   const use=()=>chineseView&&!plain&&!!offered&&on&&!held()&&data.failed!==text.value.trim();
   // What of the draft has no English yet.
   const rest=value=>data.pairs.reduce((all,[own,words])=>(chineseView?all.replace(own,()=>""):all).replace(words,()=>""),value);
+  // Something was written beside words that have their English already: "200" became "2000". Then the English no longer belongs to the draft.
+  const edited=value=>chineseView&&forth(value)!==value&&!!rest(value).trim();
   const field={kept:data,offer,turned,prepare,
     // What goes out: the draft, in a page in Chinese with the English in the place of the owner's words.
     words:()=>use()?forth(text.value):text.value,
@@ -146,13 +153,16 @@ export function tongue({text,swap,kept,changed=()=>{},hint=()=>{},...way}){
         text.readOnly=locked;
       }
       const own=text.value.trim();
-      if(!own||data.failed===own||!field.wanted(rest(own)))return;
+      if(!own||data.failed===own)return;
+      const done=!(use()&&edited(own))&&!field.wanted(rest(own),heard&&!chinese(own));
+      if(done&&field.words().length<=text.maxLength)return;
       text.readOnly=true;
       hint(tr`Putting it into English…`);
       try{
-        const words=await english(own,way);
+        if(done)long(field.words());
+        const words=await english(own,way,undefined,heard);
         if(chineseView){
-          if(words.length>text.maxLength)throw new Error(tr`The English is longer than the ${text.maxLength} characters allowed here. Please make it shorter.`);
+          long(words);
           data.pairs=[];
         }else put(words);
         turned(own,words);

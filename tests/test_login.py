@@ -84,6 +84,17 @@ class Base(unittest.TestCase):
 
 
 class DoorTests(Base):
+    def test_a_plugin_is_switched_by_the_page_of_an_owner_and_the_next_page_has_it(self):
+        self.enterContext(patch.dict(server.SETTINGS, {"prompts": "", "shown": ""}))
+        body, key = {"id": "language", "parts": {"prompts": True, "shown": True}}, self.sign_in()
+        self.assertEqual(self.ask("POST", "/controller/plugins", body).code, 401)
+        for wrong in ({"Origin": "https://evil.example"}, {"X_Hub": None}):
+            self.assertEqual(self.ask("POST", "/controller/plugins", body, key, **wrong).code, 403)
+        self.assertNotRegex(self.ask("GET", "/ultra", key=key).data, b"data-(prompts|shown)=")
+        self.assertEqual(self.ask("POST", "/controller/plugins", body, key).code, 200)
+        self.assertRegex(self.ask("GET", "/ultra", key=key).data, b'data-shown="zh" data-prompts="en"')
+        self.assertTrue(json.loads(self.ask("GET", "/api/plugins", key=key).data)["plugins"][0]["parts"]["shown"])
+
     def test_a_stranger_sees_the_sign_in_page_and_nothing_else(self):
         for path in ("/", "/ultra", "/studio.html", "/tasks"):
             got = self.ask("GET", path)

@@ -19,8 +19,14 @@
 .rp-gist:has(>:empty) {display:none}
 /* The morning report: a part for each project. */
 .rp-morning {font-size:var(--t-read);line-height:1.65;max-width:48em;overflow-wrap:anywhere}
-.rp-morning :is(p,ul,ol) {margin:4px 0 10px}
-.rp-morning :is(h2,h3,h4) {margin:20px 0 6px;padding-top:14px;border-top:1px solid var(--fill-2);color:var(--ink);font-size:var(--t-4);font-weight:650}
+.rp-morning :is(p,ul) {margin:4px 0 10px}
+.rp-morning ul {padding-left:20px}
+.reports-page .rp-morning section {margin:0;padding:0}
+.reports-page .rp-morning section:not(:empty)~section {margin-top:16px;padding-top:14px;border-top:1px solid var(--fill-2)}
+.rp-morning h4 {margin:0 0 6px;color:var(--space);font-size:var(--t-5);font-weight:650}
+.rp-morning h5 {margin:12px 0 2px;color:var(--ink);font-size:var(--t-read);font-weight:650}
+.reports-page .rp-to {display:inline-block;min-height:28px;padding:1px 10px;border:0;border-radius:99px;background:var(--fill-1);color:var(--ink);font-size:var(--t-2);line-height:1.7;white-space:nowrap}
+@media(hover:none) {.reports-page .rp-to {min-height:34px;margin-block:-3px;padding:4px 13px}}
 .rp-morning li {margin:3px 0}
 .rp-pictures {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:14px;align-items:start}
 .rp-pictures:has(>:nth-child(odd):last-child)>:first-child {grid-column:1/-1}
@@ -105,6 +111,7 @@
 .dc-runs>div {display:flex;align-items:center;gap:10px;padding:8px 8px 8px 14px;border-radius:14px;background:var(--drop)}
 .dc-runs code {flex:1;min-width:0;font-size:13px;line-height:1.5;overflow-wrap:anywhere;user-select:all}
 .dc-runs button {flex:none;min-height:42px;min-width:72px}
+.dc-card [data-sn] {white-space:pre-line}  /* The English of a card about money may stand below its Chinese. */
 .dc-gone h3 {color:var(--soft)}
 .dc-own {white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
 .dc-later {font-size:var(--t-4)}

@@ -8,16 +8,26 @@ owner was promised, such as that of a trial, in every morning report until `--pa
 """
 from datetime import datetime, timedelta
 import json
+import re
 import time
 from zoneinfo import ZoneInfo
 
-from . import overview, usage
+from . import overview, plugins, usage
 from .deliveries import fingerprint
-from .names import LANGUAGE, SETTINGS
+from .names import SETTINGS
 from .store import dump, require
 from .targets import HUB, TARGETS, workspace, workspaces
 
 PARTS = {"done": "Finished and checked", "tried": "Tried, and what came out", "stuck": "Stuck or late, and why", "today": "Today", "waits": "Waits for you"}
+NEWS, OWED, QUOTA = "Reports of the last day", "Results you were promised and do not have yet", "Quota"
+SILENT, BROKEN = "The controller gave no lines. This is what its board says.", "Its board could not be read, so finished and stuck work is missing here."
+HEADS = {**{title: part for part, title in PARTS.items()}, NEWS: "news", OWED: "owed", QUOTA: "quota"}
+# The lines that this program puts around the words of others, by the part in which they stand. text() writes them, rows() reads them.
+AROUND = {"news": [("report", r"(?P<words>.*) \(report (?P<number>\d+)\)")], "waits": [("ask", r"#(?P<number>\d+) (?P<words>.*)")],
+          "owed": [("owed", r"(?P<name>.+?): (?P<words>.*) \(promised (?P<when>\w+ \d+, [\d:]+)(?:, question (?P<number>\d+))?\)")],
+          "quota": [("week", r"(?P<name>.+): a new week began on (?P<when>.+), no reading since"),
+                    ("left", r"(?P<name>.+?) (?P<left>[\d.]+) % left(?:, renews (?P<when>\w+ \d+, [\d:]+))?(?P<old> \(old reading\))?"),
+                    ("money", r"(?P<name>\w+) (?P<left>\S.*) left")]}
 LINE, MANY = 240, 8
 BEFORE, LATE, DAY = 1800, 6*3600, 86400
 
@@ -52,16 +62,14 @@ def write(store, cfg, actor, space, given, now=None):
     """A controller's own lines. The parts that it names replace the older ones."""
     workspace(space)
     now, given = now or time.time(), lines(given)
-    day = coming(now)
+    day, seen = coming(now), facts(store, cfg, now)
     with store.db(True) as db:
         old = db.execute("SELECT lines FROM mornings WHERE day=? AND space=?", (day, space)).fetchone()
         kept = {**(json.loads(old["lines"]) if old else {}), **given}
         db.execute("INSERT OR REPLACE INTO mornings(day,space,lines,at,actor) VALUES(?,?,?,?,?)", (day, space, dump(kept), now, actor))
-        row = db.execute("SELECT report FROM morning_days WHERE day=? AND report IS NOT NULL", (day,)).fetchone()
-    if row:
-        fresh = text(store, cfg, day, now)
-        with store.db(True) as db:
-            db.execute("UPDATE reports SET summary=? WHERE id=?", (fresh, row["report"]))
+        # In the same transaction, or of two controllers at once the slower one would write its older text over the newer one.
+        if row := db.execute("SELECT report FROM morning_days WHERE day=? AND report IS NOT NULL", (day,)).fetchone():
+            db.execute("UPDATE reports SET summary=? WHERE id=?", (text(store, day, now, seen), row["report"]))
     return {"day": day, "space": space, "parts": list(kept), "published": bool(row)}
 
 
@@ -105,7 +113,7 @@ def asked(store):
         rows = db.execute(f"SELECT id,seat,question FROM asks WHERE board IS NULL AND {WAITING} ORDER BY id").fetchall()
     found = {}
     for row in rows:
-        found.setdefault(home(row["seat"]), []).append(f"#{row['id']} {row['question']}")
+        found.setdefault(home(row["seat"]), []).append(f"#{row['id']} {' '.join(row['question'].split())}")
     return found
 
 
@@ -131,12 +139,19 @@ def bullets(name, rows):
     return ["", f"**{name}**", *("- "+r for r in [*(rows[-MANY:] if more else rows), *more])] if rows else []
 
 
-def text(store, cfg, day, now):
+def facts(store, cfg, now):
+    """What the Hub knows itself. Reading the boards takes a while, so it is done before anybody else has to wait for a write."""
+    return overview.summary(store, cfg, now)["spaces"], quota(store, now)
+
+
+def text(store, day, now, seen):
+    """Everything else is read here, so that a caller inside a transaction of its own misses no line."""
+    spaces, left = seen
     with store.db() as db:
         own = {r["space"]: json.loads(r["lines"]) for r in db.execute("SELECT space,lines FROM mornings WHERE day=?", (day,))}
     news, open_ = told(store, now-DAY), asked(store)
     parts, silent = [], []
-    for row in overview.summary(store, cfg, now)["spaces"]:
+    for row in spaces:
         space, name = row["space"], TARGETS[row["space"]].title
         given = own.get(space, {})
         facts = {"done": [t["title"] for t in row.get("finished", ())], "stuck": [t["title"] for t in row.get("stops", ())]}
@@ -144,18 +159,44 @@ def text(store, cfg, day, now):
         for part, title in PARTS.items():
             rows = [*given.get(part, ()), *(open_.get(space, []) if part == "waits" else [])] if given or part == "waits" else facts.get(part, [])
             body += bullets(title, rows)
-        body += bullets("Reports of the last day", news.get(space, []))
+        body += bullets(NEWS, news.get(space, []))
         if row.get("problem"):  # Silence would read as "nothing new".
-            body = ["", "Its board could not be read, so finished and stuck work is missing here.", *body]
+            body = ["", BROKEN, *body]
         if not body:
             silent.append(name)
             continue
         if not given and not row.get("problem"):
-            body = ["", "The controller gave no lines. This is what its board says.", *body]
+            body = ["", SILENT, *body]
         parts.append("\n".join([f"## {name}", *body]))
-    late = [f"{r['title']} (promised {clock(r['at'])}{', question '+str(r['ask']) if r['ask'] else ''})" for r in owed(store)]
-    head = bullets("Results you were promised and do not have yet", late)+bullets("Quota", quota(store, now))
+    late = [f"{TARGETS[r['space']].title if r['space'] in TARGETS else r['space']}: {r['title']} (promised {clock(r['at'])}{', question '+str(r['ask']) if r['ask'] else ''})" for r in owed(store)]
+    head = bullets(OWED, late)+bullets(QUOTA, left)
     return "\n".join(["\n".join(head).strip(), "", *("\n\n".join(parts).split("\n")), *(["", "Nothing new: "+", ".join(silent)+"."] if silent else [])]).strip()
+
+
+def rows(report):
+    """A finished report line by line, so that the page says what this program wrote in its own language, and has the words of each AI
+    translated only by those who may read that project (`space`). What it does not know is shown as it is."""
+    homes = {t.title: t.id for t in TARGETS.values() if t.kind == "controller"}
+    space, part, found = None, "", []
+    for line in filter(None, report.splitlines()):
+        if line.startswith("## "):
+            space, part = homes.get(line[3:]), ""
+            found.append({"kind": "name", "space": space, "words": line[3:]})
+        elif line.startswith("**") and line.strip("*") in HEADS:
+            part = HEADS[line.strip("*")]
+            found.append({"kind": "part", "part": part})
+        elif line in (SILENT, BROKEN):
+            found.append({"kind": "silent" if line == SILENT else "broken"})
+        elif line.startswith("Nothing new: "):
+            found.append({"kind": "same", "words": line[13:-1]})
+        elif more := re.fullmatch(r"- and (\d+) more", line):
+            found.append({"kind": "more", "number": more[1]})
+        else:
+            words = line.removeprefix("- ")
+            kind, m = next(((kind, m) for kind, form in AROUND.get(part, ()) if (m := re.fullmatch(form, words))), ("line", None))
+            row = {"kind": kind, **({k: v for k, v in m.groupdict().items() if v} if m else {"words": words})}
+            found.append({**row, "space": homes.get(row["name"]) if kind == "owed" else space})
+    return found
 
 
 def request(store, space, due, now):
@@ -163,7 +204,7 @@ def request(store, space, due, now):
     return ("[HUB]" if space == "host" else "[HOST CONTROLLER] [HUB]")+(
         f" Morning report. This comes from the Hub's program, not from the owner, and approves nothing.\nThe owner reads it at {clock(due)} their time. "
         f"Give the lines for {TARGETS[space].title} before that: `{HUB} morning {space} --done \"...\" --tried \"...\" --stuck \"...\" --today \"...\"`. "
-        f"Each option can be repeated, one sentence each, at most {LINE} characters, plain {LANGUAGE}, for somebody who has not followed the work.\n"
+        f"Each option can be repeated, one sentence each, at most {LINE} characters, plain {plugins.spoken(store)}, for somebody who has not followed the work.\n"
         "done: finished and checked since the last morning report, with the evidence. tried: every trial or review and what came out, with numbers for time, "
         "cost and quality, also when it failed. stuck: what is late and why. today: what comes next. Open questions to the owner are added by the Hub.\n"
         +("Still owed to the owner: "+"; ".join(rows)+f". Say what came out, or when it will. `{HUB} morning --paid ID` closes one ({', '.join(str(r['id']) for r in owed(store, space))}).\n" if rows else "")
@@ -196,8 +237,9 @@ def step(store, cfg, now=None):
             for space, said in words:
                 db.execute("INSERT INTO seat_messages(seat,role,text,at,final,author) VALUES(?,'owner',?,?,1,'hub')", (space, said, now))
     elif now >= due and not (row and row["report"]):
-        whole, title = text(store, cfg, day, now), f"Morning report, {datetime.fromisoformat(day):%B %-d}"
+        seen, title = facts(store, cfg, now), f"Morning report, {datetime.fromisoformat(day):%B %-d}"
         with store.db(True) as db:
+            whole = text(store, day, now, seen)  # Lines that come now wait for this and then find the report.
             number = db.execute("INSERT INTO reports(space,title,summary,tasks,link,links,at,actor,digest) VALUES('host',?,?,'[]','','[]',?,'hub',?)",
                                 (title, whole, now, fingerprint(["morning", day]))).lastrowid
             db.execute("INSERT INTO morning_days(day,report) VALUES(?,?) ON CONFLICT(day) DO UPDATE SET report=excluded.report", (day, number))
@@ -210,7 +252,7 @@ def run(store, cfg, actor, args):
     require(bool(SETTINGS["morning"]) or not given, "config/hub.json has no `morning`, so there is no morning report.")
     if args.show:
         now = time.time()
-        return {"day": coming(now), "text": text(store, cfg, coming(now), now), "owed": owed(store)}
+        return {"day": coming(now), "text": text(store, coming(now), now, facts(store, cfg, now)), "owed": owed(store)}
     if args.paid is not None:
         return paid(store, args.paid)
     return owe(store, args.space, args.owe, args.ask) if args.owe else write(store, cfg, actor, args.space, given)

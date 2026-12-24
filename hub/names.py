@@ -10,11 +10,17 @@
 - terms: for that, how words of this place are called in English, such as "word = meaning, word = meaning".
 - morning: {"at": "08:00", "zone": "America/Los_Angeles"} for a report at that time every day, see hub/morning.py. Without it there is none.
 - sign_in: who checks the login, see WAYS in hub/config.py. load_config() there refuses a missing or unknown one.
+- shown: "zh" when a page in Chinese shows what the AIs wrote in Chinese. Then they write English, whatever `language` says. controller/chinese.py
+  The owner's switch on the page wins over `prompts` and `shown`, see hub/plugins.py.
 """
+from contextlib import closing
+import json
 from pathlib import Path
 import re
+import sqlite3
 from urllib.parse import urlsplit
 
+from . import config
 from .config import WAYS, installed
 
 SETTINGS = installed()
@@ -29,8 +35,20 @@ def fits(ok, what):
 fits(isinstance(BRAND, str) and BRAND.strip() == BRAND != "" and BRAND.isprintable() and not set(BRAND) & set("<>&\"'`\\{}%"),
      "`brand` is one short name without markup")
 fits(isinstance(SLUG, str) and re.fullmatch(r"[a-z][a-z0-9]{0,15}", SLUG), "`slug` has small letters and digits only, at most 16")
-LANGUAGE = SETTINGS["language"]
-fits(isinstance(LANGUAGE, str) and re.fullmatch(r"[^\W\d_]+( [^\W\d_]+){0,3}", LANGUAGE), "`language` is the name of a language, such as English")
+fits(isinstance(SETTINGS["language"], str) and re.fullmatch(r"[^\W\d_]+( [^\W\d_]+){0,3}", SETTINGS["language"]), "`language` is the name of a language, such as English")
+
+
+def translated():
+    """Whether the page puts what the AIs write into Chinese, at the start of this program. hub/plugins.py answers it later, but it needs a Store and these names."""
+    try:
+        with closing(sqlite3.connect((config.FOLDER.parent/"data/hub.sqlite3").resolve().as_uri()+"?mode=ro", uri=True)) as db:
+            row = db.execute("SELECT parts FROM plugin_choices WHERE plugin='language' ORDER BY id DESC LIMIT 1").fetchone()
+    except sqlite3.Error:  # No database yet, or one from before this table.
+        row = None
+    return json.loads(row[0])["shown"] if row else SETTINGS["shown"] == "zh"
+
+
+LANGUAGE = "English" if translated() else SETTINGS["language"]
 
 
 def room(size):

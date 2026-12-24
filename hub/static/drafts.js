@@ -126,11 +126,13 @@ export function chatDraft(place,text,{number,images}){
     if(before.files?.length){
       coming=before;
       id=before.box;
-      box("readonly",all=>all.get(id)).catch(()=>null).then(found=>{
+      images.expect(before.files,before.look);
+      // A browser that never answers must not hold back the message for ever: then the page says that the files are gone.
+      Promise.race([box("readonly",all=>all.get(id)),wait(30000)]).catch(()=>null).then(found=>{
         const files=[...found||[]];
         coming=null;
         listed="";
-        images.restore(files,before.files.filter(one=>!files.some(f=>same(f,one))),before.look);
+        images.restore(files,before.files.filter(one=>!files.some(f=>same(f,one))));
       });
     }
     if(before.text){

@@ -57,7 +57,8 @@ class McpTests(unittest.TestCase):
         with mock.patch.object(os, "open", lambda name, *a, **k: seen.append(str(name)) or real(name, *a, **k)), \
                 mock.patch("builtins.open", side_effect=AssertionError):
             got = mcp.look(self.cfg)
-        self.assertEqual(set(seen), {".mcp.json", str(self.home/"one"), str(self.home/"Diary")})
+        # The Hub's own database is opened for its stamp, see hub/store.py.
+        self.assertEqual({name for name in seen if not name.endswith("hub.sqlite3")}, {".mcp.json", str(self.home/"one"), str(self.home/"Diary")})
         self.assertEqual(list(got.values()), [[], []])
 
     def test_a_broken_project_leaves_the_others_whole(self):

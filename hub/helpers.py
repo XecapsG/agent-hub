@@ -8,7 +8,8 @@ import json
 import re
 import time
 
-from .names import LANGUAGE, room
+from .names import room
+from .plugins import spoken
 from .store import Problem, require
 from .work import plain
 
@@ -49,8 +50,8 @@ def rows(store, seat, now):
                           "coalesce(ended,started) DESC, ident", (seat, now-DAY)).fetchall()
 
 
-def readable(title):
-    return bool(CHINESE.search(title)) if "Chinese" in LANGUAGE else bool(title.strip())
+def readable(title, language):
+    return bool(CHINESE.search(title)) if "Chinese" in language else bool(title.strip())
 
 
 def view(store, seat, now=None):
@@ -58,7 +59,7 @@ def view(store, seat, now=None):
 
     An owner who reads Chinese is not shown a description in another language: `bin/hub todo name` gives a Chinese name.
     A task of the host's own list belongs to the helper whose name it carries, letter for letter."""
-    now, place, given = now or time.time(), folder(seat), {}
+    now, place, language, given = now or time.time(), folder(seat), spoken(store), {}
     if seat == "host":
         with store.db() as db:
             for r in db.execute("SELECT id,title,who FROM todos WHERE state='doing' AND who<>'' ORDER BY id"):
@@ -66,7 +67,7 @@ def view(store, seat, now=None):
     found = []
     for row in rows(store, seat, now):
         sign, title = touched(place, row["ident"]), row["name"] or plain(row["title"], room(60))
-        title = title if readable(title) else ""
+        title = title if readable(title, language) else ""
         found.append({"title": title, "since": row["started"], "sign": min(sign, now) if sign else None, "ended": row["ended"],
                       "tasks": given.get(title, []) if row["ended"] is None else [], **(engine(place, row["ident"]) if row["ended"] is None else {})})
     return {"running": sum(h["ended"] is None for h in found), "total": len(found), "rows": found[:MANY]}
@@ -77,7 +78,7 @@ def name(store, start, text):
 
     One that no hook has reported yet is entered here. The next end of a turn corrects whether it still runs."""
     require(isinstance(start, str) and len(start) >= 6 and IDENT.fullmatch(start), "Give at least the first 6 characters of the agent’s id.")
-    require(readable(text), f"Write a name in {LANGUAGE}, so that the owner can read it.")
+    require(readable(text, spoken(store)), f"Write a name in {spoken(store)}, so that the owner can read it.")
     place = folder("host")
     with store.db(True) as db:
         found = {r["ident"] for r in db.execute("SELECT ident FROM helpers WHERE seat='host' AND substr(ident,1,?)=?", (len(start), start))}
