@@ -300,7 +300,9 @@ class Handler(BaseHTTPRequestHandler):
                            ("X-Content-Type-Options", "nosniff"), ("Cross-Origin-Resource-Policy", "same-origin"),
                            ("Cache-Control", {"version": "private, max-age=2592000, immutable", True: "private, max-age=86400"}.get(
                                getattr(self, "cacheable", False), "no-store")),
-                           ("Referrer-Policy", "no-referrer")):
+                           # Not "no-referrer": Safari, and so every browser on an iPhone, then sends `Origin: null` with the page's own
+                           # requests, and the gateway refuses them. Other sites are told nothing either way.
+                           ("Referrer-Policy", "same-origin")):
             self.send_header(key, value)
         super().end_headers()
 

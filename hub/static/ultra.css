@@ -1988,6 +1988,8 @@ svg.i.duo path {fill:currentColor;fill-opacity:.17}
 #hosted .room b {font-weight:600;color:var(--ink)}
 /* Browsers give a button no shadow of its own accord, and these words stand on the open picture. */
 :is(#rail,#strip,body>header) button:not(.primary),#rail #create {text-shadow:inherit}
+/* A sign is no text: on a bright window the white lines of an open one would be lost. */
+:is(#rail,body>header) .icon svg {filter:drop-shadow(0 0 1.5px #000c) drop-shadow(0 1px 5px #000a)}
 /* Cards melt away at the ends of the list instead of being cut. */
 #rail #list {padding:3px var(--rail-inset) 18px;mask-image:linear-gradient(transparent,#000 5px calc(100% - 18px),transparent)}
 #rail #list:empty {padding-block:0}

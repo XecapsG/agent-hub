@@ -33,6 +33,8 @@ MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9.\[\]-]{0,59}")
 # How a controller names a thread it starts: "Weather Site · codex:maps · MAP-3". The first part is the title of its workspace.
 SEAT, TICKET, BETWEEN = re.compile(r"codex:[A-Za-z0-9_-]{1,30}"), re.compile(r"[A-Z][A-Za-z0-9_-]{0,47}"), " · "
 NAMED = {"threads": {"id", "name", "model", "reasoning_effort", "updated_at", "archived"}}
+THREAD = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+NEAR = 120  # Seconds from the start of a helper until its task on the board says that somebody has begun.
 SILENT = 600  # Seconds without a sign after which an open turn no longer counts. One that was cut off stays open for ever.
 MAKERS = {name: row.maker for row in PROVIDERS for name in (row.maker, row.id)}
 
@@ -60,7 +62,9 @@ def flags(ai, line):
         model, _, last = found.get("model", "").rpartition("-")
         if model and last in EFFORTS:
             found = {"model": model, "effort": last}
-    return {"model": found["model"] if MODEL.fullmatch(found.get("model", "")) else None,
+    after = words[words.index("resume")+1:] if ai == "codex" and "resume" in words else ()
+    return {"thread": next((w for w in after if THREAD.fullmatch(w)), None),
+            "model": found["model"] if MODEL.fullmatch(found.get("model", "")) else None,
             "effort": found["effort"] if found.get("effort") in EFFORTS else None,
             "server": bool(SERVERS & set(words[:12])), "exec": "exec" in words or ai == "gemini" and any(w.partition("=")[0] == "--print" for w in words),
             # Another set of defaults, or those the thread was begun with.
@@ -75,6 +79,15 @@ def defaults(home):
     except (OSError, ValueError):
         return {}
     model, effort = data.get("model"), data.get("model_reasoning_effort")
+    return {"model": model if isinstance(model, str) and MODEL.fullmatch(model) else None, "effort": effort if effort in EFFORTS else None}
+
+
+def begun(home, thread):
+    """Model and effort of the Codex thread that a run goes on with. Codex notes them anew with every turn."""
+    try:
+        (model, effort), = read_rows(home/".codex/state_5.sqlite", "SELECT model,reasoning_effort FROM threads WHERE id=?", (thread,), NAMED)
+    except (OSError, sqlite3.Error, TypeError, ValueError):
+        return {}  # Missing, busy or of a newer kind.
     return {"model": model if isinstance(model, str) and MODEL.fullmatch(model) else None, "effort": effort if effort in EFFORTS else None}
 
 
@@ -236,9 +249,12 @@ def look(proc=Path("/proc"), home=None, run=command, sessions=None, chats=pins):
                "busy": session["busy"] if session else True if p["ai"] != "claude" and p["exec"] else None}
         if session:
             row["sign"] = max(filter(None, (load.written(home, session["cwd"], session["session"]), session["changed"])))
+            row["turn"] = session["changed"] if session["busy"] else None  # Since then it has been busy.
         if p["ai"] == "codex" and not p["own"]:
             row["usual"] = [k for k in ("model", "effort") if not row[k] and usual.get(k)]
             row.update({k: usual[k] for k in row["usual"]})
+        elif p["thread"] and not (row["model"] and row["effort"]):
+            row.update({k: v for k, v in begun(home, p["thread"]).items() if v and not row[k]})
         rows.append(row)
     rows += jobs(services)
     seen = {(r["space"], r["ai"], r["task"]) for r in rows}
@@ -266,6 +282,42 @@ workers = Crew()
 
 
 # ---- beside the tasks
+
+def level(chat, found, help):
+    """A helper whose start names no effort works at the level of its controller, as long as both have the same model. So says the
+    documentation of Claude Code. With another model it stays unknown."""
+    lead = next((p for p in found if p["chat"] == chat and p["ai"] == "claude" and p["model"] and p["effort"]), None)
+    for h in help if lead else ():
+        if h["ended"] is None and not h.get("effort") and h.get("model") == lead["model"].partition("[")[0]:
+            h.update(effort=lead["effort"], usual=["effort"])
+    for h in help:
+        if h.get("model"):
+            h["model"] = MODELS.get(h["model"], h["model"])
+
+
+def match(help, board, seen):
+    """On which task of a project's board each helper of its controller works. The board names a role there, such as claude:maps, and the
+    helper has a title of its own.
+
+    It is certain when the title carries the ticket. Otherwise the times have to tell: the task says that somebody has begun, within
+    two minutes after the helper has started, and neither of them fits another one. `seen`: the signs of all other workers."""
+    known = {*seen.get("service", ()), *seen.get("thread", ())}
+    free = {t["id"]: t for t in board if t["state"] == "active" and not t["held"] and not t["dropped"]}
+    left = [h for h in help if h["ended"] is None and not h["tasks"]]
+    for h in list(left):
+        named = [w for w in re.split(r"[^A-Za-z0-9_-]+", h["title"]) if w in free]
+        if len(set(named)) == 1:
+            ticket = re.escape(named[0])
+            h["tasks"] = [{"id": named[0], "title": free[named[0]]["title"]}]
+            h["title"] = re.sub(rf"^{ticket}\W+|\W+{ticket}$", "", h["title"])
+            left.remove(h)
+    known |= {t["id"] for h in help for t in h["tasks"]}
+    fits = [(h, t) for h in left for t in free.values() if t["id"] not in known and t["owner"] not in seen.get("window", ())
+            and MAKERS.get(t["owner"].split(":")[0].lower()) == "claude" and t["started"] and -10 <= t["started"]-h["since"] <= NEAR]
+    for h, t in fits:
+        if sum(h is other for other, _ in fits) == sum(t is other for _, other in fits) == 1:
+            h.update(tasks=[{"id": t["id"], "title": t["title"]}], matched=True)
+
 
 def join(space, found, board, tasks, help, now):
     """One line for each worker and task of a workspace. Nobody is dropped: a worker without a task has a line, and so has a
@@ -324,10 +376,11 @@ def join(space, found, board, tasks, help, now):
                 add(p, **does, **({"several": unsure[name]} if name and unsure[name] else {}))
     for number, h in enumerate(h for h in help if h["ended"] is None):
         worker = {"key": f"help-{number}", "ai": "claude", "name": h["title"], "since": h["since"], "sign": h["sign"], "busy": True,
-                  "model": h.get("model"), "effort": h.get("effort"), "helper": True}
-        mine = [t for t in working if h["title"] and t["owner"] == h["title"]]
+                  "model": h.get("model"), "effort": h.get("effort"), "usual": h.get("usual"), "helper": True}
+        named = {t["id"] for t in h.get("tasks", ())}
+        mine = [t for t in working if t["id"] in named or h["title"] and t["owner"] == h["title"]]
         for task in mine:
-            add(worker, task, helper=True)
+            add(worker, task, helper=True, **({"matched": True} if h.get("matched") else {}))
         if not mine:
             add(worker, helper=True, **({"several": unsure[h["title"]]} if h["title"] and unsure[h["title"]] else {}))
     for task in working:

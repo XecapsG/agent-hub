@@ -356,6 +356,7 @@ async function status(){
       disconnect();
       voice.stop(true);
       feed.clear();
+      document.dispatchEvent(new CustomEvent("replaced",{detail:target}));
       throw new Error(tr`The connection of ${name} has changed. Click “Retry” to load the page again. Your draft is kept.`);
     }
     binding=data.binding;

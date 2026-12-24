@@ -74,6 +74,8 @@ class DashboardTests(unittest.TestCase):
         Handler(sock, ("local",0), SimpleNamespace(cfg=self.cfg, store=self.store))
         head, body = bytes(sock.response).split(b"\r\n\r\n",1)
         self.assertIn(b"X-Frame-Options: DENY", head)
+        # With "no-referrer" Safari sends `Origin: null`, and no chat opens on an iPhone.
+        self.assertIn(b"Referrer-Policy: same-origin", head)
         self.assertIn(b"Content-Security-Policy: default-src 'self'", head)
         return int(head.split()[1]), body
 

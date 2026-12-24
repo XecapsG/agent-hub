@@ -1,7 +1,7 @@
 // All chats of the page hear the server through one connection. A browser opens only six to an address without HTTP/2, and every
 // chat needs one that stays open. controller/lanes.py is the other end and says how a break is handled: every stream in the lane
 // ends, and each chat asks for its state again.
-const SILENT=25000,LOOK=5000,WITHOUT=60000;
+const SILENT=25000,LOOK=5000,WITHOUT=60000,FIRST=8000;
 const text=new TextEncoder(),headers={"X-Hub":"1","Content-Type":"application/json"};
 let current=null,older=0;
 
@@ -10,13 +10,14 @@ function connect(){
   const name=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");
   const lane={name,open,users:0,count:0,missing:false};
   let heard=Date.now(),late=0;
-  const call=body=>fetch("/controller/lane",{method:"POST",mode:"same-origin",redirect:"error",cache:"no-store",headers,body:JSON.stringify(body)});
+  const call=body=>fetch("/controller/lane",{method:"POST",mode:"same-origin",referrerPolicy:"same-origin",redirect:"error",cache:"no-store",headers,body:JSON.stringify(body)});
   // The connection can die without a word, on a phone that slept. The server gives a sign every five seconds.
   const clock=setInterval(()=>{if(Date.now()-heard>SILENT)lane.lost();},LOOK);
   lane.lost=()=>{
     if(current===lane)current=null;
     clearInterval(clock);
     clearTimeout(late);
+    clearTimeout(mute);
     ending.abort();
     for(const tell of [...open.values()])tell({lost:true});
   };
@@ -28,14 +29,16 @@ function connect(){
     late||=setTimeout(()=>{late=0;for(const n of gone)call({lane:name,drop:n}).catch(()=>{});gone.clear();},50);
   };
   lane.leave=()=>{if(!--lane.users)lane.lost();};
+  // Refused, or without a first line: each chat then asks on a connection of its own, as before there were lanes.
+  const mute=setTimeout(()=>{lane.missing=true;lane.lost();},FIRST);
   lane.ready=(async()=>{
-    const answer=await fetch("/controller/lane",{method:"POST",mode:"same-origin",redirect:"error",cache:"no-store",headers,signal:ending.signal,body:JSON.stringify({lane:name})});
-    // A server from before this was built, for the moment between the new files and its restart.
-    lane.missing=answer.status===404;
+    const answer=await fetch("/controller/lane",{method:"POST",mode:"same-origin",referrerPolicy:"same-origin",redirect:"error",cache:"no-store",headers,signal:ending.signal,body:JSON.stringify({lane:name})});
+    lane.missing=!answer.ok;
     if(!answer.ok)throw new TypeError("no lane");
     const reader=answer.body.pipeThrough(new TextDecoderStream()).getReader();
     const first=await reader.read();
     if(first.done)throw new TypeError("no lane");
+    clearTimeout(mute);
     listen(reader,first.value);
   })();
   lane.ready.catch(lane.lost);

@@ -46,7 +46,7 @@ const running={window:tr`its window is open`,service:tr`its process is running`,
   "unsure agent":tr`an agent is open, unclear for which task`,"unsure seat":tr`the controller is busy, unclear with which task`};
 // Who works right now, with which model and which effort. The controllers choose it, the page only shows it.
 const efforts={none:say("Off"),minimal:tr`Minimal`,low:tr`Low`,medium:tr`Medium`,high:tr`High`,xhigh:tr`Very high`,max:tr`Max`,ultra:tr`Max`},CREW=6;
-const effort=(r,word=tr`Effort:`+" ")=>`<i class="ov-effort" data-level="${esc(r.effort||"")}"${r.usual?.includes("effort")?` title="${tr`Not stated at the start. This is the default of Codex on this computer`}"`:""}>${word}${efforts[r.effort]||tr`not stated`}</i>`;
+const effort=(r,word=tr`Effort:`+" ")=>`<i class="ov-effort" data-level="${esc(r.effort||"")}"${r.usual?.includes("effort")?` title="${r.ai==="codex"?tr`Not stated at the start. This is the default of Codex on this computer`:tr`Not stated at the start. It works at the same level as its controller`}"`:""}>${word}${efforts[r.effort]||tr`not stated`}</i>`;
 const tally=c=>{
   const levels={};
   for(const [k,n] of Object.entries(c.efforts)){const word=efforts[k]||tr`not stated`;levels[word]=(levels[word]||0)+n;}
@@ -72,7 +72,7 @@ const helpState=r=>r.ended?["done",tr`Ended`]:r.sign&&seconds()-r.sign<OLD?["wor
 // First what the helper works on, then who it is. One with several tasks opens the list.
 function helper(seat,r,time){
   const [state,word]=helpState(r),[first,...others]=r.tasks,name=r.title?toRead(r.title,seat):tr`Unnamed agent`;
-  const facts=[first&&name,time(r.since,"begin"),r.ended?time(r.ended,"end"):r.sign?time(r.sign,"sign"):tr`no recorded activity`].filter(Boolean);
+  const facts=[first&&name,time(r.since,"begin"),r.ended?time(r.ended,"end"):r.sign?time(r.sign,"sign"):tr`no recorded activity`,!r.ended&&r.model&&esc(r.model),!r.ended&&r.effort&&effort(r)].filter(Boolean);
   const html=`<span class="ov-what"><b>${first?toRead(first.title,seat)+(others.length?tr`, ${others.length+1} tasks in all`:""):name}</b><small>${facts.map(f=>`<span>${f}</span>`).join("")}</small></span><i class="ov-state" data-state="${state}">${word}</i>`;
   return first?go(others.length?"tasks/"+seat:`task/${seat}/${first.id}`,html,"ov-helper"):`<div class="ov-helper">${html}</div>`;
 }
@@ -86,7 +86,7 @@ const span=at=>past(at).replace(/\u524d$| ago$/,"");
 function aide(seat,r){
   const [state]=helpState(r),{tasks}=r,name=r.title||tr`Unnamed agent`,fresh=seconds()-r.since<60;
   const word=r.ended?past(r.ended):state==="working"?fresh?tr`just started`:tr`Busy ${span(r.since)}`:r.sign?tr`quiet ${span(r.sign)}`:tr`Quiet`;
-  const plain=text=>inChinese(text,seat)||text,more=[plain(name)+" · "+helpState(r)[1],...tasks.map(t=>plain(t.title)),[after.begin(past(r.since)),r.ended?after.end(past(r.ended)):r.sign?after.sign(past(r.sign)):tr`no recorded activity`].join(tr`, `)].join("\n");
+  const plain=text=>inChinese(text,seat)||text,more=[plain(name)+" · "+helpState(r)[1],...tasks.map(t=>plain(t.title)),[r.model,r.effort&&tr`Effort:`+" "+efforts[r.effort]].filter(Boolean).join(" · "),[after.begin(past(r.since)),r.ended?after.end(past(r.ended)):r.sign?after.sign(past(r.sign)):tr`no recorded activity`].join(tr`, `)].filter(Boolean).join("\n");
   const html=`<span class="aide-who"><i class="live" data-live="${state}"></i><b class="fade">${toRead(name,seat)}</b><span class="aide-state">${esc(word)}</span></span>${
     tasks.length?`<small><span class="fade">${toRead(tasks[0].title,seat)}</span>${tasks.length>1?`<span>${tr`${tasks.length} ${many(tasks.length,"task","tasks")}`}</span>`:""}</small>`:""}`;
   const start=`class="aide" data-state="${state}" title="${esc(more)}"`;
@@ -219,7 +219,7 @@ export function tasksPage(asked,icon){
     const title=r.task?`${r.review?tr`Review: `:""}${r.about||r.title?toRead(r.about||r.title,s):`<i class="ov-hidden">${tr`The title seems to contain a file path, so it is hidden`}</i>`}`:
       r.several?tr`Has ${r.several} tasks, unclear which one is in progress`:r.about?toRead(r.about,s):r.helper||r.name?name:tr`No matching task on the board`;
     const facts=[r.task&&`<b>${esc(r.task)}</b>`,(r.task||r.several||r.about||!r.name&&!r.helper)&&name,r.model&&esc((r.usual?.includes("model")?tr`Default`+" ":"")+r.model),r.since&&ago(r.since,"start"),
-      r.told&&tr`known only from the task board`,r.idle?tr`open, idle`:quiet&&ago(r.sign,"sign"),!r.task&&!r.several&&(r.helper||r.name)&&tr`no matching task`].filter(Boolean);
+      r.told&&tr`known only from the task board`,r.matched&&tr`matched by the time it started`,r.idle?tr`open, idle`:quiet&&ago(r.sign,"sign"),!r.task&&!r.several&&(r.helper||r.name)&&tr`no matching task`].filter(Boolean);
     const key=[part,s,r.task||r.key,r.about&&r.key].filter(Boolean).join("/"),html=`<span class="ov-face" data-state="${quiet?"quiet":"working"}">${face(r.name?.includes(":")?r.name:makers[r.ai]||"",r.task?`task/${s}/${r.task}`:key)}</span>
       <span class="ov-what"><b>${title}</b><small>${facts.map(f=>`<span>${f}</span>`).join("")}</small></span>${effort(r)}`;
     return r.task?go(`task/${s}/${r.task}`,html,"ov-task",key):`<div class="ov-task" data-key="${esc(key)}">${html}</div>`;

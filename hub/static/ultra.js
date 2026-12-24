@@ -1000,6 +1000,20 @@ async function follow({build,code}){
   if(old&&Date.now()-touched>45000&&!READING.test(current)&&nothingLost())reload();
 }
 for(const kind of ["keydown","pointerdown","wheel"])addEventListener(kind,()=>{touched=Date.now();},{passive:true,capture:true});
+// A chat got a new session while this page was open, on a phone often for hours in a pocket. Its old page stays empty, so the page loads
+// itself again: at once for whoever looks at that chat, elsewhere as for a new version. Once a minute at most, whatever the server says.
+const replaced=new Set(),RENEWED=HUB+"-renewed";
+let renewing=0;
+function renewPage(){
+  const here=replaced.has(current.replace(/^chat\//,""))&&current.startsWith("chat/");
+  if(document.hidden||Date.now()-touched<(here?1500:45000)||READING.test(current)||!nothingLost()||!kept())return;
+  try{
+    if(Date.now()-Number(sessionStorage.getItem(RENEWED))<60000)return;
+    sessionStorage.setItem(RENEWED,Date.now());
+  }catch{return;}  // Private window: the button in the chat does it.
+  location.reload();
+}
+document.addEventListener("replaced",e=>{replaced.add(e.detail);renewPage();renewing||=setInterval(renewPage,1000);});
 function prepare(s){
   const root=chat(s);
   decorateComposer(root,s);

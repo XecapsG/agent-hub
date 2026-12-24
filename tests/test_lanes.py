@@ -179,8 +179,32 @@ class LaneTests(unittest.TestCase):
         for n, agent in enumerate(("Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 Version/19.0 Mobile Safari/604.1", "Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 CriOS/140.0 Mobile Safari/604.1", "node")):
             plain = post("/controller/lane", {"lane": str(n)*32}, "User-Agent: "+agent)
             self.assertIsNone(re.search(b"Content-Encoding", head(plain)))
-            self.assertEqual(plain.recv(3), b"{}\n")
+            # And at once so much that no browser waits for more.
+            with plain.makefile("rb") as file:
+                line = file.readline()
+            self.assertEqual((json.loads(line), len(line)), ({}, 2049))
             plain.close()
+
+    def test_a_refused_or_silent_lane_does_not_take_the_chat_away(self):
+        # As on an iPhone, whose requests the Hub refused: each chat then asks on a connection of its own.
+        script = """
+          const [,file,kind]=process.argv,later=globalThis.setTimeout,seen=[];
+          globalThis.setTimeout=(fn,ms,...more)=>later(fn,ms/100,...more);
+          globalThis.fetch=(route,o)=>{seen.push([route,!!o.headers['X-Lane']]);
+            if(route!=='/controller/lane')return Promise.resolve(new Response('{"state":"idle"}\\n'));
+            if(kind==='refused')return Promise.resolve(new Response('{}',{status:403}));
+            return new Promise((_,fail)=>{const end=()=>fail(new DOMException('x','AbortError'));o.signal.addEventListener('abort',end);
+              if(kind==='empty'){o.signal.removeEventListener('abort',end);_(new Response(new ReadableStream({start(c){o.signal.addEventListener('abort',()=>c.error(new Error('x')));}})));}});};
+          const {stream}=await import('data:text/javascript,'+encodeURIComponent((await import('node:fs')).readFileSync(file,'utf8')));
+          const ask=()=>stream('/controller/watch',{method:'POST',headers:{},body:'{}'}).then(r=>r.text());
+          const said=[...await Promise.all([ask(),ask()]),await ask()];
+          console.log(JSON.stringify([said,seen]));process.exit(0);"""
+        for kind in ("refused", "silent", "empty"):
+            with self.subTest(kind):
+                run = subprocess.run([shutil.which("node"), "--input-type=module", "-e", script, str(HERE.parent/"hub/static/lane.js"), kind], capture_output=True, text=True, timeout=20)
+                self.assertEqual(run.stderr, "")
+                said, seen = json.loads(run.stdout)
+                self.assertEqual((said, seen), (['{"state":"idle"}\n']*3, [["/controller/lane", False]]+[["/controller/watch", False]]*3))
 
     def talk(self, agent):
         truth, stop = Truth(), threading.Event()

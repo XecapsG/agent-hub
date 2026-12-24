@@ -1667,6 +1667,8 @@ export default [{
 "Delete":"删除",
 "Delete: {0}":"删除：{0}",
 "known only from the task board":"只有任务板上的记录",
+"matched by the time it started":"按开始时间对上的",
+"Not stated at the start. It works at the same level as its controller":"启动时没有写明，和它的总控用同一档",
 "Not stated at the start. This is the default of Codex on this computer":"启动时没有写明，这是本机 Codex 的默认值",
 "Review: ":"复核：",
 "open, idle":"开着，没在忙",
