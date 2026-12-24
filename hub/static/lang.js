@@ -67,12 +67,14 @@ export const starter=text=>["The workspace is new and has no tasks yet","The con
 // A picture without a name of its own gets one from the server. Any other name was given by a person or an AI.
 export const called=name=>["Picture","Generated picture"].includes(name)?say(name):name;
 
+export function seatName(t){if(t.name===t.title+" controller")t.name=tr`${t.title} controller`;}
+
 if(!english){
   const {targets}=await import("./targets.js");
   // Pages of your own that hub/extras.py adds bring their own words.
   if(targets.some(t=>t.page))(await import("./own-chinese.js")).default.forEach((words,i)=>Object.assign([table,answers][i],words));
   // The names of the seats are made on the server: the title and "controller".
-  for(const t of targets)if(t.name===t.title+" controller")t.name=tr`${t.title} controller`;
+  targets.forEach(seatName);
   // The parts of the page that stand in ultra.html.
   const words=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
   while(words.nextNode()){const text=words.currentNode,key=text.data.trim();if(Object.hasOwn(table,key))text.data=text.data.replace(key,table[key]);}
@@ -90,7 +92,7 @@ const lang=(chinese,other)=>new Intl.DateTimeFormat(locale,english?{hourCycle:"h
 const short={hour:"2-digit",minute:"2-digit"},day={month:"short",day:"numeric"};
 export const formats={
   time:lang(short,short),
-  exact:lang({year:"numeric",month:"numeric",day:"numeric",hour:"numeric",minute:"numeric",second:"numeric"},{...day,year:"numeric",...short}),
+  exact:lang({year:"numeric",month:"numeric",day:"numeric",hour:"numeric",minute:"numeric"},{...day,year:"numeric",...short}),
   clock:lang({hour:"numeric",minute:"numeric",second:"numeric"},{...short,second:"2-digit"}),
   day:lang({month:"numeric",day:"numeric",...short},{...day,...short}),
   second:lang({month:"numeric",day:"numeric",...short,second:"2-digit"},{...day,...short,second:"2-digit"}),

@@ -1,11 +1,14 @@
 // Sessions: how long each agent has worked, how often its context was compacted, how full it is. Sorted, and filtered by who needs a change.
 // The limits and the verdict come with the answer. Unknown is said as such and never counts as fine.
-import {english,large,many,say,tr} from "./lang.js";
+// Controllers and agents with a chat go on, so they can hand over to a new session. A worker ends with its task: it stands in a
+// list of its own and never asks for a handover.
+import {english,formats,large,many,say,tr} from "./lang.js";
 import {api,age,esc,when} from "./ui.js";
 import {face} from "./faces.js";
 import {sayThis} from "./floating.js";
+import {toRead} from "./shown.js";
 
-const levels={fresh:tr`Hand over`,watch:tr`Watch`,fine:tr`Fine`},roles={controller:tr`Controller`,agent:"Agent",worker:tr`Worker`,reviewer:tr`Review`};
+const levels={fresh:tr`Handover due`,watch:tr`Watch`,fine:tr`Fine`},roles={controller:tr`Controller`,agent:"Agent",worker:tr`Worker`,reviewer:tr`Review`};
 const states={busy:tr`In progress`,idle:tr`Idle`,gone:tr`Ended`},PERIOD=20000;
 const tokens=n=>n>=(english?1e3:1e4)?large(n,Math.round):String(n);
 const hours=s=>s<5400?tr`${Math.round(s/60)} min`:s<36000?tr`${(s/3600).toFixed(1)} h`:tr`${Math.round(s/3600)} h`;
@@ -20,68 +23,75 @@ const nice=s=>{
 };
 const orders={
   // After the tired ones the owner's own chats. Otherwise the server's order stays.
-  need:[tr`Due for handover first`,s=>s.level==="fresh"?0:s.level==="watch"?1:s.chat?2:3],
+  need:[tr`Due for handover first`,s=>s.level==="fresh"?0:s.level==="watch"?1:2],
   worked:[tr`Time worked`,s=>s.worked==null?1:-s.worked],
   compactions:[tr`Compactions`,s=>s.compactions==null?1:-s.compactions],
   used:[tr`Context`,s=>share(s)==null?1:-share(s)],
-  sign:[tr`Last activity`,s=>s.sign==null?1:-s.sign]
+  sign:[tr`Last active`,s=>s.sign==null?1:-s.sign]
 };
 const chosen={order:"need",level:""};
+const stays=s=>!!s.chat||s.role==="controller"||s.role==="agent";
+// Nobody hands over the work of a worker, so the most it can be is worth a look.
+const levelOf=s=>s.level==="fresh"&&!stays(s)?"watch":s.level;
 
 function reason(s,limits,unit){
-  const limit=limits?.[s.level]||{},from=value=>!value?"":s.level==="fresh"?tr`, and a handover is due at ${value}`:tr`, worth watching from ${value}`;
+  const level=levelOf(s),limit=limits?.[level]||{},from=value=>!value?"":level==="fresh"?tr`, and a handover is due at ${value}`:tr`, worth watching from ${value}`;
   const words={
     worked:()=>tr`Worked ${least(s,hours(s.worked))}${from(limit.worked&&hours(limit.worked))}`,
-    compactions:()=>tr`Compacted ${least(s,tr`${s.compactions} ${many(s.compactions,"time","times")}`)}${from(limit.compactions&&tr`${limit.compactions} ${many(limit.compactions,"time","times")}`)}`,
+    compactions:()=>tr`Compacted ${(s.since||english?"":" ")+least(s,tr`${s.compactions} ${many(s.compactions,"time","times")}`)}${from(limit.compactions&&tr`${limit.compactions} ${many(limit.compactions,"time","times")}`)}`,
     used:()=>tr`Context is at ${unit==="tokens"?tokens(s.used):Math.round(100*share(s))+"%"}${from(limit.used&&(unit==="tokens"?tokens(limit.used):Math.round(100*limit.used)+"%"))}`};
   return (s.reasons||[]).filter(r=>words[r]).map(r=>words[r]()).join(tr`; `);
 }
 // The sentence goes into the controller's draft. Only the owner sends it.
-function relieve(s){
-  const line=s.role==="controller"||s.role==="agent"?
-    tr`This session has been running for quite a while. Please update the brief first, then list unfinished tasks, running work, what is paused and what must not be touched, and get ready to hand over to a new session. Tell me when you are ready. We switch after I confirm.`:
-    tr`“${s.name}” has been running for quite a while. Please let it stop at a good point, write down its progress and go on in a new session with ${s.task?" "+s.task:tr`the same work`}.`;
-  return sayThis(s.chat||s.space,line,tr`Plan a handover`);
-}
+const relieve=s=>sayThis(s.chat||s.space,
+  tr`This session has been running for quite a while. Please update the brief first, then list unfinished tasks, running work, what is paused and what must not be touched, and get ready to hand over to a new session. Tell me when you are ready. We switch after I confirm.`,tr`Plan a handover`);
 
 export async function healthPage({projects,agents}){
   const root=document.createElement("div");
   root.className="workspace hs-page";
   root.innerHTML=`<p class="hs-guide">${tr`Each time the context is compacted, rules that were only said in the chat can get lost, so put important ones into the brief or a task. Sessions that reach the limit are marked here. Whether to switch is up to you.`}</p>
-    <div class="hs-tools"><div class="hs-pick ov-filter" role="group" aria-label="${tr`Show only`}"></div><div class="hs-pick ov-filter" role="group" aria-label="${tr`Sort by`}">${Object.entries(orders).map(([key,[name]])=>`<button type="button" data-order="${key}">${name}</button>`).join("")}</div></div><div class="hs-list"></div>
+    <div class="hs-tools"><div class="hs-pick ov-filter" role="group" aria-label="${tr`Show only`}"></div><div class="hs-pick ov-filter" role="group" aria-label="${tr`Sort by`}">${Object.entries(orders).map(([key,[name]])=>`<button type="button" data-order="${key}">${name}</button>`).join("")}</div></div>
+    <section class="hs-part"><h2>${tr`Controllers and permanent agents`} <i></i></h2><p>${tr`You talk with them, and they go on. After many compactions they can hand over to a new session.`}</p><div class="hs-list"></div></section>
+    <section class="hs-part"><h2>${tr`Workers and reviewers`} <i></i></h2><p>${tr`A controller sent them to do one thing. They end with it, so there is nothing to hand over.`}</p><div class="hs-list"></div></section>
+    <p class="empty" hidden>${tr`No sessions are running right now.`}</p>
     <details class="hs-more" hidden><summary></summary><div class="hs-list"></div></details><details class="hs-more" hidden><summary></summary><div class="hs-list"></div></details>`;
-  const [pick,list]=[".hs-pick",".hs-list"].map(q=>root.querySelector(q)),[blank,gone]=root.querySelectorAll(".hs-more");
+  const pick=root.querySelector(".hs-pick"),parts=root.querySelectorAll(".hs-part"),empty=root.querySelector(".empty"),[blank,gone]=root.querySelectorAll(".hs-more");
   const fold=(box,name,rows)=>{box.hidden=!rows.length;box.firstElementChild.textContent=`${name} · ${rows.length}`;box.lastElementChild.innerHTML=rows.join("");};
   let data=await api("health/sessions"),drawn="";
+  if(data.lacks)empty.textContent=say(data.lacks);
   const where=s=>s.chat&&agents.has(s.chat)?projects[agents.get(s.chat).parent]:projects[s.space]||(s.space?tr`${esc(s.space)} (closed)`:tr`another folder`);
   const task=s=>`<button type="button" class="hs-task" data-go="task/${esc(s.space)}/${esc(s.task)}">${esc(s.task)}</button>`;
   function row(s){
-    const part=share(s),why=reason(s,data.limits,data.limits?.unit),level=levels[s.level];
-    return `<article class="hs-row panel" data-space="${esc(s.space)}" data-level="${esc(s.level||"unknown")}">
+    const part=share(s),why=reason(s,data.limits,data.limits?.unit),level=levels[levelOf(s)];
+    return `<article class="hs-row panel" data-space="${esc(s.space)}" data-role="${esc(s.role)}" data-level="${esc(levelOf(s)||"unknown")}">
       ${face(s.model||s.provider||"",s.task?`task/${s.space}/${s.task}`:s.chat||s.role==="controller"?"chat/"+(s.chat||s.space):"")}
-      <div class="hs-who"><b>${s.task===s.name?task(s):esc(say(s.name))}</b><small>${[where(s)!==s.name&&where(s),roles[s.role],nice(s),states[s.state]].filter(Boolean).join(" · ")}${s.task&&s.task!==s.name?" · "+task(s):""}</small></div>
-      <dl><div><dt>${tr`Worked`}</dt><dd>${s.worked==null?unknown:least(s,hours(s.worked))}</dd></div>
+      <div class="hs-who"><b>${s.task===s.name?task(s):toRead(say(s.name),s.space)}<i class="hs-role">${esc(roles[s.role]||"")}</i></b><small>${[where(s)!==s.name&&where(s),nice(s),states[s.state]].filter(Boolean).join(" · ")}${s.task&&s.task!==s.name?" · "+task(s):""}</small></div>
+      <dl><div><dt>${tr`Running since`}</dt><dd>${s.started==null?unknown:`<time title="${esc(when(s.started))}">${esc(formats.day.format(s.started*1000))}</time>`}</dd></div>
+        <div><dt>${tr`Worked`}</dt><dd>${s.worked==null?unknown:least(s,hours(s.worked))}</dd></div>
         <div title="${(s.compacted||[]).map(at=>esc(when(at))).join("\n")}"><dt>${tr`Compacted`}</dt><dd>${s.compactions==null?unknown:least(s,tr`${s.compactions} ${many(s.compactions,"time","times")}`)}</dd></div>
         <div><dt>${tr`Context`}</dt><dd>${part==null?s.used==null?unknown:tokens(s.used):`<meter min="0" max="1" value="${Math.min(1,part)}"></meter>${Math.round(100*part)}%`}</dd></div>
-        <div><dt>${tr`Last activity`}</dt><dd>${s.sign==null?unknown:`<time title="${esc(when(s.sign))}">${esc(age(s.sign))}</time>`}</dd></div></dl>
-      <div class="hs-end"><i class="hs-level" title="${level?"":tr`Not enough records, which does not mean all is well`}">${level||tr`Not known yet`}</i>${s.state!=="gone"&&["fresh","watch"].includes(s.level)&&projects[s.space]?relieve(s):""}</div>
+        <div><dt>${tr`Last active`}</dt><dd>${s.sign==null?unknown:`<time title="${esc(when(s.sign))}">${esc(age(s.sign))}</time>`}</dd></div></dl>
+      <div class="hs-end"><i class="hs-level" title="${level?"":tr`Not enough records, which does not mean all is well`}">${level||tr`Not known yet`}</i>${stays(s)&&s.state!=="gone"&&["fresh","watch"].includes(s.level)&&projects[s.space]?relieve(s):""}</div>
       ${why?`<p>${esc(why)}</p>`:""}</article>`;
   }
   function draw(){
     // Sessions without a single number would bury the others.
     const bare=s=>s.worked==null&&s.compactions==null&&s.used==null&&!s.chat;
-    const open=data.sessions.filter(s=>s.state!=="gone"),live=open.filter(s=>!bare(s)),of=level=>live.filter(s=>s.level===level);
+    const open=data.sessions.filter(s=>s.state!=="gone"),live=open.filter(s=>!bare(s)),of=level=>live.filter(s=>levelOf(s)===level);
     const newest=rows=>rows.sort((a,b)=>(b.sign||0)-(a.sign||0)).map(row);
     if(chosen.level&&!of(chosen.level).length)chosen.level="";
     const order=orders[chosen.order][1],by=(a,b)=>order(a)-order(b);
     const choice=(level,name,n)=>`<button type="button" data-level="${level}" aria-pressed="${chosen.level===level}"${n?"":" disabled"}>${name}<i>${n}</i></button>`;
+    const rows=(chosen.level?of(chosen.level):live).sort(by),part=on=>rows.filter(s=>stays(s)===on).map(row);
     const html=[choice("",tr`All`,live.length)+choice("fresh",levels.fresh,of("fresh").length)+choice("watch",levels.watch,of("watch").length),
-      (chosen.level?of(chosen.level):live).sort(by).map(row).join("")||('<p class="empty">'+(data.lacks?esc(say(data.lacks)):tr`No sessions are running right now.`)+"</p>"),
+      [part(true),part(false)],
       newest(open.filter(bare)),newest(data.sessions.filter(s=>s.state==="gone"))];
     for(const b of root.querySelectorAll("[data-order]"))b.setAttribute("aria-pressed",b.dataset.order===chosen.order);
     if(drawn===JSON.stringify(html))return;
     drawn=JSON.stringify(html);
-    pick.innerHTML=html[0];list.innerHTML=html[1];
+    pick.innerHTML=html[0];
+    html[1].forEach((cards,n)=>{parts[n].hidden=!cards.length;parts[n].querySelector("h2 i").textContent=cards.length;parts[n].lastElementChild.innerHTML=cards.join("");});
+    empty.hidden=!!rows.length;
     fold(blank,tr`Seen, but without numbers`,html[2]);fold(gone,tr`Ended in the last day`,html[3]);
   }
   root.addEventListener("click",e=>{

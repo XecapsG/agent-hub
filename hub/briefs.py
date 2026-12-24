@@ -11,17 +11,20 @@ import re
 import time
 
 from . import asks, contexts, engines, health, overview, reports, shifts, todos, usage
+from .config import english
 from .deliveries import fingerprint
+from .names import room
 from .store import Problem, dump, require
 from .targets import HUB, TARGETS, workspace, workspaces
 from .words import many
 
 # Characters in a line, and lines in a section. The whole text stays within what one reader takes in at once.
-GOAL, LINE, ONWARD = 160, 120, 240
+GOAL, LINE, ONWARD = room(160), room(120), room(240)
 LISTS = {"state": (6, LINE), "next": (7, LINE), "decided": (12, LINE), "holds": (10, LINE), "onward": (16, ONWARD)}
-NAMES = {"goal": "Goal", "state": "Where things stand", "next": "Next steps", "decided": "What the owner decided", "holds": "Do not touch, and risks", "onward": "For whoever takes over"}
-KINDS = {"working": "In progress", "quiet": "Marked in progress, but quiet", "yours": "Waiting for the owner", "blocked": "Blocked", "review": "In review", "queued": "Queued", "paused": "Paused",
-         "done": "Done within 7 days"}
+NAMES = {"goal": "Goal", "state": "Where things stand", "next": "Next steps", "decided": "What the owner decided",
+         "holds": "Do not touch, and risks", "onward": "For whoever takes over"}
+KINDS = {"working": "In progress", "quiet": "Marked in progress, but quiet", "yours": "Waiting for the owner", "blocked": "Blocked", "review": "In review",
+         "queued": "Queued", "paused": "Paused", "done": "Finished within 7 days"}
 SECRET = re.compile(r"(?i)-----BEGIN|\b(?:sk|pk|gh[pousr]|xox[abprs]|AKIA)[-_]?[A-Za-z0-9]{12,}|://[^/\s]*:[^/\s]*@|[?&#](?:key|token|secret)="
                     r"|(?:password|passwd|secret|token|api[ _-]?key|cookie)\s*[:=]\s*\S")
 HOUR = 3600
@@ -109,9 +112,11 @@ def questions(store, cfg, space):
 def answers(store, space):
     """What the owner decided on the page or in the chat, newest first. One that can still be taken back is no decision yet."""
     with store.db() as db:
-        rows = db.execute(asks.ANSWERED.format(""), (asks.RECENT*4,)).fetchall()
+        # Only this workspace, before the limit: the answers of the others must not push these out.
+        seats = [r["seat"] for r in db.execute("SELECT DISTINCT seat FROM asks") if asks.workspace(r["seat"]) == space]
+        rows = db.execute(asks.ANSWERED.format(f"AND a.seat IN ({','.join('?'*len(seats))})"), (*seats, asks.RECENT*4)).fetchall()
     return [{"question": r["question"], "answer": ". ".join(filter(None, (asks.chosen(r), r["words"]))), "at": r["decided"]}
-            for r in rows if asks.workspace(r["seat"]) == space and asks.reached(r) != "held"]
+            for r in rows if asks.reached(r) != "held"]
 
 
 def vcs(store, cfg, space):
@@ -223,24 +228,31 @@ def ago(at, now):
     return "less than a minute ago" if minutes < 1 else f"{minutes} min ago" if minutes < 120 else f"{minutes//60} h ago" if minutes < 2880 else f"{minutes//1440} {many(minutes//1440, 'day', 'days')} ago"
 
 
-def news_text(brief, news, now):
-    """The one plain sentence about how fresh the text is."""
+def news_text(brief, news, now, told=ago):
+    """The one plain sentence about how fresh the text is. `told` writes an age."""
     if not brief:
         return "The controller has not written a brief yet."
     known = ", ".join(filter(None, [f"{news['done']} {many(news['done'], 'task', 'tasks')} finished" if news["done"] else "", f"{news['reports']} {many(news['reports'], 'report', 'reports')} sent" if news["reports"] else "",
                                    f"{news['decisions']} {many(news['decisions'], 'decision', 'decisions')} by you" if news["decisions"] else ""]))
-    text = f"This brief was written {ago(brief['at'], now)}"
+    text = f"This brief was written {told(brief['at'], now)}"
     if brief["checked"] > brief["at"]:
-        text += f", checked {ago(brief['checked'], now)}"
+        text += f", checked {told(brief['checked'], now)}"
     text += f". Since then: {known}" if known else "" if news["done"] is None else ", and nothing has changed since"
     if news["done"] is None:
         text += ". The task board cannot be read right now"
     return f"{text+(' (tasks count for the last 7 days only)' if news['week'] and news['done'] else '')}."
 
 
+def fresh(brief, news, now):
+    """The same for an AI."""
+    return english(news_text(brief, news, now)).replace(" by you", " by the owner")
+
+
 def markdown(data):
+    """For whoever takes over, so in English throughout, apart from what people and AIs wrote."""
     now, brief = data["at"], data["brief"]
-    out = [f"# Handover brief for {data['title']}", "", OPENING.format(at=clock(now)), "", "## 1. From the controller", "", news_text(brief, data["since"], now), ""]
+    since, when = lambda at: english(ago(at, now)), lambda at: english(clock(at))
+    out = [f"# Handover brief for {data['title']}", "", OPENING.format(at=when(now)), "", "## 1. From the controller", "", fresh(brief, data["since"], now), ""]
 
     def section(name, rows, empty="None."):
         out.extend([f"### {name}", "", *(rows or [empty]), ""])
@@ -254,51 +266,52 @@ def markdown(data):
     out += ["## 2. Checked by the Hub", ""]
 
     def given(name, value, rows):
-        section(name, [value["problem"]] if isinstance(value, dict) and value.get("problem") else rows(value))
+        section(name, [english(value["problem"])] if isinstance(value, dict) and value.get("problem") else rows(value))
 
     def waiting(q):
-        rows = [f"- {i['question']} ({ago(i['at'], now)}{f", holds up: {i['waits']}" if i["waits"] else ""})" for i in q["items"]]
+        rows = [f"- {i['question']} ({since(i['at'])}"+(f", holds up: {i['waits']}" if i["waits"] else "")+")" for i in q["items"]]
         return rows+([f"- {q['total']-len(rows)} more"] if q["total"] > len(rows) else [])
 
     def tasks(w):
         if "open" in w:
-            rows = [f"- {t['state']}: {t['id']} {t['title']} ({t['owner'] or 'the controller itself'}, changed {ago(t['at'], now)}){f": {t['note']}" if t["note"] else ""}"
+            rows = [f"- {todos.SAID[t['state']]}: {t['id']} {t['title']} ({t['owner'] or 'the controller itself'}, changed {since(t['at'])})"
+                    +(f": {t['note']}" if t["note"] else "")
                     for t in w["open"]]
             return rows+([f"- {w['total']-len(rows)} more"] if w["total"] > len(rows) else []) or ["Nothing is left to do."]
         if "counts" not in w:
             return ["This workspace has no task board."]
         rows = ["- "+", ".join(f"{KINDS[k]} {n}" for k, n in w["counts"].items() if n)] if w["total"] else ["There are no tasks on the board."]
-        rows += [f"- {KINDS[t['group']]}: {t['id']} {t['title']} ({t['owner'] or 'nobody named'}, last active {ago(t['at'], now)})"
+        rows += [f"- {KINDS[t['group']]}: {t['id']} {t['title']} ({t['owner'] or 'nobody named'}, last active {since(t['at'])})"
                  for t in data.get("running", w["working"])]
         rows += [f"- Needs the owner’s decision: {t['id']} {t['title']} ({t['note']})" for t in w["calls"]]
         return rows+[f"- Blocked: {t['id']} {t['title']} ({t.get('note') or 'no reason given'})" for t in w["stops"]]
 
     def version(g):
         return ["- "+", ".join(filter(None, (
-            f"folder ~/{g['folder']}", g["branch"] and f"branch {g['branch']}", g["state"] or "state unknown",
-            g["commit"] and f"last commit {clock(g['commit'])} “{g['subject']}”", g["dirty"] is not None and f"{g['dirty']} uncommitted {many(g['dirty'], 'change', 'changes')}",
-            f"read {ago(g['at'], now)}")))]
+            f"folder ~/{g['folder']}", g["branch"] and f"branch {g['branch']}", english(g["state"] or "") or "state unknown",
+            g["commit"] and f"last commit {when(g['commit'])} “{g['subject']}”", g["dirty"] is not None and f"uncommitted changes: {g['dirty']}",
+            f"read {since(g['at'])}")))]
 
     def quota(q):
         def read(a, by="read"):
-            return f" ({by} {ago(a['at'], now)}{', may be out of date' if a['old'] else ''})"
-        rows = [f"- {name}: {a['left']}% left, resets {clock(a['reset'])}{read(a, 'entered by hand' if a.get('manual') else 'read')}" for name, a in q.items() if "left" in a]
+            return f" ({by} {since(a['at'])}{', may be out of date' if a['old'] else ''})"
+        rows = [f"- {name}: {a['left']}% left, resets {when(a['reset'])}{read(a, 'entered by hand' if a.get('manual') else 'read')}" for name, a in q.items() if "left" in a]
         money = (q.get("deepseek") or {}).get("balance")
         return rows+([f"- deepseek: balance {' + '.join(m['sign']+format(m['total'], '.2f') for m in (money, *money.get('others', ())))}{read(money)}"] if money else []) or ["Unknown."]
 
     def chat(s):
         if "began" in s:
-            return [f"- Codex is standing in, since {clock(s['began'])}" if s["began"] else "- The owner has asked Codex to stand in. It has not begun yet"]
+            return [f"- Codex is standing in, since {when(s['began'])}" if s["began"] else "- The owner has asked Codex to stand in. It has not begun yet"]
         used = f"context {s['used']:,} / {s['size']:,}" if s["used"] and s["size"] else "context unknown"
-        rows = [f"- {s['model']}, reasoning effort {s['effort']}, {used}, {f"last active {ago(s['at'], now)}" if s["at"] else "no recorded activity"}"]
+        rows = [f"- {s['model']}, reasoning effort {s['effort']}, {used}, "+(f"last active {since(s['at'])}" if s["at"] else "no recorded activity")]
         worn = s["health"] or {}
         least = "at least " if worn.get("since") else ""
-        rows += [f"- Worked for {least}{worn['worked']/HOUR:.1f} hours"] if worn.get("worked") is not None else ["- Time worked: unknown"]
-        return rows+([f"- Compactions of the context: {least}{worn['compactions']}"] if worn.get("compactions") is not None else ["- Compactions: unknown"])
+        rows += [f"- Time worked: {least}{worn['worked']/HOUR:.1f} hours"] if worn.get("worked") is not None else ["- Time worked: unknown"]
+        return rows+([f"- Compactions: {least}{worn['compactions']}"] if worn.get("compactions") is not None else ["- Compactions: unknown"])
     given("Waiting for the owner’s answer", data["questions"], waiting)
-    given("The owner’s latest answers", data["answers"], lambda rows: [f"- {clock(a['at'])}  {a['question']}  Answer: {' '.join(a['answer'].split())}" for a in rows])
+    given("The owner’s latest answers", data["answers"], lambda rows: [f"- {when(a['at'])}  {a['question']}  Answer: {english(' '.join(a['answer'].split()))}" for a in rows])
     given("Tasks", data["work"], tasks)
-    given("Latest reports", data["reports"], lambda rows: [f"- {clock(r['at'])}  {r['title']}" for r in rows])
+    given("Latest reports", data["reports"], lambda rows: [f"- {when(r['at'])}  {r['title']}" for r in rows])
     given("Version", data["git"], version)
     given("Quota", data["quota"], quota)
     given("The controller’s session", data["session"], chat)
@@ -328,7 +341,9 @@ def route(store, cfg, method, path):
     if match[2]:
         return export(store, cfg, space)
     data = view(store, cfg, space)
-    return {**data, "fresh": news_text(data["brief"], data["since"], data["at"])}
+    # The page puts an age that runs on into the places of `running`.
+    return {**data, "fresh": news_text(data["brief"], data["since"], data["at"]),
+            "running": news_text(data["brief"], data["since"], data["at"], lambda at, now: f"[{int(at)}]")}
 
 
 # The reminders. The Hub decides, the seat process passes them on inside a turn that runs anyway.
@@ -345,7 +360,7 @@ def remind(store, cfg, now=None):
         brief = latest(store, space)
         news = since(store, cfg, space, brief["checked"], now) if brief else None
         if behind(brief, news, now):
-            text = (f"[HUB] {news_text(brief, news, now)} At the next natural stop, renew it with `{HUB} brief {space} ...` "
+            text = (f"[HUB] {fresh(brief, news, now)} At the next natural stop, renew it with `{HUB} brief {space} ...` "
                     "(give only the sections that changed). This line comes from the Hub, not from the owner. Do not answer it in the chat.")
             with store.db(True) as db:
                 db.execute("INSERT OR REPLACE INTO brief_reminders VALUES(?,?,?,NULL)", (space, now, text))
@@ -400,7 +415,7 @@ def behind_line(store, space):
     if not row:
         return ""
     with store.db(True) as db:
-        if not db.execute("UPDATE brief_reminders SET sent=? WHERE space=? AND sent IS NULL", (time.time(), space)).rowcount:
+        if not db.execute("UPDATE brief_reminders SET sent=? WHERE space=? AND sent IS NULL AND at=?", (time.time(), space, row["at"])).rowcount:
             return ""
         renewed = db.execute("SELECT 1 FROM briefs WHERE space=? AND checked>?", (space, row["at"])).fetchone()
     return "" if renewed else row["text"]

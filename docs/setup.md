@@ -1,6 +1,6 @@
 # From a fresh copy to the first chat
 
-You need a Linux computer with Python 3.12 or newer and an account at an AI provider. **A chat needs Claude today**, see [the table of providers](providers.md). The Hub
+You need a Linux computer with Git, Python 3.12 or newer at `/usr/bin/python3`, and an account at an AI provider. **A chat needs Claude today**, see [the table of providers](providers.md). The Hub
 brings no AI and sells none: it uses your own accounts, under the terms and at the costs of each provider.
 
 ## With the assistant
@@ -25,8 +25,8 @@ You still do by hand:
 
 1. **The AI.** Install [Claude Code](https://code.claude.com/docs/en/setup), then run `claude auth login`. `claude auth status` ends with exit code 0 when you are signed in. The
    program has to lie in `~/.local/bin`, `/usr/local/bin` or `/usr/bin`, because services do not know the PATH of your terminal.
-2. **The settings.** `cp config/example.json config/hub.json`. Put your name into `owners`. Each row of `workspaces` is one project: an `id`, a `title` and its `folder`,
-   written from your home folder, such as `code/first-project`. The folder has to exist. Usage per project is counted only for folders that lie directly in `project_root`.
+2. **The settings.** `cp config/example.json config/hub.json`. Put your own name into `owners`, as the only one. Each row of `workspaces` is one project: an `id`, a `title` and its `folder`,
+   written from your home folder, such as `code/first-project`. Make the folder if it is not there. Usage per project is counted only for folders that lie directly in `project_root`.
 3. **The services.** `config/units` holds two templates. Change `%h/agent-hub` in both if the Hub lies elsewhere.
 
        mkdir -p ~/.config/systemd/user
@@ -49,7 +49,7 @@ Claude account, with Opus 5.6 at `xhigh` unless you choose another model in the 
 
 ## The task board
 
-Each project keeps its tasks in `agents/board.json` in its own folder. The controller writes the file and the page only reads it. Setup and the page make the first one, never over a file
+Each project keeps its tasks in `agents/board.json` in its own folder. (`agents` is `slug` in the settings.) The controller writes the file and the page only reads it. Setup and the page make the first one, never over a file
 that is there. The smallest one is `{"tasks": [], "events": []}`. `agents/BOARD.md` beside it explains every field, from the template `controller/briefs/board.md`.
 
 ## Signing in twice

@@ -1,5 +1,7 @@
 import {many,say,tr} from "./lang.js";
 import {explainTerms} from "./ui.js";
+import {promptSwitch,tongue} from "./prompts.js";
+import {chineseView,whenShown} from "./shown.js";
 // Only structured provider events produce a decision. Message text is inert.
 const byStudio=new Map();
 const openButton=document.querySelector("#attention");
@@ -10,6 +12,12 @@ const labels={command:tr`Wants to run a command`,network:tr`Wants to go online`,
 function node(tag,text){
   const el=document.createElement(tag);
   el.textContent=text;
+  return el;
+}
+// What the AI of a chat wrote.
+function told(tag,text,about){
+  const el=node(tag,"");
+  whenShown(el,text,about,words=>{el.textContent=words;});
   return el;
 }
 function button(text,fn){
@@ -42,7 +50,7 @@ function counts(){
     pending+=count;
   }
   openButton.hidden=!total;
-  openButton.textContent=pending?tr`Waiting for you`+" · "+pending:tr`Requests`;
+  openButton.textContent=pending?tr`Waiting for you`+" · "+pending:tr`Permissions`;
   openButton.classList.toggle("status-only",pending===0);
   if(!total && dialog.open)dialog.close();
   document.dispatchEvent?.(new Event("workstatus"));
@@ -57,12 +65,12 @@ function groupKey(card){
   }
   return JSON.stringify([card.group,card.kind==="owner",card.cwd,card.command,card.reason]);
 }
-function makeGroup(name,card){
+function makeGroup(id,name,card){
   const box=node("article",""), heading=node("h3",""), count=node("small",""), notices=node("div","");
   const members=new Map();
   box.className="card decision";
   box.append(heading,count);
-  if(card.reason)box.append(node("p",card.reason));
+  if(card.reason)box.append(told("p",card.reason,id));
   const terms=explainTerms([card.reason,card.title,...(card.questions||[]).map(q=>q.title)].join(" "));
   if(terms)box.append(terms);
   if(card.command)box.append(node("pre",[card.cwd,card.command].filter(Boolean).join("\n")));
@@ -84,15 +92,15 @@ function makeGroup(name,card){
       lines.add(say(card.title));
       if(card.impact)lines.add(say(card.impact));
     }
-    if(kind==="owner")lines.add(tr`First check the reason, the effect and the steps. Administrator work is yours to do. An assistant cannot do it for you.`);
+    if(kind==="owner")lines.add(tr`First check the reason, the effect and the steps. Only you can do administrator work.`);
     if(blocked===all.length)lines.add(tr`The repeated request is paused. If the task is still waiting, check its progress in the original chat.`);
-    notices.replaceChildren(...[...lines].map(text=>node("p",text)));
+    notices.replaceChildren(...[...lines].map(text=>told("p",text,id)));
     notices.hidden=!lines.size;
   }
   return {members,render,box,sequence:0};
 }
 
-export function decisions(id,name,post,fill){
+export function decisions(id,name,way,fill){
   const entries=new Map(), groups=new Map();
   byStudio.set(id,{entries,groups});
   function remove(key,replacing=false){
@@ -118,7 +126,7 @@ export function decisions(id,name,post,fill){
   function add(card){
     if(entries.has(card.key))return;
     const key=groupKey(card);
-    const group=groups.get(key)||makeGroup(name,card);
+    const group=groups.get(key)||makeGroup(id,name,card);
     groups.set(key,group);
     const item={card,group};
     entries.set(card.key,item);
@@ -151,10 +159,10 @@ export function decisions(id,name,post,fill){
       box.querySelectorAll("button,input,select").forEach(x=>x.disabled=true);
       result.textContent=tr`Sending…`;
       try{
-        const res=await post("answer",{key:card.key,value});
+        const res=await way.post("answer",{key:card.key,value});
         if(!current() || item.acknowledged)return;
         if(res.ok){
-          result.textContent=tr`Sent to the workbench. Waiting for the controller to confirm.`;
+          result.textContent=tr`Sent to the Hub. Waiting for the controller to confirm.`;
           return;
         }
         result.textContent=tr`The request expired or the connection dropped. Please check in the chat it came from.`;
@@ -165,8 +173,8 @@ export function decisions(id,name,post,fill){
       item.uncertain=true;
       counts();
     }
-    box.append(node("p",say(card.title)));
-    if(card.impact)box.append(node("p",say(card.impact)));
+    box.append(told("p",say(card.title),id));
+    if(card.impact)box.append(told("p",say(card.impact),id));
     if(card.kind==="command")box.append(node("small",tr`Allows only the command above, once. If you deny it, this step does not run.`));
     if(card.kind==="network")box.append(node("small",tr`If you allow this, the current task can go online several times. If you deny it, this request is turned down.`));
     const actions=document.createElement("div");
@@ -175,23 +183,43 @@ export function decisions(id,name,post,fill){
       actions.append(button(tr`Deny`,()=>submit("decline")),
         button(card.kind==="command"?tr`Allow once`:tr`Allow network for this turn`,()=>submit("accept")));
     }else if(card.questions){
+      const draft=card.kind==="draft",own=[];
       const fields=card.questions.map(q=>{
-        const label=node("label",q.title), pick=document.createElement("select");
+        const label=node("label",""), pick=document.createElement("select");
+        label.append(chineseView?told("span",q.title,id):q.title);
         pick.append(new Option(tr`Please choose`,""));
-        q.options.forEach((o,i)=>pick.append(new Option(o.label+(o.description?" · "+o.description:""),String(i))));
+        q.options.forEach((o,i)=>{
+          const option=new Option("",String(i));
+          pick.append(option);
+          whenShown(option,o.label+(o.description?" · "+o.description:""),id,words=>{option.text=words;},{now:true});
+        });
         const other=document.createElement("input");
         other.placeholder=tr`Type an answer`;
         other.maxLength=500;
         if(q.options.length)label.append(pick);
         if(q.free)label.append(other);
         box.append(label);
-        return ()=>q.free && other.value.trim()?other.value.trim():pick.value===""?null:Number(pick.value);
+        // An answer in the owner's words goes to the AI at once. What only fills the draft becomes English there.
+        let field=null;
+        if(q.free&&!draft){
+          const swap=button("",()=>{}),line=node("div","");
+          line.className="row";
+          own.push(field=tongue({text:other,swap,hint:words=>{result.textContent=words;},...way}));
+          line.append(...promptSwitch(way.about),swap);
+          box.append(line);
+        }
+        return ()=>q.free && other.value.trim()?(field?.words()??other.value).trim():pick.value===""?null:Number(pick.value);
       });
-      const draft=card.kind==="draft";
-      actions.append(button(draft?tr`Put into this controller’s draft`:tr`Send choices`,()=>{
+      let writing=false;
+      actions.append(button(draft?tr`Put into this controller’s draft`:tr`Send choices`,async()=>{
+        if(!current()||writing)return;
+        if(fields.some(fn=>fn()===null)){result.textContent=tr`Please answer every question first.`;return;}
+        writing=true;
+        try{for(const one of own)await one.ready();}
+        catch(err){result.textContent=err.message;return;}
+        finally{writing=false;}
         if(!current())return;
         const values=fields.map(fn=>fn());
-        if(values.includes(null)){result.textContent=tr`Please answer every question first.`;return;}
         if(!draft)return submit(values);
         const response=values.map((v,i)=>card.questions[i].title+" "+(typeof v==="number"?card.questions[i].options[v].label:v)).join("\n");
         if(!fill(response)){result.textContent=tr`Finish dictating first, and check that the draft is not too long.`;return;}
@@ -234,7 +262,7 @@ export function decisions(id,name,post,fill){
       add({kind:"draft",key:"draft",title:tr`Your choices go into the draft. Check it before you send.`,questions:data.questionDrafts});
     }
     if((data.needsInput || data.waitingForOwner) && !entries.size){
-      add({kind:"native",key:"waiting",title:tr`The workbench cannot see the details. Open this controller’s chat in the Codex app.`});
+      add({kind:"native",key:"waiting",title:tr`The Hub cannot see the details. Open this controller’s chat in the Codex app.`});
     }
   }
   return {update,reset};

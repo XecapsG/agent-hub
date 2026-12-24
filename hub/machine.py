@@ -125,6 +125,33 @@ def plain(link, root):
     return text[len(base):] if text.lower().startswith(base.lower()) else text
 
 
+def savable(name):
+    """A name for a new file that came from somebody else, without what Windows would read as something else, see reserved()."""
+    if not WINDOWS:
+        return name
+    name = re.sub(r'[:*?"<>|]', "_", name).rstrip(". ")
+    return "_"+name if name.partition(".")[0].rstrip(" ").upper() in DEVICES else name
+
+
+def led_away(path):
+    """Whether this name leads somewhere else: a link, or a junction, which anybody can make on Windows and which does not count as a link."""
+    return path.is_symlink() or path.is_junction()
+
+
+def version(path):
+    """Changes with every write to a database of SQLite, by any process. On Linux nobody may open and close the file for this: that would drop
+    the locks of this process on it. On Windows locks belong to who opened the file, and the time of a file that others have open may be late
+    and is coarse, so the counter in the head of the file says it: https://www.sqlite.org/fileformat.html#file_change_counter"""
+    if not WINDOWS:
+        info = os.stat(path)
+        return info.st_ino, info.st_size, info.st_mtime_ns
+    fd = os.open(path, os.O_RDONLY | OURS)
+    try:
+        return os.read(fd, 28)[24:]
+    finally:
+        os.close(fd)
+
+
 def aside(path):
     """Whether Windows hides this folder from its owner, such as AppData. Linux does that by a dot in front of the name."""
     try:
@@ -252,6 +279,8 @@ ALONE = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PR
 PYTHON = (sys.executable, "-X", "utf8", "-B") if WINDOWS else ("/usr/bin/python3", "-B")
 # In front of a program that has to end with the process that starts it, however that ends. On Windows gather() does this for all of them.
 TIED = () if WINDOWS else ("/usr/bin/setpriv", "--pdeathsig", "KILL", "--")
+# In front of a program that may take its time. Windows has none of these. There it runs like any other.
+GENTLE = () if WINDOWS else ("nice", "-n", "15", "ionice", "-c", "3")
 JOB = None  # Open as long as this process lives, which is all that it does.
 
 
@@ -313,6 +342,16 @@ def end_all(process):
     process.kill()
 
 
+def few_heaps():
+    """The C library of Linux gives many threads many heaps that stay large. Two are enough (M_ARENA_MAX). Windows does nothing like that."""
+    if WINDOWS:
+        return
+    import ctypes
+    libc = ctypes.CDLL(None)
+    if hasattr(libc, "mallopt"):
+        libc.mallopt(-8, 2)
+
+
 # ---- where programs lie, and how they are kept running
 
 SYSTEMD = not WINDOWS  # Whether systemd keeps the page and the chats running. Otherwise controller/services.py does.
@@ -365,6 +404,15 @@ def typed(path):
     if WINDOWS:
         return f'& "{path}"'
     return "~/"+str(path.relative_to(Path.home())) if path.is_relative_to(Path.home()) else str(path)
+
+
+def there(folder, home, command):
+    """The line for a terminal that runs a command in this folder. The PowerShell that Windows brings along knows no `&&`."""
+    if WINDOWS:
+        return "cd '"+str(folder).replace("'", "''")+"'; "+command
+    from shlex import quote
+    place = "~/"+quote(str(folder.relative_to(home))) if folder.is_relative_to(home) else quote(str(folder))
+    return f"cd {place} && {command}"
 
 
 def startup():

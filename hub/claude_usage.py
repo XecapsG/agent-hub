@@ -17,7 +17,6 @@ import os
 from pathlib import Path
 import re
 import stat
-import sys
 import time
 
 from . import machine
@@ -185,8 +184,7 @@ def collect(store, home, names=NAMES, pause=PAUSE, root=None):
 
 def start():
     """One pass in a process of its own, so that it never holds up the service."""
-    return command(["nice", "-n", "15", "ionice", "-c", "3", "env", "PYTHONPATH="+str(ROOT), sys.executable,
-                    "-m", "hub.claude_usage"], timeout=1800)
+    return command([*machine.GENTLE, *machine.PYTHON, "-m", "hub.claude_usage"], timeout=1800, cwd=ROOT)
 
 
 def main():

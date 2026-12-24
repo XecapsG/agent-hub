@@ -16,9 +16,9 @@ import time
 from urllib.parse import urlsplit
 
 from hub import devices, machine, qr
-from hub.config import either, listen
+from hub.config import either, listen, no_port
 from hub.names import BRAND, ORIGIN, SLUG, WAY
-from hub.server import ASSETS, MOVED, PUBLIC, STATIC, Handler, entry, named, serve as run
+from hub.server import ASSETS, MOVED, PUBLIC, STATIC, Handler, entry, named, serve as run, versioned
 from hub.store import Problem, require
 from .gateway import OwnerHandler
 
@@ -280,7 +280,7 @@ class DeviceHandler(OwnerHandler):
         path = urlsplit(self.path).path
         if self.page(path):
             self.extra = [self.door.baked(self.key)]
-            return self.reply(200, named((STATIC/"ultra.html").read_bytes()).replace(BOOT, MARK+BOOT, 1), "text/html")
+            return self.reply(200, versioned(named((STATIC/"ultra.html").read_bytes())).replace(b'<script src=', MARK+b'<script src=', 1), "text/html")
         if path == "/login/devices":
             with self.told():
                 self.reply(200, listing(self.server.store, self.device["id"]))
@@ -329,6 +329,8 @@ class LocalServer(machine.Loopback, ThreadingHTTPServer):
 
 def serve(store, cfg, tcp=None):
     tcp = listen(ORIGIN, cfg["owners"], tcp)
+    if not (tcp or machine.SOCKETS):
+        raise no_port()
     door = Door(store, ORIGIN)
     threading.Thread(target=door.keep, daemon=True).start()
     handler = type("Entrance", (DeviceHandler,), {"door": door})

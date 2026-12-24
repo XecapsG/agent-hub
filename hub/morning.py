@@ -151,10 +151,12 @@ def text(store, cfg, day, now):
             rows = [*given.get(part, ()), *(open_.get(space, []) if part == "waits" else [])] if given or part == "waits" else facts.get(part, [])
             body += bullets(title, rows)
         body += bullets("Reports of the last day", news.get(space, []))
+        if row.get("problem"):  # Silence would read as "nothing new".
+            body = ["", "Its board could not be read, so finished and stuck work is missing here.", *body]
         if not body:
             silent.append(name)
             continue
-        if not given:
+        if not given and not row.get("problem"):
             body = ["", "The controller gave no lines. This is what its board says.", *body]
         parts.append("\n".join([f"## {name}", *body]))
     late = [f"{r['title']} (promised {clock(r['at'])}{', question '+str(r['ask']) if r['ask'] else ''})" for r in owed(store)]
@@ -177,7 +179,7 @@ def request(store, space, due, now):
 def moved(row, news):
     """Whether it is worth waking the controller. Every question to it costs quota."""
     counts = row.get("counts", {})
-    return bool(row["space"] == "host" or row.get("today") or counts.get("working") or counts.get("quiet") or row["questions"] or news.get(row["space"]))
+    return bool(row["space"] == "host" or row.get("problem") or row.get("today") or counts.get("working") or counts.get("quiet") or row["questions"] or news.get(row["space"]))
 
 
 def step(store, cfg, now=None):

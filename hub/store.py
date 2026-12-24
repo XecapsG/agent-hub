@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import sys
+import threading
 import time
 from contextlib import contextmanager
 from datetime import date
@@ -105,6 +106,7 @@ CREATE TABLE IF NOT EXISTS briefs (
 CREATE TABLE IF NOT EXISTS brief_reminders (space TEXT PRIMARY KEY, at REAL NOT NULL, text TEXT NOT NULL, sent REAL);
 CREATE TABLE IF NOT EXISTS wait_reminders (space TEXT PRIMARY KEY, at REAL NOT NULL, text TEXT NOT NULL, sent REAL);
 CREATE TABLE IF NOT EXISTS prompt_calls (at REAL NOT NULL, kind TEXT NOT NULL, ai TEXT NOT NULL, cached INTEGER NOT NULL, fresh INTEGER NOT NULL, written INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS shown (digest TEXT PRIMARY KEY, text TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS mornings (day TEXT NOT NULL, space TEXT NOT NULL, lines TEXT NOT NULL, at REAL NOT NULL, actor TEXT NOT NULL, PRIMARY KEY(day,space));
 CREATE TABLE IF NOT EXISTS morning_days (day TEXT PRIMARY KEY, asked REAL, report INTEGER REFERENCES reports(id));
 CREATE TABLE IF NOT EXISTS owed (id INTEGER PRIMARY KEY AUTOINCREMENT, space TEXT NOT NULL, title TEXT NOT NULL, ask INTEGER, at REAL NOT NULL, closed REAL);
@@ -191,9 +193,13 @@ def locked(exc, step):
 
 class Store:
     patience = 10  # Seconds to wait for another writer.
+    threads = {}  # By file: what each thread has open there.
+    wrote = 0  # Transactions of this process, over all databases.
 
     def __init__(self, path):
-        self.path = path
+        # The server and the chats (controller/seat.py) each have a Store of the same file, and one calls the other. The open read of a
+        # thread belongs to the file, or an inner read waits as described in db() and everything stands still for `patience` seconds.
+        self.path, self.reading = path, Store.threads.setdefault(os.path.abspath(path), threading.local())
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         try:
             os.close(os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | machine.OURS, 0o600))
@@ -226,6 +232,14 @@ class Store:
                     except sqlite3.OperationalError as exc:
                         if "duplicate column" not in str(exc):
                             raise
+            # The owner's words before the page put an answer or a question back into English, as `said` of seat_messages.
+            for table in ("asks", "ask_notes"):
+                if "said" not in {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}:
+                    try:
+                        db.execute(f"ALTER TABLE {table} ADD COLUMN said TEXT NOT NULL DEFAULT ''")
+                    except sqlite3.OperationalError as exc:
+                        if "duplicate column" not in str(exc):
+                            raise
             # Every seat asks for its next message once a second.
             db.execute("CREATE INDEX IF NOT EXISTS seat_waiting ON seat_messages(seat,id) WHERE role='owner' AND delivered IS NULL")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS seat_refs ON seat_messages(seat,ref) WHERE ref IS NOT NULL")
@@ -234,16 +248,36 @@ class Store:
 
     @contextmanager
     def db(self, write=False):
+        # A read inside another block of this thread uses its connection. With one of its own it would wait behind a writer
+        # that waits for the outer read to end, and all three would stand still until the patience runs out.
+        outer = getattr(self.reading, "db", None)
+        if outer and not write:
+            yield outer
+            return
         db = sqlite3.connect(self.path, timeout=self.patience)
         db.row_factory = sqlite3.Row
+        inside = self.writing()
         try:
             with db:
                 db.execute("PRAGMA foreign_keys=ON")
                 if write:
                     db.execute("BEGIN IMMEDIATE")
+                self.reading.db, self.reading.write = db, inside or write
                 yield db
         finally:
+            self.reading.db, self.reading.write = outer, inside
             db.close()
+            if write:
+                Store.wrote += 1
+
+    def stamp(self):
+        """Changes with every write of any process, and costs next to nothing."""
+        # The clock of an older kernel misses a second write within a few milliseconds. The own ones are counted.
+        return machine.version(self.path), Store.wrote
+
+    def writing(self):
+        """Whether this thread is inside a transaction, so that it may see what no stamp tells."""
+        return getattr(self.reading, "write", False)
 
     def backup(self, keep=7):
         """One complete copy a day beside the database, for a damaged file or a mistaken change."""
@@ -363,7 +397,7 @@ class Store:
                     AND json_extract(value,'$.action')='review' AND json_extract(value,'$.id')=?
                     AND json_extract(value,'$.pin')=?""",
                     ("coord/"+value["space"]+"/*",value["id"],value["pin"])).fetchone()[0]
-                require(count < 2, "This version was already sent for review twice. Please check the original workbench")
+                require(count < 2, "This version was already sent for review twice. Please check the project’s workbench")
             if not db.execute("INSERT OR IGNORE INTO cache VALUES(?,?,?)",
                               (name, time.time(), dump(value))).rowcount:
                 return json.loads(db.execute("SELECT value FROM cache WHERE name=?", (name,)).fetchone()[0])

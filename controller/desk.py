@@ -21,7 +21,7 @@ import threading
 import time
 import uuid
 
-from hub import briefs, contexts, engines, health, machine, providers, shifts, usage
+from hub import briefs, contexts, engines, health, machine, mcp, providers, shifts, usage
 from hub.config import either
 from hub.names import BRAND, LANGUAGE, LOGIN, SLUG, unit
 from hub.store import Problem
@@ -35,6 +35,7 @@ BRIEFS = HERE/"controller/briefs"
 DENIED = ("Bash(sudo *)", "Bash(su *)", "Bash(pkexec *)", "Bash(doas *)", *machine.DENIED)
 ANSWERED = "This was answered before the restart, but the answer may not show here. Send “Say it again” to hear it once more."
 SILENT = 600
+STOPPED = "Stopped by you."
 RESTARTED = "Just restarted, and the last message may be unfinished. Send “Go on” to continue."
 ROLE = """You are the controller of {title}, chosen by the owner. This session is the only holder of that seat.
 Your messages come from the owner's private {brand} workspace. The Hub checked the owner's {login} before
@@ -47,7 +48,7 @@ action: go on with the rest and tell the owner what was refused. Never use sudo 
 gave standing approval for assigned, routine work on private entries, so do not ask about each step. Stop for the
 owner only for publication to the open internet, deletion of earlier work or production data, new spending and
 administrator steps. Open agents in your own project as the task needs and approve their routine requests yourself.
-When something goes beyond the owner's instruction or your project, send the request to the host controller ({host} controller), who decides or asks the owner. The owner can name who does a task (Codex, Gemini or Claude). Follow that choice, and choose
+When something goes beyond the owner's instruction or your project, send the request to the host controller ({host}), who decides or asks the owner. The owner can name who does a task (Codex, Gemini or Claude). Follow that choice, and choose
 yourself when none is given. Give bulk reading to helpers and keep their conclusions, so this context lasts.
 Context sizes for new workers: `{hub} context {target} worker|reviewer claude|codex` prints the
 owner's current choice. When a big task or a version the owner would want to look at is finished, run once
@@ -73,8 +74,8 @@ plain {language} with your recommendation. Add --waiting "what stands still" onl
 it spends money and --public when it reaches the open internet. When the owner has to type a
 command, give it with --run 'COMMAND', whole and on one line: the card shows it with a copy button, so nobody has to look for it in the
 chat. Go on with everything that does not depend on it and never stop
-a turn just to wait. The answer arrives as a message that starts with [Decision]; `ask {target} --list` shows it too, also after a
-restart. [A question first] is a question back and no answer: reply with `ask {target} --explain ID "..."`, which adds it to the entry. When
+a turn just to wait. The answer arrives as a message that starts with [DECISION]; `ask {target} --list` shows it too, also after a
+restart. [QUESTION BACK] is a question back and no answer: reply with `ask {target} --explain ID "..."`, which adds it to the entry. When
 the owner answers in the chat instead, close the entry at once with `ask {target} --answered ID "their own words"`, so nothing is
 asked twice. The owner can put an entry off, so do not ask again. An unanswered question is never a yes, also after its --until
 has passed, and an answer covers only its own question. No task may wait for the owner without saying what they should do: name it
@@ -108,7 +109,7 @@ Nobody can answer a permission prompt here. Do not retry or work around a refuse
 what was refused. Never use sudo or administrator access. Stop for the owner only for publication to the open internet, deletion
 of earlier work or production data, new spending and administrator steps. Everything you ask the owner also goes into their list,
 Decisions, once, with `{hub} ask {target} --question "..." [--option "..." --recommend N] --why "..." --meanwhile "..."`. The answer
-arrives as a message that starts with [Decision]. An unanswered question is never a yes."""
+arrives as a message that starts with [DECISION]. An unanswered question is never a yes."""
 
 
 def role(target):
@@ -132,6 +133,7 @@ def folder(root):
 # A program that ends with the seat process, however that ends. Two sessions must never answer in one chat.
 TIED = machine.TIED
 SHIFT = "shift"
+LEFT = 3  # Seconds after a stop.
 PAUSE = 1  # Seconds after a pass that the database refused.
 
 
@@ -149,7 +151,11 @@ class Desk:
         self.busy = self.stopping = self.turn = False
         # Owner messages sent to the session: not yet acknowledged by it, and acknowledged but not yet answered to.
         self.waiting, self.heard = {}, []
+        self.retried = set()  # Messages that a turn did not take and that went out a second time.
         self.beat = self.sent = 0
+        # When the last turn ended, whether the owner has stopped the running one, and when to say who goes on after that.
+        self.rested, self.halted, self.left = time.time(), False, None
+        self.wish = None  # When the owner pressed Stop, from the moment the database has noted that it was heard.
 
     def session(self):
         """Return the pinned id and whether Claude Code already has that conversation."""
@@ -360,6 +366,8 @@ class Desk:
                                                   if isinstance(w, dict) and type(w.get("utilization")) in (int, float)})
         elif kind == "system" and event.get("subtype") == "init":
             self.busy = self.turn = True
+            with contexts.heartbeat():
+                mcp.heard(self.store, self.target, event, time.time())
         elif kind == "system" and event.get("subtype") == "background_tasks_changed":
             # Helpers and background commands live in the session's own process.
             self.tasks = event.get("tasks") or []
@@ -373,7 +381,9 @@ class Desk:
             self.compacted(facts)
         elif kind == "result":
             text = self.pending
-            if event.get("is_error"):
+            # A turn that was already over when the request came has ended by itself.
+            halted = self.halted and str(event.get("terminal_reason") or "aborted").startswith("aborted")
+            if event.get("is_error") and not halted:
                 note = event.get("result")
                 note = note if isinstance(note, str) and note.strip() and note != text else ""
                 text = "\n\n".join(filter(None, (text, hook.BROKEN+note[:600])))
@@ -382,14 +392,71 @@ class Desk:
             elif self.shown:
                 self.put({"ref": self.shown, "final": True})
             if event.get("message_undelivered"):
-                # Not in the conversation. The next session gets it.
-                self.heard.clear()
+                self.missed(halted)
             self.arrive()
             # A message that came too late for this turn starts the next one.
             self.shown, self.turn, self.busy = None, False, bool(self.waiting)
-            if not event.get("is_error"):
+            self.ended(halted)
+            if not event.get("is_error") and not halted:
                 self.standing()
         self.beat = 0
+
+    def missed(self, halted):
+        """A turn ended without its message, so that is not in the conversation. It goes out once more, and after that the next session gets it.
+        What the owner has stopped does not begin again by itself."""
+        if halted:
+            self.heard.clear()
+        elif not self.heard and self.waiting:
+            # Not even acknowledged. The oldest one began this turn.
+            self.heard.append(self.waiting.pop(next(iter(self.waiting))))
+        for number in self.heard:
+            if number not in self.retried and number != SHIFT:
+                self.retried.add(number)
+                self.log.held.discard(number)
+        self.heard.clear()
+
+    # ---- the owner's Stop
+
+    def asked_to_stop(self):
+        """Pass on the owner's request, once, and only to a turn that ran when they made it. A message the turn has not read yet begins the next one."""
+        if self.halted:
+            return  # This turn is ending already. A second tap is too late once it has.
+        at, asked = self.store.cache(seat.STOP+self.target)
+        if asked:
+            self.store.cache_put(seat.STOP+self.target, time.time(), None)
+            self.wish = at
+        # That may have waited for a busy database, and the turn may have ended meanwhile. So decide only now, with everything heard.
+        if not self.wish or not self.events.empty():
+            return
+        if self.wish <= self.rested or not self.busy:
+            self.wish = None
+        elif self.stoppable():
+            self.wish, self.halted = None, True
+            self.halt()
+
+    def stoppable(self):
+        return self.turn
+
+    def halt(self):
+        """The interrupt request of the stream-json protocol, the one that interrupt() of the Agent SDK sends. The program goes on running.
+        https://code.claude.com/docs/en/agent-sdk/typescript#sdkcontrolinterruptresponse"""
+        self.child.stdin.write(json.dumps({"type": "control_request", "request_id": uuid.uuid4().hex, "request": {"subtype": "interrupt"}})+"\n")
+        self.child.stdin.flush()
+
+    def ended(self, halted):
+        """A turn is over. The owner sees who has ended it."""
+        self.rested, self.halted = time.time(), False
+        if halted:
+            self.tell(STOPPED, author="hub")
+            self.left = time.monotonic()+LEFT
+
+    def going_on(self):
+        """Claude Code ends the helpers of a stopped turn a moment later. Whoever still runs after that is named."""
+        if self.left and time.monotonic() >= self.left:
+            self.left = None
+            if self.helpers:
+                names = ", ".join(h["title"] or h["id"][:8] for h in self.helpers)
+                self.tell(f"These helpers go on: {names}.", final=not self.busy, author="hub")
 
     def standing(self, refusal=None, reset=None):
         """Note whether the account still serves this chat, for the suggestion on the page. It never holds up an answer."""
@@ -470,6 +537,8 @@ class Desk:
             self.heard += self.waiting.values()
             self.waiting, self.busy = {}, False
             self.arrive()
+        self.asked_to_stop()
+        self.going_on()
         self.report()
         if not self.busy and not self.tasks and self.wanted() != (self.applied, self.engine):
             self.close()
@@ -544,6 +613,9 @@ def work(target, kind):
                     desk = StandIn(target, store)
                 # A stop that came just now has reached only the one before.
                 desk.stopping = stopping
+                with contexts.heartbeat():
+                    # A window has no such request, only its Escape key, which means something else once the turn is over.
+                    store.cache_put(seat.STOPS+target, time.time(), not desk.WINDOW)
                 desk.run()
                 return
             except shifts.Relieved:

@@ -254,14 +254,14 @@
     if(body.undo)return offered("undo/"+body.undo)||refuse(409,"sent");
     if(body.answers){
       const open=new Set(story.docs.asks.asked.map(item=>item.id));
-      const refused=[];
+      const saved=[],refused=[];
       let answer={};
       for(const one of body.answers){
         const words=(one.words||"").trim();
         const done=open.has(one.id)&&offered(`decide/${one.id}/${one.choice||0}/${words?"w":""}`,said(words));
-        if(done)answer=done;else refused.push({id:one.id,reason:told("settled")});
+        if(done){answer=done;saved.push(one.id);}else refused.push({id:one.id,reason:told("settled")});
       }
-      return {...answer,refused};
+      return {...answer,saved,refused};
     }
     if("later" in body)return offered(`later/${body.entry}/${body.later}`)||cannot();
     if("question" in body){

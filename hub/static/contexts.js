@@ -1,9 +1,8 @@
 import {tr} from "./lang.js";
-import {api,esc,when} from "./ui.js";
+import {aged,ago,api,esc,reading} from "./ui.js";
 import {targets as table} from "./targets.js";
 
 // A session that a project connects itself has its size there.
-const targets=table.filter(t=>!t.ai);
 const roles={manager:tr`Controller`,worker:tr`Worker`,reviewer:tr`Review`};
 const providers={claude:"Claude",codex:"Codex"};
 const steps=[200,272,300,400,500,600,750,872,1000];
@@ -19,15 +18,16 @@ function choices(row){
 }
 function usage(live,target){
   if(!live)return target.kind==="agent"?tr`Usage shows after the next start`:tr`Usage shows after the controller’s next start`;
-  const time=live.fresh?tr`just updated`:tr`reading from ${when(live.at)}`;
-  if(!live.used)return tr`No reading yet`+" · "+time;
-  return `<meter min="0" max="${live.size}" value="${Math.min(live.used,live.size)}"></meter>${tr`${kilo(live.used)} / ${kilo(live.size)} used`} · ${time}`;
+  if(!live.used)return tr`No reading yet`+" · "+ago(live.at);
+  const line=`<meter min="0" max="${live.size}" value="${Math.min(live.used,live.size)}"></meter>${tr`${kilo(live.used)} / ${kilo(live.size)} used`}`;
+  // A chat that rests keeps its size. Only while it works does a number that stands still say too little.
+  return live.busy?reading(live,line+" · "+ago(live.at)):`<span ${aged(live.at)}>${line}</span>`;
 }
 export async function contextsPage(toast=()=>{}){
   const root=document.createElement("div");
   root.className="contexts-page";
   function draw(data){
-    root.innerHTML=("<p>"+tr`This is how long a chat may get before older content is compacted. A larger size remembers more, but every turn uses more quota.`+"</p>"+targets.map(target=>`<section class="card stack"><h2>${esc(target.title)}</h2>
+    root.innerHTML=("<p>"+tr`This is how long a chat may get before older content is compacted. A larger size remembers more, but every turn uses more quota.`+"</p>"+table.filter(t=>!t.ai).map(target=>`<section class="card stack"><h2>${esc(target.title)}</h2>
         <p class="context-live">${usage(data.live[target.id],target)}</p>
         ${data.items.filter(r=>r.space===target.id).map(r=>`<label class="row"><span>${duty(target,r.role)} · ${providers[r.provider]}</span>
           <select data-key="${esc([r.space,r.role,r.provider].join("/"))}" aria-label="${tr`${esc(target.title)} ${duty(target,r.role)} ${providers[r.provider]} context`}">${choices(r)}</select></label>`).join("")}
@@ -45,7 +45,8 @@ export async function contextsPage(toast=()=>{}){
       toast(tr`Saved`);
     }catch(error){
       toast(error.message);
-      draw(await api("contexts"));
+      // What was not saved must not look chosen.
+      await api("contexts").then(draw,()=>{box.value=[...box.options].find(o=>o.defaultSelected).value;box.disabled=false;});
     }
   };
   return root;

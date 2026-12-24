@@ -76,12 +76,7 @@ def yes(question, default=True):
 
 def translated(text):
     """A sentence of the server in the language of this terminal. A copy that is English throughout has no such table."""
-    table, key = ROOT/"hub/static/english.js", json.dumps(text, ensure_ascii=False)+":"
-    if config.tongue() == "en" and table.is_file():
-        for row in table.read_text().splitlines():
-            if row.startswith(key):
-                return json.loads(row[len(key):].rstrip().rstrip(","))
-    return text
+    return config.english(text) if config.tongue() == "en" else text
 
 
 # ---- 1. this computer
@@ -203,6 +198,8 @@ def a_folder(text):
 
 def an_address(text):
     config.listen(text.rstrip("/"), ["me"])
+    if text.startswith("https:") and not machine.SOCKETS:
+        raise config.no_port()
     return text.rstrip("/")
 
 
@@ -227,8 +224,11 @@ def settings():
         data["sign_in"] = "device"
     if not data.get("address"):
         port = next((port for port in range(PORT, PORT+50) if machine.free(port)), PORT)
-        say("   "+"The page opens on this computer only. For other computers see docs/security.md, or type its https address now.")
+        say("   "+("The page opens on this computer only. For other computers see docs/security.md, or type its https address now." if machine.SOCKETS else
+                   "The page opens on this computer only."))
         data["address"] = ask("Address of the page", f"http://127.0.0.1:{port}", an_address)
+    elif data["sign_in"] == "device" and data["address"].startswith("https:") and not machine.SOCKETS:
+        raise Stop(str(config.no_port()))  # Somebody has written it by hand. The page would end again and again.
     if data == before:
         say("   ✓ "+"complete, nothing changed")
         return
@@ -367,6 +367,7 @@ def new_project(store, cfg):
     while True:
         folder = ask("Folder of your first project (one that is there, or a new name)", "" if there else "first-project")
         if not folder:
+            say("   "+"Type one of the names above, or a new name.")
             continue
         title = ask("Its name on the page", re.sub(r"[\W_]+", " ", folder).strip().title()[:16].strip())
         purpose = ask("What is it for? One sentence (Enter: you say so in the first message)")

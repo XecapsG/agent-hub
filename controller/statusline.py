@@ -40,7 +40,7 @@ if __name__ == "__main__":
         text = sys.stdin.read()
         used = reading(text)
         if used:
-            print(f"context {used//1000}K / {size//1000}K")
+            print(f"Context {used//1000}K / {size//1000}K")
             record(path, target, used, size, int(sys.argv[4]) if len(sys.argv) > 4 else None)
         quota = limits(text)
         if quota:

@@ -1,13 +1,17 @@
 """Many chats through one connection: hub/static/lane.js in Node against the real handler, with breaks and a restart of the server."""
 from http.server import ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
+import re
 import shutil
+import socket
 import subprocess
 import threading
 import time
 import unittest
 from unittest import mock
+import zlib
 
 from controller import lanes
 from controller.gateway import OwnerHandler
@@ -112,6 +116,73 @@ class Server(ThreadingHTTPServer):
 
 class LaneTests(unittest.TestCase):
     def test_nothing_is_lost_or_doubled(self):
+        self.talk("node")
+
+    def test_nor_in_a_browser_that_gets_it_packed(self):
+        self.talk("Chrome/140")
+
+    def test_a_small_event_is_not_held_back_in_a_packed_lane(self):
+        truth = Truth()
+        server = Server(truth)
+        self.addCleanup(server.end)
+        # No sign of life pushes a line out that waits.
+        beat = mock.patch.object(lanes, "BEAT", 60)
+        beat.start()
+        self.addCleanup(mock.patch.stopall)
+        truth.said[CHATS[0]] = ["The page asks the server for all that was said. "*4]*200
+
+        def post(path, body, *more):
+            link = socket.create_connection(("127.0.0.1", server.server_port), 5)
+            self.addCleanup(link.close)
+            data = json.dumps(body).encode()
+            link.sendall("\r\n".join([f"POST {path} HTTP/1.1", "Host: x", "X-Hub: 1", "Content-Type: application/json", f"Content-Length: {len(data)}", "Accept-Encoding: gzip", *more,
+                                      "", ""]).encode()+data)
+            return link
+
+        def head(link):
+            got = b""
+            while b"\r\n\r\n" not in got:
+                got += link.recv(1)
+            return got
+        chrome, name = "User-Agent: Mozilla/5.0 AppleWebKit/537.36 Chrome/140.0 Safari/537.36", "b"*32
+        lane = post("/controller/lane", {"lane": name}, chrome)
+        self.assertIn(b"Content-Encoding: gzip", head(lane))
+        unpack, sizes = zlib.decompressobj(31), []
+
+        def line():
+            """What can be read after the pieces that have come, without waiting for a further one."""
+            text = b""
+            while not text.endswith(b"\n") or not text.strip():
+                piece = lane.recv(1 << 20)
+                sizes.append(len(piece))
+                text += unpack.decompress(piece)
+            return [json.loads(one) for one in text.splitlines() if one.strip()]
+        self.assertEqual(line(), [{}])
+        self.assertIn(b" 202 ", head(post("/controller/watch", {"ticket": "good", "target": CHATS[0]}, chrome, f"X-Lane: {name}/1")))
+        sizes.clear()
+        rows = []
+        while not any("turns" in row.get("data", "") for row in rows):
+            rows += line()
+        self.assertLess(sum(sizes), 4000)  # Of 40 KB.
+        server.ended = True
+        while "end" not in rows[-1]:
+            rows += line()
+        opened = server.RequestHandlerClass.lanes.find("owner", name)
+        for n in range(20):
+            begun = time.monotonic()
+            opened.put(2, data=f"small {n}")
+            self.assertEqual(line(), [{"id": 2, "data": f"small {n}"}])
+            self.assertLess(time.monotonic()-begun, 1)
+        lane.close()
+        beat.stop()
+        # Safari, every browser on an iPhone, and whoever does not ask for it get plain text.
+        for n, agent in enumerate(("Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 Version/19.0 Mobile Safari/604.1", "Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 CriOS/140.0 Mobile Safari/604.1", "node")):
+            plain = post("/controller/lane", {"lane": str(n)*32}, "User-Agent: "+agent)
+            self.assertIsNone(re.search(b"Content-Encoding", head(plain)))
+            self.assertEqual(plain.recv(3), b"{}\n")
+            plain.close()
+
+    def talk(self, agent):
         truth, stop = Truth(), threading.Event()
         servers = [Server(truth)]
         port = servers[0].server_port
@@ -124,7 +195,7 @@ class LaneTests(unittest.TestCase):
                 truth.add(CHATS[n*7 % 9])
         talker = threading.Thread(target=talk, daemon=True)
         talker.start()
-        node = subprocess.Popen([shutil.which("node"), str(HERE/"lane_check.mjs"), f"http://127.0.0.1:{port}", *CHATS], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        node = subprocess.Popen([shutil.which("node"), str(HERE/"lane_check.mjs"), f"http://127.0.0.1:{port}", *CHATS], env={**os.environ, "AGENT": agent}, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True)
         self.addCleanup(lambda: (node.kill(), node.wait(), node.stdin.close(), node.stdout.close(), node.stderr.close()))
         seen = []

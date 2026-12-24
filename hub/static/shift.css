@@ -4,7 +4,7 @@
 .duty[data-holder=codex] {--who:#7db7ff}
 .duty[hidden] {display:none}
 .duty>i {flex:none;width:8px;height:8px;border-radius:50%;background:var(--who)}
-.duty>span {min-width:0;overflow-wrap:anywhere}
+.duty>span {min-width:0;overflow-wrap:anywhere;background:var(--ground,transparent);box-shadow:var(--feather,none);border-radius:5px}
 .duty[data-holder=codex]>span {color:var(--who)}
 .duty.suggest>span {color:var(--gold)}
 /* Beside the words and not at the right edge, where the floating helper likes to stand. */

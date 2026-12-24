@@ -1,13 +1,13 @@
 """What the English prompts cost: numbers only, one row for each call of controller/english.py. Asked for by the owner on 2026-12-23.
 
-`english` turns Chinese into English, `polish` smooths English that was dictated. Speech becomes text on this server, by its own graphics card, so
+`english` turns Chinese into English, `polish` smooths English that was dictated, `shown` puts what the AIs wrote into Chinese for the page. Speech becomes text on this server, by its own graphics card, so
 that costs no tokens. A row holds the time, the kind, who answered and how many tokens. Never a word, and not in which chat it was.
 """
 import time
 
 from . import machine
 
-KINDS, MAKERS = ("english", "polish"), {"DeepSeek Pro": "deepseek-pro", "DeepSeek": "deepseek", "Claude": "claude"}
+KINDS, MAKERS = ("english", "polish", "shown"), {"DeepSeek Pro": "deepseek-pro", "DeepSeek": "deepseek", "Claude": "claude"}
 # Dollars for a million tokens on workdays 01-04 and 06-10 UTC, half of it at other times: read from its cache, new, written.
 # From DeepSeek's price page on 2026-12-23: deepseek-v4-pro and deepseek-flash. What Claude answers is part of the subscription.
 PRICE = {"deepseek-pro": (.044, 1.32, 3.96), "deepseek": (.006, .3, 1.2)}

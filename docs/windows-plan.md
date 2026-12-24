@@ -24,7 +24,8 @@ at the place that calls it now. "Tried" below means on Linux with `tests/like_wi
 - **Start.** `bin\hub.cmd` finds Python 3.12 or newer (`py -3`, `python`, `python3`), forbids Python's install manager to download one, and runs
   `bin/start.py` with `-X utf8`. The batch file ends before Python starts, so Ctrl+C asks nothing. Whoever starts without UTF-8 is refused.
 - **Page.** 127.0.0.1 only, with the port taken for us alone. No header names a person: `serve` refuses `sign_in: tailscale`, and
-  `local_peer()` is always no. `device` works as on Linux, also behind Tailscale Serve, with its key and the checks of Host and Origin.
+  `local_peer()` is always no. `device` works as on Linux, with its key and the checks of Host and Origin. An https address needs
+  `serve --tcp 127.0.0.1:PORT`, which the supervisor does not give, so `setup` refuses one and `serve` without a port says why it ends.
 - **Locks.** The first byte of the lock file (`msvcrt.locking`). Windows frees it when the process ends.
 - **Files of the projects.** No descriptor-by-descriptor walk there. Instead the true name of the file has to equal the name asked for, before
   and after opening. That refuses links, junctions, `SECRET~1.TXT`, a dot at the end and `name:stream`. Names of devices (`NUL`, `nul.txt`) are refused first.
@@ -41,6 +42,12 @@ at the place that calls it now. "Tried" below means on Linux with `tests/like_wi
   PowerShell tool. There a file without an ending is opened like a document, with nothing done and no error. Both hand the words over in one variable (base64, each word ends with a zero) and `bin/hub.cmd`
   finds Python. So no shell in between reads `&`, `%`, quotation marks, line breaks or `/words` as its own. Git Bash turns the name of a picture that
   exists into one of Windows. A person types `bin\hub.cmd`, because Windows does not let everybody start a `.ps1`. Claude starts PowerShell so that it may.
+- **Files, Git and MCP tools.** The same rules as on Linux. Every file is opened by `beneath`, and a junction in the place of a folder of Git counts as a link.
+  The commands for a terminal are written for PowerShell, whose old version knows no `&&`.
+- **Whether the database has changed.** The time of a file that others have open may be late and is coarse. So the counter in the head of the file is read,
+  which SQLite raises with every write. On Linux nobody may do that: closing the file would drop the locks of the process.
+- **Uploads.** `NUL.txt` gets a `_` in front, and `a:b.txt` becomes `a_b.txt`.
+- **Chinese page.** As the English prompts: a process of its own with UTF-8 and no window.
 - **Morning report.** Python on Windows has no list of time zones. Without the package `tzdata` the report follows the clock of the computer, and `zone` in the settings has no effect.
 - **English prompts.** They work as on Linux: a process of its own with UTF-8 and no window, then Claude as the spare.
 - **AI programs.** Only an `.exe` counts, in the folders of the installers or on the PATH, and never one of the Store.
@@ -55,15 +62,15 @@ empty numbers (hardware, storage, projects, sessions, accounts, the microphone) 
 
 ## hub/machine.py
 
-`started` refuse a start without UTF-8 · `up`, `tongue`, `zone`, `administrator` · `OURS`, `mine`, `private`, `place`, `replace`, `passing`, `plain`, `reserved`, `beneath`, `aside` files ·
+`started` refuse a start without UTF-8 · `up`, `tongue`, `zone`, `administrator` · `OURS`, `mine`, `private`, `place`, `replace`, `passing`, `plain`, `reserved`, `savable`, `led_away`, `beneath`, `version`, `aside` files ·
 `hold` locks · `SOCKETS`, `local_peer`, `free`, `Loopback` who asks and where the page listens · `NEEDED`, `needed`, `environment`, `nest`, `QUIET` variables and
-windows of a program · `GROUP`, `ALONE`, `APART`, `TIED`, `gather`, `ask_to_end`, `end_all`, `ENDINGS` starting and ending · `SYSTEMD`, `startup`, `PROGRAMS`, `EXE`, `which`,
-`typed`, `HUB`, `PYTHON`, `DENIED`, `STANDS_IN`, `LACKS` services and programs · `user`, `library`, `limit`, `TICK`, `PAGE`.
+windows of a program · `GROUP`, `ALONE`, `APART`, `TIED`, `GENTLE`, `few_heaps`, `gather`, `ask_to_end`, `end_all`, `ENDINGS` starting and ending · `SYSTEMD`, `startup`, `PROGRAMS`, `EXE`, `which`,
+`typed`, `there`, `HUB`, `PYTHON`, `DENIED`, `STANDS_IN`, `LACKS` services and programs · `user`, `library`, `limit`, `TICK`, `PAGE`.
 To come (C): `processes`, `load`, `memory`, `disks` for the numbers. Until then the places that read `/proc` find nothing.
 
 ## Rounds
 
-1. **A.** `.github/workflows/windows.yml` on GitHub: the tests of the public copy in nine parts, and `bin\hub.cmd demo` from cmd and PowerShell, from a folder with
+1. **A.** `.github/workflows/windows.yml` on GitHub: the tests of the public copy in ten parts, and `bin\hub.cmd demo` from cmd and PowerShell, from a folder with
    a difficult name, with a look at four addresses, Ctrl+Break, and no file left. Done when all parts pass on 3.12 and 3.14.
 2. **B.** `tests/test_services.py` is one life with a made-up Claude, from a folder with a difficult name: `setup` with prepared answers, the page answers, a second
    supervisor is refused, a message and its answer, a crash in the middle and the start after it, the supervisor ended by force and nothing left, the file of the
@@ -78,6 +85,11 @@ The branch has everything of 2026-12-23 from the main line. Tried on Linux and u
 token counter. The next run covers own wallpapers (`test_wallpapers`), and in `test_machine` the report without time zones and Chinese text on its way to the other process.
 Found and repaired: DeepSeek's balance and the English prompts started Python without UTF-8, so settings with Chinese in them could not be read there; the
 morning report used a zone and a date sign that Windows does not have; the usage page spoke of a graphics card for speech; the sign-in page named only `bin/hub login`.
+
+On 2026-12-24 everything up to 1987ec8 of `second` came in: Chinese speech as English prompts, the Chinese page, Files, Git and MCP tools, Stop, drafts, the phone, packed
+streams. Repaired for Windows on the way, tried on Linux and under the imitation only: `serve` asked the C library of Linux for its heaps and would not have
+started; a file of a project was opened folder by folder; a folder counted for its project only when it was the project itself; the token counter was started
+through `nice` and `ionice`, so it never counted; the Chinese page and `demo --export` started Python without UTF-8. The next run covers `test_files` and `test_mcp` too.
 
 ## Risks
 

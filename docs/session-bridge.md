@@ -4,11 +4,11 @@ A project can show a session that it runs itself, such as a reviewer, in the lef
 owner gets the full chat with files, dictation and the small window. The Hub starts no program of yours and reads no
 folder of yours. Your loop fetches the owner's messages and brings the answers, on this machine and as this user.
 
-`bin/hub session …` prints JSON and returns 0. On an error it returns 1 with one line on stderr.
+`bin/hub session …` prints JSON and returns 0. On an error it returns 1 with one line on stderr, for a wrong option 2.
 
 | Command | What it does |
 | --- | --- |
-| `open PARENT ID --title TEXT --ai NAME [--about TEXT]` | Shows it below the controller `PARENT` (the id of its workspace). `ID`: lower-case letters, digits and `-`. Title at most 16 characters, about at most 120. `--ai` picks the face: `gemini`, `codex`, `claude`, `grok` or `deepseek`. Run it again to change title, about or face. |
+| `open PARENT ID --title TEXT --ai NAME [--about TEXT]` | Shows it below the controller `PARENT` (the id of its workspace). `ID`: at most 24 lower-case letters, digits and `-`, with no `-` at either end, and no word that the page uses itself, such as `tasks`. Title at most 16 characters, about at most 120. `--ai` picks the face: `gemini`, `codex`, `claude`, `grok` or `deepseek`. Run it again to change title, about or face. |
 | `next ID [--wait SECONDS]` | The owner's oldest message without an answer: `{"id": 812, "at": 1798000000.5, "text": "…", "files": ["/absolute/path"], "again": false, "note": ""}`. Waits at most 3600 seconds. **Exit code 3: none came**, nothing is printed. Call it again at once. |
 | `say ID --file TEXT.md [--to MESSAGE] [--key TEXT] [--picture FILE …] [--note]` | Shows Markdown, at most 20000 characters. `--file -` reads standard input. Prints `{"id": 813, "pictures": 0, "already": false}`. |
 | `state ID idle\|busy\|offline` | How the session is. |
@@ -40,8 +40,10 @@ folder of yours. Your loop fetches the owner's messages and brings the answers, 
 
 ## Example
 
+It needs `jq`. `ask-the-session` stands for your own program.
+
 ```sh
-hub=$HOME/hub/bin/hub  # Where the Hub lies
+hub=$HOME/agent-hub/bin/hub  # Where the Hub lies
 $hub session open first neon --title "Critic · Gemini" --ai gemini --about "Looks at pictures and gives an opinion. Changes no files."
 while :; do
   message=$($hub session next neon --wait 300); code=$?

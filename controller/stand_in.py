@@ -58,7 +58,7 @@ Your sandbox refuses the rest. When something is refused, do not try another way
 Everything outside your copy is closed to you on purpose, and the copy leaves out secrets and private records. You belong to
 another company, and the owner decided that they stay here. Never ask anybody to copy or describe their content to you.
 When something needs the owner's decision, enter it with the tool ask_owner in plain {language} and go on with what does not depend on
-it. The answer arrives as a message that starts with [Decision]. An unanswered question is never a yes. Never ask for passwords."""
+it. The answer arrives as a message that starts with [DECISION]. An unanswered question is never a yes. Never ask for passwords."""
 HOST = """
 
 This chat is the host controller's, and its project is the Hub itself. AGENTS.md gives that controller standing rights to deploy, commit,
@@ -75,15 +75,15 @@ Use no tools."""
 TOOLS = [
     {"type": "function", "name": "ask_owner", "description": f"Put one question into the owner's list, Decisions. Plain {LANGUAGE}. No answer comes back now.",
      "inputSchema": {"type": "object", "required": ["question"], "additionalProperties": False, "properties": {
-         "question": {"type": "string", "description": "One line, at most 120 characters"},
+         "question": {"type": "string", "description": f"One line, at most {asks.QUESTION} characters"},
          "options": {"type": "array", "items": {"type": "string"}, "description": "Two to five short answers, or leave it out"},
          "recommend": {"type": "integer", "description": "Number of the option you recommend, from 1"},
-         "why": {"type": "string", "description": "Why it matters, at most 300 characters"},
+         "why": {"type": "string", "description": f"Why it matters, at most {asks.WHY} characters"},
          "meanwhile": {"type": "string", "description": "What goes on without an answer"}}}},
     {"type": "function", "name": "report_to_owner", "description": "Tell the owner about one finished big piece of work, never about small steps.",
      "inputSchema": {"type": "object", "required": ["title", "summary"], "additionalProperties": False, "properties": {
-         "title": {"type": "string", "description": f"One line in {LANGUAGE}, at most 60 characters"},
-         "summary": {"type": "string", "description": f"Plain {LANGUAGE}, at most 600 characters"}}}}]
+         "title": {"type": "string", "description": f"One line in {LANGUAGE}, at most {reports.TITLE} characters"},
+         "summary": {"type": "string", "description": f"Plain {LANGUAGE}, at most {reports.SUMMARY} characters"}}}}]
 WRONG = {"usageLimitExceeded": "Codex has used up its quota too", "rateLimitExceeded": "Codex has used up its quota too", "unauthorized": "Codex has been signed out",
          "serverOverloaded": "the Codex servers are too busy", "modelNotFound": "the model set for Codex cannot be used"}
 BEGUN = "Codex is standing in and Claude has stopped. Codex only prepares changes on its own branch. It does not merge, deploy, delete, publish or spend money."
@@ -296,6 +296,7 @@ class StandIn(Desk):
 
     def __init__(self, target, store, spawn=subprocess.Popen):
         super().__init__(target, store, spawn)
+        self.log.apart = True
         self.serial, self.later = 0, []
         self.thread = self.active = self.limit = self.row = None
         self.into = {}  # The turn each waiting message went into.
@@ -327,7 +328,7 @@ class StandIn(Desk):
         done = subprocess.run([str(CODEX), "sandbox", "-P", PROFILE, "-C", str(place["files"]), *flags, "--", "bash", "-c", TRY, "try",
                                *map(str, paths)], cwd=place["files"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, text=True, timeout=60)
-        if done.stdout.split() != [str(place["files"]), "tried"]:
+        if done.stdout.splitlines() != [str(place["files"]), "tried"]:
             raise Refused("the reading limits for Codex did not take effect")
 
     def post(self, **message):
@@ -365,7 +366,7 @@ class StandIn(Desk):
                     raise Refused("it did not start after several tries")
                 self.store.note(tries=self.row["tries"]+1)
             self.tasks, self.waiting, self.heard, self.turn, self.later = [], {}, [], False, []
-            self.into, self.active, self.begun = {}, None, False
+            self.into, self.active, self.begun, self.halted = {}, None, False, False
             self.help([])  # Claude's helpers ended with its session.
             self.log.held.clear()
             self.engine, self.applied = ("codex", ""), None
@@ -506,6 +507,15 @@ class StandIn(Desk):
     def wanted(self):
         return self.applied, self.engine
 
+    def stoppable(self):
+        return self.active and self.limit is None  # Not while it takes over: without a sign of work it would be sent away.
+
+    def halt(self):
+        try:
+            self.call("turn/interrupt", threadId=self.thread, turnId=self.active)
+        except Refused:
+            self.halted = False  # That turn has just ended.
+
     def handle(self, event):
         method, facts = event.get("method"), event.get("params") or {}
         if not method:
@@ -561,6 +571,7 @@ class StandIn(Desk):
         self.shown = None
         if self.active == turn["id"]:
             self.active, self.turn, self.busy = None, False, False
+            self.ended(self.halted and turn.get("status") == "interrupted")
 
     # ---- what Codex asks its client
 

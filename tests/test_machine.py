@@ -1,11 +1,13 @@
 """hub/machine.py holds every difference between Linux and Windows. Here it is tried as Linux and, as far as that goes, as Windows."""
 import ast
+import contextlib
 from datetime import datetime
 import errno
 import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -174,6 +176,54 @@ class Files(unittest.TestCase):
             for text in (r"C:\Users\Ann Lee\weather\art\a.png", "c:/users/ann lee/Weather/art/a.png", "/c/Users/Ann Lee/weather/art/a.png"):
                 self.assertEqual(machine.plain(text, root), "art/a.png")
             self.assertEqual(machine.plain(r"D:\art\a.png", root), "D:/art/a.png")  # media.relative() refuses the colon.
+
+    def test_every_write_to_the_database_shows(self):
+        from hub.store import Store
+        store = Store(self.folder/"hub.sqlite3")
+        with patch.object(machine, "WINDOWS", True):  # On Linux its other way is tried here too: nobody has the file open.
+            seen = [machine.version(store.path)]
+            for n in range(20):  # As another process does it, and faster than a clock counts.
+                with contextlib.closing(sqlite3.connect(store.path)) as db, db:
+                    db.execute("INSERT INTO cache(name,at,value) VALUES(?,1,'1')", (str(n),))
+                seen.append(machine.version(store.path))
+            self.assertEqual((len(set(seen)), machine.version(store.path)), (21, seen[-1]))
+        with store.db() as db, contextlib.closing(sqlite3.connect(store.path, timeout=0)) as other:
+            db.execute("SELECT count(*) FROM cache").fetchone()
+            other.execute("BEGIN IMMEDIATE")  # Reading the stamp must not end a lock that somebody holds.
+            store.stamp()
+            with contextlib.closing(sqlite3.connect(store.path, timeout=0)) as third, self.assertRaises(sqlite3.OperationalError):
+                third.execute("BEGIN IMMEDIATE")
+
+    def test_a_folder_belongs_to_its_project_however_it_is_written(self):
+        from hub.projects import project_for
+        root = self.folder/"weather"
+        rows = [{"name": "weather", "path": str(root)}]
+        for folder, name in ((str(root), "weather"), (str(root/"src"/"a"), "weather"), (root.as_posix()+"/src/", "weather"), (str(root)+"-two", None)):
+            self.assertEqual(project_for(folder, rows), name)
+        if machine.WINDOWS:
+            self.assertEqual(project_for(str(root/"src").upper(), rows), "weather")
+
+    def test_the_line_for_a_terminal(self):
+        home = Path("/home/x")
+        with patch.object(machine, "WINDOWS", False):
+            self.assertEqual([machine.there(folder, home, "claude mcp list") for folder in (home/"a b", Path("/srv/it's"))],
+                             ["cd ~/'a b' && claude mcp list", "cd '/srv/it'\"'\"'s' && claude mcp list"])
+        with patch.object(machine, "WINDOWS", True):
+            self.assertEqual(machine.there(home/"it's", home, "claude mcp list"), f"cd '{home/"it''s"}'; claude mcp list")
+
+    def test_an_https_address_is_refused_where_nothing_would_listen(self):
+        from controller import door, setup
+        address = "https://box.example.ts.net:8443"
+        self.assertEqual(setup.an_address("http://127.0.0.1:8190"), "http://127.0.0.1:8190")
+        with patch.object(machine, "SOCKETS", True):
+            self.assertEqual(setup.an_address(address), address)
+        with patch.object(machine, "SOCKETS", False), patch.object(door, "ORIGIN", address), patch.object(door, "run") as run, patch("threading.Thread"):
+            for call in (lambda: setup.an_address(address), lambda: door.serve(None, {"owners": ["me"]})):
+                with self.assertRaisesRegex(ValueError, "--tcp 127.0.0.1"):
+                    call()
+            with patch.object(door, "Door"):
+                door.serve(None, {"owners": ["me"]}, "127.0.0.1:8190")
+            self.assertEqual(run.call_args[0][2], "127.0.0.1:8190")
 
     def test_a_port_is_taken_by_one_server_only(self):
         from http.server import BaseHTTPRequestHandler

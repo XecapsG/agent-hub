@@ -58,6 +58,16 @@ Set `X-Forwarded-Proto: https` only in the block for HTTPS, and let plain HTTP l
 Two servers at the same address, for example by a tunnel to one and then to the other, do not overwrite each other's key: the name of the cookie ends with a random id
 of the installation. The browser still sends both keys to either server.
 
+## Files and MCP servers on the page
+
+The page Files shows files of the projects that the settings name, read only (`hub/files.py`). It lists what Git names. `hub/shut.py` leaves out keys, `.env`, databases,
+logs, mail, records of chats, private folders and what `config/stand-in.json` closes, on the page Git as well. A file with a private key is not shown. In other files
+what looks like a key of a known service, a Bearer token or a password in an address is covered. A password without such a form is shown to you like any other word. A
+project whose Git folder lies elsewhere shows nothing, and neither do projects in `claude_only`.
+
+The page MCP tools (`hub/mcp.py`) shows what the Claude chats of the Hub report, and names and kinds from the `.mcp.json` of each project. No settings file of a person or
+a program is opened, so there is no list for Codex.
+
 ## What is protected against whom
 
 | Who | What they try | What stands against it |

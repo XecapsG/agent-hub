@@ -33,6 +33,13 @@ fits(isinstance(BRAND, str) and BRAND.strip() == BRAND != "" and BRAND.isprintab
 fits(isinstance(SLUG, str) and re.fullmatch(r"[a-z][a-z0-9]{0,15}", SLUG), "`slug` has small letters and digits only, at most 16")
 LANGUAGE = SETTINGS["language"]
 fits(isinstance(LANGUAGE, str) and re.fullmatch(r"[^\W\d_]+( [^\W\d_]+){0,3}", LANGUAGE), "`language` is the name of a language, such as English")
+
+
+def room(size):
+    """A limit counted in Chinese characters. The same said in letters needs more of them."""
+    return size if "Chinese" in LANGUAGE else size*8//5
+
+
 WAY = SETTINGS["sign_in"]
 LOGIN = WAYS.get(str(WAY), "login")
 ORIGIN = SETTINGS["address"]

@@ -286,6 +286,20 @@ export function picker(form,zone,hint,controls,transfer,whom=tr`Controller`){
   let items=[],loading=false,enabled=false,locked=true;
   const others=uploads(transfer,()=>render());
   let edge=512,raw=false;
+  // `coming`: files that are being prepared. `later`: what came while nothing could be added. `gone`: names of what this browser did not keep.
+  let coming=[],later=[],gone=[];
+  function slip(file,note,drop){
+    const box=document.createElement("div"),name=document.createElement("b"),line=document.createElement("small"),remove=document.createElement("button");
+    box.className="picked-file";
+    name.textContent=name.title=file.name;
+    line.textContent=note;
+    remove.type="button";
+    remove.textContent="×";
+    remove.setAttribute("aria-label",tr`Remove ${file.name}`);
+    remove.onclick=()=>{drop();render();};
+    box.append(name,line,remove);
+    return box;
+  }
   const undecided=()=>items.some(i=>i.choice==="ask");
   function render(){
     tray.replaceChildren();
@@ -330,7 +344,8 @@ export function picker(form,zone,hint,controls,transfer,whom=tr`Controller`){
       }
       tray.append(row);
     }
-    tray.append(...others.rows(locked));
+    tray.append(...others.rows(locked),...later.map(f=>slip(f,tr`Waits to be added`,()=>{later=later.filter(o=>o!==f);})),
+      ...gone.map(f=>slip(f,tr`Could not be kept. Please add it again`,()=>{gone=gone.filter(o=>o!==f);})));
     controls();
   }
   function resetMode(){
@@ -338,12 +353,19 @@ export function picker(form,zone,hint,controls,transfer,whom=tr`Controller`){
     scale.value="512";original.checked=false;
   }
   async function add(files,replace=false){
-    if(locked || loading || !enabled)return;
+    if(locked || loading || !enabled){
+      if(replace || !files.length)return;
+      later.push(...files);
+      if(!enabled)hint(tr`Not connected yet. The file waits here and is added once the chat is connected.`);
+      return render();
+    }
     if(!files.length){raw=original.checked;return;}
     // Small pictures go inside the message. Everything else, and any picture that does not fit, goes as a file.
     const spare=replace?[]:files.filter(f=>!RASTER.includes(f.type) || f.size>20*1024*1024);
     files=files.filter(f=>!spare.includes(f));
+    gone=gone.filter(g=>![...files,...spare].some(f=>f.name===g.name));
     loading=true;
+    coming=[...files,...spare];
     controls();
     if(files.length)hint(tr`Preparing pictures…`);
     const prepared=[];
@@ -377,13 +399,13 @@ export function picker(form,zone,hint,controls,transfer,whom=tr`Controller`){
       if(!items.length && !spare.length)hint(note,true);
       else hint(problem||note+(undecided()?tr`This chat already has the same picture. Refer to it or send it again.`:
         spare.length?tr`Files go to your server as they are. ${whom} sees them only after you send.`:
-        raw?tr`The original is kept, with any camera data.`:tr`Pictures are scaled down to ${edge} pixels on the long side. For small print, choose a larger size above.`));
+        raw?tr`The original is kept, with any camera data.`:tr`Pictures are scaled down to ${edge} pixels on the longest side. For small print, choose a larger size above.`));
     }catch(e){
       for(const item of prepared)URL.revokeObjectURL(item.url);
       original.checked=raw;
       scale.value=String(edge);
-      hint(e.name==="Error"?e.message:tr`The picture could not be decoded.`);
-    }finally{loading=false;render();}
+      hint(e.name==="Error"?e.message:tr`This picture cannot be opened. Please try another.`);
+    }finally{loading=false;coming=[];render();}
   }
   original.onchange=scale.onchange=()=>add(items.map(i=>i.file),true);
   input.onchange=()=>{const files=[...input.files];input.value="";return add(files);};
@@ -413,6 +435,7 @@ export function picker(form,zone,hint,controls,transfer,whom=tr`Controller`){
       scale.disabled=original.disabled || raw;
       choose.disabled=!enabled || busy || loading;
       for(const b of tray.querySelectorAll("button"))b.disabled=busy||loading;
+      if(enabled && !locked && !loading && later.length)queueMicrotask(()=>add(later.splice(0)));
     },
     choose:()=>{if(!choose.disabled)input.click();},
     loading:()=>loading||!others.ready(),undecided,
@@ -422,6 +445,14 @@ export function picker(form,zone,hint,controls,transfer,whom=tr`Controller`){
     references:()=>items.filter(i=>i.choice==="reference").map(i=>
       tr`See ${i.prior} in this chat (${i.width}×${i.height}). If you cannot see it, please ask me to send it again.`),
     forget(){receipts.clear();},
+    // For the draft: every file that is not sent yet, and how the pictures are to be made.
+    list:()=>[...new Set([...items.map(i=>i.file),...others.list(),...coming,...later,...gone])],
+    look:()=>({raw:original.checked,edge:Number(scale.value)}),
+    restore(files,missing,look){
+      if(look){original.checked=look.raw;scale.value=String(look.edge);}
+      later.push(...files);gone.push(...missing);
+      render();
+    },
     accepted(){
       const when=formats.exact.format(new Date());
       let index=0;
@@ -436,7 +467,7 @@ export function picker(form,zone,hint,controls,transfer,whom=tr`Controller`){
         }
         URL.revokeObjectURL(item.url);
       }
-      items=[];others.clear();resetMode();render();
+      items=[];gone=[];others.clear();resetMode();render();
     }
   };
 }

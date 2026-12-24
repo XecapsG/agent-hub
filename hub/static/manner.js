@@ -11,7 +11,7 @@ export const LINES = {
   back: [tr`You are back! Let me stretch first.`, tr`Welcome back. Move around a bit too.`],
   carried: [tr`Whee, I am flying!`, tr`Slow down, I am getting dizzy.`],
   dizzy: [tr`So dizzy… I see stars.`, tr`Ouch, throw me more gently.`],
-  lost: [tr`I cannot reach the workbench. Check that Tailscale is on.`],
+  lost: [tr`I cannot reach the Hub. Check that Tailscale is on.`],
 };
 export const any = list => list[Math.floor(Math.random() * list.length)];
 export const actor = (id, place, cast) => cast[id] ?? REST[place % REST.length];

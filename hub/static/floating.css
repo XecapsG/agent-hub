@@ -147,7 +147,7 @@ header .tools #update:disabled {color:var(--soft);background:var(--fill-2);curso
 /* One line: the end of the answer or the words being spoken, and the microphone. */
 #floating.line {flex-direction:row;align-items:center;gap:3px;padding:5px 7px 5px 10px;border-radius:28px}
 #floating.line .fl-bar {display:contents}
-#floating.line :is(select,.fl-state,[data-act=line],.chat-head,.dialogue,#latest,.chat-away,.chat-tip,.moreTools,textarea,.attachment-tray,.review-mode) {display:none}
+#floating.line :is(select,.fl-state,[data-act=line],.chat-head,.dialogue,#latest,.chat-away,.chat-tip,.duty,.moreTools,textarea,.attachment-tray,.review-mode) {display:none}
 #floating.line .fl-face {cursor:move;touch-action:none}
 #floating.line .fl-last {order:1;flex:1;display:flex;justify-content:flex-start;min-width:0;height:40px;padding:0 8px;overflow:hidden;font-size:var(--t-4);color:var(--ink);cursor:pointer;touch-action:none;background:none}
 #floating.line .fl-last span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -161,7 +161,7 @@ header .tools #update:disabled {color:var(--soft);background:var(--fill-2);curso
 
 /* A phone shares its height: the page above, the chat below. Nothing of the page is covered. */
 @media(max-width:730px) {
-  #floating {position:relative;flex:0 0 50dvh;border-radius:var(--r-pane) var(--r-pane) 0 0;padding-bottom:env(safe-area-inset-bottom)}
+  #floating {position:relative;flex:0 0 calc(var(--full,100dvh)/2);border-radius:var(--r-pane) var(--r-pane) 0 0;padding-bottom:env(safe-area-inset-bottom)}
   #floating.line {flex-basis:auto;border-radius:var(--r-pane) var(--r-pane) 0 0;padding-bottom:calc(5px + env(safe-area-inset-bottom))}
   #floating .fl-bar {cursor:default}
   #floating [data-edge] {display:none}
@@ -169,10 +169,10 @@ header .tools #update:disabled {color:var(--soft);background:var(--fill-2);curso
   #floating .fl-state {font-size:12px}
   #toFloating span {display:none}
   #topic #toFloating {padding:7px}
-  dialog>#floating {position:fixed;inset:auto 0 0;height:50dvh}
+  dialog>#floating {position:fixed;inset:auto 0 0;height:calc(var(--full,100dvh)/2)}
   dialog>#floating.line {height:auto}
-  dialog:has(>#floating) {margin-top:0;height:auto;max-height:50dvh}
-  dialog:is(.picture-viewer,.media-preview.picture):has(>#floating) {height:50dvh}
-  dialog:has(>#floating.line) {max-height:calc(100dvh - 62px)}
-  dialog:is(.picture-viewer,.media-preview.picture):has(>#floating.line) {height:calc(100dvh - 62px)}
+  dialog:has(>#floating) {margin-top:0;height:auto;max-height:calc(var(--full,100dvh)/2)}
+  dialog:is(.picture-viewer,.media-preview.picture):has(>#floating) {height:calc(var(--full,100dvh)/2)}
+  dialog:has(>#floating.line) {max-height:calc(var(--full,100dvh) - 62px)}
+  dialog:is(.picture-viewer,.media-preview.picture):has(>#floating.line) {height:calc(var(--full,100dvh) - 62px)}
 }

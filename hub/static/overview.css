@@ -150,6 +150,7 @@ button.ov-older {background:none;color:var(--muted);font-size:var(--t-2);padding
   .ov-page .ov-card {padding:13px 13px 15px}
   .ov-cols {grid-template-columns:minmax(0,1fr)}
   .ov-page button.ov-task {padding-inline:3px}
+  .ov-crew .ov-what>b {-webkit-line-clamp:2}
   /* The question keeps the whole width, its buttons stand below. */
   .ov-line:has(.ov-decide) {flex-wrap:wrap;justify-content:flex-end}
   .ov-line:has(.ov-decide) .ov-task {flex-basis:100%}

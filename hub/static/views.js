@@ -1,5 +1,7 @@
 import {many,say,tr} from "./lang.js";
-import {esc,empty,chibi,when,source,ago,bytes,section,grid,card,pill,statePill,opt,table,hubLink,api,notice} from "./ui.js";
+import {holds,sampled,stale,esc,empty,chibi,when,source,ago,bytes,section,grid,card,pill,statePill,opt,table,hubLink,api,notice} from "./ui.js";
+import {formDraft} from "./drafts.js";
+import {toRead} from "./shown.js";
 
 const fields={purpose:tr`Purpose`,benefit:tr`Expected benefit`,scope:tr`Scope`,budget:tr`Budget`,fallback:tr`Alternative`,owner_need:tr`What the owner needs to decide`};
 const requestStates=["Open","Under review","Closed"];
@@ -14,15 +16,16 @@ function size(p){
   return latest+(attempt && attempt.state!=="Collected"?' · '+esc(say(attempt.state))+' '+source(attempt.attempt_at):'');
 }
 export function requests(data){
-  const rows=data.requests.map(r=>card('<div class="row"><h3>'+esc(r.purpose)+"</h3>"+pill(r.status)+"</div>"+Object.entries(fields).slice(1).map(([k,label])=>labelValue(label,esc(r[k]))).join("")+'<div class="row">'+source(r.updated)+"<label>"+tr`Status`+'<select data-request="'+r.id+'">'+requestStates.map(s=>opt(s,say(s),s===r.status)).join("")+"</select></label></div>"));
+  const rows=data.requests.map(r=>card('<div class="row"><h3>'+toRead(r.purpose,"host")+"</h3>"+pill(r.status)+"</div>"+Object.entries(fields).slice(1).map(([k,label])=>labelValue(label,toRead(r[k],"host"))).join("")+'<div class="row">'+source(r.updated)+"<label>"+tr`Status`+'<select data-request="'+r.id+'">'+requestStates.map(s=>opt(s,say(s),s===r.status)).join("")+"</select></label></div>"));
   const form='<details class="panel" id="request-panel"><summary>'+tr`Submit a resource request`+'</summary><form class="form-grid" id="request-form">'+Object.entries(fields).map(([k,label])=>'<label>'+label+'<input name="'+k+'" required maxlength="3000"></label>').join("")+'<div class="wide row"><small>'+tr`A request is only for the owner to consider. Spending needs its own approval.`+'</small><button class="primary">'+tr`Submit request`+"</button></div></form></details>";
   return section(tr`Resource requests`,stack([rows.length?grid(rows):empty(tr`No resource requests`),form]));
 }
 export function wireRequests(reload){
-  const form=document.querySelector("#request-form");
+  const form=document.querySelector("#request-form"),kept=formDraft(form,"request");
+  if(kept.found)form.closest("details").open=true;
   form.onsubmit=async e=>{
     e.preventDefault(); const btn=form.querySelector("button");btn.disabled=true;
-    try{await api("requests","POST",Object.fromEntries(new FormData(form)));form.reset();form.closest("details").open=false;await reload();notice(tr`Resource request submitted`);}
+    try{await api("requests","POST",Object.fromEntries(new FormData(form)));kept.sent();form.reset();form.closest("details").open=false;await reload();notice(tr`Resource request submitted`);}
     catch(err){notice(err.message);btn.disabled=false;}
   };
   document.querySelectorAll("[data-request]").forEach(s=>s.onchange=async()=>{
@@ -30,8 +33,8 @@ export function wireRequests(reload){
     try {await api("requests/"+s.dataset.request,"PATCH",{status:s.value});await reload();}catch(err){notice(err.message);s.disabled=false;}
   });
 }
-const metric=(name,value,at)=>card('<small>'+esc(name)+'</small><div class="metric">'+value+'</div>'+ago(at));
-const detail=(name,value,at)=>'<div><dt>'+esc(name)+'</dt><dd>'+value+'</dd>'+ago(at)+'</div>';
+const metric=(name,value,at)=>card('<small>'+esc(name)+'</small><div '+holds(sampled(at))+'><div class="metric">'+value+'</div>'+ago(at)+stale()+'</div>');
+const detail=(name,value,at)=>'<div><dt>'+esc(name)+'</dt><dd '+holds(sampled(at))+'>'+value+'</dd>'+ago(at)+'</div>';
 const portion=(used,total)=>{
   if(used==null||total==null)return tr`unknown`;
   const [n,unit]=bytes(used).split(" "),all=bytes(total);
@@ -78,8 +81,7 @@ export function server(data){
   const charts=[["cpu_temp_c",tr`CPU temperature`,"°C"],["gpu_temp_c",tr`GPU temperature`,"°C"],["cpu_util_pct",tr`CPU load`,"%"],
     ["gpu_util_pct",tr`GPU load`,"%"],["gpu_power_w",tr`GPU power`,"W"],["gpu_mem_mib",tr`GPU memory`,"MiB"],["gpu_fan_pct",tr`GPU fan`,"%"],
     ...sensors.filter(s=>s.chart).map(s=>[s.chart,say(s.label),fan(s)?tr`rpm`:s.unit]),["load1",tr`Load, 1 minute`,""]];
-  const ageSec=Date.now()/1000-m.at, fresh=m.at!=null && ageSec>=-30 && ageSec<=60;
-  return section(tr`Live readings`,'<div class="grid readings">'+cards.join("")+'</div><dl class="reading-details">'+details.join("")+'</dl>'+(h.gpus.length||!watched?"":empty(tr`No GPU model or power limit`)),!watched?"":(fresh?pill(tr`Monitoring works`):('<span class="pill gold">'+tr`Monitoring data missing or out of date`+"</span>")))+
+  return section(tr`Live readings`,'<div class="grid readings">'+cards.join("")+'</div><dl class="reading-details">'+details.join("")+'</dl>'+(h.gpus.length||!watched?"":empty(tr`No GPU model or power limit`)),!watched?"":"<span "+holds(sampled(m.at))+'><span class="current">'+pill(tr`Monitoring works`)+'</span><span class="stale pill gold">'+tr`Monitoring data missing or out of date`+"</span></span>")+
     (watched?section(tr`Last 24 hours`,grid(charts.map(args=>chart(h.monitor.history,...args)))):"")+
     section(tr`Services`,units+(data.user_units_ok?"":empty(tr`The user services in use cannot be read`)))+(q.length?section(tr`Task queues`,grid(q)):"")+
     section(tr`Starts and shutdowns`,table([tr`Event`,tr`Time`,tr`Evidence`],h.boots.map(r=>[r.kind==="reboot"?tr`Start`:tr`Shutdown`,source(r.at),r.unclean?pill(tr`power loss`):"—"]),tr`No starts or shutdowns recorded`));
@@ -97,9 +99,9 @@ function projectDetail(p,opened){
     section(tr`User services of the project`,table([tr`Services`,tr`Main process`,tr`Agent state`,tr`Agent PIDs`,tr`Read`],
       p.units.map(u=>[esc(u.name),val(u.pid),statePill(u.state,u.at,p.activity_limit),esc(u.agent_pids.join(tr`, `)||"—"),source(u.at)]),tr`No user services for this project`))+
     section(tr`Session records`,labelValue(tr`Claude sessions`,val(p.claude.count)+" · "+tr`counted ${source(p.at)}`+" · "+tr`last active ${source(p.claude.latest)}`)+
-      labelValue(tr`Codex threads`,val(p.codex.count)+" · "+tr`counted ${source(p.at)}`+" · "+tr`last active ${source(p.codex.latest)}`)+
+      labelValue(tr`Codex sessions`,val(p.codex.count)+" · "+tr`counted ${source(p.at)}`+" · "+tr`last active ${source(p.codex.latest)}`)+
       labelValue(tr`Gemini sessions`,val(p.gemini?.count)+" · "+tr`counted ${source(p.at)}`+" · "+tr`last active ${source(p.gemini?.latest)}`)+
-      table([tr`Latest threads`,tr`Session id`,tr`Created`,tr`Update`],p.codex.threads.map(t=>[esc(t.title||tr`Untitled`)+(t.archived?tr` (archived)`:""),esc(t.id),source(t.created),source(t.at)]),tr`No Codex threads`))+
+      table([tr`Latest sessions`,tr`Session id`,tr`Created`,tr`Update`],p.codex.threads.map(t=>[esc(t.title||tr`Untitled`)+(t.archived?tr` (archived)`:""),esc(t.id),source(t.created),source(t.at)]),tr`No Codex sessions`))+
     section(tr`Repository and storage`,labelValue("Git",git(p.git)+" · "+source(p.git.at))+
       (p.git.commit?labelValue(tr`Last commit`,source(p.git.commit)):"")+(p.storage_visible?labelValue(tr`Project size`,size(p)):""))+'</details>';
 }
@@ -125,7 +127,7 @@ function resourceUse(data){
   const sum=k=>busy.reduce((n,{u})=>n+(u[k]||0),0),sampling=busy.some(({u})=>u.cpu==null);
   const total="<small>"+tr`Total ${sampling?tr`CPU sampling`:tr`${cores(sum("cpu"))} / ${threads} threads`}`+" · "+tr`memory ${bytes(sum("rss"))}`+" · "+tr`GPU memory ${sum("gpu")} MiB`+" · "+source(r.at)+"</small>";
   const rest=idle.length?'<p class="meta">'+tr`No processes: ${idle.map(({p})=>projectLink(p)).join(tr`, `)}`+"</p>":"";
-  return section(tr`Resources in use`,(table([tr`Project`,"CPU",tr`Memory`,tr`GPU memory`,tr`Processes`,tr`Disk`,tr`Main processes`],rows,tr`No project has running processes`)+rest)+"<p><small>"+tr`CPU is the average between two readings, and 1 core is one thread at full load. Processes are assigned to projects by working folder, container and session. Memory leaves out what several programs share. Disk use is counted in the background and can be a few hours old.`+"</small></p>",total);
+  return section(tr`Resources in use`,(table([tr`Project`,"CPU",tr`Memory`,tr`GPU memory`,tr`Processes`,tr`Disk`,tr`Main processes`],rows,tr`No project has running processes`,"stacked")+rest)+"<p><small>"+tr`CPU is the average between two readings, and 1 core is one thread at full load. Processes are assigned to projects by working folder, container and session. Memory leaves out what several programs share. Disk use is counted in the background and can be a few hours old.`+"</small></p>",total);
 }
 const STALE=86400;
 function staleSessions(data){
@@ -151,7 +153,7 @@ function staleSessions(data){
     rows.push({at:x.start,cells:['<span class="meta">'+tr`No project`+"</span>",esc(say(x.kind)),tr`Background process`+"<br><small>"+(esc(x.cwd)||tr`folder unknown`)+"</small>",esc(x.pid),source(x.start)+"<br><small>"+tr`start time, activity unknown`+"</small>"]});
   }
   rows.sort((a,b)=>a.at-b.at);
-  return section(tr`Sessions idle for a long time`,table([tr`Project`,"Agent",tr`Session`,"PID",tr`Time`],rows.map(r=>r.cells),tr`No session has been idle for over 24 hours`),
+  return section(tr`Sessions idle for a long time`,table([tr`Project`,"Agent",tr`Session`,"PID",tr`Time`],rows.map(r=>r.cells),tr`No session has been idle for over 24 hours`,"stacked"),
     "<small>"+tr`Agent sessions without output for over 24 hours. To clean one up, just tell the controller.`+"</small>");
 }
 export function projects(data,selected){
@@ -174,6 +176,6 @@ export function storage(data){
     labelValue(tr`Size`,size(p))+labelValue(tr`Growth since last week`,s?.growth==null?tr`Nothing to compare with yet`:bytes(s.growth)+" · "+tr`compared with ${source(s.base_at)}`)+
     (s?table([tr`Largest top-level folders`,tr`Size`],s.folders.map(f=>[esc(f.name),bytes(f.bytes)]),tr`No top-level folders to show`):""));});
   const full=st.disks.some(d=>d.pct>=85);
-  return section(tr`Disk space`,grid(disks),chibi("whale",full?"full":"idle",full?tr`A disk is almost full`:tr`Storage is fine`,false))+section(tr`Block devices`,table([tr`Device`,tr`Model`,tr`Capacity`,tr`Read`],st.devices.map(d=>[esc(d.name),esc(d.model)||tr`unknown`,bytes(d.size),source(st.at)]),tr`No data about block devices`))+
+  return section(tr`Disk space`,grid(disks),chibi("whale",full?"full":"idle",full?tr`A disk is almost full`:tr`Storage is fine`,false))+section(tr`Drives and partitions`,table([tr`Device`,tr`Model`,tr`Capacity`,tr`Read`],st.devices.map(d=>[esc(d.name),esc(d.model)||tr`unknown`,bytes(d.size),source(st.at)]),tr`No data about drives and partitions`,"stacked"))+
     section(tr`Project size`,ps.length?grid(ps):empty(tr`No projects`));
 }

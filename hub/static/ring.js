@@ -72,7 +72,7 @@ export function ring({girl,pick,turn,face,out,opened,left:leave}){
     if(focus)(on?all.querySelector("[aria-pressed=true]")||all.firstChild:girl).focus({preventScroll:true});
   }
   // Somebody is with her: a pointer, moving or not, or the keyboard, or one of them a moment ago.
-  const held=()=>!!pointed||keyed||!!leaving;
+  const held=()=>!!pointed||keyed||!!leaving,pressed=()=>!!pointed||keyed;
   function go(ms){
     clearTimeout(leaving);
     leaving=setTimeout(()=>{
@@ -89,7 +89,7 @@ export function ring({girl,pick,turn,face,out,opened,left:leave}){
   // The focus is followed here, and its loss only ends what the keyboard began.
   function near(node,ms=LINGER){pointed=node;if(node)stir();else go(ms);}
   const fit=()=>bar.style.setProperty("--out",out()+"px");
-  const hint=t=>t.title+({new:" · "+tr`new answer`,busy:" · "+tr`Working`}[t.dot]||"");
+  const hint=t=>t.title+({new:" · "+tr`new answer`,busy:" · "+tr`Busy`}[t.dot]||"");
   function fill(button,t){
     button.dataset.target=t.id;button.dataset.space=t.space||t.id;button.dataset.dot=t.dot;
     face(button.firstChild,t.id);
@@ -119,7 +119,8 @@ export function ring({girl,pick,turn,face,out,opened,left:leave}){
     list.forEach((t,n)=>{
       const button=all.children[n];
       fill(button,t);
-      button.lastChild.textContent=t.title;
+      // Two lines hold about 20 letters. A longer name gives way to the short one, and the label keeps the whole one.
+      button.lastChild.textContent=t.title.length>20&&t.name||t.title;
       button.title=hint(t);button.setAttribute("aria-label",hint(t));
       button.setAttribute("aria-pressed",t.id===id);
     });
@@ -171,5 +172,5 @@ export function ring({girl,pick,turn,face,out,opened,left:leave}){
     unfold(false,all.contains(document.activeElement));
   },true);
 
-  return {bar,all,ways,paint,unfold,near,held,fit,step,opened:()=>open};
+  return {bar,all,ways,paint,unfold,near,held,pressed,fit,step,opened:()=>open};
 }

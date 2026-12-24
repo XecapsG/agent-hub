@@ -15,12 +15,33 @@ import queue
 import re
 import socket
 import threading
+import zlib
 
+from hub.server import accepts_gzip
 from hub.store import Problem
 
 BEAT = 5  # Seconds between two signs of life. Writing is how the server notices that a page is gone.
 FULL, PATIENCE = 1000, 60  # Lines that may wait for a slow page, and seconds until it counts as gone.
 MARK = re.compile(r"([0-9a-f]{32})/([1-9][0-9]{0,8})")
+
+
+def packs(headers):
+    """Whether this browser unpacks an open answer piece by piece. Chrome and Firefox do. Safari, and so every browser on an iPhone, may hold
+    small pieces back, and nobody has tried it here, so it gets the plain text."""
+    return accepts_gzip(headers.get("Accept-Encoding", "")) and bool(re.search(r"\b(Chrome|Firefox)/", headers.get("User-Agent", "")))
+
+
+class Packed:
+    """Writes an open answer in gzip. Every piece leaves whole and at once, so none waits for the next one."""
+
+    def __init__(self, write):
+        self.out, self.gzip = write, zlib.compressobj(5, zlib.DEFLATED, 31)
+
+    def write(self, data):
+        self.out(self.gzip.compress(data)+self.gzip.flush(zlib.Z_SYNC_FLUSH))
+
+    def end(self):
+        self.out(self.gzip.flush())
 
 
 class Lane:

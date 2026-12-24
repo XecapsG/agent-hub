@@ -538,6 +538,8 @@ def pulse(story, now, working):
     store.cache_put("load", now, data)
     store.cache_put("load/hour", now, hour)
     store.cache_put("git", now, repos(now, story.seed))
+    store.cache_put("mcp/pixel", now-240, [{"name": "calendar", "state": "connected", "tools": ["find_free_time", "list_events"]},
+                                           {"name": "blender", "state": "connected", "tools": ["get_scene", "render_view", "run_script"]}])
     store.cache_put("health/pass", now, True)
     for seat, (used, size, *_) in SEATS.items():
         contexts.observe(store, seat, used+int(max(0, now-story.start)*11), size, bool(working.get(seat)), now)

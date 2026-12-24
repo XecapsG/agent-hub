@@ -191,7 +191,7 @@ class Recorder:
         """What the pages read, besides what each answer leads to. A page that asks for something else fails tests/test_export.py."""
         from hub.targets import TARGETS
         spaces = [t.id for t in TARGETS.values() if t.kind == "controller"]
-        yield from ("ultra/host/dashboard", "usage", "contexts", "rules", "load", "asks", "reports", "overview", "pet", "client", "health/sessions", "git")
+        yield from ("ultra/host/dashboard", "usage", "contexts", "rules", "load", "asks", "reports", "overview", "pet", "client", "health/sessions", "git", "files", "mcp")
         for space in spaces:
             yield from (f"ultra/{space}/index", f"alignment/{space}", f"alignment/{space}/others", f"overview/{space}", f"brief/{space}", f"brief/{space}/export",
                         f"reports/{space}")
@@ -206,6 +206,10 @@ class Recorder:
                     yield from (f"collaboration/{space}/{row['id']}", f"ultra/{space}/{row['id']}/messages")
             elif name == "rules":
                 yield from (f"rules/{rule['id']}" for rule in doc["items"])
+            elif name == "files":
+                yield from (f"files/{project['key']}" for project in doc["projects"])
+            elif kind == "files" and "/" not in rest:
+                yield from (f"{name}/{file['id']}" for file in doc["files"])
             elif name == "ultra/host/dashboard":
                 yield from (f"plans/{plan['id']}" for plan in doc["plans"])
             elif kind == "brief" and rest and "/" not in rest:

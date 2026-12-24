@@ -9,6 +9,7 @@ from pathlib import Path
 from . import projects as agents
 from . import resources, work
 from . import machine, system
+from .config import english
 from .markdown import progress
 from .store import dump, require, string
 from .words import many
@@ -89,6 +90,10 @@ class Sampler:
         from .morning import step
         step(self.store, self.cfg)
 
+    def shown_pass(self):
+        from controller.chinese import ahead
+        ahead(self.store)
+
     def backup_pass(self):
         self.store.backup()
 
@@ -112,7 +117,7 @@ class Sampler:
         from .repos import EVERY as REPOS_EVERY
         proof = Proof(self.store.path.parent.parent)
         for fn, interval in ((self.answers_pass, 2), (self.sample, 30), (self.size_pass, 300), (self.usage_pass, INTERVAL),
-                             (self.claude_pass, INTERVAL), (self.preview_pass, 300), (self.briefs_pass, 600), (self.morning_pass, 60), (self.backup_pass, 3600),
+                             (self.claude_pass, INTERVAL), (self.preview_pass, 300), (self.briefs_pass, 600), (self.morning_pass, 60), (self.shown_pass, 10), (self.backup_pass, 3600),
                              (self.health_pass, 20), (self.load_pass, resources.EVERY), (self.repos_pass, REPOS_EVERY), (proof.step, 60)):
             threading.Thread(target=self.loop, args=(fn, interval), daemon=True).start()
 
@@ -236,14 +241,14 @@ def boot_cursor(actor):
 def waiting(store):
     """New projects that are not ready yet, for the page's + button."""
     with store.db() as db:
-        return [dict(r) for r in db.execute("SELECT title,state FROM projects WHERE state IN ('submitted','opening','failed') ORDER BY changed")]
+        return [dict(r) for r in db.execute("SELECT id,title,state,note FROM projects WHERE state IN ('submitted','opening','failed') ORDER BY changed")]
 
 
 def web_dashboard(store, cfg, actor):
     _, seen = store.cache(boot_cursor(actor))
-    from .server import build
+    from .server import build, code
     from .usage import PAID, quota
-    return {**dashboard(store, cfg, boots_seen=seen or 0), "quota": quota(store), "payer": PAID["payer"], "build": build(), "opening": waiting(store), "lacks": machine.LACKS}
+    return {**dashboard(store, cfg, boots_seen=seen or 0), "quota": quota(store), "payer": PAID["payer"], "build": build(), "code": code(), "opening": waiting(store), "lacks": machine.LACKS}
 
 
 def mark_boot(store, actor, until):
@@ -268,40 +273,41 @@ def brief(store, cfg, name):
         prev = json.loads(row[0]) if row else {}
         seen = prev.get("boots", 0)
         data = dashboard(store, cfg, boots_seen=seen)
-        lines = [f"Controller report · {stamp(data['at'])}"]
+        when = lambda at: english(stamp(at))
+        lines = ["Report for the controller · "+when(data["at"])]
         current = {i["key"]: [i["title"], i["level"]] for i in data["issues"]}
         changes = {}
         times = {}
         for p in data["projects"]:
-            key = f"project/{p['name']}"
+            key = "project/"+p["name"]
             git = p["git"]
             changes[key] = [p["state"], git.get("branch"), git.get("subject"),
                             stamp(git["commit"]) if git.get("commit") else None,
-                            f"{git['dirty']} {many(git['dirty'], 'change', 'changes')}" if git.get("dirty") is not None else None]
+                            f'uncommitted changes: {git["dirty"]}' if git.get("dirty") is not None else None]
             times[key] = p["at"]
         for p in data["plans"]:
             if not p["archived"]:
-                key = f"plan/{str(p['id'])}"
-                changes[key] = [p["title"], p["status"], f"version {p['version']}"]
+                key = "plan/"+str(p["id"])
+                changes[key] = [p["title"], p["status"], f'version {p["version"]}']
                 times[key] = p["updated"]
         for r in data["requests"]:
-            key = f"request/{str(r['id'])}"
+            key = "resource request/"+str(r["id"])
             changes[key] = [r["purpose"], r["status"]]
             times[key] = r["updated"]
         for i in data["issues"]:
             key = i["key"]
-            label = "Still open" if prev.get("issues", {}).get(key) == current[key] else "New or changed"
-            lines.append(f"{label} · {i['title']} | {i['impact']} | {i['actor']}: {i['action']} | {i['evidence']} ({stamp(i['at'])})")
+            label = "still open" if prev.get("issues", {}).get(key) == current[key] else "new or changed"
+            lines.append(f'{label} · {english(i["title"])} | {english(i["impact"])} | {english(i["actor"])}: {english(i["action"])} | {english(i["evidence"])} ({when(i["at"])})')
         for key, item in prev.get("issues", {}).items():
             if key not in current and not key.startswith("boot/"):
-                lines.append(f"No longer reported · {item[0]}")
+                lines.append("no longer reported · "+english(item[0]))
         for key in sorted(changes.keys() | prev.get("changes", {}).keys()):
             if changes.get(key) != prev.get("changes", {}).get(key):
-                lines.append(f"Activity · {key} · {' / '.join(str(v) for v in changes[key] if v is not None) if key in changes else 'removed'} · "
-                             f"{stamp(times.get(key, data['at']))}")
+                lines.append("news · "+key+" · "+(" / ".join(english(str(v)) for v in changes[key] if v is not None)
+                                              if key in changes else "gone")+" · "+when(times.get(key, data["at"])))
         boot_max = max([seen]+[i["at"] for i in data["issues"] if i["key"].startswith("boot/")])
         db.execute("INSERT OR REPLACE INTO cursors VALUES(?,?)", (name, dump({"issues": current, "changes": changes, "boots": boot_max})))
-    return "\n".join(lines if len(lines)>1 else lines+["Nothing new and nothing to do"])
+    return "\n".join(lines if len(lines)>1 else lines+["Nothing new and nothing open"])
 
 
 def health(store):

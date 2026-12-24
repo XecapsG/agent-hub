@@ -17,14 +17,15 @@ from urllib.parse import unquote, urlsplit
 from . import alignment, thumbnails
 from .collaboration import root_for
 from .deliveries import fingerprint
+from .names import room
 from .store import Problem, dump, require, string
 from .targets import BUILT_IN, EXAMPLE, shown as chats, workspace, workspaces
 from .ultra import HOST as PAGES
 
 # Tables with the same picture columns, and the column that names the owner row.
 TABLES = {"report_pictures": "report", "ask_pictures": "ask"}
-TITLE, SUMMARY, PICTURES, TOTAL, PAGE = 60, 600, 8, 24*1024*1024, 30
-LINKS, NAME, WHO, ADDRESS = 5, 60, 20, 1000
+TITLE, SUMMARY, PICTURES, TOTAL, PAGE = room(60), room(600), 8, 24*1024*1024, 30
+LINKS, NAME, WHO, ADDRESS = 5, 60, room(20), 1000
 # What gives access must not lie in a report: a named key or token, or a long mixed string that looks like one.
 KEYED = re.compile(r"(?i)(?:^|[?&#;/._-])(?:[a-z0-9_.-]*(?:key|token|secret|passw(?:or)?d|passphrase|credential|signature)(?:s|_?id)?"
                    r"|(?:[a-z0-9]+[_.-])?(?:sig|auth|pwd|pass|jwt))\s*[=:]")

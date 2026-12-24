@@ -4,6 +4,7 @@ import {english,formats,say,tr} from "./lang.js";
 import {explainTerms} from "./ui.js";
 import {richText,words} from "./media.js";
 import {pieces} from "./pieces.js";
+import {other,ownFirst,ownRest,whenShown} from "./shown.js";
 const shortFormat=formats.time;
 const dateFormat=formats.second;
 const dayFormat=formats.day;
@@ -11,10 +12,25 @@ const dayFormat=formats.day;
 const clock=date=>(date.toDateString()===new Date().toDateString()?shortFormat:dayFormat).format(date);
 // What the Hub itself wrote, and its frame around a decision or a new project, in the language of the page. What people and AIs wrote stays.
 const told=({role,by,text})=>english?text:by==="hub"?say(text):
-  role==="owner"&&/^\[(Decision|A question first|New project)\]/.test(text)?text.split("\n").map(say).join("\n"):text;
-export function timeline(log, older, open, speaker, thumbs){
-  const turns = new Map(), work = pieces(log);
+  role==="owner"&&/^\[(DECISION|QUESTION BACK|NEW PROJECT)\]/.test(text)?text.split("\n").map(say).join("\n"):text;
+// `about` is the chat. `translated`: a page in Chinese shows its answers in Chinese by itself, otherwise only with the button of one answer.
+export function timeline(log, older, open, speaker, thumbs, about="", translated=true){
+  const turns = new Map(), work = pieces(log,about,translated);
   setInterval(()=>{for(const {rows} of turns.values())for(const {stamp,note} of rows.values())if(stamp&&!note)stamp.textContent=clock(new Date(stamp.dateTime));},60000);
+  // Where another session took the chat over. It has read the brief, not what stands above.
+  const line=document.createElement("p");
+  let since=null;
+  line.className="new-session";
+  function arrange(held){
+    line.textContent=since?tr`New session since ${clock(new Date(since))}. It knows the brief, not the messages above.`:"";
+    work.arrange(turns,held,since&&{line,since});
+    if(!since)line.remove();
+  }
+  function began(at){
+    if(at===since)return;
+    since=at;
+    steady(arrange);
+  }
   const nearEnd = () => log.scrollHeight-log.scrollTop-log.clientHeight < 80;
   const scroll = () => {log.scrollTop=log.scrollHeight;};
   // Whoever reads at the end stays at the end. Everyone else keeps the line they are reading, whatever folds above it.
@@ -89,7 +105,14 @@ export function timeline(log, older, open, speaker, thumbs){
       const files=(message.files||[]).map((f,i)=>({...f,id:id+"/"+i+"/"+f.name}));
       const keys=files.map(f=>f.key+(f.src||"")).join(",");
       if(!row.complete || row.source!==message.text || row.keys!==keys){
-        richText(row.body,message.text,files,open,role==="agent",thumbs);
+        const write=text=>richText(row.body,text,files,open,role==="agent",thumbs),item=note?"":"chat/"+about+"/"+id;
+        row.other?.remove();
+        row.other=null;
+        if(role==="agent" && message.by!=="hub"){
+          whenShown(row.body,message.text,about,write,{item,base:translated});
+          row.body.insertAdjacentHTML("afterend",other(item));
+          row.other=row.el.querySelector(".other");
+        }else write(role==="owner"?ownFirst(message.text,message.said):message.text);
         row.help?.remove();
         row.help=role==="agent" && !note?explainTerms(message.text):null;
         if(row.help)row.el.append(row.help);
@@ -99,8 +122,7 @@ export function timeline(log, older, open, speaker, thumbs){
           row.said=document.createElement("details");
           row.said.className="as-said";
           const head=document.createElement("summary"),own=document.createElement("p");
-          head.textContent=tr`My own words`;
-          own.textContent=message.said;
+          [head.textContent,own.textContent]=ownRest(message.text,message.said);
           row.said.append(head,own);
           row.el.append(row.said);
         }
@@ -134,7 +156,7 @@ export function timeline(log, older, open, speaker, thumbs){
     }
     if(prepend)log.dataset.paged="1";
     log.querySelector(".welcome").hidden=!!turns.size;
-    work.arrange(turns,held);
+    arrange(held);
   }
   const deltas=new Map();
   let frame=0;
@@ -162,13 +184,13 @@ export function timeline(log, older, open, speaker, thumbs){
       log.querySelector(".welcome").hidden=true;
       if(event.message)put(turn,event.message,false,event.message.complete!==false);
       else put(turn,{id:event.item,role:"agent",text:event.text??event.delta},event.text==null,event.text!=null);
-      work.arrange(turns,held);
+      arrange(held);
     });
   }
   // Whether the session works right now. Known only while the page is connected.
   function working(value){
     work.working(value);
-    steady(held=>work.arrange(turns,held));
+    steady(arrange);
   }
   function accepted(id,text){
     const turn=group(id);
@@ -181,6 +203,7 @@ export function timeline(log, older, open, speaker, thumbs){
     cancelAnimationFrame(frame);frame=0;deltas.clear();
     for(const {block} of turns.values())block.remove();
     turns.clear();
+    line.remove();
     work.clear();
     delete log.dataset.paged;
     older.hidden=true;
@@ -196,5 +219,5 @@ export function timeline(log, older, open, speaker, thumbs){
       who.className=name===speaker()?"who usual":"who";
     }
   }
-  return {page,live,working,accepted,clear,scroll,nearEnd,rename};
+  return {page,live,working,began,accepted,clear,scroll,nearEnd,rename};
 }

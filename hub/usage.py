@@ -215,6 +215,7 @@ def report(store,now=None):
         # Estimate only the increase seen between two matching reset boundaries.
         for key,account in data["limits"].items():
             for w in account["windows"]:
+                w["until"]=lasts(key,account,w)
                 start=w["baseAt"]
                 pct=w["used"]-w["baseUsed"]
                 src=sources.get(key,{})
@@ -277,6 +278,14 @@ def limit_by_hand(store, body, at=None, now=None):
     return {"saved":True}
 
 
+def lasts(key, account, window):
+    """Until when a reading of an account counts. The page compares this with the clock, so a number also gets old on a page left open."""
+    # Nobody can ask Grok for its plan, so its last number stands until the plan starts anew. Then it says nothing.
+    if key == "grok-xai" and window.get("reset"):
+        return window["reset"]
+    return 0 if account.get("unavailable") else min(account["at"]+1800, window.get("reset") or float("inf"))
+
+
 def balance(path=None, now=None):
     """What is left on the DeepSeek account: numbers only, or None while there is no usable file."""
     path=path or BALANCE
@@ -292,7 +301,7 @@ def balance(path=None, now=None):
     if (type(at) not in (int,float) or not now-366*86400<at<=now+30 or not isinstance(currency,str) or currency not in CURRENCIES
             or type(total) not in (int,float) or not -1e7<total<1e7):
         return None
-    result={"at":at,"total":round(total,2),"sign":CURRENCIES[currency],"old":now-at>RENEWED}
+    result={"at":at,"total":round(total,2),"sign":CURRENCIES[currency],"old":now-at>RENEWED,"until":at+RENEWED}
     # An account can hold money in both currencies. A rest of less than one is left out.
     others=value.get("others")
     more=[{"sign":CURRENCIES[o["currency"]],"total":round(o["total"],2)} for o in (others if isinstance(others,list) else [])[:4]
@@ -370,9 +379,7 @@ def quota(store, now=None):
         rows = [w for w in account["windows"] if key != "gemini" or w["label"].startswith("Gemini")]
         week = next((w for w in rows if "7 days" in w["label"]), rows[0] if rows else None)
         if week:
-            over = bool(week["reset"] and week["reset"] <= now)
-            # Nobody can ask Grok for its plan, so its last number stands until the plan starts anew. Then it says nothing.
-            old = over if key == "grok-xai" and week["reset"] else bool(account.get("unavailable")) or now-account["at"] > 1800 or over
-            result["grok" if key == "grok-xai" else key] = {"left": round(100-week["used"], 1), "reset": week["reset"], "at": account["at"], "old": old,
+            until = lasts(key, account, week)
+            result["grok" if key == "grok-xai" else key] = {"left": round(100-week["used"], 1), "reset": week["reset"], "at": account["at"], "old": until <= now, "until": until,
                                                             **({"manual": True} if account.get("manual") else {})}
     return result

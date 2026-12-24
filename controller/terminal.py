@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import signal
 import subprocess
 import time
@@ -18,7 +19,7 @@ from hub.names import BRAND, SEAT
 from hub.targets import TARGETS
 from . import handover, hook, media, seat
 from .desk import CLAUDE, DENIED, Desk
-from .hook import EVENTS, HELPERS, MARK, NOTE
+from .hook import EVENTS, HELPERS, MARK, MARKS, NOTE
 
 HERE = Path(__file__).resolve().parent
 TMUX = "/usr/bin/tmux"
@@ -33,7 +34,7 @@ STUCK = "The message has not reached the controller yet, because something else 
 
 def title(target):
     """What the Claude app calls this window."""
-    return f"{(BRAND if BRAND.endswith('Hub') else BRAND+' Hub') if target == 'host' else TARGETS[target].title} · Opus 5.6 controller"
+    return ((BRAND if BRAND.endswith("Hub") else BRAND+" Hub") if target == "host" else TARGETS[target].title)+" · Opus 5.6 controller"
 
 
 def bare(text):
@@ -72,13 +73,13 @@ class Terminal(Desk):
                              timeout=20, check=check, env={**os.environ, **QUIET})
 
     def hook(self):
-        return f"{HERE}/hook.py {self.store.path} {self.target}"
+        return shlex.join([f"{HERE}/hook.py", str(self.store.path), self.target])
 
     def settings(self):
         # With the number of the shift, so that a hook of a relieved session stores nothing, however late it runs.
         shift = f" {self.store.number}" if isinstance(self.store, shifts.Seated) else ""
         mirror = {"type": "command", "command": f"/usr/bin/python3 -B {self.hook()}{shift}"}
-        line = f"/usr/bin/python3 -B {HERE}/statusline.py {self.applied} {self.target} {self.store.path}{shift}"
+        line = f"/usr/bin/python3 -B {shlex.join([f'{HERE}/statusline.py', str(self.applied), self.target, str(self.store.path)])}{shift}"
         # A helper never waits for its own entry, and a hook that hangs is given up.
         aside = [{**mirror, "async": True, "timeout": 20}]
         return {"hooks": {**{name: [{"hooks": [mirror]}] for name in EVENTS},
@@ -92,7 +93,8 @@ class Terminal(Desk):
                 "--settings", json.dumps(self.settings()),
                 "--disallowedTools", *DENIED, "AskUserQuestion", "EnterPlanMode",
                 "--append-system-prompt", role+f"\nThe owner also talks to this session from the Claude app, and both "
-                f"places show the same conversation. A message that starts with {MARK} was typed in the workspace page. One that "
+                f"places show the same conversation. A message that starts with {' or '.join(MARKS)} was "
+                f"typed in the workspace page. One that "
                 f"starts with [HUB] Shift comes from the Hub's own program after Codex stood in for you: read the file it names, all "
                 f"of it, before anything else. Keep each note "
                 f"between tool calls to one short sentence: the app condenses longer ones and they never reach the "
@@ -155,7 +157,7 @@ class Terminal(Desk):
         """The Claude Code of this seat's window, also when its tmux server is gone. Only what this program itself has started: our
         user, this very program, and in its --settings the hooks with this database and this chat. The session alone says nothing, it
         may be open somewhere else, and a line that merely mentions all this belongs to somebody else."""
-        marks, found = [f"{self.hook()}{end}" for end in (" ", '"')], []
+        marks, found = [json.dumps(self.hook())[1:-1]+end for end in (" ", '"')], []
         for folder in PROC.iterdir():
             if folder.name.isdigit():
                 try:
@@ -206,7 +208,7 @@ class Terminal(Desk):
         """Codex takes over, now or since a seat that was killed. What Claude was just saying stays on the page."""
         self.clear(patience)
         with self.store.db() as db:
-            at = db.execute("SELECT max(at) FROM seat_parts").fetchone()[0]
+            at = db.execute(f"SELECT max(at) FROM seat_parts WHERE {hook.OWN}", hook.own(self.target)).fetchone()[0]
         if at and at > time.time()-3600:
             self.record({"hook_event_name": "Cut"}, at)
 
@@ -233,17 +235,17 @@ class Terminal(Desk):
             if not self.until(lambda box: box == "", 2):
                 return False
         elif found and self.typed != text:
-            if found.startswith((MARK, NOTE.split("{")[0])):
+            if found.startswith((*MARKS, NOTE.split("{")[0])):
                 # An earlier page message or note, put back into the box when its turn was stopped. It goes first.
                 self.enter()
             return False
         if not found:
             # The mark comes first, so a leading ! or / is text and never a shell or slash command.
             paths = " ".join(self.keep(files))
-            self.tmux("load-buffer", "-b", "owner", "-", text=mark+text+(f"\nPictures: {paths}" if paths else ""))
+            self.tmux("load-buffer", "-b", "owner", "-", text=mark+text+("\nPictures: "+paths if paths else ""))
             self.tmux("paste-buffer", "-p", "-r", "-d", "-b", "owner", "-t", "=seat:")
             self.typed = text
-        if not self.until(lambda box: bool(box) and box.startswith((mark, PASTE))):
+        if not self.until(lambda box: bool(box) and box.startswith((mark.strip(), PASTE))):
             return False
         self.entered = time.time()
         self.enter()

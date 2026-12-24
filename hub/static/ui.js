@@ -23,14 +23,28 @@ export const source = at => at==null ? ("<time>"+tr`time unknown`+"</time>") :
 // The age alone, for values read at a glance. The full time is in the tooltip.
 export const ago = at => at==null ? ("<time>"+tr`time unknown`+"</time>") :
   '<time data-at="'+esc(at)+'" data-brief title="'+esc(when(at))+'">'+age(at)+'</time>';
+// The age in the tooltip only. It runs on as well.
+const seen=at=>when(at)+' · '+age(at);
+export const aged=at=>`data-aged="${Number(at)}" title="${esc(seen(at))}"`;
+// A number that was measured. The server says until when it counts (`until`). After that it is dimmed and says so, also on a page that
+// is only left open: tick() looks at the clock.
+export const isOld=q=>!q||!!q.old||q.until<=Date.now()/1000;
+export const holds=q=>`data-until="${q.old?0:Number(q.until)}"${isOld(q)?" data-old":""}`;
+export const stale=()=>`<i class="stale"> · ${tr`old reading`}</i>`;
+export const reading=(q,html)=>`<span ${holds(q)}>${html}${stale()}</span>`;
+// What the computer measures itself comes every few seconds. After three minutes it says nothing about now.
+export const sampled=at=>({until:at?at+180:0});
 export function statePill(state,at,limit){
   return '<span class="pill" data-original="'+esc(state)+'" data-state="'+esc(state)+'" data-signal="'+esc(at)+'" data-limit="'+esc(limit)+'">'+esc(say(state))+'</span>';
 }
 export function tick(){
   document.querySelectorAll("time[data-at]").forEach(el=>{
     const at=Number(el.dataset.at);
-    el.textContent=("brief" in el.dataset?"":when(at)+" · ")+age(at);
+    const text=("brief" in el.dataset?"":when(at)+" · ")+age(at);
+    if(el.textContent!==text)el.textContent=text;
   });
+  for(const el of document.querySelectorAll("[data-aged]"))el.title=seen(Number(el.dataset.aged));
+  for(const el of document.querySelectorAll("[data-until]"))el.toggleAttribute("data-old",isOld({until:Number(el.dataset.until)}));
   document.querySelectorAll("[data-signal]").forEach(el=>{
     const delta=Date.now()/1000-Number(el.dataset.signal);
     const state=delta < -30 || delta >= Number(el.dataset.limit) ? "Unknown" : el.dataset.original;
@@ -50,19 +64,32 @@ export const card = html => '<article class="card">'+html+'</article>';
 export const pill = s => '<span class="pill">'+esc(say(s))+'</span>';
 export const meta = s => '<small>'+esc(s)+'</small>';
 export const opt = (v,label=v,selected=false) => '<option value="'+esc(v)+'"'+(selected?' selected':'')+'>'+esc(label)+'</option>';
-export const table = (heads,rows,msg) => rows.length ? '<div class="table-scroll"><table><thead><tr>'+heads.map(h=>'<th>'+esc(h)+'</th>').join("")+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(v=>'<td>'+v+'</td>').join("")+'</tr>').join("")+'</tbody></table></div>' : empty(msg);
+// `cls` "stacked": on a phone each row becomes a small list, because the table is too wide to be read there.
+export const table = (heads,rows,msg,cls="") => rows.length ? '<div class="table-scroll '+cls+'"><table><thead><tr>'+heads.map(h=>'<th>'+esc(h)+'</th>').join("")+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map((v,i)=>cls?'<td data-name="'+esc(heads[i])+'"><div>'+v+'</div></td>':'<td>'+v+'</td>').join("")+'</tr>').join("")+'</tbody></table></div>' : empty(msg);
 export function hubLink(url){
   try { const u=new URL(url); if(["http:","https:"].includes(u.protocol)) return '<a href="'+esc(u.href)+'" rel="noreferrer">'+tr`Project workbench ↗`+"</a>"; } catch {}
   return "";
 }
 export function notice(message){ document.querySelector("#notice").textContent=message; }
-export async function api(path, method="GET", data){
-  const options={method,headers:{}};
-  if(method!=="GET"){ options.headers={"Content-Type":"application/json","X-Hub":"1"}; options.body=JSON.stringify(data); }
-  const response=await fetch("/api/"+path,options);
-  const value=await response.json();
-  if(!response.ok){ const e=new Error(say(value.error) || tr`Could not load`); e.status=response.status; throw e; }
+// An answer that does not come gets one plain sentence, whatever the browser calls it. `away` says that asking again can help.
+const away=()=>Object.assign(new Error(tr`The server is not answering.`),{away:true});
+// A bad network does not refuse, it keeps silent. After this long the page says so instead of waiting for minutes.
+export const patience=(ms=30000)=>AbortSignal.timeout?.(ms);
+export const reach=request=>request.catch(err=>{throw err.name==="AbortError"?err:away();});
+// How many seconds the clock of this device is ahead of the server's, by the last answer.
+export let ahead=0;
+export async function answer(request,failed=tr`Could not load`){
+  const response=await reach(request),sent=Date.parse(response.headers?.get("Date"));
+  if(sent)ahead=(Date.now()-sent)/1000;
+  // A server that restarts, or the way to it, may send half an answer or an empty page.
+  const value=await response.json().catch(err=>{if(err.name==="AbortError")throw err;if(response.ok||response.status>=500)throw away();return {};});
+  if(!response.ok){const e=new Error(say(value.error)||failed);e.status=response.status;throw e;}
   return value;
+}
+export async function api(path, method="GET", data, headers={}){
+  const options={method,headers,signal:patience()};
+  if(method!=="GET"){ options.headers={...headers,"Content-Type":"application/json","X-Hub":"1"}; options.body=JSON.stringify(data); }
+  return answer(fetch("/api/"+path,options));
 }
 export const statuses=["Idea","Planned","In progress","Done","On hold"];
 export const priorities=["Normal","High","Low"];
@@ -73,8 +100,8 @@ export function explainTerms(text){
     [/\bhost\b|local Codex/i, tr`The host is the computer that runs these assistants. Local Codex is the AI service on it.`],
     [/sandbox/i, tr`A sandbox limits which files and networks a program can reach. It can also keep programs on the same computer from talking to each other.`],
     [/(effective|context) window/i, tr`The context window is how much the AI can read at once. Checking it compares the real number with the plan.`],
-    [/(fixed|dedicated) script|codex-window/i, tr`A script is a list of steps written in advance. What it does here is what this request says.`],
-    [/\bassignment|same card/i, tr`Assigning means giving a task to an assistant. The same card means going on with the original piece of work.`]
+    [/(fixed|dedicated) script|codex-window/i, tr`A script is a list of steps written in advance. What it does here is stated in this request.`],
+    [/\bassignment|same card/i, tr`An assignment gives a task to an assistant. The same card means going on with the original work.`]
   ].filter(([pattern])=>pattern.test(text));
   if(!entries.length)return null;
   const help=document.createElement("details"), title=document.createElement("summary");

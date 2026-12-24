@@ -19,7 +19,7 @@ import threading
 import time
 
 from hub.deliveries import fingerprint
-from hub import contexts, engines, machine, shifts
+from hub import contexts, engines, health, machine, shifts
 from hub.names import BRAND, LANGUAGE, LOGIN, RUN, SLUG, starts
 from hub.store import Problem, Store, locked, string
 from hub.targets import BUILT_IN, TARGETS, bridged
@@ -32,8 +32,11 @@ LOCKS = RUN
 INBOX = ROOT/".work/seat"
 OFFLINE = " is starting or has stopped. Wait half a minute and try again. "
 WAIT = 1800
-AGAIN = "\n\n(System note: the service was interrupted a moment ago, so this message may have arrived before. If you see it above already, go on from there and do not do it twice.)"
+AGAIN = "\n\n(System note: the service was interrupted a moment ago, so this message may have arrived before. If you see it above already, go on "\
+        "from there and do not do it twice.)"
 BUSY = "The server is busy and this was not sent. Your text is still here. Just send again."
+NOT_STOPPED = "It is not confirmed that it stopped. Look at the chat, and press again if it still works."
+STOPS, STOP = "stop/able/", "stop/ask/"  # Then a target: whether its session can end a turn on request, and the owner's request.
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 INSTRUCTIONS = (
     f'Messages in <channel source="{SLUG}"> were typed by the owner in the private {BRAND} workspace. '
@@ -138,6 +141,11 @@ def kept(path):
         os.close(fd)
 
 
+# How a message about a new project begins, today and before 2026-12-23. Only Claude may read what the project is for: nobody knows yet whether
+# it will be a private one.
+REQUESTS = ("[NEW PROJECT]", "\u3010\u65b0\u9879\u76ee\u3011")
+
+
 class Log:
     """One chat. An owner message has two marks on its way to the session.
 
@@ -148,6 +156,7 @@ class Log:
         self.store, self.target = store, target
         # Messages this process has handed over, and marks a busy database has not taken yet.
         self.held, self.marks = set(), []
+        self.apart = False  # Codex on duty: requests for a new project wait for Claude.
 
     def add(self, role, text, images=(), final=True, attached=(), ref=None, answers=None, said=None):
         """`answers`: the owner message that this text answers. In the same step it counts as arrived."""
@@ -186,8 +195,9 @@ class Log:
         if not self.settle():
             return None
         waiting = ("SELECT id,text,at,handed IS NOT NULL AS again FROM seat_messages WHERE seat=? AND role='owner' "
-                   f"AND delivered IS NULL AND id NOT IN ({','.join('?'*len(self.held))}) ORDER BY id LIMIT 1",
-                   (self.target, *self.held))
+                   f"AND delivered IS NULL AND id NOT IN ({','.join('?'*len(self.held))}) "
+                   +"AND substr(text,1,length(?))!=? "*len(REQUESTS)*self.apart+"ORDER BY id LIMIT 1",
+                   (self.target, *self.held, *(word for word in REQUESTS for _ in range(2) if self.apart)))
         try:
             with self.store.db() as db:
                 if not db.execute(*waiting).fetchone():
@@ -235,9 +245,9 @@ class Log:
         """Typed into a window at this time, into a running turn or not. controller/hook.py sees it arrive, unless
         this is stored only after the session has begun to answer or has ended the turn. The time is the same as in arrived() there."""
         self.mark(number, "handed=?,steered=?,delivered=CASE WHEN EXISTS(SELECT 1 FROM cache WHERE name=? AND NOT json_extract(value,'$.busy') "
-                          "AND json_extract(value,'$.turned')>?) OR NOT ? AND (EXISTS(SELECT 1 FROM seat_parts WHERE at>?) OR EXISTS("
+                          "AND json_extract(value,'$.turned')>?) OR NOT ? AND (EXISTS(SELECT 1 FROM seat_parts WHERE substr(message,1,length(?))=? AND at>?) OR EXISTS("
                           "SELECT 1 FROM seat_messages s WHERE s.seat=? AND s.author='claude' AND s.at>?)) THEN ? END",
-                  at, int(steered), "context/live/"+self.target, at, int(steered), at, self.target, at, time.time() if steered else at)
+                  at, int(steered), "context/live/"+self.target, at, int(steered), *(self.target+"/",)*2, at, self.target, at, time.time() if steered else at)
 
     def handed(self):
         """Messages an earlier process has handed over without hearing that they arrived."""
@@ -262,11 +272,11 @@ class Log:
 
     def words(self, number, text):
         """An owner message without the list of paths below it, and the files of that list."""
-        if uploads.HEAD in text:
+        if head := next((head for head in uploads.HEADS if head in text), None):
             with self.store.db() as db:
                 attached = uploads.of(db, number)
             if attached:
-                return text[:text.rindex(uploads.HEAD)].rstrip(), attached
+                return text[:text.rindex(head)].rstrip(), attached
         return text, []
 
     def view(self, row):
@@ -335,7 +345,19 @@ class Log:
 
 
     def more(self):
-        return {**gauge(self), **engine(self)}
+        began = health.renewed(self.store, self.target)
+        return {**gauge(self), **engine(self), "newSince": began and int(began*1000),
+                "canStop": self.store.cache(STOPS+self.target)[1] is True}
+
+    def stop(self, turn):
+        """The owner's tap on Stop, for the turn that the page showed. The process of the seat takes it, once, see Desk.asked_to_stop."""
+        if not self.more().get("canStop"):
+            return {"error": "This chat cannot be stopped from the page.", "attempted": False}
+        now = self.state()
+        if now["state"] != "active" or now["activeTurn"] != turn:
+            return {"error": "That answer has ended or changed, so nothing was stopped. Please look at the chat.", "attempted": False}
+        self.store.cache_put(STOP+self.target, time.time(), True)
+        return {"stopped": True}
 
     def holds(self, seat):
         """Whether the same session still answers here."""
@@ -390,12 +412,16 @@ def follow(log, seat, poll=1, lifetime=600):
     known, first, state = log.reached(), log.page(), look()
     seen = int(first["turns"][-1]["id"][1:]) if first["turns"] else 0
     yield {**first, **state[0], "waitingForOwner": False, **log.more()}
-    deadline, beat = time.monotonic()+lifetime, time.monotonic()+10
+    deadline, beat, stamp = time.monotonic()+lifetime, time.monotonic()+10, None
     while time.monotonic() < deadline:
         time.sleep(poll)
         if not log.holds(seat):
             yield {"error": log.gone()}
             return
+        # Nobody wrote anything, so there is nothing new. What changes with the time alone comes with the beat.
+        before, stamp = stamp, log.store.stamp()
+        if stamp == before and time.monotonic() < beat:
+            continue
         # Read the marks before the rows, so that a change between the two is still seen as one next time.
         marks = log.reached()
         moved, known = [n for n in marks if n <= seen and marks[n] != known.get(n)], marks
@@ -463,6 +489,8 @@ def serve(log, seat, payload, about):
         yield from follow(log, seat)
     elif action == "asset":
         yield asset(log, payload["reference"])
+    elif action == "stop":
+        yield log.stop(payload["expectedTurn"])
     elif "text" in payload:
         number = log.add("owner", payload["text"].strip(), payload.get("images", []),
                          attached=payload.get("files", []), ref=payload.get("request") and "send/"+payload["request"],
@@ -477,6 +505,8 @@ def failed(exc, payload):
     action = payload.get("action")
     if locked(exc, action or ("send" if "text" in payload else "status")) and "text" in payload:
         return {"error": BUSY, "attempted": False, "locked": True}
+    if action == "stop":
+        return {"error": NOT_STOPPED, "attempted": False}
     return {"error": "The attachment is not available or was moved." if action == "asset" else "The chat history is not available right now. The message was not sent.", "attempted": False}
 
 

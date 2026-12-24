@@ -16,7 +16,7 @@ import tempfile
 import time
 import uuid
 
-from hub import collaboration, engines, machine, names, system
+from hub import collaboration, engines, machine, names, shifts, system
 from hub.store import Problem, require, string
 from hub.targets import BUILT_IN, COLOURS, HOST_LEDGER, HUB, IDENT, RESERVED, TARGETS, folder_name, title_name
 from hub.usage import NAMES
@@ -44,8 +44,16 @@ def folders(store, cfg):
 
 
 def allowed(name):
-    return (folder_name(name) and not system.sensitive(name) and "backup" not in name.lower() and NAMES.get(name) not in THEIRS and
-            name not in {t.folder.name for t in BUILT_IN.values() if t.kind == "controller"})
+    return not refused(name)
+
+
+def refused(name):
+    """Why a folder cannot become a project, or nothing."""
+    if NAMES.get(name) in THEIRS or name in {t.folder.name for t in BUILT_IN.values() if t.kind == "controller"}:
+        return "This folder already has a workspace. Please take another name."
+    if not folder_name(name) or system.sensitive(name) or "backup" in name.lower():
+        return "This name is kept for backups and private folders. Please choose another."
+    return ""
 
 
 def at(cfg, folder):
@@ -80,7 +88,8 @@ def ident_for(folder, taken):
 def submit(store, cfg, actor, body, asked=None):
     """Keep the owner's request and put one message about it into the host controller's queue. `asked`: they asked
     for it in the chat already, so no message is written in their name."""
-    require(set(body) == {"title", "folder", "fresh", "purpose", "model", "effort"} and type(body["fresh"]) is bool)
+    require(set(body)-{"said"} == {"title", "folder", "fresh", "purpose", "model", "effort"} and type(body["fresh"]) is bool)
+    said = string(body.get("said", ""), 4000)  # The purpose before the page put it into English.
     title, purpose = string(body["title"], 200, True).strip(), string(body["purpose"], 4000, True).strip()
     folder, fresh = string(body["folder"], 200, True), body["fresh"]
     require(title_name(title), "Write the name in one line, at most 16 characters, without quotation marks or symbols like < > &.")
@@ -88,15 +97,21 @@ def submit(store, cfg, actor, body, asked=None):
     require(all(c.isprintable() or c in "\n\t" for c in purpose), "The description contains characters that cannot be saved.")
     require(body["model"] in engines.MODELS and body["effort"] in engines.EFFORTS, "Please choose the model and reasoning effort again.")
     if fresh:
-        require(NEW_FOLDER.fullmatch(folder) and allowed(folder), "A new folder starts with a letter and has only letters, digits, - and _, at most 24.")
-        existing = {p.name.casefold() for p in Path(cfg["project_root"]).iterdir()}
-        require(folder.casefold() not in existing, "This folder already exists. Choose it from the list or take another name.")
+        require(NEW_FOLDER.fullmatch(folder), "A new folder starts with a letter and has only letters, digits, - and _, at most 24.")
+        require(allowed(folder), refused(folder))
     now = time.time()
     with store.db(True) as db:
+        # The form says that only Claude reads the purpose. A request from the chat was read there already.
+        if not asked and shifts.current(db, "host")["holder"] == "codex":
+            raise Problem(409, "Codex is standing in for the controller, and only Claude may read what the project is for. So nothing was submitted. "
+                               "Your words are kept: submit them when Claude is back.")
         old = db.execute("SELECT * FROM projects WHERE folder=?", (folder,)).fetchone()
         if old and old["state"] in ("submitted", "opening", "open"):
             raise Problem(409, f"This folder was already submitted, as “{old['title']}”.")
-        if not fresh:
+        if fresh:
+            existing = {p.name.casefold() for p in Path(cfg["project_root"]).iterdir()}
+            require(folder.casefold() not in existing, "This folder already exists. Choose it from the list or take another name.")
+        else:
             require(folder in {p["name"] for p in system.discover(cfg) if not p["hidden"]} and allowed(folder), "Please choose a folder from the list.")
         rows = db.execute("SELECT * FROM projects").fetchall()
         guests = {r["id"] for r in db.execute("SELECT id FROM bridges")}
@@ -113,10 +128,10 @@ def submit(store, cfg, actor, body, asked=None):
                    (ident, title, folder, int(fresh), purpose, body["model"], body["effort"], colour, now, actor, now))
         if asked:
             return {"id": ident}
-        db.execute("INSERT INTO seat_messages(seat,role,text,at,final) VALUES('host','owner',?,?,1)", (
-            f"[New project] I submitted a new project on the page. Please check it and set up the workspace.\n\nName: {title}\nId: {ident}\nFolder: "
-            f"{at(cfg, folder)} ({'new' if fresh else 'exists, leave its files alone'})\nModel: {engines.MODELS[body['model']]} · {body['effort']}\nWhat "
-            f"it is for:\n{quoted(purpose)}\n\nIf all is well, run `{HUB} project open {ident}` and tell me the result.", now))
+        db.execute("INSERT INTO seat_messages(seat,role,text,at,said,final) VALUES('host','owner',?,?,?,1)", (
+            f"[NEW PROJECT] I submitted a new project on the page. Please check it and set up the workspace.\n\nName: {title}\nId: {ident}\n"
+            f"Folder: {at(cfg, folder)} ({'new' if fresh else 'exists, leave its files alone'})\nModel: {engines.MODELS[body['model']]} · {body['effort']}\n"
+            f"What it is for:\n{quoted(purpose)}\n\nIf all is well, run `{HUB} project open {ident}` and tell me the result.", now, said or None))
     return {"id": ident, "online": seat.alive("host"), "items": progress(store)}
 
 

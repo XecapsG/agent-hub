@@ -5,6 +5,7 @@ import {targets} from "./targets.js";
 import {startHelper} from "./helper.js";
 import {controllerStatus,linkFor} from "./rules.js";
 import {esc,opt} from "./ui.js";
+import {high} from "./phone.js";
 import {meets,rect,within} from "./spring.js";
 
 const KEY=document.documentElement.dataset.hub+"-floating",GAP=10,WIDTH=300,HEIGHT=250;
@@ -32,7 +33,7 @@ function read(store,base){
   return base;
 }
 
-export function startFloating({prepare,portrait,quote,go,toast}){
+export function startFloating({prepare,portrait,wears,quote,go,toast}){
   const view=document.querySelector("#view"),header=document.querySelector("body>header");
   const narrow=matchMedia("(max-width:730px)");
   // x and y are shares of the free room, so the window keeps its corner on every screen.
@@ -52,11 +53,12 @@ export function startFloating({prepare,portrait,quote,go,toast}){
       <small class="fl-state" role="status"></small>${act("line",tr`Shrink to one line`)}${act("open",tr`Open the mini chat`)}${act("full",tr`Open the full chat`)}${act("shut",tr`Close the mini chat`)}</div>
     <button type="button" class="fl-last" title="${tr`Open the mini chat`}"><span></span></button><div class="fl-chat"></div>
     ${["n","e","s","w","ne","se","sw","nw"].map(e=>`<i data-edge="${e}"></i>`).join("")}`;
-  const helper=startHelper({targets,name,portrait,pick:choose,turn,
+  const helper=startHelper({targets,name,portrait,wears,pick:choose,turn,
     quiet:()=>!talking()&&document.querySelector("#recording").hidden&&!view.querySelector("[aria-pressed=true]:is(#mic,.dc-mic)"),
     tap:()=>box.hidden?choose(next()):shut(),
     resized:()=>fit(),switched:()=>place(),taken:()=>stay(),dropped(){fit(true);helper.rest();}});
   document.body.append(helper.root,box);
+  document.addEventListener("joined",({detail:t})=>{box.querySelector("select").insertAdjacentHTML("beforeend",opt(t.id,t.name));});
   const chat=box.querySelector(".fl-chat"),select=box.querySelector("select"),state=box.querySelector(".fl-state");
   const face=box.querySelector(".fl-face"),last=box.querySelector(".fl-last"),line=last.firstElementChild;
   const part=selector=>root.querySelector(selector);
@@ -74,11 +76,31 @@ export function startFloating({prepare,portrait,quote,go,toast}){
   function room(l=0,r=innerWidth){
     const top=header.getBoundingClientRect().bottom+GAP,host=box.parentElement;
     const bars=host===document.body?seenAt(document,BARS):seenAt(host,".picture-steps");
-    const low=Math.min(innerHeight,...bars.filter(b=>b.bottom>innerHeight-100&&b.left<r&&b.right>l).map(b=>b.top))-GAP;
+    const all=high(),low=Math.min(all,...bars.filter(b=>b.bottom>all-100&&b.left<r&&b.right>l).map(b=>b.top))-GAP;
     return {left:GAP,top,width:innerWidth-2*GAP,height:low-top,low};
   }
   // What she must not cover: the buttons of the top bar, the fields with their microphones, and the row that sends a decision.
-  const kept=()=>seenAt(document,"body>header :is(button,a),#view .dc-acts,"+BARS).map(({left:l,top:t,right:r,bottom:b})=>({l,t,r,b,weight:1e9}));
+  // Then everything else on the page that can be pressed. Of a long row or a large picture enough stays free beside her, so
+  // she only goes a short way for one, and a longer one for a line of text. Whatever is scrolled out of its box or lies
+  // below the window does not count.
+  function kept(){
+    const walls=seenAt(document,"body>header :is(button,a),#view .dc-acts,"+BARS).map(({left:l,top:t,right:r,bottom:b})=>({l,t,r,b,weight:1e9}));
+    const boxes=new Map(),over=!box.hidden&&box.getBoundingClientRect();
+    for(const node of document.querySelectorAll("main :is(button,a[href],input,select,textarea,summary),#toast button")){
+      let {left:l,top:t,right:r,bottom:b,width,height}=node.getBoundingClientRect();
+      if(!width||!height||b<0||t>innerHeight||node.disabled||!(node.checkVisibility?.({visibilityProperty:true})??true))continue;
+      const frame=node.closest(".workspace,.dialogue,#flow,#list");
+      if(frame){
+        if(!boxes.has(frame))boxes.set(frame,frame.getBoundingClientRect());
+        const f=boxes.get(frame);
+        l=Math.max(l,f.left);r=Math.min(r,f.right);t=Math.max(t,f.top);b=Math.min(b,f.bottom);
+        if(r-l<2||b-t<2)continue;
+      }
+      if(over&&l>=over.left&&r<=over.right&&t>=over.top&&b<=over.bottom)continue;
+      walls.push({l,t,r,b,weight:width<=260||node.matches("input,textarea,select")?1e8:height<80?2.5e5:1e5});
+    }
+    return walls;
+  }
   // Of the window, its bar and its field count as much. The text between them only gives way if nothing else is free.
   function pane({l,t,r,b}){
     const field=live.line?0:part(".composer").offsetHeight+18;
@@ -179,7 +201,7 @@ export function startFloating({prepare,portrait,quote,go,toast}){
       select.value=held;select.disabled=on;select.title=on?tr`Recording. You can switch once it ends`:tr`Talk to someone else`;
       // A session of a project may be away although the page itself is connected.
       const guest=linkFor(held);
-      state.textContent=guest?guest.word:{idle:tr`Connected`,active:tr`Working`,offline:tr`Offline`}[now]||"";
+      state.textContent=guest?guest.word:{idle:tr`Connected`,active:tr`Busy`,offline:tr`Offline`}[now]||"";
       state.dataset.state=guest&&!guest.there?"offline":now;
       if(face.dataset.html!==portrait(held))face.innerHTML=face.dataset.html=portrait(held);
       if(live.line){
@@ -269,7 +291,7 @@ export function startFloating({prepare,portrait,quote,go,toast}){
   box.addEventListener("scroll",e=>{if(e.target===root?.querySelector(".dialogue"))reading=e.target.scrollTop;},true);
   document.addEventListener("click",e=>{
     const button=e.target.closest("[data-say]");
-    if(button&&!quote(button.dataset.to,button.dataset.say,true))toast(tr`The draft is too long or being sent. Please deal with the one in the mini chat first.`);
+    if(button&&!quote(button.dataset.to,button.dataset.say,true))toast(tr`The draft is too long or being sent. Send or shorten the one in the mini chat first.`);
   });
   document.querySelector("#recording a").addEventListener("click",e=>{
     if(showing)return;
@@ -300,6 +322,8 @@ export function startFloating({prepare,portrait,quote,go,toast}){
   });
   box.addEventListener("pointermove",e=>{
     if(e.pointerId!==drag?.id)return;
+    // The button was released outside of the window, where nobody heard it.
+    if(e.pointerType==="mouse"&&!e.buttons)return release();
     const dx=e.clientX-drag.x,dy=e.clientY-drag.y,{edge,from}=drag;
     if(!drag.on){
       if(Math.hypot(dx,dy)<4)return;
@@ -320,13 +344,13 @@ export function startFloating({prepare,portrait,quote,go,toast}){
   });
   // The same as with her: selected text of the page must not be dragged in place of the window.
   box.addEventListener("dragstart",e=>{if(drag)e.preventDefault();});
-  for(const kind of ["pointerup","pointercancel"])box.addEventListener(kind,e=>{
-    if(e.pointerId!==drag?.id)return;
+  function release(){
     slid=drag.on;
     if(slid)keep();
     if(drag.pushed)helper.rest();
     drag=null;
-  });
+  }
+  for(const kind of ["pointerup","pointercancel"])box.addEventListener(kind,e=>{if(e.pointerId===drag?.id)release();});
 
   const sizes=new ResizeObserver(()=>fit());
   sizes.observe(document.querySelector("#recording"));
@@ -344,12 +368,12 @@ export function startFloating({prepare,portrait,quote,go,toast}){
     fit();
   }
   new MutationObserver(()=>{drawn||=requestAnimationFrame(follow);}).observe(view,{childList:true,subtree:true});
-  addEventListener("resize",()=>fit());
-  // The rows of the decisions move with the page. She looks once it rests.
+  for(const kind of ["resize","room"])addEventListener(kind,()=>fit());
+  // What can be pressed moves with the page. She looks once it rests.
   let rolled=0;
   addEventListener("scroll",()=>{
     clearTimeout(rolled);
-    rolled=setTimeout(()=>{if(view.querySelector(".dc-acts"))fit();},140);
+    rolled=setTimeout(fit,140);
   },{capture:true,passive:true});
   narrow.addEventListener("change",place);
 

@@ -1,7 +1,7 @@
 // The part Devices of the settings: which devices are signed in, and how another one gets in. Only with `sign_in: device`, when the
 // server puts a mark into the page. hub/devices.py keeps the list.
 import {say,tr} from "./lang.js";
-import {age,esc,when} from "./ui.js";
+import {ago,answer,esc,when} from "./ui.js";
 const HERE=document.querySelector('meta[name="sign-in"]')?.content==="device";
 
 if(HERE){
@@ -15,10 +15,7 @@ if(HERE){
 }
 
 async function ask(body){
-  const answer=await fetch("/login/devices",body&&{method:"POST",headers:{"Content-Type":"application/json","X-Hub":"1"},body:JSON.stringify(body)});
-  const data=await answer.json();
-  if(!answer.ok)throw new Error(say(data.error)||tr`That could not be read. Try again.`);
-  return data;
+  return answer(fetch("/login/devices",body&&{method:"POST",headers:{"Content-Type":"application/json","X-Hub":"1"},body:JSON.stringify(body)}),tr`That did not work. Please try again.`);
 }
 // Four light fields around the code belong to it.
 const picture=rows=>`<svg viewBox="-4 -4 ${rows.length+8} ${rows.length+8}" role="img" aria-label="${tr`QR code of the link`}"><path fill="#fff" d="M-4-4h${rows.length+8}v${rows.length+8}h-${rows.length+8}z"/><path d="${
@@ -49,7 +46,7 @@ function part(){
   };
   function draw({devices}){
     list.innerHTML=devices.map(d=>`<li data-id="${d.id}"><button type="button" class="dv-name" title="${tr`Rename`}">${esc(say(d.name))}</button>
-      <small title="${esc(tr`First signed in: ${when(d.made)}`)}">${d.here?tr`This device · in use`:esc(tr`Used ${age(d.used)}`)}</small><button type="button" class="soft">${tr`Remove`}</button></li>`).join("");
+      <small title="${esc(tr`First signed in: ${when(d.made)}`)}">${d.here?tr`This device · in use`:tr`Used ${ago(d.used)}`}</small><button type="button" class="soft">${tr`Remove`}</button></li>`).join("");
     for(const row of list.children){
       const id=Number(row.dataset.id),[name,remove]=row.querySelectorAll("button");
       name.onclick=()=>{

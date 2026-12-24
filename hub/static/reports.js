@@ -1,12 +1,13 @@
 // One page with three tabs. Reports: milestone reports the controllers wrote with `bin/hub report`.
 // Requests: the owner's own words next to the tasks each board created after them. Decisions is in asks.js.
 import {english,formats,many,say,tr} from "./lang.js";
-import {api,age,esc,when} from "./ui.js";
+import {ago,api,esc,when} from "./ui.js";
 import {targets} from "./targets.js";
 import {asksPage} from "./asks.js";
 import {gallery} from "./pictures.js";
 import {preview,richText} from "./media.js";
 import {sayThis} from "./floating.js";
+import {other,ownFirst,toRead,whenShown} from "./shown.js";
 
 const clock=at=>formats.time.format(at*1000);
 const date=at=>formats.date.format(at*1000);
@@ -24,13 +25,13 @@ const taskPath=(space,id)=>space!=="host"?"task/"+space+"/"+id:/^[1-9][0-9]{0,17
 // A closed project keeps its reports and answers, but the page no longer has its name.
 const named=projects=>id=>projects[id]||tr`${id} (closed)`;
 const taskLink=(space,t)=>{
-  const to=taskPath(space,t.id),text=t.title===t.id?esc(t.id):`<b>${esc(t.id)}</b>${esc(t.title)}`;
+  const to=taskPath(space,t.id),text=t.title===t.id?esc(t.id):`<b>${esc(t.id)}</b>${toRead(t.title,space)}`;
   return to?go(to,text):`<span class="rp-named">${text}</span>`;
 };
 
 // The links of a report, right under its title. A file opens in the same window as a file of a chat.
-export const reportLinks=r=>r.links?.length?`<div class="rp-ways">${r.links.map((l,n)=>{
-  const text=`<b>${esc(l.name||tr`Open`)}</b>${l.who?`<small>${esc(l.who)}</small>`:""}`;
+export const reportLinks=(r,space=r.space)=>r.links?.length?`<div class="rp-ways">${r.links.map((l,n)=>{
+  const text=`<b>${l.name?toRead(l.name,space):tr`Open`}</b>${l.who?`<small>${toRead(l.who,space)}</small>`:""}`;
   if(l.kind==="web")return /^https?:\/\//i.test(l.to)?`<a class="rp-way" href="${esc(l.to)}" target="_blank" rel="noopener noreferrer" title="${esc(l.to)}">${text}<i aria-hidden="true">↗</i></a>`:"";
   return `<button type="button" class="rp-way" ${l.kind==="file"?`data-way="${r.id}/link/${n}" data-name="${esc(l.to.split("/").at(-1))}"`:`data-go="${esc(l.to)}"`} title="${esc(l.to)}">${text}</button>`;
 }).join("")}</div>`:"";
@@ -41,6 +42,37 @@ document.addEventListener("click",e=>{
     return answer.ok?answer.blob():answer.json();
   });
 });
+
+// Where somebody reads: the first row in sight and how far it is from the top, and what they opened. New reports above it do not
+// move it, and pages of older ones are read again until it is there.
+const nameOf=row=>row.dataset.report?`[data-report="${row.dataset.report}"]`:`.ta-space[data-space="${row.closest(".ta-space").dataset.space}"] [data-message="${row.dataset.message}"]`;
+export function placeOf(root){
+  const top=root.getBoundingClientRect().top,rows=[...root.querySelectorAll("[data-report],[data-message]")];
+  const first=root.scrollTop>8&&rows.find(row=>row.getBoundingClientRect().bottom>top+1),opened=[];
+  // The page of decisions has two of these, each with a class of its own.
+  for(const box of root.querySelectorAll(".rp-old[open]"))opened.push("."+[...box.classList].join("."));
+  for(const box of root.querySelectorAll(".ta-others[open]"))opened.push(`.ta-space[data-space="${box.closest(".ta-space").dataset.space}"] .ta-others`);
+  for(const row of rows){
+    if(row.querySelector(".ta-said p:not(.clamp)"))opened.push(nameOf(row)+" [data-all]");
+    for(const group of row.querySelectorAll(".ta-group[data-full]"))opened.push(`${nameOf(row)} .ta-group:nth-child(${[...group.parentElement.children].indexOf(group)+1}) [data-rest]`);
+  }
+  return {top:root.scrollTop,row:first?nameOf(first):"",off:first?first.getBoundingClientRect().top-top:0,opened};
+}
+export async function backTo(root,{top,row,off,opened}){
+  const part=row.startsWith(".ta-space")?root.querySelector(row.split(" ")[0]):root;
+  for(let n=0;row&&part&&n<20&&!root.querySelector(row);n++){
+    const older=part.querySelector(".rp-older:not([hidden])");
+    if(!older)break;
+    await older.onclick();
+  }
+  if(!root.isConnected)return;
+  for(const name of opened){
+    const node=root.querySelector(name);
+    if(node?.matches("details"))node.open=true;else node?.click();
+  }
+  const found=row&&root.querySelector(row);
+  root.scrollTop=found?root.scrollTop+found.getBoundingClientRect().top-root.getBoundingClientRect().top-off:top;
+}
 
 const tabs={reports:tr`Reports`,tasks:tr`Requests`,decide:tr`Decisions`};
 export const tabName=tab=>tabs[tab]||tabs.reports;
@@ -118,14 +150,18 @@ function reports(body,page,{projects,name,toast,count,space,issues}){
       catch{item.read=false;}
     });
   }
-  const card=r=>`<article class="rp-card" data-space="${r.space}" data-report="${r.id}">
-    <div class="rp-where"><b>${esc(name(r.space))}</b>${r.fresh?('<i class="rp-new">'+tr`New`+"</i>"):""}<time title="${esc(when(r.at))}">${clock(r.at)} · ${age(r.at)}</time>${sayThis(r.space,tr`Report “${r.title}”${r.tasks.length?" · "+tr`Task ${r.tasks.map(t=>t.id).join(tr`, `)}`:""}: `)}</div>
-    <h3>${esc(r.title)}</h3>${reportLinks(r)}${r.morning?"<div class=\"rp-morning\"></div>":`<p>${esc(r.summary)}</p>`}
+  // The body stays as it was written, so that a picture of the screen can go to others. The morning report is for the owner alone.
+  const card=r=>{
+    const item="report/"+r.id,title=toRead(r.title,r.space,{item}),gist=!r.morning&&toRead(r.summary,r.space,{item,kind:"gist"});
+    return `<article class="rp-card" data-space="${r.space}" data-report="${r.id}">
+    <div class="rp-where"><b>${esc(name(r.space))}</b>${r.fresh?('<i class="rp-new">'+tr`New`+"</i>"):""}<small>${clock(r.at)} · ${ago(r.at)}</small>${r.morning?"<span data-other></span>":other(item)}${sayThis(r.space,tr`Report “${r.title}”${r.tasks.length?" · "+tr`Task ${r.tasks.map(t=>t.id).join(tr`, `)}`:""}: `)}</div>
+    <h3>${title}</h3>${gist?`<p class="rp-gist">${gist}</p>`:""}${reportLinks(r)}${r.morning?"<div class=\"rp-morning\"></div>":`<p>${esc(r.summary)}</p>`}
     ${r.pictures.length?"<div data-gallery></div>":""}
     ${r.tasks.length?`<div class="rp-links">${r.tasks.map(t=>taskLink(r.space,t)).join("")}</div>`:""}</article>`;
+  };
   function draw(){
     let name="";
-    const heading=r=>day(r.at)===name?"":`<h2 class="rp-day">${name=day(r.at)}</h2>`;
+    const heading=r=>day(r.at)===name?"":`<h2 class="rp-day" data-day="${r.at}">${name=day(r.at)}</h2>`;
     list.innerHTML=items.map(r=>heading(r)+card(r)).join("")||
       `<p class="empty">${tr`${space?projects[space]+(english?": ":" "):""}No reports yet. When something big is done or an important version is out, the controller puts a report here, with pictures if there are any. Small tasks will not bother you.`}</p>`;
     older.hidden=!next;
@@ -133,7 +169,11 @@ function reports(body,page,{projects,name,toast,count,space,issues}){
       const item=items.find(i=>i.id===Number(node.dataset.report));
       if(item.fresh&&!item.read)watch.observe(node.querySelector("h3"));
       const long=node.querySelector(".rp-morning");
-      if(long)richText(long,item.summary,[],()=>{});
+      if(long){
+        const name="report/"+item.id;
+        whenShown(long,item.summary,item.space,text=>richText(long,text,[],()=>{}),{item:name});
+        node.querySelector("[data-other]").outerHTML=other(name);
+      }
       node.querySelector("[data-gallery]")?.replaceWith(gallery("/reports/"+item.id,item.title,item.space,item.pictures));
     }
   }
@@ -146,6 +186,11 @@ function reports(body,page,{projects,name,toast,count,space,issues}){
     older.disabled=false;
   };
   draw();
+  // The word for today becomes the one for yesterday on a page that stays open over midnight.
+  const timer=setInterval(()=>{
+    if(!body.isConnected)return clearInterval(timer);
+    for(const h of list.querySelectorAll("[data-day]"))if(h.textContent!==day(h.dataset.day))h.textContent=day(h.dataset.day);
+  },60000);
 }
 
 const FEW=8;
@@ -153,17 +198,17 @@ async function alignment(body,spaces,{projects,states,toast,single}){
   body.innerHTML=`<p class="ta-guide">${tr`What you said, and the tasks that were added to the boards afterwards. `}<b>${tr`Matched by time`}</b>${tr`: tasks created after one message and before the next are listed under it, which can be wrong. `}<b class="sure">${tr`Confirmed by the controller`}</b>${tr`: the controller has checked it.`}</p>`;
   const line=(space,t)=>{
     const to=taskPath(space,t.id),state=t.held?"paused":t.state;
-    const html=`<b>${esc(t.title)}</b>${state?`<i class="ta-state" data-state="${esc(state)}">${esc(states[state]||tr`Status unknown`)}</i>`:""}
-      <small>${t.title===t.id?"":esc(t.id)+" · "}${esc(t.owner||tr`not assigned yet`)}${t.at?" · "+tr`changed ${age(t.at)}`:""}</small>`;
-    return to?go(to,html,"ta-task"):`<div class="ta-task">${t.title===t.id?`<b>${esc(t.title)}</b>`:html}</div>`;
+    const html=`<b>${toRead(t.title,space)}</b>${state?`<i class="ta-state" data-state="${esc(state)}">${esc(states[state]||tr`Status unknown`)}</i>`:""}
+      <small>${t.title===t.id?"":esc(t.id)+" · "}${esc(t.owner||tr`not assigned yet`)}${t.at?" · "+tr`changed ${ago(t.at)}`:""}</small>`;
+    return to?go(to,html,"ta-task"):`<div class="ta-task">${t.title===t.id?`<b>${toRead(t.title,space)}</b>`:html}</div>`;
   };
   const group=(space,name,tasks,sure)=>tasks.length?`<div class="ta-group"><span class="ta-how${sure?" sure":""}">${name} · ${tasks.length}</span>
     ${tasks.slice(0,FEW).map(t=>line(space,t)).join("")}${tasks.length>FEW?`<div hidden>${tasks.slice(FEW).map(t=>line(space,t)).join("")}</div><button type="button" class="ta-more" data-rest>${tr`Show ${tasks.length-FEW} more`}</button>`:""}</div>`:"";
   const row=(space,m,problem)=>{
     const sure=m.tasks.filter(t=>t.confirmed),timed=m.tasks.filter(t=>!t.confirmed);
     return `<div class="ta-row" data-message="${m.id}"><div class="ta-said"><time title="${esc(when(m.at))}">${day(m.at)} ${clock(m.at)}</time>
-        <p class="clamp">${esc(m.text||tr`(no text)`)}</p>${m.files?`<small>${tr`with ${m.files} ${many(m.files,"picture or file","pictures or files")}`}</small>`:""}<button type="button" class="ta-more" data-all hidden>${tr`Show all`}</button></div>
-      <div class="ta-tasks">${m.understood?`<p class="ta-understood"><span class="ta-how sure">${tr`As the controller understood it`}</span>${esc(m.understood)}</p>`:""}
+        <p class="clamp">${esc((m.text.startsWith("Assigned task: ")?say(m.text):ownFirst(m.text,m.said))||tr`(no text)`)}</p>${m.files?`<small>${tr`with ${m.files} ${many(m.files,"picture or file","pictures or files")}`}</small>`:""}<button type="button" class="ta-more" data-all hidden>${tr`Show all`}</button></div>
+      <div class="ta-tasks">${m.understood?`<p class="ta-understood"><span class="ta-how sure">${tr`As the controller understood it`}</span>${toRead(m.understood,space)}</p>`:""}
         ${group(space,tr`Confirmed by the controller`,sure,true)}${group(space,tr`Matched by time`,timed)}
         ${m.tasks.length?"":`<p class="ta-none">${problem?tr`The task board cannot be read right now`:space==="host"?tr`The controller marked nothing for this`:tr`No new tasks`}</p>`}</div></div>`;
   };
@@ -175,7 +220,7 @@ async function alignment(body,spaces,{projects,states,toast,single}){
   async function section(space){
     const box=document.createElement("section");
     box.className="ta-space";box.dataset.space=space;
-    const data=await api("alignment/"+space).catch(err=>({error:err.message}));
+    const data=await api("alignment/"+space).catch(err=>{if(err.away)throw err;return {error:err.message};});
     box.innerHTML=`<h2>${projects[space]}</h2>`;
     if(data.error){box.insertAdjacentHTML("beforeend",`<p class="empty">${esc(say(data.error))}</p>`);return box;}
     const rows=document.createElement("div"),older=document.createElement("button");
@@ -222,6 +267,6 @@ async function alignment(body,spaces,{projects,states,toast,single}){
       const short=all.closest(".ta-said").querySelector("p").classList.toggle("clamp");
       all.textContent=short?tr`Show all`:tr`Show less`;
     }
-    if(rest){rest.previousElementSibling.hidden=false;rest.remove();}
+    if(rest){rest.previousElementSibling.hidden=false;rest.parentElement.dataset.full="";rest.remove();}
   };
 }

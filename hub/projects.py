@@ -14,8 +14,10 @@ from .system import command, fresh, read_text, timestamp
 def project_for(cwd, projects):
     if not isinstance(cwd, str) or not cwd:
         return None
-    path = Path(cwd)
-    return next((p["name"] for p in projects if path.is_relative_to(p["path"])), None)
+    # As text: thousands of folders are compared at every look, and paths as objects took most of its time.
+    whole = lambda folder: os.path.join(os.path.normcase(folder), "")  # With a stroke at the end. On Windows also with one way to write it.
+    path = whole(Path(cwd))
+    return next((p["name"] for p in projects if path.startswith(whole(p["path"]))), None)
 
 
 def agent_kind(argv):

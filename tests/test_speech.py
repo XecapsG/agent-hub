@@ -91,14 +91,17 @@ class SpeechTests(unittest.TestCase):
 
     def test_words_become_english_under_the_same_ticket(self):
         web = Gateway(lambda payload: iter([{"thread": "seat", "state": "idle"}]))
-        body = {"ticket": web.status("owner")["ticket"], "text": "Good"}
+        body = {"ticket": web.status("owner")["ticket"], "text": "Good", "about": "host"}
         with patch.object(gateway.english, "prompt", return_value={"text": "Good", "by": "x"}) as turn:
             self.assertEqual(web.voice("owner", body, True)["text"], "Good")
             self.assertEqual(turn.call_args.args[:3], ("Good", True, False))
             for actor, bad in (("other", body), ("owner", {**body, "ticket": "x"}), ("owner", {**body, "audio": SOUND}), ("owner", {**body, "text": 1})):
                 with self.assertRaises(Problem):
                     web.voice(actor, bad)
-            self.assertEqual(turn.call_count, 1)
+            # Words without a chat are never taken for the host's.
+            with self.assertRaises(Problem) as refused:
+                web.voice("owner", {k: v for k, v in body.items() if k != "about"})
+            self.assertEqual((refused.exception.status, turn.call_count), (400, 1))
             # An answer on a card, by the host's gateway: the chat that asked decides who may read it.
             with patch.dict(gateway.english.SETTINGS, claude_only=["diary"]):
                 for about, private in (("diary", True), ("host", False)):

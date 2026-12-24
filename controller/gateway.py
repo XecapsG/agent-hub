@@ -15,9 +15,9 @@ import time
 from urllib.parse import unquote
 
 from .temporary import Consultations
-from . import accounts, bridge, english, tasks, evidence, seat, session, speech, uploads, workspaces
+from . import accounts, bridge, chinese, english, tasks, evidence, seat, session, speech, uploads, workspaces
 from . import media as attachments
-from .lanes import MARK, Lanes
+from .lanes import MARK, Lanes, Packed, packs
 from hub.names import HOST, ORIGIN
 from hub.server import Handler
 from hub import asks, collaboration, machine, prompting, shifts, thumbnails, wallpapers
@@ -176,12 +176,17 @@ class Gateway:
             require(set(body) == {"ticket", "report"})
             print("voice", speech.report(body["report"]), flush=True)
             return {}
-        require(set(body) in ({"ticket", "audio"}, *({"ticket", "text", *more} for more in ((), ("about",), ("spoken",), ("about", "spoken")))) and all(isinstance(v, str) for v in body.values()))
+        if "text" in body and "about" not in body:
+            # Never guess: the words of a private project would go to another company.
+            raise Problem(400, "The page did not say which chat these words are for, so they were not put into English. Refresh the page and try again.")
+        require(set(body) in ({"ticket", "audio"}, {"ticket", "text", "about"}, {"ticket", "text", "about", "spoken"}) and all(isinstance(v, str) for v in body.values()))
         with self.lock:
             self.admit(actor, body["ticket"])
+        if "text" in body and english.as_is(body["about"]):
+            return {"text": body["text"], "by": ""}
         if "text" in body:
-            # An answer to a question comes by the host's gateway. `about` names the chat that asked it.
-            return english.prompt(body["text"], private or english.alone(body.get("about")), "spoken" in body, count)
+            # `about` names the chat that the words are for. An answer to a question comes by the host's gateway.
+            return english.prompt(body["text"], private or english.alone(body["about"]), "spoken" in body, count)
         return {"text": speech.transcribe(body["audio"])}
 
     def stream(self, actor, action, body):
@@ -306,6 +311,19 @@ class Gateway:
                 self.sending = False
 
 
+    def stop(self, actor, body):
+        """End the turn that the page shows. A ticket allows one request, as for a message."""
+        require(set(body) == {"ticket", "expectedTurn"} and all(isinstance(v, str) for v in body.values()) and 0 < len(body["expectedTurn"]) <= 128)
+        with self.lock:
+            grant = self.grants.pop(body["ticket"], None)
+            if not grant or grant[0] <= time.monotonic() or grant[1] != actor:
+                raise Problem(409, "The page was not up to date, so nothing was stopped. Please press again.")
+        said = [e for e in self.run({"action": "stop", "thread": grant[2], "expectedTurn": body["expectedTurn"]}) if "waiting" not in e]
+        if not said or not said[-1].get("stopped"):
+            raise Problem(409, said[-1].get("error", seat.NOT_STOPPED) if said else seat.NOT_STOPPED)
+        return {"stopped": True}
+
+
 class OwnerHandler(Handler):
     # The base handler has already checked Tailscale identity, host and X-Hub.
     consultations = Consultations()
@@ -367,14 +385,14 @@ class OwnerHandler(Handler):
 
     def trust(self):
         if not machine.local_peer(self.connection) or not owner_origin(self.headers):
-            raise Problem(403, "Controllers can only be reached from the workbench.")
+            raise Problem(403, "Controllers can only be reached from the pages of the Hub.")
 
     def shift(self, body):
         """Who is on duty, and the owner's tap to change it. No ticket: it has to work when no controller answers."""
         target, op = body.get("target"), body.get("op")
         require(isinstance(target, str) and set(body) == {"target", "op"}|({"number"} if op != "form" else set()))
         if op == "form":
-            require(shifts.offered(target), "This chat cannot change shifts yet.")
+            require(shifts.offered(target), "Codex cannot stand in for this chat yet.")
             return shifts.form(self.server.store, target, seat.alive(target), accounts.probe("codex", None))
         return shifts.ask(self.server.store, self.actor, target, op, body["number"])
 
@@ -391,6 +409,17 @@ class OwnerHandler(Handler):
         answer = seat.Log(self.server.store, target).repeated(request, body["text"])
         return answer and json.dumps(answer, ensure_ascii=False).encode()+b"\n"
 
+    def lines(self):
+        """The headers of an answer that stays open, and then how to write a line and how to end it. In a lane the lane itself is packed."""
+        packed = Packed(self.wfile.write) if "X-Lane" not in self.headers and packs(self.headers) else None
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        if packed:
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        return (packed.write, packed.end) if packed else (self.wfile.write, lambda: None)
+
     def lane(self, body):
         """The one connection for all chats of a page, or the end of one stream in it."""
         name = body.get("lane")
@@ -400,19 +429,15 @@ class OwnerHandler(Handler):
             self.lanes.drop(self.actor, name, body["drop"])
             return self.reply(200, {})
         require(set(body) == {"lane"})
-        begun = False
+        way = None
 
         def write(data):
-            nonlocal begun
-            if not begun:
-                begun = True
-                self.send_response(200)
-                self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
-                self.send_header("Connection", "close")
-                self.end_headers()
-            self.wfile.write(data)
+            nonlocal way
+            way = way or self.lines()
+            way[0](data)
         try:
             self.lanes.serve(self.actor, name, write)
+            way[1]()
         except OSError:
             pass  # The page left.
 
@@ -431,17 +456,17 @@ class OwnerHandler(Handler):
         self.answer_post()
 
     def answer_post(self):
-        if self.path not in ("/controller/consult", "/controller/task", "/controller/status", "/controller/send", "/controller/history",
+        if self.path not in ("/controller/consult", "/controller/task", "/controller/status", "/controller/send", "/controller/stop", "/controller/history",
                              "/controller/watch", "/controller/voice", "/controller/answer", "/controller/asset", "/controller/accounts",
-                             "/controller/project", "/controller/decide", "/controller/shift", "/controller/lane"):
+                             "/controller/project", "/controller/decide", "/controller/shift", "/controller/lane", "/controller/shown"):
             return super().do_POST()
-        started = False
+        started, end = False, None
         try:
             h = self.headers
             self.trust()
             require(h.get_all("Content-Type") == ["application/json"] and not h.get_all("Transfer-Encoding"))
             lengths = h.get_all("Content-Length", [])
-            limit = {"/controller/send": 4400000, "/controller/voice": 1400000}.get(self.path, 50000)
+            limit = {"/controller/send": 4400000, "/controller/voice": 1400000, "/controller/decide": 5300000, "/controller/shown": 400000}.get(self.path, 50000)
             require(len(lengths) == 1 and lengths[0].isdigit() and 0 < int(lengths[0]) <= limit)
             body = json.loads(self.rfile.read(int(lengths[0])))
             require(isinstance(body, dict))
@@ -453,6 +478,9 @@ class OwnerHandler(Handler):
             if self.path == "/controller/decide":
                 body.pop("target", None)
                 return self.reply(200, asks.decide(self.server.store, self.server.cfg, self.actor, body))
+            if self.path == "/controller/shown":
+                require(set(body) == {"about", "kind", "texts"})
+                return self.reply(200, {"texts": chinese.shown(self.server.store, **body)})
             if self.path == "/controller/shift":
                 return self.reply(200, self.shift(body))
             if self.path == "/controller/project":
@@ -470,7 +498,7 @@ class OwnerHandler(Handler):
                     with gateway.lock:
                         grant = gateway.grants.pop(ticket, None)
                         if not grant or grant[0] <= time.monotonic() or grant[1:] != (self.actor, gateway.thread):
-                            raise Problem(409, "This consult was already used or its connection changed. Nothing was sent")
+                            raise Problem(409, "This quick question was already used or its connection changed. Nothing was sent")
                 return self.reply(200, self.consultations.call(self.actor, target, body, self.server.store))
             if self.path == "/controller/task":
                 if body.get("action") == "lookup":
@@ -502,6 +530,8 @@ class OwnerHandler(Handler):
                 return self.reply(200, result)
             if self.path == "/controller/voice":
                 return self.reply(200, gateway.voice(self.actor, body, english.alone(target), partial(prompting.add, self.server.store)))
+            if self.path == "/controller/stop":
+                return self.reply(200, gateway.stop(self.actor, body))
             if self.path == "/controller/answer":
                 return self.reply(200,gateway.answer(self.actor,body))
             if self.path == "/controller/status":
@@ -540,14 +570,12 @@ class OwnerHandler(Handler):
                         kind = "image/png"
                     return self.reply(200, data, kind)
                 if not started:
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
-                    self.send_header("Connection", "close")
-                    self.end_headers()
-                    started = True
-                self.wfile.write(json.dumps(event,ensure_ascii=False,separators=(",",":")).encode("utf-8","replace") + b"\n")
+                    started, (write, end) = True, self.lines()
+                write(json.dumps(event,ensure_ascii=False,separators=(",",":")).encode("utf-8","replace") + b"\n")
                 self.wfile.flush()
-            if not started:
+            if started:
+                end()
+            else:
                 self.reply(503, {"error": "It is unclear whether it was sent. Please check in the Codex app."})
         except Problem as exc:
             if not started:
@@ -563,7 +591,7 @@ class OwnerHandler(Handler):
             elif waited and step == "send":
                 self.reply(423, {"error": seat.BUSY})
             else:
-                self.reply(503, {"error": "The confirmation is not available right now. Please check in the original workbench."})
+                self.reply(503, {"error": "The result cannot be confirmed right now. Please check in the chat."})
         except (ValueError, RecursionError):
             if not started:
                 self.reply(400, {"error": "Invalid input"})

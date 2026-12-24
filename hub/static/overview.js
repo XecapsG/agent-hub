@@ -7,9 +7,11 @@ import {sayThis} from "./floating.js";
 import {reportLinks} from "./reports.js";
 import {controllerStatus} from "./rules.js";
 import {providers,targets} from "./targets.js";
+import {alsoCalled,inChinese,toRead} from "./shown.js";
 
 const titles=Object.fromEntries(targets.filter(t=>t.kind==="controller").map(t=>[t.id,t.title]));
 const short=Object.fromEntries(targets.filter(t=>t.short).map(t=>[t.id,t.short]));
+document.addEventListener("joined",({detail:t})=>{if(t.kind==="controller")titles[t.id]=t.title;});
 const PERIOD=20000,OLD=600,FEW=10;
 // The state in the bar and in a task row, and the groups of the list.
 const states={done:tr`Done`,working:tr`In progress`,quiet:tr`Quiet`,review:tr`In review`,queued:tr`Queued`,yours:tr`Waiting for you`,blocked:tr`Blocked`,paused:tr`Paused`,dropped:tr`Dropped`};
@@ -20,7 +22,7 @@ const groups=[["working",tr`In progress`],["yours",tr`Waiting for you`],["quiet"
 const ownGroups={waiting:tr`To do`};
 // A task that waits for the owner with a question stands there, also while somebody works on it.
 const inGroup=t=>t.ask?"yours":["queued","paused"].includes(t.group)?"waiting":t.group;
-const live={active:tr`Controller working`,idle:tr`Controller idle`,offline:tr`Controller offline`};
+const live={active:tr`Controller busy`,idle:tr`Controller idle`,offline:tr`Controller offline`};
 const makers=Object.fromEntries(providers.flatMap(p=>[[p.maker,p.name],[p.id,p.name]]));
 
 const lists={},opened=new Set(),drawn=new WeakMap();
@@ -40,7 +42,7 @@ export function who(owner=""){
   return owner?[makers[maker]||maker,role].filter(Boolean).join(" · "):tr`not assigned yet`;
 }
 // Some workers leave no events on purpose. Then only their window, service or helper shows that they run.
-const running={window:tr`its window is open`,service:tr`its process is running`,thread:tr`Codex is working on it`,agent:tr`its agent is open`,seat:tr`Controller working`,"unsure window":tr`a window is open, unclear for which task`,
+const running={window:tr`its window is open`,service:tr`its process is running`,thread:tr`Codex is working on it`,agent:tr`its agent is open`,seat:tr`Controller busy`,"unsure window":tr`a window is open, unclear for which task`,
   "unsure agent":tr`an agent is open, unclear for which task`,"unsure seat":tr`the controller is busy, unclear with which task`};
 // Who works right now, with which model and which effort. The controllers choose it, the page only shows it.
 const efforts={none:say("Off"),minimal:tr`Minimal`,low:tr`Low`,medium:tr`Medium`,high:tr`High`,xhigh:tr`Very high`,max:tr`Max`,ultra:tr`Max`},CREW=6;
@@ -69,9 +71,9 @@ const helpHead=h=>h.running?[tr`Agents helping now`,h.running]:[tr`Agents that h
 const helpState=r=>r.ended?["done",tr`Ended`]:r.sign&&seconds()-r.sign<OLD?["working",tr`Busy`]:["quiet",tr`Quiet`];
 // First what the helper works on, then who it is. One with several tasks opens the list.
 function helper(seat,r,time){
-  const [state,word]=helpState(r),[first,...others]=r.tasks,name=esc(r.title||tr`Unnamed agent`);
+  const [state,word]=helpState(r),[first,...others]=r.tasks,name=r.title?toRead(r.title,seat):tr`Unnamed agent`;
   const facts=[first&&name,time(r.since,"begin"),r.ended?time(r.ended,"end"):r.sign?time(r.sign,"sign"):tr`no recorded activity`].filter(Boolean);
-  const html=`<span class="ov-what"><b>${first?esc(first.title)+(others.length?tr`, ${others.length+1} tasks in all`:""):name}</b><small>${facts.map(f=>`<span>${f}</span>`).join("")}</small></span><i class="ov-state" data-state="${state}">${word}</i>`;
+  const html=`<span class="ov-what"><b>${first?toRead(first.title,seat)+(others.length?tr`, ${others.length+1} tasks in all`:""):name}</b><small>${facts.map(f=>`<span>${f}</span>`).join("")}</small></span><i class="ov-state" data-state="${state}">${word}</i>`;
   return first?go(others.length?"tasks/"+seat:`task/${seat}/${first.id}`,html,"ov-helper"):`<div class="ov-helper">${html}</div>`;
 }
 function helperRows(seat,h,time,all){
@@ -84,9 +86,9 @@ const span=at=>past(at).replace(/\u524d$| ago$/,"");
 function aide(seat,r){
   const [state]=helpState(r),{tasks}=r,name=r.title||tr`Unnamed agent`,fresh=seconds()-r.since<60;
   const word=r.ended?past(r.ended):state==="working"?fresh?tr`just started`:tr`Busy ${span(r.since)}`:r.sign?tr`quiet ${span(r.sign)}`:tr`Quiet`;
-  const more=[name+" · "+helpState(r)[1],...tasks.map(t=>t.title),[after.begin(past(r.since)),r.ended?after.end(past(r.ended)):r.sign?after.sign(past(r.sign)):tr`no recorded activity`].join(tr`, `)].join("\n");
-  const html=`<span class="aide-who"><i class="live" data-live="${state}"></i><b class="fade">${esc(name)}</b><span class="aide-state">${esc(word)}</span></span>${
-    tasks.length?`<small><span class="fade">${esc(tasks[0].title)}</span>${tasks.length>1?`<span>${tr`${tasks.length} ${many(tasks.length,"task","tasks")}`}</span>`:""}</small>`:""}`;
+  const plain=text=>inChinese(text,seat)||text,more=[plain(name)+" · "+helpState(r)[1],...tasks.map(t=>plain(t.title)),[after.begin(past(r.since)),r.ended?after.end(past(r.ended)):r.sign?after.sign(past(r.sign)):tr`no recorded activity`].join(tr`, `)].join("\n");
+  const html=`<span class="aide-who"><i class="live" data-live="${state}"></i><b class="fade">${toRead(name,seat)}</b><span class="aide-state">${esc(word)}</span></span>${
+    tasks.length?`<small><span class="fade">${toRead(tasks[0].title,seat)}</span>${tasks.length>1?`<span>${tr`${tasks.length} ${many(tasks.length,"task","tasks")}`}</span>`:""}</small>`:""}`;
   const start=`class="aide" data-state="${state}" title="${esc(more)}"`;
   return tasks.length?`<button type="button" ${start} data-go="${esc(tasks.length>1?"tasks/"+seat:`task/${seat}/${tasks[0].id}`)}">${html}</button>`:`<div ${start}>${html}</div>`;
 }
@@ -113,12 +115,18 @@ function mark(){
 }
 
 let turn=0;
+let asked=0;
+const answered={};
 async function list(space){
-  const old=lists[space];
+  const old=lists[space],n=++asked;
+  let next;
   try{
-    const next=await api("overview/"+space+(old?.stamp?"/"+old.stamp:""));
-    lists[space]=next.same?{...old,at:next.at,failed:""}:next;
-  }catch(err){lists[space]={...old,space,failed:err.message};}
+    next=await api("overview/"+space+(old?.stamp?"/"+old.stamp:""));
+    if(next.same)next={...old,at:next.at,failed:""};
+  }catch(err){next={...old,space,failed:err.message};}
+  // A slow answer must not replace that of a later request.
+  if(n<answered[space])return;
+  answered[space]=n;lists[space]=next;
 }
 async function refresh(){
   if(document.hidden)return;
@@ -147,6 +155,7 @@ export function startOverview(go){
     document.dispatchEvent(new Event("helpers"));
     document.querySelector(`#hosted [data-${seat?"helpers":"older"}="${seat||older}"]`)?.focus();
   });
+  document.addEventListener("translated",()=>{if(query&&page?.root.isConnected)page.draw();});
   document.addEventListener("workstatus",()=>{if(page?.root.isConnected&&summary)page.draw();});
   refresh();
 }
@@ -195,21 +204,21 @@ export function tasksPage(asked,icon){
     facts.filter(Boolean).map(f=>`<span>${f}</span>`).join("")}</small>${quote&&`<small class="ov-note">${quote}</small>`}</span>${state}`,"ov-task",key);
   const task=(s,t,part,tag="")=>"note" in t?`<div class="ov-line">${line(s,t,part,tag)}${t.ask?go(`briefing/decide/${s}/${t.ask}`,tr`Decide`,"ov-decide"):""}${sayThis(s,tr`Task “${[t.id,t.title].filter(Boolean).join(" · ")}”: `)}</div>`:line(s,t,part,tag);
   // One line: what the owner should do, or why there is nothing to do yet.
-  const reason=t=>{
-    const note=esc(t.note||"");
+  const reason=(s,t)=>{
+    const note=toRead(t.note||"",s);
     return t.ask?tr`Needs your decision: ${note}`:t.waits==="answered"?tr`Answered. The controller goes on with it`:t.waits==="later"?tr`You put this off`+(note&&tr`: ${note}`):
-      t.waits==="unclear"?tr`The controller has not said yet what you should do`+(note&&tr`. The task says: ${note}`):note&&tr`Next step: `+note;
+      t.waits==="unclear"?tr`The controller has not said clearly what you should do`+(note&&tr`. The task says: ${note}`):note&&tr`Next step: `+note;
   };
   const line=(s,t,part,tag)=>row(`task/${s}/${t.id}`,`${part}/${s}/${t.id}`,face(t.owner,`task/${s}/${t.id}`),
-    t.title?esc(t.title):esc(t.id)+'<i class="ov-hidden">'+tr`The title contains something like a path, so it is not shown here`+"</i>",
+    t.title?toRead(t.title,s):esc(t.id)+'<i class="ov-hidden">'+tr`The title seems to contain a file path, so it is hidden`+"</i>",
     [tag&&`<span class="ov-tag" data-space="${tag}">${esc(short[tag]||titles[tag]||tag)}</span>`,esc(who(t.owner)),part==="list"&&t.title&&esc(t.id),...(about[t.group]?.(t)||[ago(t.at,"change")])],
-    "note" in t?reason(t):"",`<i class="ov-state" data-state="${t.group}">${named(s,t.group)}</i>`);
+    "note" in t?reason(s,t):"",`<i class="ov-state" data-state="${t.group}">${named(s,t.group)}</i>`);
   // One worker. The number leads to the task, the dot tells whether there was a sign in the last ten minutes.
   function hand(s,r,part){
-    const quiet=r.idle||r.sign&&seconds()-r.sign>OLD,name=r.helper?r.name||tr`Unnamed agent`:r.name?who(r.name):makers[r.ai]||"";
-    const title=r.task?`${r.review?tr`Review: `:""}${r.about||r.title?esc(r.about||r.title):`<i class="ov-hidden">${tr`The title contains something like a path, so it is not shown here`}</i>`}`:
-      r.several?tr`Has ${r.several} tasks, unclear which one is in work`:r.about?esc(r.about):r.helper||r.name?esc(name):tr`No matching task on the board`;
-    const facts=[r.task&&`<b>${esc(r.task)}</b>`,(r.task||r.several||r.about||!r.name&&!r.helper)&&esc(name),r.model&&esc((r.usual?.includes("model")?tr`Default`+" ":"")+r.model),r.since&&ago(r.since,"start"),
+    const quiet=r.idle||r.sign&&seconds()-r.sign>OLD,name=r.helper?r.name?toRead(r.name,s):tr`Unnamed agent`:esc(r.name?who(r.name):makers[r.ai]||"");
+    const title=r.task?`${r.review?tr`Review: `:""}${r.about||r.title?toRead(r.about||r.title,s):`<i class="ov-hidden">${tr`The title seems to contain a file path, so it is hidden`}</i>`}`:
+      r.several?tr`Has ${r.several} tasks, unclear which one is in progress`:r.about?toRead(r.about,s):r.helper||r.name?name:tr`No matching task on the board`;
+    const facts=[r.task&&`<b>${esc(r.task)}</b>`,(r.task||r.several||r.about||!r.name&&!r.helper)&&name,r.model&&esc((r.usual?.includes("model")?tr`Default`+" ":"")+r.model),r.since&&ago(r.since,"start"),
       r.told&&tr`known only from the task board`,r.idle?tr`open, idle`:quiet&&ago(r.sign,"sign"),!r.task&&!r.several&&(r.helper||r.name)&&tr`no matching task`].filter(Boolean);
     const key=[part,s,r.task||r.key,r.about&&r.key].filter(Boolean).join("/"),html=`<span class="ov-face" data-state="${quiet?"quiet":"working"}">${face(r.name?.includes(":")?r.name:makers[r.ai]||"",r.task?`task/${s}/${r.task}`:key)}</span>
       <span class="ov-what"><b>${title}</b><small>${facts.map(f=>`<span>${f}</span>`).join("")}</small></span>${effort(r)}`;
@@ -221,8 +230,8 @@ export function tasksPage(asked,icon){
       c.rows.length>few+1?`<button type="button" class="ov-more" data-open="${id}">${all?tr`Show only the first ${few}`:tr`Show ${c.rows.length-few} more`}</button>`:""}`;
   }
   const item=(i,part)=>i.kind==="mark"?
-    row("briefing/tasks/host",part+"/"+i.id,`<span class="portrait">${icon("check")}</span>`,esc(i.title),[tr`Marked by the controller`,tr`you ${ago(i.at,"said")}`],i.note?tr`As the controller understood it: ${esc(i.note)}`:""):
-    `<div class="ov-report">${row(i.link||"briefing/reports/host",part+"/"+i.id,`<span class="portrait">${icon("page")}</span>`,esc(i.title),[tr`Reports`,ago(i.at)])}${reportLinks(i)}</div>`;
+    row("briefing/tasks/host",part+"/"+i.id,`<span class="portrait">${icon("check")}</span>`,toRead(i.title,"host"),[tr`Marked by the controller`,tr`you ${ago(i.at,"said")}`],i.note?tr`As the controller understood it: ${toRead(i.note,"host")}`:""):
+    `<div class="ov-report">${row(i.link||"briefing/reports/host",part+"/"+i.id,`<span class="portrait">${icon("page")}</span>`,toRead(i.title,"host"),[tr`Reports`,ago(i.at)])}${reportLinks(i,"host")}</div>`;
   const noBoard='<p class="ov-by">'+tr`These tasks come from the controller’s own list. Reports of the last 7 days are below.`+"</p>";
   function helpers(s){
     const h=help(s),id="help/"+s;
@@ -236,10 +245,10 @@ export function tasksPage(asked,icon){
   function note(s){
     if(s.space==="host"){
       const last=s.items?.[0];
-      return last?`<p class="ov-now">${esc(last.title)}</p>${last.kind==="mark"?"":reportLinks(last)}<p class="ov-by">${last.kind==="mark"?tr`Latest mark by the controller`:tr`Latest report`} · ${ago(last.at)}</p>`:`<p class="ov-now none">${tr`No reports or marks in the last 7 days.`}</p>`;
+      return last?`<p class="ov-now">${toRead(last.title,"host")}</p>${last.kind==="mark"?"":reportLinks(last,"host")}<p class="ov-by">${last.kind==="mark"?tr`Latest mark by the controller`:tr`Latest report`} · ${ago(last.at)}</p>`:`<p class="ov-now none">${tr`No reports or marks in the last 7 days.`}</p>`;
     }
     if(!s.now)return `<p class="ov-now none">${tr`The controller has written no update in the last day.`}</p>`;
-    return `<p class="ov-now">${esc(starter(s.now.text)||say(s.now.next))}</p>${s.now.text&&s.now.next?`<p class="ov-next"><b>${tr`Next steps`}</b>${esc(say(starter(s.now.next)))}</p>`:""}
+    return `<p class="ov-now">${toRead(starter(s.now.text)||say(s.now.next),s.space)}</p>${s.now.text&&s.now.next?`<p class="ov-next"><b>${tr`Next steps`}</b>${toRead(say(starter(s.now.next)),s.space)}</p>`:""}
       <p class="ov-by">${tr`Update from the controller`} · ${ago(s.now.at)}</p>`;
   }
   // The colour follows the state. Every number is written out below the bar.
@@ -268,7 +277,7 @@ export function tasksPage(asked,icon){
       part(tr`Waiting for you`,s.yours,s.calls,tr`Nothing for you to do.`)}${part(tr`Blocked`,s.stuck,s.stops,tr`None.`)}${part(tr`Finished in 24 hours`,s.today,s.finished,tr`None.`,"wide")}</div>${helpers(s.space)}`;
   }
 
-  const hit=(s,t)=>!query||[t.id,t.title,t.owner,who(t.owner),named(s,t.group),titles[s],t.note].join(" ").toLowerCase().includes(query.toLowerCase());
+  const hit=(s,t)=>!query||[t.id,t.title,t.owner,who(t.owner),named(s,t.group),titles[s],t.note,alsoCalled(t.title,s,query),alsoCalled(t.note,s)].join(" ").toLowerCase().includes(query.toLowerCase());
   function section(key,name,rows,extra=""){
     const id=(space||"all")+"/"+key,all=opened.has(id),shown=all?rows:rows.slice(0,FEW);
     return {key:id,cls:"ov-group",html:`<h2 data-group="${key}">${name}<i>${rows.length}</i></h2>${extra}<div class="ov-rows">${shown.map(r=>r[1]).join("")}</div>${
@@ -290,7 +299,7 @@ export function tasksPage(asked,icon){
       if(data.failed)parts.push({key:name+"/failed",cls:"ov-group",html:`<p class="gold">${tr`${esc(titles[name]||name)} cannot be read right now. This is the list from ${ago(data.at)}.`}</p>`});
       if(data.problem&&!space)parts.push({key:name+"/problem",cls:"ov-group",html:`<p class="gold">${tr`${esc(titles[name]||name)}: ${esc(say(data.problem))}`}</p>`});
       for(const t of data.tasks||[])if(hit(name,t))rows[inGroup(t)].push([t,task(name,t,"list",space?"":name)]);
-      for(const i of data.items||[])if(!query||(i.title+(i.note||"")).toLowerCase().includes(query.toLowerCase()))(i.kind==="mark"?marks:reports).push([i,item(i,"list")]);
+      for(const i of data.items||[])if(!query||(i.title+(i.note||"")+alsoCalled(i.title,"host",query)).toLowerCase().includes(query.toLowerCase()))(i.kind==="mark"?marks:reports).push([i,item(i,"list")]);
     }
     const ready=spaces.every(name=>lists[name]?.stamp),found=[...Object.values(rows),reports,marks].some(g=>g.length);
     for(const [key,name] of groups){

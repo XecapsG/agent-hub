@@ -58,8 +58,8 @@ def decode(audio):
     try:
         pcm = base64.b64decode(audio, validate=True)
     except (binascii.Error, ValueError):
-        raise Problem(400, "The recording has an invalid format") from None
-    require(0 < len(pcm) <= LIMIT and len(pcm) % 2 == 0, "The recording has an invalid format")
+        raise Problem(400, "The recording has the wrong format. Please record it again.") from None
+    require(0 < len(pcm) <= LIMIT and len(pcm) % 2 == 0, "The recording has the wrong format. Please record it again.")
     return pcm
 
 

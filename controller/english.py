@@ -9,6 +9,7 @@ from functools import partial
 import json
 import os
 import re
+import sqlite3
 from pathlib import Path
 import subprocess
 import sys
@@ -16,14 +17,15 @@ import threading
 import urllib.error
 import urllib.request
 
-from hub import machine, providers
+from hub import machine, providers, targets
 from hub.names import BRAND, RUN, SETTINGS
 from hub.store import Problem, require
 from hub.targets import BUILT_IN, TARGETS
 from . import deepseek
 
 ROOT = Path(__file__).resolve().parents[1]
-LIMIT = 8000  # Characters. Ten minutes of talk have about 2,500.
+LIMIT = 16000  # Characters, as many as a message may have. Ten minutes of talk have about 2,500.
+PIECE = 2500  # A longer stretch is put into English in pieces, or the answer would be cut off.
 # The larger model understands a broken sentence better and takes about half a second more. The small one steps in when it fails.
 MODELS, SPARE = {"DeepSeek Pro": "deepseek-v4-pro", "DeepSeek": "deepseek-flash"}, "claude-haiku-5-5"
 QUOTED = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”")
@@ -70,10 +72,9 @@ def request(text, wait, ask=ASK, name="DeepSeek"):
     with urllib.request.urlopen(ask, timeout=wait) as answer:
         answer = json.loads(answer.read(1 << 20))
     choice, used = answer["choices"][0], answer.get("usage", {})
-    if choice.get("finish_reason") != "stop":
-        raise ValueError("cut off")
     cached = used.get("prompt_cache_hit_tokens", 0)
-    return choice["message"]["content"], (cached, used.get("prompt_tokens", 0)-cached, used.get("completion_tokens", 0))
+    # What was cut off is no answer, but it was paid for. What a call without any answer cost is not known here.
+    return choice["message"]["content"] if choice.get("finish_reason") == "stop" else "", (cached, used.get("prompt_tokens", 0)-cached, used.get("completion_tokens", 0))
 
 
 def by_claude(text, wait, polish=False):
@@ -113,6 +114,21 @@ def rough(said, dictated):
     return "english" if HAN.search(bare) else "polish" if dictated and len(bare.split()) >= FEW else ""
 
 
+def pieces(said):
+    """A long stretch in parts of at most PIECE characters, cut after a line, else after a sentence. What KEEP protects stays whole."""
+    found = []
+    while len(said) > PIECE:
+        held = [m.span() for m in KEEP.finditer(said)]
+        free = [end for end in range(1, PIECE+1) if not any(a < end < b for a, b in held)] or [PIECE]
+        for mark in ("\n", "\u3002\uff01\uff1f!?", "\uff0c,\uff1b; "):
+            if ends := [end for end in free if said[end-1] in mark and end > PIECE//2]:
+                break
+        cut = (ends or free)[-1]
+        found.append(said[:cut].strip())
+        said = said[cut:].strip()
+    return [*found, said]
+
+
 def prompt(text, private=False, dictated=False, count=lambda kind, who, *used: None):
     """`dictated`: spoken, so English is polished too. `count` gets the kind, who answered and the tokens of every call."""
     require(isinstance(text, str) and 0 < len(text.strip()) <= LIMIT and "\x00" not in text, f"At most {LIMIT} characters at once.")
@@ -121,11 +137,11 @@ def prompt(text, private=False, dictated=False, count=lambda kind, who, *used: N
     starts = [m for m in KEEP.finditer(text) if m[0][-1] in ":\uff1a" and text[:m.start()].rstrip(" ")[-1:] in ("", "\n")]
     cuts = [0, *(m.start() for m in starts if m.start()), len(text)]
     ends = {m.start(): m.end() for m in starts}
-    parts = [(text[a:ends.get(a, a)], text[ends.get(a, a):b].strip()) for a, b in zip(cuts, cuts[1:])]
+    parts = [("" if n else text[a:ends.get(a, a)], said) for a, b in zip(cuts, cuts[1:]) for n, said in enumerate(pieces(text[ends.get(a, a):b].strip()))]
     if not any(rough(said, dictated) for _, said in parts):
         return {"text": text, "by": ""}
     if not busy.acquire(timeout=5):
-        raise Problem(503, "Another text is being put into English. Please click again.")
+        raise Problem(429, "Another text is being put into English. Please click again.")
     try:
         with ThreadPoolExecutor(3) as pool:
             done = list(pool.map(lambda part: turned(part[1], private, dictated, count), parts))
@@ -147,7 +163,10 @@ def turned(said, private, dictated, count):
             break  # Its few seconds are not worth a single sign.
         try:
             answer, used = way(marked, wait, kind == "polish")
-            count(kind, name, *used)  # Also when the answer is refused: it was paid for.
+            try:
+                count(kind, name, *used)  # Also when the answer is refused: it was paid for.
+            except sqlite3.Error as exc:  # The numbers may get lost, a finished translation not.
+                print("english: not counted", type(exc).__name__, flush=True)
             english, clean = whole(marked, kept, answer) or (None, False)
             if clean:
                 return english, name
@@ -160,12 +179,21 @@ def turned(said, private, dictated, count):
     raise Problem(503, "It could not be put into English, so the Chinese stays. Click again, or send it as it is.")
 
 
+def as_is(target):
+    """Is this a chat whose people keep their own language? Nothing is translated there, neither what goes in nor what comes out."""
+    chat = TARGETS.get(target)
+    return not {target, chat.parent if chat else None}.isdisjoint(SETTINGS["as_is"])
+
+
 def alone(target):
     """Is this chat one that only Claude may read? So is every agent and every connected session of such a project, and a name nobody knows."""
     if target is None:
         return False
-    chat = TARGETS.get(target)
-    return chat is None or not {target, chat.parent}.isdisjoint(SETTINGS["claude_only"])
+    if (chat := TARGETS.get(target)) is None:
+        return True
+    # By id, and by folder: a project that was closed and added again has another id.
+    return not {target, chat.parent}.isdisjoint(SETTINGS["claude_only"]) or any(
+        targets.private(one.folder.name) for one in (chat, TARGETS.get(chat.parent)) if one)
 
 
 if __name__ == "__main__":

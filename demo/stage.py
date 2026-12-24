@@ -224,11 +224,11 @@ class Stage:
 
     def plan(self, target, item):
         text = item["text"].strip()
-        if text.startswith("[Decision]"):
+        if text.startswith("[DECISION]"):
             return self.decided(target, item)
-        if text.startswith("[A question first]"):
+        if text.startswith("[QUESTION BACK]"):
             return self.asked_back(target, text)
-        if text.startswith("[New project]"):
+        if text.startswith("[NEW PROJECT]"):
             return self.new_project(text)
         try:
             packet = json.loads(text.rsplit("\n", 1)[-1])
@@ -363,7 +363,7 @@ class Stage:
         self.later(3, self.project, ident, "opening")
         self.later(8, self.project, ident, "open")
         return [(1.5, "The name and the folder are fine. Setting it up now."), (4, "The folder and the task board are ready. Getting its controller started."),
-                (9, f"**{re.search('Name: (.+)', text)[1]}** is ready. Switch to it at the top left to talk to its controller.")], None
+                (9, f"**{re.search(r'Name: (.+)', text)[1]}** is ready. Switch to it at the top left to talk to its controller.")], None
 
     def project(self, ident, state):
         now = time.time()

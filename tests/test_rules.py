@@ -42,6 +42,10 @@ class RulesTests(unittest.TestCase):
         self.assertEqual(rows[-1],history[0])
         self.assertNotIn("actor",rows[-1])
 
+    def test_links_name_the_repository_as_it_is_called_now(self):
+        text=json.dumps([rules.DEFAULTS,rules.ROUTING,rules.REVIEW_SOURCE])
+        self.assertNotIn("/Agent_Hub/",text)
+
     def test_conflicts_and_archive(self):
         key=self.call("POST",body=self.data)["id"]
         def update(_):

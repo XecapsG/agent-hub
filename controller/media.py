@@ -5,11 +5,11 @@ import hashlib
 import os
 from pathlib import Path
 import re
-import stat
 import struct
 from urllib.parse import unquote
 
 from hub import machine
+from hub.files import opened
 from hub.store import Problem
 
 MIB = 1024 * 1024
@@ -167,17 +167,6 @@ def relative(link,root, *, model=False, play=False):
     if path.suffix.lower() not in ({".glb"} if model else RASTER.keys() | TEXT | (PLAYED.keys() if play else set())):
         return None
     return path
-
-
-def opened(root,path,limit=None):
-    """Open one regular file. Reopen every component without following links, including the leaf."""
-    file_fd=machine.beneath(root,path)
-    f=os.fdopen(file_fd,"rb")
-    st=os.fstat(file_fd)
-    if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or limit is not None and st.st_size>limit:
-        f.close()
-        raise ValueError("file unavailable")
-    return f
 
 
 def checksum(f):

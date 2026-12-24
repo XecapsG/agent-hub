@@ -48,4 +48,4 @@ def verify(store, cfg, card, pin, *, image=None, model=False):
             return row
         raise ValueError()
     except (OSError,ValueError,KeyError,IndexError):
-        raise Problem(409, "The delivery has changed or its evidence is incomplete. Please submit a new version in the original workbench") from None
+        raise Problem(409, "The delivery has changed or its evidence is incomplete. Please submit a new version in the project’s workbench") from None

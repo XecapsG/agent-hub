@@ -7,7 +7,10 @@ globalThis.fetch=(route,options)=>{
   if(route==="/controller/watch"){counts.watches++;if(!options.headers["X-Lane"])counts.direct++;}
   if(route==="/controller/lane"&&!options.body.includes("drop"))counts.lanes++;
   const {mode,redirect,cache,...rest}=options;
-  return real(base+route,rest);
+  return real(base+route,{...rest,headers:{...rest.headers,"User-Agent":process.env.AGENT}}).then(answer=>{
+    if(route==="/controller/lane"&&!options.body.includes("drop")&&!!answer.headers.get("content-encoding")!==process.env.AGENT.startsWith("Chrome"))throw new Error("packed or not");
+    return answer;
+  });
 };
 let ahead=0;
 const now=Date.now.bind(Date);

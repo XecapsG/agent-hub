@@ -24,7 +24,7 @@ An account is not installed, signed out, ready, used up, or unknown. Unknown is 
    - `places`: folders where its installer puts the program, if not `~/.local/bin`. Add them to the `PATH` in `config/units` as well.
 2. What is left of its quota: a function in `hub/metering.py` that returns `window(...)` rows, stored under the name in `reading`. Use numbers only, from a command or a file that the provider documents.
 3. Its figure: `titles` and `avatar` in `hub/static/faces.js` and pictures named after `maker`. Without them the page shows a letter.
-4. The Chinese sentences of the row need their English in `hub/static/english.js`, see [language.md](language.md).
+4. The Chinese page needs the sentences of the row in `hub/static/chinese.js`, see [language.md](language.md).
 5. `python3 -B -m unittest discover -s tests`
 
 A provider that can **run chats** needs more than a row: a class like `Desk` that keeps one lasting session, hands it the messages of the owner, and marks what has arrived. Then set

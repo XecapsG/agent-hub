@@ -36,7 +36,7 @@ def duty():
         ["/usr/bin/systemctl", "--user", "is-active", CODEX, CLAUDE],
         env={"XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}"}, capture_output=True, timeout=3)
     if services.stdout.splitlines() != [b"active", b"inactive"]:
-        raise Unavailable("Could not confirm that Codex alone is on duty. Sending is paused.")
+        raise Unavailable("Could not confirm that only Codex is on duty. Sending is paused.")
     thread = POINTER.read_text().strip()
     if not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", thread):
         raise Unavailable("No controller session is registered yet.")
@@ -46,7 +46,7 @@ def duty():
 def check(meta, thread, target="host"):
     correct = targets.matches(meta, target) if target != "host" else meta.get("cwd") == str(ROOT)
     if not correct or meta.get("id") != thread or meta.get("archived") or meta.get("parentThreadId"):
-        raise Unavailable("The controller session does not match the workbench.")
+        raise Unavailable("The controller’s session is not the one the Hub has on record.")
     state = meta["status"]["type"]
     if state not in ("idle", "active"):
         raise Unavailable("The controller is not ready yet. Please try again later.")
@@ -152,12 +152,19 @@ def exchange(request, *, observer_factory=None, recover=None, read_pin=None):
                     yield from feed.follow(client, thread, lambda m,t: check(m,t,target), registered,
                                            interactive=request.get("interactive",False),
                                            mode=request.get("mode",""), observer=observer, target=target)
+                elif action == "stop":
+                    # The daemon ends this turn only. One that has begun since then has another number.
+                    if (inspect(client, thread, target, catalog=False, verified=verified.get(thread))["activeTurn"] != request["expectedTurn"]
+                            or registered() != thread):
+                        raise Unavailable("That answer has ended or changed, so nothing was stopped. Please look at the chat.")
+                    client.call("turn/interrupt", {"threadId": thread, "turnId": request["expectedTurn"]})
+                    yield {"stopped": True}
                 elif action == "asset":
                     yield media.fetch(client,thread,request["reference"],client.media_root)
                 return
             status = inspect(client, thread, target, catalog=("text" not in request and not request.get("renew")) or bool(request.get("model")), verified=verified.get(thread))
             if "text" not in request:
-                yield {**status, "thread": thread}
+                yield {**status, "thread": thread, "canStop": True}
                 return
             if request["thread"] != thread:
                 raise Unavailable("The session on duty has changed. Please refresh and check.")

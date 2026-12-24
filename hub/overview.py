@@ -16,6 +16,7 @@ from .collaboration import cards
 from .extras import extra
 from .readonly import file_state
 from .signs import workers
+from .names import room
 from .store import Problem
 from .system import timestamp
 from .targets import shown, workspaces
@@ -52,7 +53,7 @@ def digest(data, space):
                      "state": card["state"], "at": card["at"], "started": started.get(uid), "ended": ended.get(uid),
                      "sign": signs.get((uid, card["owner"])) if card["owner"] else None, "asks": deliveries.decision(task),
                      "key": deliveries.fingerprint([space, uid, task.get("pending_decision_json", task.get("pendingDecision"))]),
-                     "step": plain(task.get("next"), 120), "waiting": task.get("waiting") is True, "dropped": task.get("dropped") is True or task.get("state") == "closed",
+                     "step": plain(task.get("next"), room(120)), "waiting": task.get("waiting") is True, "dropped": task.get("dropped") is True or task.get("state") == "closed",
                      "held": bool(task.get("hold") or task.get("paused") or task.get("onHold"))})
     notes = []
     for task in data["tasks"]:

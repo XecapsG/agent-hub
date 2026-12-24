@@ -35,7 +35,7 @@ ABOUT = {"title": "Agent Hub · Demo",
                    "All projects, messages and numbers are invented. The page works in Chinese and English."}
 # Movements that the helper can do without, because the number of files is limited: she stays in her place, and a still picture or a
 # small turn of it stands for the others.
-NOT_MOVED = ("walk", "error", "dizzy")
+NOT_MOVED = ("walk", "error", "dizzy", "pout", "shy")
 LEFT_OUT = {"403.html", "403.css", "login.html", "login.css", "login.js", "app.js", "targets.js", "lane.js"}
 FILES, SIZE = 256, 64*2**20  # What one publication can hold.
 
@@ -310,7 +310,7 @@ def recordings():
             for more in ((), ("--probe",)):
                 place = Path(folder)/(language+"".join(more)+".json")
                 with place.open("wb") as target:
-                    running.append((language, place, subprocess.Popen([sys.executable, "-s", "-E", "-B", "-m", "demo.record", language, *more], cwd=ROOT, stdout=target)))
+                    running.append((language, place, subprocess.Popen([sys.executable, *machine.PYTHON[1:], "-s", "-E", "-m", "demo.record", language, *more], cwd=ROOT, stdout=target)))
         for language, place, program in running:
             if program.wait():
                 raise SystemExit(f"The demo in {language} could not be recorded.")

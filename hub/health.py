@@ -278,6 +278,16 @@ def opened(hub, ident, space, new, *, chat=None, provider="claude", now=None):
         db.execute("UPDATE session_health SET compactions=0,counted=? WHERE ref=? AND compactions IS NULL", (None if new else now, ref))
 
 
+def renewed(hub, chat):
+    """When the session that answers in this chat began, if another one answered there before. Coming back to the same conversation
+    is no new session: it keeps its row. The former one has lost its chat, see `record`, but not its workspace and role."""
+    with hub.db() as db:
+        row = db.execute("""SELECT n.started FROM session_health n WHERE n.chat=? AND n.provider='claude' AND n.ended IS NULL AND EXISTS(
+            SELECT 1 FROM session_health o WHERE o.ref!=n.ref AND o.provider='claude' AND o.space=n.space AND o.role=n.role AND o.started<n.started
+            AND (o.chat=n.chat OR o.chat IS NULL AND (n.role='controller' OR o.name=n.name))) ORDER BY n.started DESC LIMIT 1""", (chat,)).fetchone()
+    return row and row["started"]
+
+
 def compacted(db, ident, before=None, after=None, *, provider="claude", now=None):
     """One compaction, on an open connection. It counts once, also when it is stored late or twice."""
     ref, now = reference(provider, ident), now or time.time()

@@ -1,5 +1,5 @@
 import {say,tr} from "./lang.js";
-import {esc,when} from "./ui.js";
+import {answer,esc,when} from "./ui.js";
 
 // What each one may do here, see `role` in hub/providers.py.
 const roles={controller:tr`Can run your chats`,"stand-in":tr`Helper, can also stand in`,helper:tr`Helper only`};
@@ -8,12 +8,9 @@ function external(label,url){
   return '<a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">'+esc(label)+' ↗</a>';
 }
 async function list(verify){
-  const response=await fetch("/controller/accounts",{method:"POST",mode:"same-origin",referrerPolicy:"same-origin",
+  return answer(fetch("/controller/accounts",{method:"POST",mode:"same-origin",referrerPolicy:"same-origin",
     headers:{"X-Hub":"1","Content-Type":"application/json"},body:JSON.stringify({verify}),cache:"no-store",
-    redirect:"error",signal:AbortSignal.timeout?.(15000)});
-  const data=await response.json();
-  if(!response.ok)throw Error(say(data.error)||tr`Signing in to accounts works only on the live workbench.`);
-  return data;
+    redirect:"error",signal:AbortSignal.timeout?.(15000)}),tr`Signing in to AI accounts works only on the live Hub.`);
 }
 export async function accountsPage(){
   const root=document.createElement("div");
@@ -54,7 +51,7 @@ export async function accountsPage(){
           <div class="row">${external(say(name),url)}${provider.installed?"":external(tr`Install page`,provider.install)}${external(tr`Setup guide`,provider.guide)}</div>`;
         if(provider.state==="Not confirmed"){
           const explain=document.createElement("small");
-          explain.textContent=tr`The workbench cannot confirm this sign-in. Check in a terminal where you already use the tool before you sign in again.`;
+          explain.textContent=tr`The Hub cannot confirm this sign-in. Check in a terminal where you already use the tool before you sign in again.`;
           card.querySelector(".next").before(explain);
         }
         const button=card.querySelector("button"),code=card.querySelector("code");
@@ -72,7 +69,7 @@ export async function accountsPage(){
       root.querySelector(".welcome").hidden=!data.alone;
       root.querySelector(".starts").innerHTML=data.start.map(line=>`<code>${esc(line)}</code>`).join("");
       status.textContent=(check?tr`Checked every sign-in that can be checked`:tr`Only checked which clients are installed`)+" · "+when(data.at);
-    }catch(e){status.textContent=e.name==="Error"?e.message:tr`Cannot check right now. Please try again later.`;}
+    }catch(e){if(e.away&&!check)throw e;status.textContent=e.name==="Error"?e.message:tr`Cannot check right now. Please try again later.`;}
     finally{verify.disabled=false;}
   }
   verify.onclick=()=>load(true);
