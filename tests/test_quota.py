@@ -32,6 +32,12 @@ class QuotaTests(unittest.TestCase):
         self.assertFalse(usage.quota(self.store, now+60)["claude"]["old"])
         self.assertTrue(usage.quota(self.store, now+7200)["claude"]["old"])
 
+    def test_a_number_says_itself_until_when_it_counts(self):
+        account = {"at": 1000}
+        self.assertEqual([usage.lasts("claude", account, {"reset": reset}) for reset in (None, 2000, 9000)], [2800, 2000, 2800])
+        self.assertEqual(usage.lasts("codex", {**account, "unavailable": True}, {"reset": 9000}), 0)
+        self.assertEqual(usage.lasts("grok-xai", {**account, "unavailable": True}, {"reset": 9000}), 9000)
+
     def test_the_last_answer_stays_with_its_own_time(self):
         now = time.time()
         usage.observe_claude(self.store, {"seven_day": (90, int(now)+86400)}, now)
@@ -41,7 +47,7 @@ class QuotaTests(unittest.TestCase):
         self.assertEqual((row["left"], row["at"], row["old"]), (10, now, True))
         # A new answer counts at once, not at the next sample.
         usage.observe_claude(self.store, {"seven_day": (92, int(now)+86400)}, now+2410)
-        self.assertEqual(usage.quota(self.store, now+2411)["claude"], {"left": 8, "reset": int(now)+86400, "at": now+2410, "old": False})
+        self.assertEqual(usage.quota(self.store, now+2411)["claude"], {"left": 8, "reset": int(now)+86400, "at": now+2410, "old": False, "until": now+2410+1800})
 
     def test_an_idle_session_does_not_bring_back_its_old_share(self):
         now = int(time.time())
@@ -70,13 +76,13 @@ class QuotaTests(unittest.TestCase):
         self.assertEqual(report["sources"]["grok"]["totals"], {"A": 7})
         usage.save_sample(self.store, {}, {"grok-xai": window(7)}, [], now)
         self.assertEqual(list(self.store.cache("usage")[1]["limits"]), ["grok-xai"])
-        self.assertEqual(usage.quota(self.store, now)["grok"], {"left": 93, "reset": now+86400, "at": now, "old": False})
+        self.assertEqual(usage.quota(self.store, now)["grok"], {"left": 93, "reset": now+86400, "at": now, "old": False, "until": now+86400})
 
     def test_the_last_number_of_grok_stands_until_the_reset(self):
         now = 1797923000
         body = {"account": "grok-xai", "used": 100, "reset": now+90000}
         usage.limit_by_hand(self.store, body, now-1200, now)
-        expected = {"left": 0, "reset": now+90000, "at": now-1200, "old": False, "manual": True}
+        expected = {"left": 0, "reset": now+90000, "at": now-1200, "old": False, "until": now+90000, "manual": True}
         self.assertEqual(usage.quota(self.store, now)["grok"], expected)
         # The program cannot read it. That changes nothing before the reset, and afterwards the number says nothing.
         usage.save_sample(self.store, {}, {"grok-xai": None}, [], now+300)
@@ -89,7 +95,7 @@ class QuotaTests(unittest.TestCase):
             usage.limit_by_hand(self.store, body, now+60, now)
         # The next reading of the program itself takes its place.
         usage.save_sample(self.store, {}, {"grok-xai": [{"label": "7 days", "used": 5, "reset": now+90000}]}, [], now+600)
-        self.assertEqual(usage.quota(self.store, now+600)["grok"], {"left": 95, "reset": now+90000, "at": now+600, "old": False})
+        self.assertEqual(usage.quota(self.store, now+600)["grok"], {"left": 95, "reset": now+90000, "at": now+600, "old": False, "until": now+90000})
 
     def test_the_money_left_comes_from_a_file_of_numbers(self):
         now = 1797923000
@@ -98,11 +104,11 @@ class QuotaTests(unittest.TestCase):
         with patch.object(usage, "BALANCE", path):
             self.assertNotIn("deepseek", usage.quota(self.store, now))
             path.write_text(json.dumps(good))
-            self.assertEqual(usage.quota(self.store, now)["deepseek"], {"tokens": 0, "day": 0, "at": None, "balance": {"at": now-60, "total": 12.35, "sign": "¥", "old": False}})
+            self.assertEqual(usage.quota(self.store, now)["deepseek"], {"tokens": 0, "day": 0, "at": None, "balance": {"at": now-60, "total": 12.35, "sign": "¥", "old": False, "until": now-60+3900}})
             self.assertEqual(usage.report(self.store, now)["balance"]["total"], 12.35)
             # The main currency first, small rests of others beside it.
             path.write_text(json.dumps({"at": now-90000, "currency": "USD", "total": 20.5, "others": [{"currency": "CNY", "total": -0.5}]}))
-            self.assertEqual(usage.balance(now=now), {"at": now-90000, "total": 20.5, "sign": "$", "old": True})
+            self.assertEqual(usage.balance(now=now), {"at": now-90000, "total": 20.5, "sign": "$", "old": True, "until": now-90000+3900})
             both = {"at": now-60, "currency": "USD", "total": 24.0, "others": [{"currency": "CNY", "total": 300}, {"currency": "EUR", "total": 5}, 7, {"currency": ["CNY"], "total": 5}]}
             path.write_text(json.dumps(both))
             self.assertEqual(usage.balance(now=now)["others"], [{"sign": "¥", "total": 300}])

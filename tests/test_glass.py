@@ -47,7 +47,7 @@ class Glass(unittest.TestCase):
         # The slider means what it says, and its default is the last value at which words keep all the ground they need.
         self.assertIn("--clear:%d;--usual:%d;--open:calc(var(--clear)/100);" % (default["open"], default["open"]), style)
         self.assertGreaterEqual((.2+.8*default["shine"]/100)*default["open"]/100, .7)
-        self.assertIn('"--lit",(.2+.8*look.shine/100)', code)
+        self.assertIn('"--lit",((.2+.8*look.shine/100)*strong)', code)
         # Nothing else sets it: no picture, no setting of the system and no slow computer closes a pane.
         self.assertEqual([len(re.findall(name+":", style)) for name in ("--open", "--clear", "--past", "--thick", "--box")], [1]*5)
         self.assertEqual(re.findall(r"--veil:([^;}]+)", style), ["calc(1 - var(--open))"])

@@ -1,22 +1,22 @@
 // Usage: what is left of each account, and per channel which project used how much and when. usage-sums.js does the
 // arithmetic. The limits an account reports, the Token and the estimates between them stay apart.
 import {lower,many,number,say,tr} from "./lang.js";
-import {api,esc,opt,when,source,empty,table} from "./ui.js";
+import {api,esc,holds,isOld,opt,stale as old,when,source,empty,table} from "./ui.js";
 import {paintSessions} from "./rules.js";
 import {targets} from "./targets.js";
-import {fillOf} from "./projectcolours.js";
+import {fillOf} from "./load.js";
 import {brief,clock,day,forecast,gaps,lead,makers,mark,percent,period,ranges,short,span,story,ticks} from "./usage-sums.js";
 
 const exact=n=>number.format(n);
 const state={period:"24h",open:new Set()};
 const explanations={
-  codex:tr`Running totals of the Codex threads on this computer, with sub-sessions and archived ones. Assigned by working folder. They can include repeated context, cache and what forked sessions inherited.`,
+  codex:tr`Running totals of the Codex sessions on this server, with sub-sessions and archived ones. Assigned by working folder. They can include context read again, cache and what sessions took over from others.`,
   claude:tr`Only numbers, model, time and project folder are taken from the session records, never the text. Each answer counts once, and helpers count for the project of the session that sent them. The running controller sessions report the quota percentages.`,
   gemini:tr`Antigravity reports quota per account and model group. Usage per project can be entered by hand. The Claude / GPT group here is not a Claude Code or Codex subscription.`,
   grok:tr`Usage numbers of every Grok Build turn, assigned by working folder. Work in temporary folders has no project. Records of the earlier Grok access are included.`,
   // What is paid by use belongs to one project. config/hub.json says which and how it is counted.
-  deepseek:tr`Receipts of pay-as-you-go use, input plus output.`,
-  openai:tr`Receipts of the OpenAI API, separate from Codex.`
+  deepseek:tr`Records of pay-as-you-go use, input plus output.`,
+  openai:tr`Records of the OpenAI API, separate from Codex.`
 };
 
 const GROK=tr`This is the quota of the Grok command line on this server. The website may show another number.`;
@@ -25,13 +25,24 @@ const GROK_BUTTON='<button type="button" class="grok-reading">'+tr`Enter a readi
 // How the rest of the week looks: at the speed seen last, or against the share of the week that has passed.
 function pace(w,now,account){
   if(!w.label.includes("7 days") || !w.reset)return "";
-  if(w.used>=100)return '<small class="pace">'+tr`Used up, waiting for the reset`+"</small>";
+  if(w.used>=100)return '<small class="pace current">'+tr`Used up, waiting for the reset`+"</small>";
   const f=forecast(account,now);
-  if(w.label==="7 days" && f?.short)return '<small class="pace">'+tr`At the speed of the last ${span(f.seen)}, it runs out in about ${span(f.lasts)}`+"</small>";
+  if(w.label==="7 days" && f?.short)return '<small class="pace current">'+tr`At the speed of the last ${span(f.seen)}, it runs out in about ${span(f.lasts)}`+"</small>";
   const passed=100-(w.reset-now)/6048;
   if(!(passed>=0 && passed<=100))return "";
   const gap=w.used-passed;
-  return '<small class="pace">'+tr`${Math.round(passed)}% of the week has passed. ${gap>8?tr`Going fast, assign with care`:gap<-8?tr`Going slowly, room for more work`:tr`On pace`}`+"</small>";
+  return '<small class="pace current">'+tr`${Math.round(passed)}% of the week has passed. ${gap>8?tr`Going fast, hand out less work`:gap<-8?tr`Going slowly, room for more work`:tr`On pace`}`+"</small>";
+}
+// First on the page: what speaking to the AIs costs before they have read a word.
+function prompts(q){
+  if(!q)return "";
+  const row=(name,part)=>[name,exact(part("day").calls),exact(part("day").tokens),exact(part("week").tokens),exact(part("all").tokens)];
+  const kinds=[row(tr`Chinese to English`,w=>q[w].english),row(tr`Polishing spoken English`,w=>q[w].polish),row(tr`Shown in Chinese on the page`,w=>q[w].shown)].filter(r=>r[4]!=="0");
+  const cents=n=>n>0&&n<.0001?tr`less than $0.0001`:"$"+n.toFixed(4);
+  return `<section class="prompt-use"><div class="section-head"><h2>${tr`Between Chinese and English`}</h2><small>${tr`Counted since ${when(q.since)}`}</small></div>
+    <article class="card quota" data-tone="ok"><div class="row"><b>${exact(q.day.tokens)}</b><span>${tr`tokens in the last 24 hours`}</span><span class="push">${tr`about ${cents(q.day.dollars)}, last 7 days about ${cents(q.week.dollars)}`}</span></div>
+    ${table([tr`What`,tr`Times, last 24 hours`,tr`Tokens, last 24 hours`,tr`Last 7 days`,tr`All`],[[tr`Speech to text`,"—","0","0","0"],...kinds],"")}
+    <small>${tr`Speech becomes text on this server's own graphics card and uses no tokens. Each prompt carries about 700 tokens of instructions, which DeepSeek mostly reads from its cache at a much lower price. `}${q.all.claude?tr`Claude did ${exact(q.all.claude)} of these tokens. They are part of the subscription.`:""}</small></article></section>`;
 }
 function readings(data){
   const html=[];
@@ -43,17 +54,16 @@ function readings(data){
         html.push('<article class="card quota" data-tone="old"><div class="row"><h3>'+esc(say(data.accounts[key]))+'</h3><span class="meta">'+esc(say(w.label))+'</span></div><div class="row"><b>—</b></div><small>'+tr`past its reset time, no new reading yet`+"</small><small>"+GROK+"</small>"+GROK_BUTTON+"</article>");
         continue;
       }
-      // Nobody can ask Grok for its plan, so its last number stands until the plan starts anew.
-      const stale=key==="grok-xai" && w.reset?false:account.unavailable || data.now-account.at>600 || over;
+      const stale=isOld(w);
       const tone=stale?"old":w.used>=90?"high":w.used>=70?"medium":"ok";
       const name=say(data.accounts[key]||key);
       const estimated=Object.entries(w.estimated||{}).sort((a,b)=>b[1]-a[1]);
-      const approx=estimated.length?"<details><summary>"+tr`Estimate per project`+"</summary><small>"+tr`Since ${when(w.baseAt)} the account has used ${(w.used-w.baseUsed).toFixed(2)} more percentage points. They are divided by the tokens seen in this channel, without correcting for model weights, other devices or a change of account.`+"</small>"+estimated.map(([k,v])=>"<p>"+tr`${esc(k)} about ${v>0&&v<.01?tr`under 0.01`:v.toFixed(2)} percentage points`+"</p>").join("")+"</details>":"";
-      html.push('<article class="card quota" data-tone="'+tone+'"><div class="row"><h3>'+esc(name)+'</h3><span class="meta">'+esc(say(w.label))+'</span></div><div class="row"><b>'+Number((100-w.used).toFixed(1))+"%</b><span>"+(stale?tr`left at last reading`:tr`left`)+'</span><span class="push">'+tr`${w.used}% used`+'</span></div><progress aria-label="'+tr`Quota left`+'" max="100" value="'+(100-w.used)+'"></progress><small>'+(w.reset?(stale?"":tr`resets in ${span(w.reset-data.now)}`+" · ")+when(w.reset):tr`reset time unknown`)+"</small>"+(stale?"":pace(w,data.now,account))+(account.manual?("<small>"+tr`Entered by hand. The program cannot read it`+"</small>"):"")+source(account.at)+(key==="grok-xai"?'<small>'+GROK+'</small>'+(account.manual||stale?GROK_BUTTON:""):"")+approx+"</article>");
+      const approx=estimated.length?"<details><summary>"+tr`Estimate per project`+"</summary><small>"+tr`Since ${when(w.baseAt)} the account has used ${(w.used-w.baseUsed).toFixed(2)} more percentage points. They are shared out by the tokens of each project in that time. Differences between models, other devices and a change of account are not counted.`+"</small>"+estimated.map(([k,v])=>"<p>"+tr`${esc(k)} about ${v>0&&v<.01?tr`under 0.01`:v.toFixed(2)} percentage points`+"</p>").join("")+"</details>":"";
+      html.push('<article class="card quota" data-tone="'+tone+'" '+holds(w)+'><div class="row"><h3>'+esc(name)+'</h3><span class="meta">'+esc(say(w.label))+'</span></div><div class="row"><b>'+Number((100-w.used).toFixed(1))+"%</b><span>"+tr`left`+old()+'</span><span class="push">'+tr`${w.used}% used`+'</span></div><progress aria-label="'+tr`Quota left`+'" max="100" value="'+(100-w.used)+'"></progress><small>'+(w.reset?"<span class=\"current\">"+tr`resets in ${span(w.reset-data.now)}`+" · "+when(w.reset)+"</span><span class=\"stale\">"+tr`resets ${when(w.reset)}`+"</span>":tr`reset time unknown`)+"</small>"+pace(w,data.now,account)+(account.manual?("<small>"+tr`Entered by hand. The program cannot read it`+"</small>"):"")+source(account.at)+(key==="grok-xai"?'<small>'+GROK+'</small>'+(account.manual||stale?GROK_BUTTON:""):"")+approx+"</article>");
     }
   }
   const b=data.balance;
-  html.push('<article class="card quota" data-tone="'+(b&&!b.old?"ok":"old")+'"><div class="row"><h3>'+esc(data.accounts.deepseek)+'</h3><span class="meta">'+tr`Pay as you go`+'</span></div><div class="row"><b>'+(b?[b,...b.others||[]].map(m=>esc(m.sign)+m.total.toFixed(2)).join(" + "):"—")+"</b>"+(b?'<span>'+(b.old?tr`last balance`:tr`balance`)+'</span>':"")+"</div>"+(b?.old?("<small>"+tr`No newer balance could be read`+"</small>"):"")+(b?source(b.at):("<small>"+tr`balance not connected yet`+"</small>"))+"</article>");
+  html.push('<article class="card quota" data-tone="'+(isOld(b)?"old":"ok")+'"'+(b?" "+holds(b):"")+'><div class="row"><h3>'+esc(data.accounts.deepseek)+'</h3><span class="meta">'+tr`Pay as you go`+'</span></div><div class="row"><b>'+(b?[b,...b.others||[]].map(m=>esc(m.sign)+m.total.toFixed(2)).join(" + "):"—")+"</b>"+(b?'<span>'+tr`balance`+old()+'</span>':"")+"</div>"+(b?source(b.at):("<small>"+tr`balance not connected yet`+"</small>"))+"</article>");
   return '<section><div class="section-head"><h2>'+tr`Account quota`+"</h2><small>"+tr`From the providers`+" · "+tr`per account`+"</small></div>"+(html.length?'<div class="grid quota-grid">'+html.join("")+'</div>':empty(tr`No account quota that can be verified`))+"</section>";
 }
 
@@ -253,7 +263,7 @@ export function usagePage(data,refresh){
     return root;
   }
   // What the owner opens this page for comes first: how much of each account is left, then who used it.
-  root.innerHTML=(readings(data)+'<section><div class="section-head"><h2>'+tr`Which project uses the most`+'</h2>\n    <div class="usage-toolbar" role="group" aria-label="'+tr`Time range`+'">'+Object.entries(ranges).map(([k,s])=>`<button type="button" data-period="${k}">${s}</button>`).join("")+'</div></div>\n    <div class="use-body"></div></section>'+context);
+  root.innerHTML=(prompts(data.prompts)+readings(data)+'<section><div class="section-head"><h2>'+tr`Which project uses the most`+'</h2>\n    <div class="usage-toolbar" role="group" aria-label="'+tr`Time range`+'">'+Object.entries(ranges).map(([k,s])=>`<button type="button" data-period="${k}">${s}</button>`).join("")+'</div></div>\n    <div class="use-body"></div></section>'+context);
   const body=root.querySelector(".use-body");
   function draw(){
     const p=period(data,state.period);

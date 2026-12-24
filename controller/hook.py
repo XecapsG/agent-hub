@@ -13,7 +13,8 @@ import sqlite3
 import sys
 import time
 
-MARK = "[Web page] "
+MARK = "[WEB PAGE] "
+MARKS = (MARK.strip(),)
 TYPED = "shift/typed/"  # Then the id of a seat.
 LIMIT = 20000
 BROKEN = "This turn did not finish."  # Begins the note of a turn that ended with an error.
@@ -69,12 +70,12 @@ def arrived(db, target, which, now):
 
 def began(db, target, text, rest, now):
     """Page messages that waited until the last turn had ended, at `rest`, and begin this one. That turn never had them."""
-    said = " ".join(text.split())
+    said, mark = " ".join(text.split()), "(?:"+"|".join(map(re.escape, MARKS))+")"
     # The time of that end went through JSON, which rounds it.
     for ident, words in db.execute("SELECT id,text FROM seat_messages WHERE seat=? AND role='owner' AND steered=1 "
                                    "AND coalesce(delivered,?)>=?", (target, rest, rest-.01)).fetchall():
         # What controller/terminal.py typed: the mark, the words, then maybe pictures or a note. Several may come as one text.
-        if re.search(re.escape(" ".join((MARK+words).split()))+r"( ?Pictures: | \(System note: | ?"+re.escape(MARK.strip())+"| ?</|$)", said):
+        if re.search(mark+" ?"+re.escape(" ".join(words.split()))+rf"( ?Pictures:| \(System note| ?{mark}| ?</|$)", said):
             db.execute("UPDATE seat_messages SET steered=0,delivered=? WHERE id=?", (now, ident))
 
 
@@ -97,9 +98,17 @@ def told(db, target, now, ended):
         db.execute("DELETE FROM cache WHERE name=?", (TYPED+target,))
 
 
+# The rows of one window in seat_parts. Its id stands before the id of the message, because a seat that still runs older code knows no other column.
+OWN = "substr(message,1,length(?))=?"
+
+
+def own(target):
+    return (target+"/",)*2
+
+
 def cut(db, target, now):
     """The window was closed in the middle of a message. What had come of it goes to the page, or it would be lost there."""
-    rows = db.execute("SELECT message,position,text,at FROM seat_parts WHERE at>=? ORDER BY message,position", (now-3600,)).fetchall()
+    rows = db.execute(f"SELECT message,position,text,at FROM seat_parts WHERE {OWN} AND at>=? ORDER BY message,position", (*own(target), now-3600)).fetchall()
     found = {}
     for ident, position, text, at in rows:
         said = found.setdefault(ident, [])
@@ -107,13 +116,13 @@ def cut(db, target, now):
             said.append((text, at))
     for ident, said in sorted(found.items(), key=lambda item: item[1][-1][1] if item[1] else 0):
         if text := "".join(t for t, _ in said).strip():
-            add(db, target, "agent", text, said[-1][1], False, "cut/"+ident)
-    db.execute("DELETE FROM seat_parts")
+            add(db, target, "agent", text, said[-1][1], False, "cut/"+ident.removeprefix(target+"/"))
+    db.execute(f"DELETE FROM seat_parts WHERE {OWN}", own(target))
 
 
-def piece(db, event, now):
+def piece(db, target, event, now):
     """Collect streamed lines. Return the whole message once every part is here."""
-    ident, position = str(event["message_id"]), int(event["index"])
+    ident, position = target+"/"+str(event["message_id"]), int(event["index"])
     db.execute("DELETE FROM seat_parts WHERE at<?", (now-3600,))
     db.execute("INSERT OR IGNORE INTO seat_parts VALUES(?,?,?,?,?)",
                (ident, position, str(event.get("delta") or ""), int(event.get("final") is True), now))
@@ -201,7 +210,7 @@ def handle(db, target, event, now=None, ref=None):
         typed = PASTED.sub("", text, count=1)
         if NOTED.match(typed):
             return None
-        if typed.lstrip().startswith(MARK):
+        if typed.lstrip().startswith(MARKS):
             if rest and rest[0]:
                 began(db, target, text, rest[0], now)
         elif text.strip() and not AUTOMATIC.match(text):
@@ -213,7 +222,7 @@ def handle(db, target, event, now=None, ref=None):
         if event["final"]:
             db.execute("UPDATE seat_messages SET final=1 WHERE seat=? AND ref=?", (target, event["ref"]))
     elif name == "MessageDisplay":
-        text = piece(db, event, now)
+        text = piece(db, target, event, now)
         # The session answers. It has the message that started this turn. One typed meanwhile may still wait.
         arrived(db, target, "steered=0", now)
         told(db, target, now, False)

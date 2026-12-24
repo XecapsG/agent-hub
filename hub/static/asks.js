@@ -1,37 +1,39 @@
 // Decisions: open questions and choices from `bin/hub ask`, and open decisions on the boards.
 // Several can be answered first and sent together. Permission requests stay in their own dialog.
 import {english,many,say,tr} from "./lang.js";
-import {age,api,esc,when} from "./ui.js";
+import {ago,api,esc,when} from "./ui.js";
 import {dictation} from "./dictation.js";
+import * as prompts from "./prompts.js";
 import {gallery} from "./pictures.js";
+import {all,forget,ready as others,write} from "./drafts.js";
+import {inChinese,other,ownFirst,ownFold as asTold,toRead} from "./shown.js";
 
-// Unsent answers survive another page, a refresh and a new version of this page.
-const drafts=new Map(),store=document.documentElement.dataset.hub+"-decide";
-try{for(const [key,draft] of JSON.parse(sessionStorage.getItem(store)||"[]"))drafts.set(key,draft);}catch{/* Start empty. */}
+// Unsent answers survive another page, a refresh and a new version of this page. See drafts.js.
+const drafts=new Map();
 function keep(key,draft){
-  if(draft.choice==null&&!draft.words.trim())drafts.delete(key);
+  const empty=draft.choice==null&&!draft.words.trim();
+  if(empty)drafts.delete(key);
   else drafts.set(key,draft);
-  try{sessionStorage.setItem(store,JSON.stringify([...drafts]));}catch{/* Private window: kept until the refresh. */}
+  write("decide/"+key,empty?null:draft);
 }
+// Sent, thrown away or answered elsewhere.
+const drop=key=>{drafts.delete(key);forget("decide/"+key);};
 const microphone='<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="8.8" y="2.8" width="6.4" height="11.6" rx="3.2" fill="currentColor" fill-opacity=".17"/><path d="M5.3 11.2a6.7 6.7 0 0 0 13.4 0M12 17.9V21M9 21h6"/></svg>';
-// The same dictation as in a chat, for one answer field. Its ticket comes from the host's gateway and only admits speech.
+// The same dictation as in a chat, for one answer field. Its ticket comes from the host's gateway.
 let voice=null;
-function speak(text,mic,hint){
-  if(voice?.current()){const own=voice.mic===mic;voice.stop();if(own)return;hint(tr`The last recording is still finishing. Tap again to start.`);return;}
+function speak(text,mic,hint,about){
+  if(voice?.current()){const own=voice.mic===mic;voice.stop();if(own)return;hint(tr`The last recording is still finishing. Click again to start.`);return;}
   if(!document.querySelector("#recording").hidden)return hint(tr`A chat is recording. Please finish that first.`);
-  let ticket="";
-  const call=(action,data,signal)=>fetch("/controller/"+action,{method:"POST",mode:"same-origin",redirect:"error",cache:"no-store",signal,
-    headers:{"X-Hub":"1","Content-Type":"application/json"},body:JSON.stringify({...data,target:"host"})});
-  const renew=async()=>{
-    try{const res=await call("status",{});ticket=res.ok?(await res.json()).ticket:"";}catch{ticket="";}
-  };
-  voice={mic,...dictation({text,mic,hint,controls(){},post:call,ticket:()=>ticket,renew})};
-  renew();
+  const way=prompts.gate(about),own=prompts.tongueOf(text);
+  voice={mic,...dictation({text,mic,hint,controls(){},...way,turned:own.turned,wanted:own.wanted})};
+  way.renew();
   voice.start();
 }
-const keyOf=item=>item.key||String(item.id);
+// What the owner said, where a draft holds English that was made from it.
+const ownOf=({words,tongue})=>{const own=prompts.unturned(words,tongue?.pairs).trim();return own===words.trim()?"":own;};
+const keyOf=item=>item.key||String(item.id),aboutOf=({space,seat,question})=>({space,seat,question});
 
-export async function asksPage(body,{space,entry="",projects,name,agent,link,post,toast,count,native,openNative}){
+export async function asksPage(body,{space,entry="",projects,name,agent,link,post,toast,count,native,openNative,say:tellChat}){
   body.innerHTML=`<button type="button" class="dc-native soft" hidden></button><div class="dc-open"></div>
     <details class="rp-old dc-later" hidden><summary></summary><div></div></details>
     <details class="rp-old dc-done" hidden><summary></summary><div></div></details>
@@ -41,41 +43,63 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
   const mine=items=>items.filter(i=>!space||i.space===space);
   // What was put off is answered on its own, never together with the others.
   const ready=()=>[...mine(data.asked),...mine(data.boards)].filter(i=>!i.later).map(keyOf).filter(key=>drafts.has(key));
+  const itemOf=key=>[...data.asked,...data.boards].find(i=>keyOf(i)===key);
+  // Written for a question that is no longer open: answered in another window, or taken back. A board that cannot be read just now says nothing.
+  function stranded(){
+    const found=[];
+    for(const [key,draft] of drafts){
+      if(itemOf(key)||(draft.about?data.unread.includes(draft.about.space):data.unread.length))continue;
+      const past=data.decided.find(i=>key.length===64?i.board===key:i.id===Number(key)),words=draft.words.trim();
+      // Only a click, or the answer has arrived after all and the page did not hear of it.
+      if(!words||past?.words.trim()===words||past?.said===words)drop(key);
+      else if(!space||!draft.about||draft.about.space===space)found.push({key,words,said:ownOf(draft),...draft.about,past:past&&[inChinese(past.choice,past.space)||past.choice,ownFirst(past.words,past.said)].filter(Boolean).join(tr`. `)});
+    }
+    return found;
+  }
+  const left=item=>`<article class="rp-card dc-card dc-gone" data-gone="${esc(item.key)}" data-space="${esc(item.space||"")}">
+      <div class="rp-where"><b>${esc(item.space?name(item.space)+agent(item.seat):"")}</b></div><h3>${item.question?toRead(item.question,item.space):esc(tr`A question that is no longer here`)}</h3>
+      <p class="dc-until">${item.past?tr`This was answered in another place: ${esc(item.past)}`:tr`This question was already answered, or the controller took it back.`}</p>
+      <p><span class="ta-how">${tr`What you wrote, not sent yet`}</span><span class="dc-own">${esc(ownFirst(item.words,item.said))}</span></p>${asTold(item.words,item.said)}
+      <div class="rp-links"><span class="dc-acts"><button type="button" data-drop>${tr`Discard`}</button><button type="button" data-copy>${tr`Copy`}</button>${item.seat?`<button type="button" data-tell>${tr`Put it into the chat`}</button>`:""}</span></div></article>`;
   const nodes=()=>body.querySelectorAll("[data-key]");
 
-  const option=(draft,value,text,note="")=>`<button type="button" class="dc-option" data-choice="${value}" aria-pressed="${draft?.choice===value}"><span>${esc(text)}</span>${note?`<i>${note}</i>`:""}</button>`;
+  const option=(draft,value,text,note="")=>`<button type="button" class="dc-option" data-choice="${value}" aria-pressed="${draft?.choice===value}"><span>${text}</span>${note?`<i>${note}</i>`:""}</button>`;
   // Quiet, and only a fact: nothing is closed by itself, and no answer is never a yes.
-  const aged=item=>{const at=item.key?item.asked:item.at,days=at?Math.floor((Date.now()/1000-at)/86400):0;return days>=3?`<i class="dc-aged">${tr`open for ${days} days`}</i>`:"";};
+  const waited=item=>{const at=item.key?item.asked:item.at;return at?Math.floor((Date.now()/1000-at)/86400):0;},late=item=>!!item.until&&item.until<Date.now()/1000;
+  const aged=item=>{const days=waited(item);return days>=3?`<i class="dc-aged">${tr`open for ${days} days`}</i>`:"";};
   function card(item){
-    const draft=drafts.get(keyOf(item)),late=item.until&&item.until<Date.now()/1000;
+    const draft=drafts.get(keyOf(item)),own="ask/"+keyOf(item),t=text=>toRead(text,item.space,{item:own}),question=t(item.question);
     return `<article class="rp-card dc-card${keyOf(item)===entry?" dc-wanted":""}" data-space="${item.space}" data-key="${esc(keyOf(item))}">
-      <div class="rp-where"><b>${esc(name(item.space)+agent(item.seat))}</b><time title="${esc(when(item.key?item.asked||item.changed:item.at))}">${item.key?
-        item.asked?tr`raised ${age(item.asked)}`:tr`this card changed ${age(item.changed)}`:tr`asked ${age(item.at)}`}</time></div>
-      ${item.key?aged(item)&&`<div class="dc-tags">${aged(item)}</div>`:`<div class="dc-tags">${item.waits?`<i class="dc-now">${tr`Work is waiting`}</i>`:("<i>"+tr`No rush`+"</i>")}${item.costs?`<i class="dc-money">${tr`Costs money`} · ${esc(item.costs)}</i>`:""}${item.public?('<i class="dc-money">'+tr`Goes public on the internet`+"</i>"):""}${item.notes.at(-1)?.owner===false?('<i class="dc-told">'+tr`New note`+"</i>"):""}${aged(item)}</div>`}
-      <h3>${esc(item.question)}</h3>
-      ${item.waits?`<p class="dc-waits"><span class="ta-how">${tr`What is waiting`}</span>${esc(item.waits)}</p>`:""}
-      ${item.until?`<p class="dc-until" data-late="${!!late}">${late?tr`Wanted by ${esc(when(item.until))}, which has passed. Nothing was decided for you. It is still waiting.`:tr`Best answered by ${esc(when(item.until))}`}</p>`:""}
-      ${item.why?`<p><span class="ta-how">${tr`Why you need to decide`}</span>${esc(item.why)}</p>`:""}
+      <div class="rp-where"><b>${esc(name(item.space)+agent(item.seat))}</b><small>${item.key?
+        item.asked?tr`asked ${ago(item.asked)}`:tr`this card changed ${ago(item.changed)}`:tr`asked ${ago(item.at)}`}</small>${other(own)}</div>
+      ${item.key?aged(item)&&`<div class="dc-tags">${aged(item)}</div>`:`<div class="dc-tags">${item.waits?`<i class="dc-now">${tr`Work is waiting`}</i>`:("<i>"+tr`No rush`+"</i>")}${item.costs?`<i class="dc-money">${tr`Costs money`} · ${t(item.costs)}</i>`:""}${item.public?('<i class="dc-money">'+tr`Goes public on the internet`+"</i>"):""}${item.notes.at(-1)?.owner===false?('<i class="dc-told">'+tr`New note`+"</i>"):""}${aged(item)}</div>`}
+      <h3>${question}</h3>
+      ${item.waits?`<p class="dc-waits"><span class="ta-how">${tr`What is waiting`}</span>${t(item.waits)}</p>`:""}
+      ${item.until?`<p class="dc-until" data-late="${late(item)}">${late(item)?tr`Wanted by ${esc(when(item.until))}, which has passed. Nothing was decided for you. It is still waiting.`:tr`Best answered by ${esc(when(item.until))}`}</p>`:""}
+      ${item.why?`<p><span class="ta-how">${tr`Why you need to decide`}</span>${t(item.why)}</p>`:""}
       ${item.runs?.length?`<div class="dc-runs"><span class="ta-how">${tr`Paste into a terminal`}</span>${item.runs.map(run=>`<div><code>${esc(run)}</code><button type="button" class="soft" data-copy>${tr`Copy`}</button></div>`).join("")}</div>`:""}
-      ${item.meanwhile?`<p><span class="ta-how">${tr`Until you answer`}</span>${esc(item.meanwhile)}</p>`:""}
-      ${item.notes.map(n=>`<p class="dc-note"><span class="ta-how">${n.owner?tr`You asked`:tr`Note from the controller`} · ${esc(age(n.at))}</span>${esc(n.text)}</p>`).join("")}
+      ${item.meanwhile?`<p><span class="ta-how">${tr`Until you answer`}</span>${t(item.meanwhile)}</p>`:""}
+      ${item.notes.map(n=>`<p class="dc-note"><span class="ta-how">${n.owner?tr`You asked`:tr`Note from the controller`} · ${ago(n.at)}</span>${n.owner?esc(ownFirst(n.text,n.said)):t(n.text)}</p>${asTold(n.text,n.said)}`).join("")}
       ${item.notes.at(-1)?.owner?`<p class="dc-until">${tr`Your words go to the chat. This stays open until the explanation arrives.`}</p>`:""}
       ${item.pictures?.length?"<div data-gallery></div>":""}
       ${item.key||item.options.length?`<div class="dc-options" role="group" aria-label="${tr`Pick one`}">${item.key?option(draft,0,tr`Never mind`):
-        item.options.map((text,n)=>option(draft,n+1,text,item.recommend===n+1?tr`Recommended`:"")).join("")}</div>`:""}
-      <div class="dc-words"><textarea rows="${item.options?.length?2:4}" maxlength="16000" aria-label="${tr`Write an answer or add something`}" placeholder="${item.options?.length?tr`Add a few words, or pick nothing and write your own answer`:tr`Write or say what you think. Several paragraphs are fine`}">${esc(draft?.words||"")}</textarea>
-        <button type="button" class="dc-mic" aria-pressed="false" aria-label="${tr`Voice input`}" title="${tr`Tap to start speaking, tap again to stop`}">${microphone}<span hidden></span></button></div>
-      <small class="dc-hint" role="status"></small>
-      <div class="rp-links">${item.tasks.map(t=>link(item.space,t)).join("")}<span class="dc-acts"><button type="button" class="dc-put">${item.later?tr`Move back up`:tr`Later`}</button><button type="button" class="dc-back" title="${tr`Send your words to the controller. This does not count as an answer`}">${tr`Ask first`}</button><button type="button" class="primary dc-send">${tr`Send this one`}</button></span></div></article>`;
+        item.options.map((text,n)=>option(draft,n+1,t(text),item.recommend===n+1?tr`Recommended`:"")).join("")}</div>`:""}
+      <div class="dc-words"><textarea rows="${item.options?.length?2:4}" maxlength="16000" aria-label="${tr`Write an answer or add something`}" placeholder="${item.options?.length?tr`Add a few words, or pick nothing and write your own answer`:tr`Write or say your answer`}">${esc(draft?.words||"")}</textarea>
+        <span class="dc-tongue"></span><button type="button" class="dc-mic" aria-pressed="false" aria-label="${tr`Voice input`}" title="${tr`Click to start speaking, click again to stop`}">${microphone}<span hidden></span></button></div>
+      <div class="dc-under"><small class="dc-hint" role="status"></small><button type="button" class="soft dc-swap" hidden></button></div>
+      <div class="rp-links">${item.tasks.map(t=>link(item.space,t)).join("")}<span class="dc-acts"><button type="button" class="dc-put">${item.later?tr`Move back up`:tr`Later`}</button><button type="button" class="dc-back" title="${tr`Send your words to the controller. This does not count as an answer`}">${tr`Ask first`}</button><button type="button" class="primary dc-send">${tr`Send answer`}</button></span></div></article>`;
   }
   function marks(){
     for(const node of nodes()){
-      const draft=drafts.get(node.dataset.key);
+      const draft=drafts.get(node.dataset.key),over=!itemOf(node.dataset.key);
       node.classList.toggle("dc-ready",!!draft);
-      node.querySelector(".dc-send").disabled=sending||!draft;
-      node.querySelector(".dc-put").disabled=sending;
-      node.querySelector(".dc-back").disabled=sending||!draft?.words.trim();
-      for(const b of node.querySelectorAll("[data-choice]"))b.setAttribute("aria-pressed",draft?.choice===Number(b.dataset.choice));
+      // What is written now would not be in what is on its way, and would go away with it.
+      node.querySelector("textarea").readOnly=node.querySelector(".dc-mic").disabled=sending;
+      node.querySelector(".dc-send").disabled=sending||over||!draft;
+      node.querySelector(".dc-put").disabled=sending||over;
+      node.querySelector(".dc-back").disabled=sending||over||!draft?.words.trim();
+      if(over)node.querySelector(".dc-hint").textContent=tr`This was just answered in another place, or taken back. Your words are kept.`;
+      for(const b of node.querySelectorAll("[data-choice]")){b.disabled=sending;b.setAttribute("aria-pressed",draft?.choice===Number(b.dataset.choice));}
     }
     const n=ready().length;
     bar.hidden=!n;
@@ -84,11 +108,11 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
   }
   function draw(){
     const asked=mine(data.asked).filter(i=>!i.later),boards=mine(data.boards).filter(i=>!i.later),put=[...mine(data.asked),...mine(data.boards)].filter(i=>i.later);
-    const state=JSON.stringify([asked,boards,put,data.unread]);
+    const lost=stranded(),state=JSON.stringify([asked,boards,put,data.unread,lost,[...asked,...boards,...put].map(i=>[waited(i),late(i)])]);
     // Never take the field away while the owner types or speaks.
     if(state!==drawn&&!body.querySelector("textarea:focus,.dc-mic[aria-pressed=true]")){
       drawn=state;
-      open.innerHTML=(asked.map(card).join("")||`<p class="empty">${tr`${space?projects[space]+(english?": ":" "):""}Nothing needs your decision right now. Questions and choices from controllers and agents show up here, so they never get stuck in a chat.`}</p>`)+
+      open.innerHTML=lost.map(left).join("")+(asked.map(card).join("")||`<p class="empty">${tr`${space?projects[space]+(english?": ":" "):""}Nothing needs your decision right now. Questions and choices from controllers and agents show up here, so they never get stuck in a chat.`}</p>`)+
         (boards.length?`<h2 class="rp-day">${tr`From the task boards`} · ${boards.length}</h2><p class="ta-note">${tr`Projects marked these on their own boards. Some may no longer be waiting. An answer or “Never mind” only goes to that controller, who then updates the board.`}</p>${boards.map(card).join("")}`:"")+
         data.unread.filter(s=>!space||s===space).map(s=>`<p class="ta-note gold">${tr`The task board of ${esc(name(s))} cannot be read right now.`}</p>`).join("");
       later.hidden=!put.length;
@@ -96,6 +120,15 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
       later.lastElementChild.innerHTML=put.map(card).join("");
       for(const item of [...asked,...put])if(item.pictures?.length)
         body.querySelector(`[data-key="${item.id}"] [data-gallery]`).replaceWith(gallery("/asks/"+item.id,item.question,item.space,item.pictures));
+      for(const place of body.querySelectorAll(".dc-tongue"))place.replaceWith(...prompts.promptSwitch(place.closest("[data-space]").dataset.space));
+      for(const node of nodes()){
+        // The question may be gone when the owner writes the first word, so the card itself knows whose it is.
+        const key=node.dataset.key,draft=drafts.get(key);
+        node.about=aboutOf(itemOf(key));
+        if(draft&&!draft.about)keep(key,{...draft,about:node.about});
+        prompts.tongue({text:node.querySelector("textarea"),swap:node.querySelector(".dc-swap"),kept:drafts.get(node.dataset.key)?.tongue,
+        changed:()=>change(node,{}),hint:words=>{node.querySelector(".dc-hint").textContent=words;},...prompts.gate(node.dataset.space)});
+      }
     }
     marks();
     const settled=mine(data.decided),held=settled.filter(i=>i.state==="held");
@@ -103,11 +136,21 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
     if(held.length)done.open=true;
     done.querySelector("summary").textContent=(tr`Decided`+" · "+settled.length+(held.length?tr`, ${held.length} can still be undone`:""));
     const place=i=>({chat:tr`You said it in the chat and the controller noted it here`,held:Date.now()/1000-i.decided<data.hold+6?tr`Sending now`:tr`The chat is not running. It goes out once it is back`,queued:tr`In the chat, waiting to be picked up`,delivered:tr`Delivered`})[i.state];
-    done.lastElementChild.innerHTML=settled.map(i=>`<div class="dc-settled" data-space="${i.space}"><div><small>${esc(name(i.space)+agent(i.seat))} · ${esc(when(i.decided))} · ${place(i)}</small>
-      <p>${esc(i.question)}</p><p class="dc-answer">${esc([i.choice,i.words].filter(Boolean).join(tr`. `))}</p></div>${["held","chat"].includes(i.state)?`<button type="button" class="soft" data-undo="${i.id}">${i.state==="held"?tr`Undo`:tr`That is not what I said`}</button>`:""}</div>`).join("");
+    done.lastElementChild.innerHTML=settled.map(i=>{const own={item:"ask/"+i.id},question=toRead(i.question,i.space,own);return `<div class="dc-settled" data-space="${i.space}"><div><small>${esc(name(i.space)+agent(i.seat))} · ${esc(when(i.decided))} · ${place(i)}</small>${other(own.item)}
+      <p>${question}</p><p class="dc-answer">${[toRead(i.choice,i.space,own),esc(ownFirst(i.words,i.said))].filter(Boolean).join(tr`. `)}</p>${asTold(i.words,i.said)}</div>${["held","chat"].includes(i.state)?`<button type="button" class="soft" data-undo="${i.id}">${i.state==="held"?tr`Undo`:tr`That is not what I said`}</button>`:""}</div>`;}).join("");
   }
-  async function load(){
+  // After an undo the answer stands in its card again: the choice, and the words with the owner's own words behind them.
+  function reopen(old){
+    const item=[...data.asked,...data.boards].find(i=>old.board?i.key===old.board:i.id===old.id);
+    if(!item||!old.words&&!old.choice||drafts.has(keyOf(item)))return;
+    const choice=!old.choice?null:item.key?0:item.options.indexOf(old.choice)+1||null;
+    // Chinese that went out as it was does so again.
+    keep(keyOf(item),{choice,words:ownFirst(old.words,old.said),about:aboutOf(item),tongue:{pairs:old.said?[[old.said,old.words]]:[],own:old.said?0:Date.now(),failed:""}});
+  }
+  async function load(...old){
     data=await api("asks");
+    // The card may stand there already, empty: a look at the questions came before the answer of the undo.
+    if(old.length){old.forEach(reopen);drawn="";}
     const all=[...data.asked,...data.boards].filter(i=>!i.later);
     count(Object.fromEntries(Object.keys(projects).map(s=>[s,all.filter(i=>i.space===s).length])));
     draw();
@@ -118,46 +161,76 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
     // The last spoken words belong to the answer.
     if(voice?.current())await voice.stop();
     try{
-      const answers=keys.map(key=>{const {choice,words}=drafts.get(key),of=entryOf(key);return {[of===key?"key":"id"]:of,choice,words};});
-      const {refused}=await post("host",{answers},"decide");
-      for(const key of keys)keep(key,{choice:null,words:""});
-      toast(refused.length?tr`${refused.length} ${many(refused.length,"was","were")} not sent: ${say(refused[0].reason)}`:tr`${keys.length} sent. You can undo ${many(keys.length,"it","them")} under “Decided” for ${data.hold} seconds.`);
-    }catch(err){toast(err.message||tr`No confirmation that it was sent. Check under “Decided”.`);}
-    sending=false;
+      for(const key of keys)await fieldOf(key)?.ready();
+      const answers=keys.map(key=>{const {choice,words}=drafts.get(key),of=entryOf(key);return {[of===key?"key":"id"]:of,choice,words:fieldOf(key)?.words()??words,said:fieldOf(key)?.said()};});
+      const begun=Date.now(),{saved,refused}=await post("host",{answers},"decide");
+      const not=new Set(refused.map(r=>String(r.key??r.id)));
+      for(const key of keys)if(!not.has(key))drop(key);
+      // The button stays for as long as the server still holds the answer, and not a moment longer.
+      const left=data.hold-Math.ceil((Date.now()-begun)/1000);
+      if(!refused.length)toast(tr`${saved.length} sent. You can undo ${many(saved.length,"it","them")} for ${Math.max(left,0)} seconds.`,left>0&&(()=>takeBack(saved)),undefined,left*1000);
+      else toast(tr`${refused.length} ${many(refused.length,"was","were")} not sent: ${say(refused[0].reason)}`+(refused.some(r=>drafts.get(String(r.key??r.id))?.words.trim())?" "+tr`What you wrote is still here, at the top.`:""));
+    }catch(err){toast(err.away?tr`No reply, so it is unclear whether it arrived. Just send again. It will not arrive twice.`:err.message);}
+    sending=false;marks();
     document.activeElement?.blur?.();
     await load().catch(err=>toast(err.message));
   }
+  async function takeBack(ids){
+    const old=[],find=id=>data.decided.find(i=>i.id===id);
+    let lost="";
+    // The words come back from the list, so it has to be here first.
+    if(!ids.every(find))await load().catch(err=>{lost=err.message;});
+    for(const item of ids.map(find).filter(Boolean)){
+      try{await post("host",{undo:item.id},"decide");old.push(item);}catch(err){lost=err.message;}
+    }
+    toast(!lost?old.length>1?tr`${old.length} undone. They are back at the top.`:tr`Undone. It is back at the top.`:old.length?tr`Only some were taken back. The others have reached the chat already.`:lost);
+    await load(...old).catch(err=>toast(err.message));
+  }
   const change=(node,fields)=>{
     const key=node.dataset.key;
-    keep(key,{choice:null,words:"",...drafts.get(key),...fields});marks();
+    keep(key,{choice:null,words:"",...drafts.get(key),...fields,about:node.about,tongue:prompts.tongueOf(node.querySelector("textarea")).kept});marks();
   };
   const entryOf=key=>key.length===64?key:Number(key);
+  const fieldOf=key=>{const node=[...nodes()].find(n=>n.dataset.key===key);return node&&prompts.tongueOf(node.querySelector("textarea"));};
   async function tell(key,fields,said){
     if(sending)return;
     sending=true;marks();
     try{
       if(voice?.current())await voice.stop();
-      if("question" in fields)fields.question=drafts.get(key)?.words||"";
+      if("question" in fields){await fieldOf(key)?.ready();fields={...fields,question:fieldOf(key)?.words()??drafts.get(key)?.words??"",said:fieldOf(key)?.said()};}
       await post("host",{entry:entryOf(key),...fields},"decide");
       // The words were a question, so they and the choice beside them are no answer any more.
-      if("question" in fields)keep(key,{choice:null,words:""});
+      if("question" in fields)drop(key);
       toast(said);
     }catch(err){toast(err.message);}
-    sending=false;
+    sending=false;marks();
     document.activeElement?.blur?.();
     await load().catch(err=>toast(err.message));
   }
   async function copy(button){
-    const code=button.previousElementSibling;
+    const code=button.closest("[data-gone]")?.querySelector(".dc-own")||button.previousElementSibling;
     try{await navigator.clipboard.writeText(code.textContent);button.textContent=tr`Copied`;}
     catch{getSelection().selectAllChildren(code);button.textContent=tr`Please copy it by hand`;}
     setTimeout(()=>{button.textContent=tr`Copy`;},2500);
   }
   body.addEventListener("click",e=>{
     if(e.target.closest("[data-copy]"))return copy(e.target.closest("[data-copy]"));
+    const gone=e.target.closest("[data-gone]");
+    if(gone&&e.target.closest("[data-drop],[data-tell]")){
+      const key=gone.dataset.gone,draft=drafts.get(key),{seat,question}=draft?.about||{};
+      if(!draft)return;
+      // Nobody may guess the chat: the answer can be one that only Claude may read.
+      if(e.target.closest("[data-tell]")){
+        if(!seat)return;
+        if(!tellChat(seat,(question?tr`About “${question}”: `:"")+draft.words,ownOf(draft)&&draft.tongue.pairs))return toast(tr`The draft of that chat has no room now. Send what is there first.`);
+        return drop(key);
+      }
+      drop(key);draw();
+      return toast(tr`Discarded.`,()=>{keep(key,draft);if(body.isConnected)draw();});
+    }
     const node=e.target.closest("[data-key]"),pick=e.target.closest("[data-choice]");
     const mic=e.target.closest(".dc-mic");
-    if(mic)speak(node.querySelector("textarea"),mic,words=>{node.querySelector(".dc-hint").textContent=words;});
+    if(mic)speak(node.querySelector("textarea"),mic,words=>{node.querySelector(".dc-hint").textContent=words;},node.dataset.space);
     else if(pick)change(node,{choice:pick.getAttribute("aria-pressed")==="true"?null:Number(pick.dataset.choice)});
     else if(e.target.closest(".dc-send"))send([node.dataset.key]);
     else if(e.target.closest(".dc-back"))tell(node.dataset.key,{question:""},tr`Sent to the controller. This stays open, and the explanation will be added here.`);
@@ -174,9 +247,10 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
     if(!button)return;
     button.disabled=true;
     const item=data.decided.find(i=>i.id===Number(button.dataset.undo));
-    try{await post("host",{undo:item.id},"decide");toast(item.state==="chat"?tr`Moved back up. The controller will be told.`:tr`Undone. It is back at the top.`);}
+    let old=null;
+    try{await post("host",{undo:item.id},"decide");if(item.state==="held")old=item;toast(item.state==="chat"?tr`Moved back up. The controller will be told.`:tr`Undone. It is back at the top.`);}
     catch(err){toast(err.message);}
-    await load().catch(err=>toast(err.message));
+    await load(...old?[old]:[]).catch(err=>toast(err.message));
   });
   const requests=()=>{
     const n=native();
@@ -185,6 +259,8 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
   };
   permits.onclick=openNative;
   requests();
+  await others;
+  for(const [place,draft] of all("decide/"))drafts.set(place.slice(7),draft);
   await load();
   // Decide on a task leads to one question. The page is on screen by the next frame.
   const wanted=entry&&body.querySelector(".dc-wanted");
@@ -199,6 +275,6 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
     }
     if(++beat%6)return;
     requests();
-    if(!document.hidden&&!sending)load().catch(()=>{/* Keep what is shown. */});
+    if(!document.hidden&&!sending)load().catch(()=>draw());  // What is shown stays, with its age.
   },1000);
 }

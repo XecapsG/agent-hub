@@ -10,7 +10,7 @@ from unittest import mock
 
 from hub import repos
 
-FOUR = {"status", "log", "rev-parse", "rev-list"}
+FIVE = {"config", "status", "log", "rev-parse", "rev-list"}
 
 
 def git(cwd, *args):
@@ -53,7 +53,7 @@ class ReposTests(unittest.TestCase):
         self.assertEqual((env["GIT_CONFIG_NOSYSTEM"], env["GIT_CONFIG_GLOBAL"], env["GIT_TERMINAL_PROMPT"]),
                          ("1", "/dev/null", "0"))
         self.assertNotIn("GIT_DIR", env)
-        self.assertNotIn("GIT_WORK_TREE", env)
+        self.assertEqual(env["GIT_WORK_TREE"], str(self.root/"one"))
 
     def test_a_clean_repository(self):
         path = self.make("clean")
@@ -64,6 +64,12 @@ class ReposTests(unittest.TestCase):
         self.assertEqual((row["ahead"], row["behind"]), (None, None))  # No upstream.
         self.assertEqual(row["last"]["subject"], "first")
         self.assertEqual(len(row["commits"]), 1)
+
+    def test_a_key_in_a_subject_or_a_branch_is_covered(self):
+        path = self.make("keys", "use sk-"+"Ab1"*8+" now")
+        git(path, "checkout", "-q", "-b", "ghp_"+"Ab1"*8)
+        row = repos.read(path, time.time())
+        self.assertEqual((row["last"]["subject"], row["branch"]), ("use \u2022\u2022\u2022 now", "\u2022\u2022\u2022"))
 
     def test_changed_new_deleted_and_strange_names(self):
         path = self.make("dirty")
@@ -109,7 +115,7 @@ class ReposTests(unittest.TestCase):
         row = repos.read(path, time.time())
         self.assertEqual((row["changed"], row["new"], row["deleted"]), (1, 1, 0))
         self.assertEqual(row["files"], ["kept.txt", "new.txt"])
-        self.assertEqual(repos.changes(b" R kept.txt\0keep.txt\0?? new.txt\0")[1], ["kept.txt", "new.txt"])
+        self.assertEqual(repos.changes(b" R kept.txt\0keep.txt\0?? new.txt\0", lambda name: False)[1], ["kept.txt", "new.txt"])
 
     def test_the_settings_of_a_repository_start_nothing(self):
         path, mark = self.make("active"), self.root/"started"
@@ -172,7 +178,7 @@ class ReposTests(unittest.TestCase):
             self.assertEqual(repos.read(path, time.time())["error"], True)
             self.assertLess(time.monotonic()-began, 5)
 
-    def test_no_command_but_the_four_starts(self):
+    def test_no_command_but_the_five_starts(self):
         record = self.root/"record.jsonl"
         script = self.root/"git"
         script.write_text(FAKE.format(record=repr(str(record))))
@@ -187,7 +193,7 @@ class ReposTests(unittest.TestCase):
         self.assertTrue(started)
         for argv in started:
             self.assertEqual(Path(argv[0]).name, "git")
-            self.assertIn(argv[argv.index("-C")+2], FOUR)
+            self.assertIn(argv[argv.index("-C")+2], FIVE)
 
     def test_the_background_pass_groups_repositories(self):
         self.make("one")
@@ -207,7 +213,11 @@ open({record}, "a").write(json.dumps(argv)+"\\n")
 i = argv.index("-C")
 cmd = argv[i+2]
 nul = chr(0)
-if cmd == "rev-parse":
+if "--git-common-dir" in argv:
+    print(argv[i+1]+"/.git\\n"+argv[i+1]+"/.git")
+elif cmd == "config":
+    assert "--name-only" in argv
+elif cmd == "rev-parse":
     print("true" if "--is-inside-work-tree" in argv else "main")
 elif cmd == "log":
     print("abc1234"+nul+"1790000000"+nul+"subject one"+nul+"def5678"+nul+"1790000001"+nul+"subject two"+nul)

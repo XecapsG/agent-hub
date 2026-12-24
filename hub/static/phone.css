@@ -1,0 +1,100 @@
+/* For a finger, a keyboard over the page and bright sun. Loaded last. phone.js sets --full, .typing, .tight and data-sun. */
+#sun,#quotaRow {display:none}
+#toast {bottom:calc(92px + env(safe-area-inset-bottom))}
+/* helper.js reads it: the lowest line of the window belongs to the system there. */
+body {scroll-padding-bottom:env(safe-area-inset-bottom);padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left)}
+.dc-bar {bottom:calc(-28px + env(safe-area-inset-bottom))}
+@media(max-width:730px) {
+  #rail #quotaRow {display:flex}
+  #rail #quotaRow,#quotaRow small {white-space:nowrap}
+  #quotaRow small {margin-left:auto;font-size:13px;color:var(--ink);font-variant-numeric:tabular-nums}
+  /* The last row stays in reach however many agents there are. */
+  main.showList #rail {overflow-y:auto;overscroll-behavior:contain}
+  #rail #list {min-height:84px}
+  #rail footer {display:grid;grid-template-columns:1fr 1fr;border-top:1px solid var(--line)}
+  #rail footer :is(#quotaRow,#sun) {grid-column:1/-1}
+  /* The field of a task takes the whole width, with who it is for below. */
+  #compose {flex-wrap:wrap}
+  #compose textarea {order:-1;flex-basis:100%}
+  #compose #send {margin-left:auto}
+  #compose #target {flex:0 1 auto;width:auto;max-width:none}
+  /* Above the keyboard there is room for what was found, or for the usual rows. */
+  #rail:has(#find:not(:placeholder-shown)) #hosted {display:none}
+  dialog>#panel {padding-bottom:calc(20px + env(safe-area-inset-bottom))}
+  /* Below the title, not over the field and the button to send with. */
+  #toast {top:calc(var(--bar) + 10px + env(safe-area-inset-top));bottom:auto;width:max-content}
+}
+
+@media(pointer:coarse) {
+  /* An iPhone zooms into a field with smaller letters and does not come back. */
+  :is(input:not([type=checkbox],[type=radio],[type=range]),textarea,select) {font-size:16px!important}
+  /* No finger is thinner than 40px, whatever the other files say about a button. */
+  :is(main,dialog,#floating,#spaces,#toast,#recording) :is(button:not(.linked-file),summary,select,a.rp-way,.pill[role=button]),header button {min-height:40px!important}
+  :is(main,dialog,#floating,#spaces) :is(.icon,[data-away],.moreTools,#mic,.stop,[type=submit],[data-act]),header .tools button,#menu {min-width:40px!important}
+  :is(#view,#floating) .u-input button:is(.moreTools,#mic,.stop,.primary) {width:40px!important;height:40px!important}
+  .workspace summary {display:flex;align-items:center}
+  .piece>summary {align-content:center}
+  #rail #sun {display:flex}
+  #sun i {position:relative;width:42px;height:24px;margin-left:auto;border-radius:99px;box-shadow:var(--sunk)}
+  #sun i::before {content:"";position:absolute;inset:3px auto 3px 3px;width:18px;border-radius:50%;background:linear-gradient(#fff,#d5d6ea);transition:translate .16s}
+  #sun[aria-pressed=true] i {background:color-mix(in srgb,var(--space) 78%,transparent)}
+  #sun[aria-pressed=true] i::before {translate:18px}
+  /* Nothing is marked, dragged or lit up by a thumb that only scrolls. */
+  button {-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+  .icon,header button {-webkit-touch-callout:none;user-select:none}
+}
+/* Seven buttons of 40px and the name of the workspace. */
+@media(pointer:coarse) and (max-width:730px) {
+  body>header {gap:0;padding-inline:4px}
+  body>header :is(.workspaces nav,.tools) {gap:0}
+  body>header :is(#menu,#statusIcon,.sw-face,.tools button:not(#update)) {width:40px;min-width:40px;padding:0;justify-content:center}
+  #status {padding:0}
+  /* The word gives its room to the buttons, the colour stays. */
+  #floating .fl-state {flex:none;overflow:hidden;width:9px;height:9px;margin-inline:4px;border-radius:50%;background:currentColor;font-size:0}
+  #switch,:lang(en) #switch {gap:4px;padding:0 3px 0 5px;max-width:none}
+}
+@media(pointer:coarse) and (max-width:380px) {
+  /* The name opens the list with all of them. */
+  #recent {display:none}
+}
+/* The smallest phones: the field keeps room for its words. */
+@media(pointer:coarse) and (max-width:340px) {
+  #view .u-input button:is(.moreTools,#mic,.stop,.primary) {width:34px!important;min-width:34px!important}
+  #view .u-input .tongue {padding-inline:5px;margin-right:0}
+}
+
+/* A phone on its side: wide enough for the page of a computer, but only as high as three fingers. */
+@media(pointer:coarse) and (max-height:500px) {
+  :root {--bar:46px;--subject:46px}
+  #topic {padding-block:2px}
+  #topic .meta,#topic #details .mini-version,#topic #details .mini-next {display:none}
+  #topic .mini-wrap #details {display:flex;padding-block:4px}
+  #topic .portrait {width:32px;height:32px}
+  #strip {justify-content:flex-start;gap:2px;padding:4px 0;overflow-y:auto}
+  #strip button {flex:none;width:44px;height:42px}
+  #view .composer[data-project] {margin-block:4px calc(6px + env(safe-area-inset-bottom));padding-block:4px}
+  #view .dialogue {padding-block:16px 8px}
+  .workspace {padding-top:4px}
+}
+
+/* The keyboard is open. */
+.typing #helper,.typing #helper * {visibility:hidden!important}
+/* Send all would lie over the button of the one question that is being answered. */
+.typing :is(.duty,.dc-bar) {display:none!important}
+.typing #view .composer[data-project] {margin-bottom:6px}
+.typing dialog[open]:not(:has(>#floating)) {max-height:calc(var(--full) - 12px)!important;margin-block:6px auto!important}
+/* Half of the little that is left would be too low for the small window. The page keeps a strip. */
+@media(max-width:730px) {
+  .typing #floating:not(.line) {flex-basis:calc(var(--full) - 54px - 76px)}
+  .typing body:has(>#floating:not(.line,[hidden])) #topic {display:none}
+}
+/* Nothing but the words and their field fits any more. */
+.tight.typing :is(body>header,#topic,#strip,#rail) {display:none!important}
+.tight.typing main,.tight.typing main.noList {grid-template-columns:minmax(0,1fr)}
+.tight.typing #view .u-input textarea {max-height:72px}
+.tight.typing .reports-page .rp-bar {display:none}
+
+/* Bright light. backgrounds.js makes the picture dark and the panes solid, here the words get brighter and a little larger. */
+:root[data-sun] {--soft:#fff;--muted:#e9e9f4;--t-0:13px;--t-1:13px;--t-2:14px;--t-3:15px;--t-4:16px}
+:root[data-sun] #thread :is(.workspace,.stream),:root[data-sun] #rail {--muted:#e9e9f4}
+:root[data-sun] #view .bubble>div {color:#fff}

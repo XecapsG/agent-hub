@@ -10,10 +10,18 @@
 .reports-page .rp-day {font-size:var(--t-4);color:var(--muted);font-weight:600;margin:18px 0 10px}
 .rp-card {padding:18px 22px 20px;margin-bottom:16px}
 .rp-where {display:flex;align-items:center;gap:10px;color:var(--space);font-size:var(--t-3)}
-.rp-where time {margin-left:auto;font-size:var(--t-2)}
+.rp-where>small {margin-left:auto;font-size:var(--t-2)}
 .rp-new {font-style:normal;font-size:var(--t-1);font-weight:700;line-height:1;padding:4px 8px;border-radius:99px;background:var(--red);color:#fff}
 .reports-page .rp-card h3 {font-size:var(--t-6);line-height:1.4;margin:8px 0 6px;color:var(--ink);font-weight:650}
 .reports-page .rp-card>p {font-size:var(--t-read);line-height:1.75;max-width:44em}
+/* What an English report comes to, in Chinese. The report itself stays as it was written. */
+.reports-page .rp-card>.rp-gist {margin:0 0 12px;padding-left:12px;border-left:3px solid var(--space);color:var(--ink)}
+.rp-gist:has(>:empty) {display:none}
+/* The morning report: a part for each project. */
+.rp-morning {font-size:var(--t-read);line-height:1.65;max-width:48em;overflow-wrap:anywhere}
+.rp-morning :is(p,ul,ol) {margin:4px 0 10px}
+.rp-morning :is(h2,h3,h4) {margin:20px 0 6px;padding-top:14px;border-top:1px solid var(--fill-2);color:var(--ink);font-size:var(--t-4);font-weight:650}
+.rp-morning li {margin:3px 0}
 .rp-pictures {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:14px;align-items:start}
 .rp-pictures:has(>:nth-child(odd):last-child)>:first-child {grid-column:1/-1}
 .reports-page button.rp-picture {display:block;width:100%;padding:0;border:0;background:var(--well);border-radius:16px;overflow:hidden;aspect-ratio:var(--shape,16/10);max-height:min(68dvh,900px);cursor:zoom-in;color:var(--muted)}
@@ -22,6 +30,7 @@
 .rp-links {display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
 .reports-page .rp-links>* {display:inline-flex;gap:7px;max-width:100%;padding:6px 14px;border-radius:99px;background:var(--drop);box-shadow:var(--rim);font-size:var(--t-3);color:var(--ink);white-space:normal;text-align:left;overflow-wrap:anywhere}
 .rp-links b {color:var(--space);font-weight:600}
+.rp-links button>b {flex:none}
 /* The ways to open what a report is about: clear pills that stand out before the words. */
 .rp-ways {display:flex;flex-wrap:wrap;gap:8px;margin:2px 0 10px}
 .workspace .rp-way.rp-way {display:inline-flex;align-items:center;gap:8px;min-width:0;max-width:min(100%,30em);min-height:38px;padding:6px 16px;border-radius:99px;background:var(--light),color-mix(in srgb,var(--space) 26%,transparent);box-shadow:var(--rim);color:var(--ink);font-size:var(--t-3);line-height:1.5;text-decoration:none;cursor:pointer}
@@ -96,6 +105,8 @@
 .dc-runs>div {display:flex;align-items:center;gap:10px;padding:8px 8px 8px 14px;border-radius:14px;background:var(--drop)}
 .dc-runs code {flex:1;min-width:0;font-size:13px;line-height:1.5;overflow-wrap:anywhere;user-select:all}
 .dc-runs button {flex:none;min-height:42px;min-width:72px}
+.dc-gone h3 {color:var(--soft)}
+.dc-own {white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
 .dc-later {font-size:var(--t-4)}
 .dc-later>div {margin-top:10px}
 .dc-options {display:grid;gap:8px;margin-top:14px}
@@ -107,7 +118,11 @@
 .dc-words {display:flex;align-items:flex-end;gap:8px;margin-top:12px}
 .reports-page button.dc-mic {width:46px;height:46px;padding:0;border-radius:50%;background:var(--drop);box-shadow:var(--rim);color:var(--ink)}
 .reports-page button.dc-mic[aria-pressed=true] {color:#ffbe8b;background:#ddb48024;box-shadow:0 0 0 calc(var(--level,0)*7px) #ffbe8b55}
-.dc-hint {display:block;min-height:20px;margin-top:4px;font-size:var(--t-2)}
+.reports-page .dc-words .tongue {flex:none;height:32px;min-height:0;margin-bottom:7px;padding:0 11px;border-radius:99px;font-size:var(--t-2);font-weight:600;white-space:nowrap;color:var(--soft);background:var(--drop);box-shadow:var(--rim)}
+.reports-page .dc-words .tongue[aria-pressed=true] {color:#10101c;background:var(--space)}
+.dc-under {display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:20px;margin-top:4px}
+.dc-hint {font-size:var(--t-2)}
+.reports-page .dc-swap {flex:none;min-height:32px;padding:4px 12px;border-radius:99px;font-size:var(--t-2)}
 .reports-page .dc-card textarea {flex:1;font-size:var(--t-4);line-height:1.6;min-height:52px;resize:vertical;field-sizing:content;max-height:46dvh}
 .reports-page .rp-links .dc-acts {display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-left:auto;padding:0;background:none;box-shadow:none}
 .reports-page .dc-acts button {min-height:40px;border-radius:99px;padding:6px 16px;background:var(--drop);box-shadow:var(--rim);font-size:var(--t-3)}
@@ -127,9 +142,9 @@
   .reports-page .rp-links .dc-acts {width:100%}
   .dc-acts button {padding-inline:11px}
 }
-/* English names and times are longer, so on a phone the time stands on a line of its own. */
+/* On a phone the time stands on a line of its own: beside the name, the mark for new and the button there is no room for it. */
 @media(max-width:730px) {
-  :lang(en) .rp-where {flex-wrap:wrap;row-gap:2px}
-  :lang(en) .rp-where time {order:1;width:100%;margin-left:0}
-  :lang(en) .rp-where .say-this {margin-left:auto}
+  .rp-where {flex-wrap:wrap;row-gap:2px}
+  .rp-where>small {order:1;width:100%;margin-left:0}
+  .rp-where .say-this {margin-left:auto}
 }

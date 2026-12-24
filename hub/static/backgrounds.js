@@ -4,12 +4,15 @@ import {esc} from "./ui.js";
 import {through} from "./glass.js";
 import {index,look,onLook,save,startLook,usual} from "./look.js";
 import {allowed,moving} from "./motion.js";
+import {askFilms,onSun,small,sunny,wantsFilms} from "./phone.js";
 
 const NONE="none",HOUR=3600000;
+// In bright light: how much of the picture is left, and how clear a pane may be at most.
+const DARK=.16,SOLID=15;
 let timer=0,noted=0;
 const groups=[tr`Landscapes`,tr`Group pictures`,"Claude","ChatGPT","Gemini","Grok","DeepSeek"];
 const wall=document.querySelector("#wall"),page=document.documentElement;
-let spaces=[],space="",place="",ready=false,drawn="",shown=null,turn=0,width=innerWidth,tall=upright(),touched=Date.now(),section=null;
+let spaces=[],space="",place="",ready=false,drawn="",shown=null,strong=1,turn=0,width=innerWidth,tall=upright(),touched=Date.now(),section=null;
 
 function upright(){return matchMedia("(orientation:portrait)").matches;}
 function today(){const d=new Date();return Math.floor((d-d.getTimezoneOffset()*60000)/(24*HOUR));}
@@ -85,8 +88,9 @@ function choice(s){
 const own=at=>at&&find(look.rooms[at])&&!look.gone[look.rooms[at]]?look.rooms[at]:"";
 const current=(s,at)=>own(at)||choice(s);
 function light(){
-  wall.style.setProperty("--lit",(.2+.8*look.shine/100).toFixed(3));
-  page.style.setProperty("--clear",look.open);
+  wall.style.setProperty("--lit",((.2+.8*look.shine/100)*strong).toFixed(3));
+  page.style.setProperty("--clear",sunny()?Math.min(look.open,SOLID):look.open);
+  if(sunny())wall.style.setProperty("--lit",DARK);
 }
 // The panes are equally thin over every picture. Words and surfaces bring their own ground, as dark as the brightest place they can
 // stand on needs, also at full brightness. The limit is the brightest ground for grey notes and links. All surfaces share one ground.
@@ -96,9 +100,10 @@ function measure(){
   const own=p[shape(p)],film=loop(p,shape(p))?Math.min(1,own.video.dim/own.dim):1,style=getComputedStyle(page),at=getComputedStyle(wall,"::before");
   const reach=parseFloat(style.getPropertyValue("--reach")),below=parseFloat(style.getPropertyValue("--bar"));
   const tint=[1,3,5].map(n=>parseInt((p.palette?.surface||"#12122c").slice(n,n+2),16)*.9);
-  const left=through(shown,...at.backgroundSize.split(" ").map(parseFloat),...at.backgroundPosition.split(" ").map(parseFloat));
+  const {share,strong:most}=through(shown,...at.backgroundSize.split(" ").map(parseFloat),...at.backgroundPosition.split(" ").map(parseFloat),p.own);
+  strong=most;
   const parts={box:{limit:.055},chat:{to:tall?innerWidth:reach,below,limit:.09},page:{below,limit:.08}};
-  for(const [name,part] of Object.entries(parts))page.style.setProperty("--need-"+name,(left({...part,tint})*film).toFixed(3));
+  for(const [name,part] of Object.entries(parts))page.style.setProperty("--need-"+name,(share({...part,tint})*film).toFixed(3));
   light();
 }
 // How tall a line of this font is for its size. The grounds of two lines then meet in the middle between them.
@@ -118,7 +123,11 @@ async function draw(){
     // Kept, so the style below finds the picture in memory instead of asking for it again.
     image=new Image();
     image.src=file(p,key);
-    try{await image.decode();}catch{if(!drawn&&n===turn)wall.dataset.art=NONE;return;}
+    try{await image.decode();}catch{
+      // A change that this one has overtaken may have hidden the old picture already.
+      if(n===turn){wall.classList.remove("art-change");if(!drawn)wall.dataset.art=NONE;}
+      return;
+    }
     if(n!==turn)return;
   }
   if(drawn){
@@ -155,6 +164,7 @@ export function background(s,at=""){
 export function startBackgrounds(list){
   spaces=list;
   lines();
+  onSun(light);
   onLook(()=>{draw();if(section?.isConnected)section.sync();});
   // What this browser remembers is drawn at once. The server's answer may still change it.
   startLook().finally(()=>{ready=true;draw();});
@@ -214,10 +224,10 @@ export function backgroundPanel(s,name){
   // Own pictures stand first in their group, the newest before the others.
   const sorted=list=>[...list.filter(p=>p.own).reverse(),...list.filter(p=>!p.own)];
   const heading=g=>`<h3>${g}${g===groups[0]&&index.add?`<button type="button" class="soft art-add" data-act="add">${tr`Upload`}</button><input type="file" accept="image/png,image/jpeg,image/webp,image/avif" multiple hidden>`:""}</h3>`;
-  root.innerHTML=`<div class="art-scope"><span>${tr`Use in`}</span><div class="look-tabs" role="group" aria-label="${tr`Use in`}">${at?`<button type="button" data-scope="here">${tr`This chat`}</button>`:""}<button type="button" data-scope="space">${tr`All of ${esc(name)}`}</button><button type="button" data-scope="all">${tr`Everywhere`}</button></div></div>
-    <div class="row art-actions"><button type="button" class="soft" data-act="follow">${tr`Same as the project`}</button><button type="button" class="soft" data-act="other">${tr`Another one`}</button><button type="button" class="soft" data-act="open">${tr`See full size`}</button></div>
+  root.innerHTML=`<div class="art-scope"><span>${tr`Apply to`}</span><div class="look-tabs" role="group" aria-label="${tr`Apply to`}">${at?`<button type="button" data-scope="here">${tr`This chat`}</button>`:""}<button type="button" data-scope="space">${tr`All of ${esc(name)}`}</button><button type="button" data-scope="all">${tr`Everywhere`}</button></div></div>
+    <div class="row art-actions"><button type="button" class="soft" data-act="follow">${tr`Same as the project`}</button><button type="button" class="soft" data-act="other">${tr`Another wallpaper`}</button><button type="button" class="soft" data-act="open">${tr`See full size`}</button></div>
     <label class="art-daily"><input type="checkbox">${tr`New wallpaper every day`}<small>${tr`It never changes while you are working. One you pick yourself stays until the next day. One picked for a single chat stays for good.`}</small></label>
-    ${all.some(p=>p.p?.video||p.l?.video)?`<label class="art-motion"><input type="checkbox">${tr`Animated wallpaper`}<small>${allowed()?tr`Pictures with an animated version move slowly, and stop when you leave the page.`:tr`This device asks for less motion or less data, so only still pictures are shown.`}</small></label>`:""}
+    ${all.some(p=>p.p?.video||p.l?.video)?`<label class="art-motion"><input type="checkbox">${tr`Animated wallpaper`}<small>${allowed()?tr`Pictures with an animated version move slowly, and stop when you leave the page.`:tr`This device asks for less motion, so only still pictures are shown.`}</small></label>${small()?`<label class="art-films"><input type="checkbox" data-films>${tr`Also on mobile data and slow networks`}<small>${tr`One film is 5 to 15 MB. Unless this is on, this device shows only still pictures and a still character there.`}</small></label>`:""}`:""}
     <label class="art-light"><span>${tr`Brightness`}</span><input type="range" min="0" max="100" step="5" data-part="shine" aria-label="${tr`Wallpaper brightness`}"></label>
     <label class="art-light"><span>${tr`Transparency`}</span><input type="range" min="0" max="100" data-part="open" aria-label="${tr`Interface transparency`}"><output></output><button type="button" class="soft" data-act="usual">${tr`Reset`}</button>
       <small>${tr`0 is solid, 100 leaves only the wallpaper. The default is ${usual.open}. Beyond that, text gets harder to read.`}</small></label>
@@ -228,7 +238,7 @@ export function backgroundPanel(s,name){
     b.firstElementChild.style.objectPosition=aim(ratio,part,x)+" "+aim(1/ratio,1/part,y);
   };
   root.querySelectorAll(".art-tile [data-id]").forEach(frame);
-  const daily=root.querySelector(".art-daily input"),motion=root.querySelector(".art-motion input"),sliders=root.querySelectorAll("[type=range]"),number=root.querySelector("output"),back=root.querySelector("[data-act=usual]");
+  const daily=root.querySelector(".art-daily input"),motion=root.querySelector(".art-motion input"),films=root.querySelector("[data-films]"),sliders=root.querySelectorAll("[type=range]"),number=root.querySelector("output"),back=root.querySelector("[data-act=usual]");
   const count=()=>{number.value=look.open;back.style.visibility=look.open===usual.open?"hidden":"";};
   const bin=root.querySelector(".art-gone"),note=root.querySelector(".art-note");
   const tell=(html,stays=9000)=>{
@@ -273,6 +283,7 @@ export function backgroundPanel(s,name){
     root.querySelector("[data-act=follow]").hidden=!own(at);
     daily.checked=look.daily;
     if(motion)motion.checked=look.motion;
+    if(films)films.checked=wantsFilms();
     for(const slider of sliders)slider.value=look[slider.dataset.part];
     count();
     for(const b of root.querySelectorAll("[data-id]"))b.setAttribute("aria-pressed",b.dataset.id===now);
@@ -294,6 +305,7 @@ export function backgroundPanel(s,name){
     sync();draw();
   };
   if(motion)motion.onchange=()=>{save({motion:motion.checked});draw();};
+  if(films)films.onchange=()=>askFilms(films.checked);
   const reset=part=>{save({[part]:usual[part]});light();sync();};
   for(const slider of sliders){
     const part=slider.dataset.part;

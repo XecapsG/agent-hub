@@ -1,6 +1,7 @@
 import {tr} from "./lang.js";
 import {esc,opt} from "./ui.js";
 import {sayThis} from "./floating.js";
+import {toRead} from "./shown.js";
 
 // The list and preview share no request path. A missing thumbnail stays missing.
 const lifetimes=new WeakMap();
@@ -35,7 +36,7 @@ export function thumbnails(root,post){
       }
       seen.get(key).then(url=>{
         if(live.signal.aborted)return;
-        const img=new Image();img.alt=tr`Overview thumbnail`;img.src=url;node.replaceChildren(img);
+        const img=new Image();img.alt=tr`Quick look thumbnail`;img.src=url;node.replaceChildren(img);
       }).catch(()=>{if(!live.signal.aborted)node.textContent=tr`No thumbnail`;});
     }
   });
@@ -123,7 +124,7 @@ export function viewer(t,key,post,review){
     const canReview=review&&item.pin===t.delivery?.pin;
     const select=(id,options,selected)=>`<select id="${id}" aria-label="${id==="slot"?tr`View`:id==="version"?tr`Version`:tr`Compare with`}">${options.map((label,i)=>opt(i,label,i===selected)).join("")}</select>`;
     const options=history.map(h=>h.batch+" · "+h.version);
-    dialog.innerHTML=`<div class="row wrap"><b class="fill">${esc(t.title)}</b><button id="dismiss">${tr`Close`}</button></div>
+    dialog.innerHTML=`<div class="row wrap"><b class="fill">${toRead(t.title,t.space)}</b><button id="dismiss">${tr`Close`}</button></div>
       <div class="row wrap">${select("version",options,index)}${select("slot",item.views||[],slot)}
       ${history.length>1?tr`compare with ${select("against",options,comparison)}`:""}</div>
       <div class="row wrap">${[["single",tr`Original`],["pair",tr`Side by side`],["wipe",tr`Slider`],["group",tr`Whole set`],["model","3D"]].map(([id,title])=>
@@ -141,7 +142,7 @@ export function viewer(t,key,post,review){
     if(canReview)$("#nominate").onclick=()=>{dialog.close();review();};
     const asset=(row,image,action)=>post(t.space,{...(t.archive?{archive:true}:{id:t.id}),pin:row.pin,action,image},"task",live.signal);
     if(mode==="model"){
-      stage.innerHTML=("<p>"+tr`Loading a read-only mesh…`+'</p><canvas width="960" height="960"></canvas>');
+      stage.innerHTML=("<p>"+tr`Loading the shape of the model…`+'</p><canvas width="960" height="960"></canvas>');
       asset(item,item.models[0],"model").then(bytes=>{
         if(live.signal.aborted)return;
         modelView(stage.querySelector("canvas"),bytes,live);

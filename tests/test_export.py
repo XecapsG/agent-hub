@@ -16,9 +16,10 @@ STATIC = ROOT/"hub/static"
 # A public copy has no pictures with figures and no tool that keeps them back.
 here = unittest.skipUnless((ROOT/"tools/public_copy.py").is_file(), "only where the pictures of this server are")
 # What the page asks for by name. alone.js answers these. A new one has to be taught there first, and to alone_check.mjs.
-API = {"alignment", "asks", "brief", "briefing", "client", "contexts", "engine", "git", "health", "load", "look", "overview", "pictures", "plans", "reports", "requests", "rules", "ultra", "usage"}
+API = {"alignment", "asks", "brief", "briefing", "client", "contexts", "engine", "files", "git", "health", "load", "look", "mcp", "overview", "pictures", "plans", "reports", "requests", "rules", "ultra", "usage"}
 CONTROLLER = {"accounts", "answer", "asset", "consult", "decide", "history", "project", "send", "shift", "status", "task", "voice", "watch", "upload", ""}
-QUIET = {"wallpaper"}  # The page only asks where the list of pictures says "add", and the list of the demo does not.
+# The page only asks for these where the list of pictures says "add" and where the server offers Chinese (`data-shown`). The demo does neither.
+QUIET = {"wallpaper", "shown"}
 
 
 class Export(unittest.TestCase):
@@ -28,8 +29,9 @@ class Export(unittest.TestCase):
         cls.addClassCleanup(shutil.rmtree, cls.folder)
         cls.recordings, ends = {}, {}
         run = lambda *more: subprocess.Popen([sys.executable, "-s", "-E", "-B", "-m", "demo.record", *more], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        for language, only in (("en", "send/weather"), ("zh", "decide/2/1")):
-            both = [run(language, "--only", only, "--ends"), run(language, "--probe")]
+        # All four at once: they mostly wait for the clock of the demo.
+        started = {language: [run(language, "--only", only, "--ends"), run(language, "--probe")] for language, only in (("en", "send/weather"), ("zh", "decide/2/1"))}
+        for language, both in started.items():
             said = [program.communicate() for program in both]
             if any(program.returncode for program in both):
                 raise AssertionError(said[0][1].decode()+said[1][1].decode())

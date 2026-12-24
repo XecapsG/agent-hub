@@ -80,13 +80,35 @@ class SpeechTests(unittest.TestCase):
             self.assertEqual(local.call_count, 1)
         self.assertEqual(calls, [{}])
 
+    def test_words_become_english_under_the_same_ticket(self):
+        web = Gateway(lambda payload: iter([{"thread": "seat", "state": "idle"}]))
+        body = {"ticket": web.status("owner")["ticket"], "text": "Good", "about": "host"}
+        with patch.object(gateway.english, "prompt", return_value={"text": "Good", "by": "x"}) as turn:
+            self.assertEqual(web.voice("owner", body, True)["text"], "Good")
+            self.assertEqual(turn.call_args.args[:3], ("Good", True, False))
+            for actor, bad in (("other", body), ("owner", {**body, "ticket": "x"}), ("owner", {**body, "audio": SOUND}), ("owner", {**body, "text": 1})):
+                with self.assertRaises(Problem):
+                    web.voice(actor, bad)
+            # Words without a chat are never taken for the host's.
+            with self.assertRaises(Problem) as refused:
+                web.voice("owner", {k: v for k, v in body.items() if k != "about"})
+            self.assertEqual((refused.exception.status, turn.call_count), (400, 1))
+            # An answer on a card, by the host's gateway: the chat that asked decides who may read it.
+            with patch.dict(gateway.english.SETTINGS, claude_only=["diary"]):
+                for about, private in (("diary", True), ("host", False)):
+                    web.voice("owner", {**body, "about": about})
+                    self.assertEqual(turn.call_args.args[:3], ("Good", private, False))
+                    web.voice("owner", {**body, "about": about, "spoken": "yes"})
+                    self.assertEqual(turn.call_args.args[:3], ("Good", private, True))
+
     def test_report_is_one_line_of_numbers_and_a_device_name(self):
         good = {"outcome": "silent", "device": "Mic\nx", "seconds": 4, "peak": 0.0, "frames": 9, "pieces": 0, "inputs": 2,
-                "muted": True, "switched": False, "known": True, "held": 0}
+                "muted": True, "switched": False, "known": True, "held": 0, "english": "off"}
         line = speech.report(good)
         self.assertNotIn("\n", line)
         self.assertEqual(json.loads(line)["peak"], 0.0)
-        for bad in ({**good, "text": "x"}, {**good, "outcome": "spoken words"}, {**good, "peak": float("nan")},
+        self.assertEqual(json.loads(speech.report({k: v for k, v in good.items() if k != "english"}))["english"], "unknown")
+        for bad in ({**good, "text": "x"}, {**good, "outcome": "spoken words"}, {**good, "english": "spoken words"}, {**good, "peak": float("nan")},
                     {**good, "pieces": True}, {**good, "device": "x"*81}, []):
             with self.assertRaises(Problem):
                 speech.report(bad)

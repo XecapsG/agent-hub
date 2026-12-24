@@ -9,7 +9,7 @@ import time
 from hub.deliveries import fingerprint
 from hub.store import Problem, require, string
 from hub.targets import BUILT_IN, TARGETS
-from . import windows
+from . import english, windows
 from .targets import STUDIOS
 from .transport import connect
 
@@ -123,7 +123,7 @@ class Consultations:
                     or meta["status"]["type"] != "idle" or result.get("model") != room.model
                     or result.get("approvalsReviewer") != "auto_review" or result.get("approvalPolicy") != "on-request"
                     or result["sandbox"]["type"] != "readOnly" or result["sandbox"].get("networkAccess") is not False):
-                raise Problem(409, "The model or the read-only limit of the quick consult was not confirmed. Nothing was sent.")
+                raise Problem(409, "The model or the read-only limit of the quick question was not confirmed. Nothing was sent.")
             room.thread, room.client, room.channel = meta["id"], client, channel
         except Exception:
             channel.__exit__(None, None, None)
@@ -149,7 +149,7 @@ class Consultations:
             if data.get("threadId") != room.thread:
                 continue
             if "id" in event and "method" in event:
-                raise Problem(409, "Quick consults cannot handle permission requests, so there is no answer. Please check in the client.")
+                raise Problem(409, "Quick questions cannot handle permission requests, so there is no answer. Please check in the client.")
             if event.get("method") == "turn/completed" and data["turn"]["id"] == turn:
                 room.uncertain = False
                 if data["turn"]["status"] != "completed" or not received:
@@ -175,6 +175,11 @@ class Consultations:
         op = body.get("op")
         if body == {"op": "index"} and store:
             return self.records(store, actor, target)
+        # What only Claude may read goes to no other maker. The page hides the entry.
+        if english.alone(target):
+            require(op != "ask", "Only Claude may read this project, so quick questions are not available.")
+            if body == {"op": "models"}:
+                return {"models": [], "timeout": self.timeout, "private": True}
         if body == {"op": "models"}:
             return {"models": self.available(), "timeout": self.timeout}
         require(op in ("ask", "status", "release", "restore"))
@@ -191,7 +196,7 @@ class Consultations:
                 require(store is not None)
                 cache_key = prefix(actor, target)+body["room"]
                 _, metadata = store.cache(cache_key)
-                require(metadata and metadata["state"] in ("released", "failed"), "Only consults that are confirmed as ended can be tidied up")
+                require(metadata and metadata["state"] in ("released", "failed"), "Only quick questions that are confirmed as ended can be tidied up")
                 metadata.update(archived=op == "release", updated=time.time())
                 store.cache_put(cache_key, metadata["updated"], metadata)
                 if room:
@@ -199,18 +204,18 @@ class Consultations:
                 return {"state": "closed"}
             if op == "release":
                 if not room or not self.release(room):
-                    raise Problem(409, "The chat is still working, was handed on, or its release is not confirmed. It was not forced to close.")
+                    raise Problem(409, "The chat is still working, was handed on, or is not confirmed as ended. It was not forced to close.")
                 remember(room, "released", archived=True)
                 return {"state": "closed"}
             require(body["model"] == windows.ASTRA and re.fullmatch("[0-9a-f]{32}", string(body["request"], 32)))
             text = string(body["text"], 4000, True)
             if key in self.requests and body["request"] in self.requests[key]:
-                raise Problem(409, "This was already sent. Check the confirmation and do not send it twice")
+                raise Problem(409, "This was already sent. See first whether there is an answer, and do not send it twice")
             if room and (not room.client or room.busy or room.uncertain or room.promoted):
-                raise Problem(409, "The earlier consult is closed, working or needs checking. Please do not send it twice.")
+                raise Problem(409, "The earlier quick question is closed, busy or not confirmed. Please do not send it twice.")
             if not room:
                 require(sum(1 for r in self.rooms.values() if r.client or r.busy) < 8,
-                        "All quick consults are in use. Tidy up, then try again")
+                        "All quick questions are in use. Tidy up, then try again")
                 room = Room(body["model"], self.clock())
                 if store:
                     now = time.time()
@@ -219,7 +224,7 @@ class Consultations:
                     room.metadata = {"room": body["room"], "model": room.model, "created": now, "updated": now,
                                      "archived": False, "state": "busy"}
                     if store.claim_index(room.cache_key, room.metadata) is not None:
-                        raise Problem(409, "This consult already has a local entry. The assistant is not created again")
+                        raise Problem(409, "This quick question is already on record. No second assistant was started")
                 self.rooms[key] = room
             else:
                 remember(room, "busy")
@@ -228,7 +233,7 @@ class Consultations:
         try:
             return {"text": self.ask(room, target, text), "state": "answered", "model": room.model}
         except (OSError, TypeError, ValueError, KeyError, AttributeError):
-            raise Problem(503, "The connection or the confirmation is missing. No other assistant was used. Please do not send it twice.") from None
+            raise Problem(503, "The connection or the result could not be confirmed. No other assistant was used. Please do not send it twice.") from None
         finally:
             with self.lock:
                 room.busy = False

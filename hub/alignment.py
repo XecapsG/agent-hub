@@ -12,12 +12,14 @@ import re
 import time
 
 from .collaboration import STATES, board, cards
+from .config import english
+from .names import room
 from .store import Problem, require, string
 from .system import timestamp
 from .targets import workspace
 from .work import PRIVATE
 
-PAGE, UNDERSTOOD, TASKS = 10, 200, 40
+PAGE, UNDERSTOOD, TASKS, LABEL = 10, room(200), 40, room(60)
 
 
 def listed(store, cfg, space, now):
@@ -32,8 +34,8 @@ def listed(store, cfg, space, now):
 
 def label(value):
     """Without a board, work is named by a short plain line."""
-    require(isinstance(value, str) and 0 < len(value) <= 60 and value == value.strip() and value.isprintable()
-            and not PRIVATE.search(value), "Give an id from bin/hub todo list, or describe the work in one line of at most 60 characters, without paths or addresses.")
+    require(isinstance(value, str) and 0 < len(value) <= LABEL and value == value.strip() and value.isprintable()
+            and not PRIVATE.search(value), f"Give an id from bin/hub todo list, or describe the work in one line of at most {LABEL} characters, without paths or addresses.")
     return {"id": value, "title": value}
 
 
@@ -46,7 +48,7 @@ def named(store, cfg, space, idents):
     if space == "host":
         return [known.get(i) or label(i) for i in idents]
     missing = [str(i)[:40] for i in idents if i not in known]
-    require(not missing, f"Not on the task board: {', '.join(missing[:5])}")
+    require(not missing, "Not on the task board: "+", ".join(missing[:5]))
     return [known[i] for i in idents]
 
 
@@ -63,8 +65,10 @@ def words(text):
 def linked(store, cfg, space, now):
     """Tasks by message id. None collects the tasks that no message explains."""
     with store.db() as db:
-        sent = db.execute("SELECT at,id FROM seat_messages WHERE seat=? AND role='owner' ORDER BY at,id", (space,)).fetchall()
+        sent = db.execute("SELECT at,id FROM seat_messages WHERE seat=? AND role='owner' AND author IS NULL ORDER BY at,id", (space,)).fetchall()
         fixed = {r["task"]: r["message"] for r in db.execute("SELECT task,message FROM task_origins WHERE space=?", (space,))}
+        # The host's list also notes a later message about a task that belongs to an earlier one.
+        later = db.execute("SELECT DISTINCT message,todo FROM todo_log WHERE message IS NOT NULL AND todo IS NOT NULL").fetchall() if space == "host" else ()
     times, placed = [row["at"] for row in sent], defaultdict(list)
     tasks = listed(store, cfg, space, now)
     if space == "host":
@@ -74,19 +78,24 @@ def linked(store, cfg, space, now):
         task["confirmed"] = task["id"] in fixed
         before = bisect_right(times, task["created"]) if task["created"] else 0
         placed[fixed[task["id"]] if task["confirmed"] else sent[before-1]["id"] if before else None].append(task)
+    known = {t["id"]: t for t in tasks}
+    for row in later:
+        task = known.get(f"T{row['todo']}")
+        if task and task not in placed[row["message"]]:
+            placed[row["message"]].append(task)
     return placed
 
 
 def messages(store, space, before, size):
     from controller.seat import Log
     log = Log(store, space)
-    rows = log.rows("m.role='owner' AND m.id<?", (before or 1 << 62,), "DESC", size+1)
+    rows = log.rows("m.role='owner' AND m.author IS NULL AND m.id<?", (before or 1 << 62,), "DESC", size+1)
     with store.db() as db:
         notes = {r["message"]: r["understood"] for r in db.execute("SELECT * FROM message_notes")}
     items = []
     for row in rows[:size]:
         shown = log.view(row)["messages"][0]
-        items.append({"id": row["id"], "at": row["at"], "text": words(shown["text"]),
+        items.append({"id": row["id"], "at": row["at"], "text": words(shown["text"]), "said": shown.get("said", ""),
                       "files": len(shown.get("files", ())), "understood": notes.get(row["id"], "")})
     return items, items[-1]["id"] if len(rows) > size else None
 
@@ -141,7 +150,7 @@ def align(store, cfg, actor, space, message, idents=(), understood=None):
 def recent(store, cfg, space):
     """What a controller needs to pick a message number."""
     workspace(space)
-    return [{"id": m["id"], "at": time.strftime("%m-%d %H:%M", time.localtime(m["at"])), "text": " ".join(m["text"].split())[:40],
+    return [{"id": m["id"], "at": time.strftime("%m-%d %H:%M", time.localtime(m["at"])), "text": english(" ".join(m["text"].split()))[:room(40)],
              "tasks": [t["id"] for t in m["tasks"]]} for m in view(store, cfg, space)["messages"]]
 
 

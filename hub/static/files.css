@@ -1,0 +1,70 @@
+/* The pages Files (files.js) and MCP tools (mcp.js). */
+.workspace.host:has(>.fl-page) {display:flex;flex-direction:column}
+.fl-page {flex:1;min-height:0;display:flex;flex-direction:column;gap:12px;font-size:var(--t-3)}
+.fl-line {display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;color:var(--soft)}
+.fl-git {display:flex;flex-wrap:wrap;gap:2px 12px;font-variant-numeric:tabular-nums}
+.fl-git b {color:var(--ink);overflow-wrap:anywhere}
+.fl-line .fl-age {margin-left:auto;color:var(--muted)}
+.fl-body {flex:1;min-height:0;display:grid;grid-template-columns:minmax(240px,340px) minmax(0,1fr);gap:var(--gap)}
+.fl-side {display:flex;flex-direction:column;gap:8px;min-height:0;min-width:0}
+.workspace .fl-side input[type=search] {width:100%;margin:0}
+.fl-list,.fl-view {min-height:0;overflow:auto;overscroll-behavior:contain;border-radius:var(--r-2);background:var(--card);padding:8px}
+.fl-list {flex:1}
+.fl-list details>div {margin:0;padding-left:15px}
+.fl-list summary {display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:var(--r-1);color:var(--soft);font-weight:600;list-style:none}
+.fl-list summary::before,.mc-page summary::before {content:"";flex:none;width:6px;height:6px;border:solid currentColor;border-width:0 1.7px 1.7px 0;rotate:-45deg;opacity:.75;transition:rotate .15s}
+.fl-list details[open]>summary::before,.mc-page details[open]>summary::before {rotate:45deg}
+.fl-list summary span {min-width:0;overflow-wrap:anywhere}
+.fl-list summary small {margin-left:auto;color:var(--muted);font-weight:400;font-variant-numeric:tabular-nums}
+.workspace .fl-list button.fl-file {display:block;width:100%;min-height:0;padding:6px 8px 6px 22px;border-radius:var(--r-1);background:none;color:var(--soft);font-weight:400;text-align:left;white-space:normal;overflow-wrap:anywhere}
+.workspace .fl-list :is(button.fl-file,summary):hover {background:var(--fill-2)}
+.workspace .fl-list button.fl-file[aria-current=true] {background:var(--fill-3);color:var(--ink)}
+.fl-list p {margin:10px 8px}
+.fl-view {padding:12px 16px}
+.fl-head {display:flex;align-items:flex-start;gap:12px;margin-bottom:12px}
+.fl-head>div {flex:1;min-width:0}
+.fl-head code {font-size:var(--t-3);color:var(--ink);overflow-wrap:anywhere}
+.fl-head small {display:block;color:var(--muted)}
+.fl-view img {display:block;max-width:100%;border-radius:var(--r-1)}
+.fl-code {display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px}
+.fl-code pre {margin:0;padding:0;border:0;background:none;font:13px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--soft);white-space:pre;tab-size:4}
+.fl-code pre:first-child {color:var(--muted);text-align:right;user-select:none;-webkit-user-select:none}
+.fl-code pre:last-child {overflow-x:auto}
+.fl-back {display:none}
+.fl-rest {margin:0}
+
+.mc-page {display:grid;gap:var(--gap);font-size:var(--t-3)}
+.mc-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:var(--gap);align-items:start}
+.workspace .mc-card h3 {margin:0 0 10px}
+.workspace .mc-card section {margin:0 0 14px}
+.mc-card h4 {margin:0 0 4px;font-size:var(--t-2);font-weight:600;color:var(--muted)}
+.mc-card ul,.mc-from ul {display:grid;gap:8px;margin:0;padding:0;list-style:none}
+.mc-card li {display:flex;flex-wrap:wrap;align-items:center;gap:2px 10px}
+.mc-card li>:is(small,details) {flex-basis:100%;color:var(--soft)}
+.mc-card li b {color:var(--ink);overflow-wrap:anywhere}
+.mc-card .pill:not([data-on=on]) {color:var(--muted)}
+.mc-codex {margin:0;color:var(--soft)}
+.mc-card li p {display:flex;flex-wrap:wrap;gap:4px 12px}
+.mc-card code,.mc-from code {overflow-wrap:anywhere;font-size:var(--t-2)}
+.mc-card p {margin:0}
+.mc-page summary {display:flex;align-items:center;gap:9px;color:var(--soft);list-style:none}
+.mc-change h4 {margin-top:12px}
+.mc-command {display:flex;align-items:center;gap:10px;margin:4px 0}
+.mc-command code {flex:1;min-width:0;color:var(--soft)}
+.mc-from p {max-width:var(--measure);color:var(--soft)}
+
+@media(max-width:730px) {
+  /* One column: the page scrolls, not a box in it. A file takes the place of the list. */
+  .workspace.host:has(>.fl-page) {display:block}
+  .fl-page {display:grid}
+  .fl-line .fl-age {margin-left:0}
+  .fl-body {display:block}
+  .fl-list,.fl-view {overflow:visible}
+  .fl-body[data-pane=file] .fl-side,.fl-body[data-pane=list] .fl-view {display:none}
+  .fl-page:has([data-pane=file])>:not(.fl-body) {display:none}
+  .fl-back {display:inline-flex}
+  .fl-head {flex-wrap:wrap}
+  .fl-head>div {flex:1 1 100%;order:3}
+  .fl-head [data-copy] {margin-left:auto}
+  .workspace .fl-list button.fl-file,.fl-list summary {padding-block:10px}
+}

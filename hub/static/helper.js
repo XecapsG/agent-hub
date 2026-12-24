@@ -6,6 +6,7 @@ import {esc,opt} from "./ui.js";
 import {DESKTOP} from "./desktop.js";
 import {film} from "./film.js";
 import {actor,ALONE,any,HELLO,LINES,mood as feeling,NAMES,PACE,PAUSE,QUIET} from "./manner.js";
+import {high} from "./phone.js";
 import {burst} from "./sparks.js";
 import {OUT,reach,ring,TAG,TOUCHED} from "./ring.js";
 import {findRoom,meets,next,rect,spring,within} from "./spring.js";
@@ -18,8 +19,9 @@ const KEY=document.documentElement.dataset.hub+(DESKTOP?"-helper-desktop":"-help
 const characters={...NAMES,whale:tr`Moving boxes`};
 // The earlier whale of the storage page has names of her own.
 const own={whale:{working:"plan",error:"full"}};
-const moods={working:tr`Working`,error:tr`Offline`,done:tr`Just answered`};
+const moods={working:tr`Busy`,error:tr`Offline`,done:tr`Just answered`};
 const loaded=new Map(),again=new Set();
+const SWIPE=180;
 let round=0;
 function exists(url){
   if(!loaded.has(url))loaded.set(url,new Promise(done=>{
@@ -66,7 +68,8 @@ function tick(low){
 // window is open: then it changes as well. resized() and switched() tell the
 // window that her size or a setting changed, taken() and dropped() that the owner picks her up and puts her down.
 // quiet() is false while the owner dictates.
-export function startHelper({targets,name,portrait,tap,pick,turn:change,resized,taken,dropped,switched,quiet}){
+// wears(id) is the AI whose face the owner chose for a chat, or nothing.
+export function startHelper({targets,name,portrait,wears,tap,pick,turn:change,resized,taken,dropped,switched,quiet}){
   // at is where the owner left her, as shares of the screen. chats: on, off, or empty for the usual choice.
   // feel is one of the LEVELS of touch.js.
   const mine={on:!DESKTOP,size:110,at:null,chats:"",walks:true,feel:"lively",sound:false,cast:{}};
@@ -75,19 +78,20 @@ export function startHelper({targets,name,portrait,tap,pick,turn:change,resized,
     for(const key of Object.keys(mine))if(saved?.[key]!=null&&typeof saved[key]===typeof mine[key])mine[key]=saved[key];
   }catch{/* Private window or a damaged value: start from the default. */}
   const keep=()=>{try{localStorage.setItem(KEY,JSON.stringify(mine));}catch{/* This page still remembers. */}};
-  // A session that a project connects itself wears the face of its model, unless the owner chose another.
+  // A session that a project connects itself wears the face of its model, unless the owner chose another. So does a chat for
+  // whose AI the owner chose a face.
   const who=id=>{
-    const row=targets.find(t=>t.id===id),pet=row?.ai||row?.pet;
+    const row=targets.find(t=>t.id===id),pet=row?.ai||wears(id)||row?.pet;
     return Object.hasOwn(characters,mine.cast[id])?mine.cast[id]:actor(id,targets.findIndex(t=>t.id===id),pet?{[id]:pet}:{});
   };
-  const narrow=matchMedia("(max-width:730px)"),calm=matchMedia("(prefers-reduced-motion:reduce)"),touch=matchMedia("(hover:none)");
+  const narrow=matchMedia("(max-width:730px)"),low=matchMedia("(max-height:540px)"),calm=matchMedia("(prefers-reduced-motion:reduce)"),touch=matchMedia("(hover:none)");
   const level=()=>mine.on&&!calm.matches&&Object.hasOwn(LEVELS,mine.feel)?LEVELS[mine.feel]:LEVELS.off;
   const root=document.createElement("div");
   root.id="helper";root.hidden=true;
   root.innerHTML=`<p class="hp-line" role="status" hidden></p>
     <button type="button" id="floatingOpen"><span class="hp-body"><img alt="" draggable="false" hidden><canvas hidden></canvas></span><span></span></button>`;
   const [line,girl]=root.children,[body,plain]=girl.children,[image,canvas]=body.children;
-  const chats=ring({girl,pick,turn:change,face:head,out,opened(on){if(on){line.hidden=true;stop();spread();}},left:()=>resized()});
+  const chats=ring({girl,pick,turn:change,face(spot,id){if(!root.hidden)head(spot,id);},out,opened(on){if(on){line.hidden=true;stop();spread();}},left:()=>resized()});
   root.append(chats.bar,chats.all);
   let now={id:targets[0].id,open:false,here:false,fresh:new Set()},walls=[],sizes=null,shown=false;
   let drawn="",touched=Date.now(),greeting=0,quietLine=0,carried=0,drag=null,strokes=[],swallow=false,walk=null,walked=Date.now();
@@ -137,7 +141,7 @@ export function startHelper({targets,name,portrait,tap,pick,turn:change,resized,
     const mood=pose(now.id,at),news=now.fresh.has(now.id);
     root.dataset.pose=mood;
     root.dataset.space=targets.find(t=>t.id===now.id).parent||now.id;
-    root.style.setProperty("--girl",Math.min(within(mine.size,90,130),narrow.matches||now.here?96:130)+"px");
+    root.style.setProperty("--girl",Math.min(within(mine.size,90,130),low.matches?64:narrow.matches||now.here?96:130)+"px");
     if(chats.bar.hidden===mine.on){chats.bar.hidden=!mine.on;sizes=null;}
     if(!mine.on)line.hidden=true;
     girl.classList.toggle("fresh",news&&!mine.on);
@@ -146,6 +150,8 @@ export function startHelper({targets,name,portrait,tap,pick,turn:change,resized,
     girl.setAttribute("aria-label",what+(news?tr`. New answer`:moods[mood]?tr`. ${moods[mood]}`:"")+(mine.on?tr`. Scroll or use the left and right keys to switch, right-click or press the menu key to see everyone`:""));
     chats.paint(targets.map(t=>({id:t.id,title:t.title,name:t.short||t.ai&&t.title.split(" · ")[0],space:t.parent,
       dot:now.fresh.has(t.id)?"new":controllerStatus(t.id).state==="active"?"busy":""})),now.id);
+    // Out of sight, as in a chat on a phone, she needs no pictures. After show() comes another call.
+    if(root.hidden)return;
     draw(now.id,mood);
     acting.show(mood);
   }
@@ -176,7 +182,9 @@ export function startHelper({targets,name,portrait,tap,pick,turn:change,resized,
     say(any(hour<5&&Math.random()<.5?LINES.late:LINES.pat));
   }
 
-  const area=()=>({l:4,t:4,r:innerWidth-4,b:innerHeight-4});
+  // The line at the lower edge of an iPhone belongs to the system.
+  const system=getComputedStyle(document.body);
+  const area=()=>({l:4,t:4,r:innerWidth-4,b:high()-4-(parseFloat(system.scrollPaddingBottom)||0)});
   const chatty=()=>mine.chats?mine.chats==="on":!narrow.matches,inChats=()=>mine.on&&chatty();
   const motion=spring(({x,y,turn,press},busy)=>{
     root.style.translate=`${x}px ${y}px`;
@@ -199,7 +207,8 @@ export function startHelper({targets,name,portrait,tap,pick,turn:change,resized,
   }
   let found=null;
   function beside(box,first){
-    const {l,t}=next({w:box.offsetWidth,h:box.offsetHeight},whole(found),walls,area(),first);
+    // It comes for a moment, so it may lie over the page, but not over what she never covers.
+    const {l,t}=next({w:box.offsetWidth,h:box.offsetHeight},whole(found),walls.filter(wall=>wall.weight>=1e9),area(),first);
     box.style.left=l-found.x+"px";box.style.top=t-found.y+"px";
   }
   const aim=()=>{if(found&&!line.hidden)beside(line);};
@@ -224,6 +233,8 @@ export function startHelper({targets,name,portrait,tap,pick,turn:change,resized,
   // Whether she lies over the field in which the owner is typing.
   function covers(){
     const field=document.activeElement;
+    // A finger is gone once it is up. Only the arrows stay for a while, and no reason to stand on Send meanwhile.
+    if(found&&touch.matches&&!chats.pressed()&&walls.some(wall=>wall.weight>=1e9&&meets(whole(found),wall)))return true;
     if(!found||!field?.matches("textarea,input,[contenteditable]"))return false;
     const {x,y,width,height}=field.getBoundingClientRect();
     return meets(whole(found),rect(x,y,width,height));
@@ -306,6 +317,12 @@ export function startHelper({targets,name,portrait,tap,pick,turn:change,resized,
     if(far)place(walls);
   }
   // way is the side of an arrow that was pressed. Pulled away from there she comes along all the same.
+  // What lies under a finger and can be scrolled.
+  function under(x,y){
+    for(let node=document.elementsFromPoint(x,y).find(n=>!root.contains(n));node;node=node.parentElement)
+      if(node.scrollHeight>node.clientHeight+1&&/auto|scroll/.test(getComputedStyle(node).overflowY))return node;
+    return null;
+  }
   function press(e,way=0){
     swallow=false;
     if(!e.isPrimary||e.button)return;
@@ -313,7 +330,7 @@ export function startHelper({targets,name,portrait,tap,pick,turn:change,resized,
     // Caught in the air, this is her place from now on. The page may ask for it while the hand still holds her.
     if(caught){stand({...motion.goal},[]);rest();}
     // Resting on her is a pat. A finger has no right button, so for a finger it shows all chats.
-    drag={caught,way,x:e.clientX,y:e.clientY,from:{...motion.at},on:false,
+    drag={id:e.pointerId,caught,way,x:e.clientX,y:e.clientY,from:{...motion.at},on:false,since:e.timeStamp,
       hold:mine.on?setTimeout(()=>{
         if(!drag||drag.on)return;
         swallow=true;
@@ -362,10 +379,25 @@ export function startHelper({targets,name,portrait,tap,pick,turn:change,resized,
       if(strokes.length>=5&&mine.on){strokes=[];pat();}
       return;
     }
+    if(e.pointerId!==drag.id)return;  // A second finger.
     const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
     hand.add(e.clientX,e.clientY,performance.now());
+    if(drag.page){
+      drag.page.scrollTop-=e.clientY-drag.last;
+      drag.last=e.clientY;
+      return;
+    }
     if(!drag.on){
       if(Math.hypot(dx,dy)<6)return;
+      // A thumb that goes up or down at once wants to read on and only began on top of her. She is taken after a moment, or sideways.
+      const page=e.pointerType==="touch"&&!drag.caught&&e.timeStamp-drag.since<SWIPE&&Math.abs(dy)>Math.abs(dx)&&under(e.clientX,e.clientY);
+      if(page){
+        clearTimeout(drag.hold);
+        swallow=true;motion.squeeze(0);
+        Object.assign(drag,{page,last:e.clientY});
+        page.scrollTop-=dy;
+        return;
+      }
       drag.on=true;swallow=true;
       clearTimeout(drag.hold);
       root.classList.add("carried");
@@ -386,15 +418,21 @@ export function startHelper({targets,name,portrait,tap,pick,turn:change,resized,
   // While text of the page is selected, the browser would drag that text instead of her and take the pointer away.
   root.addEventListener("dragstart",e=>e.preventDefault());
   // The last one comes alone when she is hidden under the hand.
-  for(const kind of ["pointerup","pointercancel","lostpointercapture"])girl.addEventListener(kind,()=>{
-    if(!drag)return;
+  for(const kind of ["pointerup","pointercancel","lostpointercapture"])girl.addEventListener(kind,e=>{
+    if(e.pointerId!==drag?.id)return;
     clearTimeout(drag.hold);
-    const {on,caught,way:arrow}=drag,way=hand.speed(performance.now());
+    if(kind!=="pointerup")swallow=false;  // No click follows, so the next one is meant.
+    const {on,caught,way:arrow,page}=drag,way=hand.speed(performance.now());
     drag=null;
     motion.squeeze(0);
+    if(page){
+      if(kind==="pointerup"&&Math.abs(way.y)>200)page.scrollBy({top:-way.y*.35,behavior:"smooth"});
+      setTimeout(()=>{swallow=false;},60);
+      return;
+    }
     if(!on){
       // Caught in the air and let go again: she stays right there, and no window opens.
-      if(caught){swallow=true;settle();}
+      if(caught){swallow=kind==="pointerup";settle();}
       // The click that follows belongs to the arrow, whichever of the two gets it.
       if(arrow&&!swallow&&kind==="pointerup"){swallow=true;setTimeout(()=>{swallow=false;},60);chats.step(arrow);}
       return;
@@ -427,6 +465,10 @@ export function startHelper({targets,name,portrait,tap,pick,turn:change,resized,
     if(away<QUIET||root.hidden)return;
     move("stretch");wave();say(any(LINES.back));
   },{passive:true,capture:true});
+  // The last choice counts: a new face for a chat also ends a character that was set here before.
+  document.addEventListener("face",({detail:id})=>{const {[id]:_,...rest}=mine.cast;mine.cast=rest;keep();paint();
+    for(const field of document.querySelectorAll("#helperSettings [data-cast]"))field.value=who(field.dataset.cast);
+  });
   addEventListener("input",()=>{if(chats.held()&&covers())resized();},true);
   setInterval(()=>{if(!document.hidden&&!root.hidden){paint();wander();}},5000);
 

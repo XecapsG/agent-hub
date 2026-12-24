@@ -1,6 +1,7 @@
 // Any file the owner attaches. Each one streams to the server right away and is sent as a reference.
 import {say,tr} from "./lang.js";
-const LIMIT=500*1024*1024,COUNT=10;
+// Without any progress for this long the connection is dead. The server may need a moment to store what has arrived.
+const LIMIT=500*1024*1024,COUNT=10,STILL=25000,STORING=90000;
 export const readable=size=>size>=1048576?(size/1048576).toFixed(1)+" MB":Math.max(1,Math.round(size/1024))+" KB";
 
 export function uploads(transfer,changed){
@@ -25,7 +26,7 @@ export function uploads(transfer,changed){
     bar.hidden=!!(item.id||item.error);
     item.show=()=>{
       bar.value=item.sent;
-      note.textContent=item.error||(item.id?readable(item.file.size):
+      note.textContent=item.error?item.error+" "+tr`Nothing can be sent while it is here.`:(item.id?readable(item.file.size):
         Math.floor(item.sent/item.file.size*100)+"% · "+readable(item.file.size));
     };
     item.show();
@@ -66,6 +67,7 @@ export function uploads(transfer,changed){
     has:()=>!!items.length,
     ready:()=>items.every(i=>i.id),
     ids:()=>items.map(i=>i.id),
+    list:()=>items.map(i=>i.file),
     clear(){items=[];}
   };
 }
@@ -73,29 +75,37 @@ export function uploads(transfer,changed){
 // fetch cannot report upload progress.
 export function sender(target,ticket){
   const once=(file,signal,progress)=>new Promise((resolve,reject)=>{
+    // Taken away during a pause between two tries.
+    if(signal.aborted)return reject(Error(tr`Cancelled`));
     const http=new XMLHttpRequest();
     http.open("POST","/controller/upload");
     for(const [key,value] of Object.entries({"X-Hub":"1","Content-Type":"application/octet-stream",
       "X-Target":target,"X-Ticket":ticket(),"X-Name":encodeURIComponent(file.name.slice(-200))}))http.setRequestHeader(key,value);
-    http.upload.onprogress=e=>progress(e.loaded);
+    const lost=()=>reject(Object.assign(Error(tr`The network dropped. Please try again.`),{lost:true}));
+    let moved=Date.now(),sent=false;
+    const watch=setInterval(()=>{if(Date.now()-moved>(sent?STORING:STILL)){lost();http.abort();}},2000);
+    http.onloadend=()=>clearInterval(watch);
+    http.upload.onprogress=e=>{moved=Date.now();sent=e.loaded>=e.total;progress(e.loaded);};
     http.onload=()=>{
       let data={};
       try{data=JSON.parse(http.responseText);}catch{/* Not from the Hub. */}
       if(http.status===200 && data.id)resolve(data);
       else reject(Object.assign(Error(say(data.error)||tr`Not uploaded. Please try again.`),{status:http.status}));
     };
-    http.onerror=()=>reject(Error(tr`The network dropped. Please try again.`));
+    http.onerror=lost;
     http.onabort=()=>reject(Error(tr`Cancelled`));
     signal.addEventListener("abort",()=>http.abort());
     http.send(file);
   });
   return async(file,signal,progress)=>{
     for(let n=0;;n++){
+      // Not connected just now. The page gets its ticket by itself.
+      while(!ticket() && !signal.aborted)await new Promise(resolve=>setTimeout(resolve,1000));
       try{return await once(file,signal,progress);}
       catch(err){
-        // The page renews its ticket by itself. Give it a moment.
-        if(err.status!==409 || n===3 || signal.aborted)throw err;
-        await new Promise(resolve=>setTimeout(resolve,1000));
+        // The page renews its ticket by itself, and a phone finds its network again. Give them a moment.
+        if(err.status!==409&&!err.lost || n===3 || signal.aborted)throw err;
+        await new Promise(resolve=>setTimeout(resolve,err.lost?2000*(n+1):1000));
       }
     }
   };

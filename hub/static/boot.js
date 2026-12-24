@@ -4,9 +4,18 @@
   let language;
   try{
     language=localStorage.getItem(key);
+    // A new language in the settings of the server counts once in every browser. What is chosen on the page afterwards stays.
+    const given=page.dataset.language;
+    if(given&&localStorage.getItem(key+"-given")!==given){localStorage.setItem(key+"-given",given);localStorage.setItem(key,language=given);}
     if(!["zh","en"].includes(language))language=page.dataset.language||"en";
   }catch{language=page.dataset.language||"en";}
   if(language==="zh"){page.lang="zh-CN";page.classList.add("translating");}
+  // The words are the largest file and lang.js finds them late, so they are asked for now.
+  if(page.classList.contains("translating"))for(const name of (page.dataset.words||"").split(" ").filter(Boolean)){
+    const link=document.createElement("link");
+    link.rel="modulepreload";link.href=new URL(name,document.currentScript.src).href;
+    document.head.append(link);
+  }
 }
 // The page is made of many files. If one does not arrive, say so and load again instead of staying blank.
 (()=>{
@@ -35,6 +44,15 @@
     note.append(again);
     document.body.append(note);
     try{sessionStorage.setItem(key,tries+1);}catch{/* Retry all the same. */}
-    setTimeout(()=>{if(!ready())location.reload();else note.remove();},Math.min(30,2+tries*4)*1000);
+    // On a slow network files still come in. Starting again would throw away what is on its way, so it waits until nothing comes any more.
+    const come=()=>performance.getEntriesByType("resource").length;
+    let had=come();
+    const look=()=>{
+      if(ready())return note.remove();
+      if(come()===had)return location.reload();
+      had=come();
+      setTimeout(look,8000);
+    };
+    setTimeout(look,Math.min(30,2+tries*4)*1000);
   },9000);
 })();

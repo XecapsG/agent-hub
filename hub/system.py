@@ -95,6 +95,10 @@ def monitor(path, now, more=()):
                 at = timestamp(row.get("utc"))
                 if at is None:
                     continue
+                # The file has a row every few seconds and a day is read each time, but only one row in five minutes is shown.
+                had = history.get(int(at//300))
+                if at >= now-86400 and latest and had and (not more or board and had[more[0]] is not None):
+                    continue
                 sample = {"at": at, **{k: number(row.get(k)) for k in METRICS}}
                 sensors = {k: number(row.get(k)) for k in more}
                 has_board = bool(more) and sensors[more[0]] is not None

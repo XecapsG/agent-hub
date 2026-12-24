@@ -33,6 +33,7 @@ LEVELS = ("fresh", "watch", None, "fine")
 KEEP = 86400  # A session that ended stays in the answer for a day.
 GAP = 90  # Seconds between two readings after which something may have been missed.
 OLD = 600  # Seconds after which a busy session's reading counts as unknown.
+REST = 2*3600  # Codex never says that a worker's thread is over. After this silence it is: nothing is left to hand over.
 START = 60  # Seconds a new session may take until its first turn.
 PASS = "health/pass"
 SOURCES = "source NOT LIKE '%subagent%'"  # Codex's own approval helpers.
@@ -276,6 +277,16 @@ def opened(hub, ident, space, new, *, chat=None, provider="claude", now=None):
         db.execute("UPDATE session_health SET compactions=0,counted=? WHERE ref=? AND compactions IS NULL", (None if new else now, ref))
 
 
+def renewed(hub, chat):
+    """When the session that answers in this chat began, if another one answered there before. Coming back to the same conversation
+    is no new session: it keeps its row. The former one has lost its chat, see `record`, but not its workspace and role."""
+    with hub.db() as db:
+        row = db.execute("""SELECT n.started FROM session_health n WHERE n.chat=? AND n.provider='claude' AND n.ended IS NULL AND EXISTS(
+            SELECT 1 FROM session_health o WHERE o.ref!=n.ref AND o.provider='claude' AND o.space=n.space AND o.role=n.role AND o.started<n.started
+            AND (o.chat=n.chat OR o.chat IS NULL AND (n.role='controller' OR o.name=n.name))) ORDER BY n.started DESC LIMIT 1""", (chat,)).fetchone()
+    return row and row["started"]
+
+
 def compacted(db, ident, before=None, after=None, *, provider="claude", now=None):
     """One compaction, on an open connection. It counts once, also when it is stored late or twice."""
     ref, now = reference(provider, ident), now or time.time()
@@ -321,8 +332,9 @@ def sessions(hub, now=None, **wanted):
         # Claude Code's list is read again and again. A Codex thread tells only when it last did something.
         shown = current if claude else r["worked"] is not None and -30 <= now-r["changed"] <= OLD
         until = at if claude or shown else r["changed"]
+        over = r["ended"] is not None or not claude and not r["chat"] and now-r["changed"] > REST
         row = {"id": r["ref"], **{k: r[k] for k in ("space", "chat", "name", "role", "provider", "model", "task", "started")},
-               "state": "gone" if r["ended"] is not None else None if not shown else "busy" if busy else "idle",
+               "state": "gone" if over else None if not shown else "busy" if busy else "idle",
                "worked": None if r["worked"] is None else int(r["worked"]+(max(0, until-r["busy"]) if busy and until else 0)),
                "compactions": r["compactions"], "compacted": None if r["compactions"] is None else [t for t, _ in marks[-20:]],
                "before": marks[-1][1] if marks else None, "used": live and live["used"], "size": live and live["size"],

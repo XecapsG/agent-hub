@@ -1,18 +1,20 @@
 """The page Git: branch, changed files, ahead and behind, and the last commits of every project that is a Git repository.
 
-Read-only. Only the four commands status, log, rev-parse and rev-list run, with --no-optional-locks, no shell, ten
+Read-only. Only the commands config (names of settings), status, log, rev-parse and rev-list run, with --no-optional-locks, no shell, ten
 seconds and one megabyte. What a repository's own settings could start (hooks, a file watcher, Git LFS, a signature check)
-is switched off: Git LFS would also write into the repository. Nothing is fetched or written.
+is switched off, and so is every other filter program that it names. Nothing is fetched or written.
 The reading happens in the background, four repositories at a time, so a page request never waits for a slow one.
 """
 from concurrent.futures import ThreadPoolExecutor
 import os
 import signal
+import stat
 import subprocess
 import time
 from pathlib import Path
 
-from . import system
+from . import system, targets
+from .shut import cover, shut
 
 TIME = 10  # Seconds one git command may run.
 MAX = 1 << 20  # One megabyte of output at most.
@@ -30,8 +32,9 @@ def environment(path):
     return {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
             "HOME": os.environ.get("HOME") or str(Path.home()),
             "LC_ALL": "C", "TZ": "UTC", "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1",
-            "GIT_CEILING_DIRECTORIES": str(Path(path).parent)}
+            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none",
+            # core.worktree of a repository could name any other folder.
+            "GIT_CEILING_DIRECTORIES": str(Path(path).parent), "GIT_WORK_TREE": str(path)}
 
 
 def end(proc):
@@ -42,21 +45,22 @@ def end(proc):
         pass
 
 
-def run(path, *args):
-    """What one git command prints, or None when it fails, takes too long or prints too much."""
+def run(path, *args, most=None, more={}):
+    """What one git command prints, or None when it fails, takes too long or prints too much. `more`: further variables for it."""
+    most = most or MAX
     argv = (*GIT, "-C", str(path), *args)
     try:
         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, env=environment(path), start_new_session=True)
+                                stderr=subprocess.DEVNULL, env={**environment(path), **more}, start_new_session=True)
     except OSError:
         return None
     with ThreadPoolExecutor(max_workers=1) as pool:
-        reading = pool.submit(proc.stdout.read, MAX+1)
+        reading = pool.submit(proc.stdout.read, most+1)
         try:
             out = reading.result(timeout=TIME)
         except (TimeoutError, OSError):
             out = b""
-        if reading.running() or len(out) > MAX:
+        if reading.running() or len(out) > most:
             end(proc)
     try:
         code = proc.wait(timeout=TIME)
@@ -64,7 +68,7 @@ def run(path, *args):
         end(proc)
         code = proc.wait()
     proc.stdout.close()
-    return None if code or len(out) > MAX else out
+    return None if code or len(out) > most else out
 
 
 def commits(log):
@@ -75,19 +79,19 @@ def commits(log):
         if fields[i]:
             found.append({"id": fields[i].decode("utf-8", "replace"),
                           "at": system.timestamp(fields[i+1].decode("ascii", "replace")),
-                          "subject": fields[i+2].decode("utf-8", "replace")})
+                          "subject": cover(fields[i+2].decode("utf-8", "replace"))[0]})
     return found[:10]
 
 
-def changes(status):
-    """Counts by kind and the names of the files, minus what looks like a secret."""
+def changes(status, hides):
+    """Counts by kind and the names of the files, minus those that hub/shut.py hides."""
     kinds = {"changed": 0, "new": 0, "deleted": 0}
     names, hidden = [], 0
     records = iter((status or b"").split(b"\x00"))
     for record in records:
         if not record:
             continue
-        record = record.decode("utf-8", "replace")
+        record = os.fsdecode(record)
         code, name = record[:2], record[3:]
         if "R" in code or "C" in code:
             next(records, None)  # The old name of a rename or copy.
@@ -97,31 +101,80 @@ def changes(status):
             kinds["new"] += 1
         else:
             kinds["changed"] += 1
-        if any(map(system.sensitive, Path(name).parts)):
+        if hides(name):
             hidden += 1
         else:
-            names.append(name)
+            names.append(os.fsencode(name).decode("utf-8", "replace"))
     return kinds, names, hidden
+
+
+def present(path):
+    try:
+        return (Path(path)/".git").exists() and not (Path(path)/".git").is_symlink()
+    except OSError:
+        return False
+
+
+def first(path):
+    """The first line of a small ordinary file. A pipe in its place would never answer."""
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            raise ValueError("no file")
+        return os.fsdecode(file.read(4096)).partition("\n")[0]
+
+
+def own(path):
+    """Does the Git folder lie in this project? If not, this page would tell of another one. Only a real worktree of the same project may
+    have it there, and never one that only Claude may read."""
+    out = run(path, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+    places = [Path(os.fsdecode(line)).resolve() for line in (out or b"").splitlines()]
+    if len(places) != 2 or any((place/name).is_symlink() for place in places for name in ("HEAD", "config", "index", "logs", "objects", "packed-refs", "refs", "refs/heads", "refs/tags", "refs/remotes")):
+        return False
+    if any((places[1]/"objects/info"/name).exists() for name in ("alternates", "http-alternates")):
+        return False  # Its commits lie in another repository.
+    home, (git, common) = Path(path).resolve(), places
+    if git.is_relative_to(home) and common.is_relative_to(home):
+        return True
+    other = common.parent
+    if not (common == other/".git" and other.parent == home.parent and git.parent == common/"worktrees" and
+            not targets.private(other.name) and not targets.whose(other.name).isdisjoint(targets.whose(home.name))):
+        return False
+    try:
+        return Path(first(git/"gitdir")) == home/".git"
+    except (OSError, ValueError):
+        return False
+
+
+def unfiltered(path):
+    """The variables that switch off every filter program of a repository, or None. As variables, because a name may hold a `=`."""
+    out = run(path, "config", "--name-only", "-z", "--list")
+    if out is None:
+        return None
+    keys = [key for name in sorted(set(out.split(b"\0"))) if (key := os.fsdecode(name)).startswith("filter.")]
+    rows = [(key, "false" if key.endswith(".required") else "") for key in keys if key.endswith((".clean", ".smudge", ".process", ".required"))]
+    return {"GIT_CONFIG_COUNT": str(len(rows)), **{f"GIT_CONFIG_{part}_{i}": row[n] for i, row in enumerate(rows) for n, part in enumerate(("KEY", "VALUE"))}}
 
 
 def read(path, now):
     """One project, or None when it is no repository. Never shows an author, a remote or the content of a file."""
-    try:
-        if not (Path(path)/".git").exists():
-            return None
-    except OSError:
-        return {"at": now, "error": True}
+    if not present(path):
+        return None
     if (run(path, "rev-parse", "--is-inside-work-tree") or b"").strip() != b"true":
+        return {"at": now, "error": True}
+    rules = shut(path)
+    if rules is None or not own(path):
         return {"at": now, "error": True}
     branch_out = run(path, "rev-parse", "--abbrev-ref", "HEAD")
     log_out = run(path, "log", "-z", "-10", "--format=%h%x00%ct%x00%s")
-    status_out = run(path, "status", "--porcelain=v1", "-z", "--untracked-files=normal")  # A new folder counts as one.
+    calm = unfiltered(path)
+    # A new folder counts as one. Git does not look into a submodule, which has settings of its own.
+    status_out = None if calm is None else run(path, "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=dirty", more=calm)
     up_out = run(path, "rev-list", "--left-right", "--count", "HEAD...@{upstream}")
-    if status_out is None:  # Never "0 changes" for something that was not read.
+    if status_out is None or not own(path):  # Never "0 changes" for something that was not read, or that was exchanged meanwhile.
         return {"at": now, "error": True}
-    kinds, names, hidden = changes(status_out)
+    kinds, names, hidden = changes(status_out, rules.hides)
     found = commits(log_out)
-    branch = branch_out.decode("utf-8", "replace").strip() if branch_out else ""
+    branch = cover(branch_out.decode("utf-8", "replace").strip())[0] if branch_out else ""
     ahead = behind = None
     if up_out is not None:
         parts = up_out.decode("ascii", "replace").split()
@@ -149,6 +202,9 @@ class Watch:
             if item is None:
                 rest.append(project["title"])
             else:
+                if targets.private(project["name"]) and not item.get("error"):
+                    # The database keeps numbers of such a project, no names and no words.
+                    item.update(hidden=len(item["files"])+item["more"]+item["hidden"], files=[], more=0, last=None, commits=[])
                 rows.append({"name": project["name"], "title": project["title"], **item})
         self.store.cache_put("git", now, {"at": now, "every": EVERY, "rows": rows, "rest": rest})
 

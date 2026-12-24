@@ -1,5 +1,6 @@
 """What one controller has to know when it takes a chat over from the other. Put together by script: at that moment nobody may
 be able to write a word. The last brief comes from hub/briefs.py, the rest is read from the Hub's own database and git."""
+import re
 import time
 
 from hub import briefs, shifts
@@ -24,6 +25,15 @@ def quoted(text, limit):
     return "\n".join("> "+line for line in text.strip().splitlines())
 
 
+def words(row):
+    """What the owner wrote. Of a request for a new project only the name and the id: what it is for is read by Claude alone."""
+    if row["role"] != "owner" or not row["text"].startswith(seat.REQUESTS):
+        return row["text"]
+    found = [re.search(f"^(?:{name})[:\uff1a] *(.+)$", row["text"], re.M) for name in (r"Name|\u540d\u5b57", r"Id|\u7f16\u53f7")]
+    name, ident = (one[1] if one else "unknown" for one in found)
+    return f"[NEW PROJECT] Name: {name}, id: {ident}. The rest is left out here. Claude takes care of it."
+
+
 def brief(store, target):
     """The workspace brief as hub/briefs.py exports it, open tasks included, or a plain note that there is none."""
     try:
@@ -37,8 +47,9 @@ def messages(log, where, args, limit, width):
     lines = []
     for row in rows:
         who = "Owner" if row["role"] == "owner" else shifts.NAMES.get(row["author"] or "claude", "Hub")
-        note = "" if row["role"] != "owner" or row["delivered"] else ", not delivered yet: it will be sent to you by itself"
-        lines.append(f"{who}, {clock(row['at'])}{note}:\n{quoted(row['text'], width)}")
+        note = "" if row["role"] != "owner" or row["delivered"] else ", not delivered yet: it waits for Claude" if row["text"].startswith(seat.REQUESTS) \
+            else ", not delivered yet: it will be sent to you by itself"
+        lines.append(f"{who}, {clock(row['at'])}{note}:\n{quoted(words(row), width)}")
     return "\n\n".join(lines) or "(none)"
 
 
@@ -51,7 +62,7 @@ def unanswered(log, before, brief=None):
     # Typed into a running turn it counts as arrived at the end of that turn, so there the time says nothing.
     rows = log.rows("m.role='owner' AND (m.id>? OR m.delivered>? AND NOT coalesce(m.steered,0)) AND m.delivered IS NOT NULL AND m.at<?",
                     (last[0]["id"], last[0]["at"], before) if last else (0, 0, before), "ASC", 5)
-    return "\n\n".join(quoted(row["text"], WORDS) for row in rows)
+    return "\n\n".join(quoted(words(row), WORDS) for row in rows)
 
 
 def stopped(store, target, former, end):

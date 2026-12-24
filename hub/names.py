@@ -5,6 +5,10 @@
   Changing it later loses the way to what is stored under the old one.
 - address: the page as its owner opens it, such as https://box.example.ts.net:8443. Requests for another name are refused.
 - language: in which the AIs write to the owner, such as English. The language of the page is chosen on the page.
+- page: "en" or "zh" for a browser that has not chosen a language. A change counts once in every browser.
+- prompts: "en" when what the owner says or types in Chinese goes out as an English prompt, "as-said" when that is only offered. controller/english.py
+- terms: for that, how words of this place are called in English, such as "word = meaning, word = meaning".
+- morning: {"at": "08:00", "zone": "America/Los_Angeles"} for a report at that time every day, see hub/morning.py. Without it there is none.
 - sign_in: who checks the login, see WAYS in hub/config.py. load_config() there refuses a missing or unknown one.
 """
 from pathlib import Path
@@ -27,6 +31,13 @@ fits(isinstance(BRAND, str) and BRAND.strip() == BRAND != "" and BRAND.isprintab
 fits(isinstance(SLUG, str) and re.fullmatch(r"[a-z][a-z0-9]{0,15}", SLUG), "`slug` has small letters and digits only, at most 16")
 LANGUAGE = SETTINGS["language"]
 fits(isinstance(LANGUAGE, str) and re.fullmatch(r"[^\W\d_]+( [^\W\d_]+){0,3}", LANGUAGE), "`language` is the name of a language, such as English")
+
+
+def room(size):
+    """A limit counted in Chinese characters. The same said in letters needs more of them."""
+    return size if "Chinese" in LANGUAGE else size*8//5
+
+
 WAY = SETTINGS["sign_in"]
 LOGIN = WAYS.get(str(WAY), "login")
 ORIGIN = SETTINGS["address"]

@@ -1,14 +1,18 @@
 // A microphone click records in this page only. Short pieces go to the recognizer on the
 // owner's own server and come back as a draft. Only an explicit send action delivers it.
 import {phrases,say,tr} from "./lang.js";
+import {better} from "./hearing.js";
+import * as prompts from "./prompts.js";
+import {chineseView} from "./shown.js";
 const MIC=document.documentElement.dataset.hub+"-mic",BLOCK=2048, PAUSE=.8, SHORTEST=.6, LONGEST=20, FRESH=.7, QUIET=.0015;
 // Give the microphone back after this many silent seconds, sooner once the owner is in another window.
 const IDLE=45, AWAY=20;
 // The Hub or the recognizer may restart meanwhile. Keep recording and wait this many seconds for it.
 const PATIENCE=60;
+// One request that gets no answer for this long is given up and sent again.
+const STALLED=30000;
 // Afterwards read the recording again in long stretches. Up to this many seconds.
 const STRETCH=28, AGAIN=300;
-const count=(text,kind)=>(text.match(kind)||[]).length, HAN=/[\u4e00-\u9fff]/g, LATIN=/[A-Za-z]+/g;
 let remembered=null;
 // Inputs that carry the computer's own sound, not a voice.
 const LOOPBACK=/stereo mix|\u7acb\u4f53\u58f0\u6df7\u97f3|what u hear|virtual|cable|loopback|blackhole/i;
@@ -35,7 +39,7 @@ const voice={echoCancellation:false,noiseSuppression:true,autoGainControl:true};
 const blocked={NotAllowedError:tr`The browser has no permission to use the microphone. Click the icon to the left of the address, allow it, then try again.`,
   NotFoundError:tr`No microphone found on this device. Plug one in or turn it on in the system settings.`,NotReadableError:tr`The microphone cannot be opened. Another program may be using it.`};
 
-export function dictation({text,mic,hint,controls,post,ticket,renew}){
+export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned=()=>{},wanted=()=>false}){
   let active=null;
   const current=()=>!!active;
   const listening=()=>!!active?.connected;
@@ -58,7 +62,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew}){
   function report(s,outcome){
     post("voice",{ticket:ticket(),report:{outcome,seconds:Math.round(s.connected?(Date.now()-s.began)/1000:0),
       peak:Number(s.top.toFixed(4)),frames:s.frames,pieces:s.pieces,inputs:s.inputs,muted:!!s.muted,switched:!!s.switched,
-      known:!!s.known,held:s.opened.filter(stream=>stream.getTracks().some(t=>t.readyState==="live")).length,
+      known:!!s.known,english:s.turned?"done":s.unturned?"failed":prompts.state(),held:s.opened.filter(stream=>stream.getTracks().some(t=>t.readyState==="live")).length,
       device:s.device.slice(0,80)}}).catch(()=>{});
   }
   function finish(s,warning=""){
@@ -75,7 +79,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew}){
     label(tr`Voice input`);
     controls();
     const complete=s.words && !warning && !s.full;
-    hint(warning || (s.full?tr`The box is full, and the rest was not written. Please speak in shorter parts.`:complete?tr`${s.idle?tr`You were quiet for a while, so recording stopped. Tap the microphone to go on. `:""}Turned into text. The microphone is off.`:
+    hint(warning || (s.full?tr`The box is full, and the rest was not written. Please speak in shorter parts.`:s.unturned?tr`It could not be put into English, so the Chinese stays. Sending tries it once more.`:complete&&s.turned?s.turned:complete&&prompts.off(s.spoken(),about)?tr`ZH→EN is off, so your own words go out. Click “My words” to turn ZH→EN on.`:complete?tr`${s.idle?tr`You were quiet for a while, so recording stopped. Click the microphone to go on. `:""}Turned into text. The microphone is off.`:
       s.heard?tr`There was sound, but no words were recognized. The microphone in use is “${s.device}”. Please move closer and try again.`:
       tr`The microphone “${s.device}” sends only silence. ${phone?tr`Please check the microphone permission of your phone.`:
         tr`Check that the headset is on and not muted, then try again.`}`),complete);
@@ -114,7 +118,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew}){
       s.silent=0;
       if(!s.heard){
         s.heard=true;
-        hint(tr`Listening`+" · "+tr`↑ sends right away, the microphone stops`);
+        hint(tr`Listening`+" · "+tr`↑ sends right away. Click the microphone to stop`);
       }
     }else s.silent++;
     if(!s.voiced)s.blocks.splice(0,Math.max(0,s.blocks.length-12));
@@ -187,7 +191,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew}){
     for(;;){
       let problem=tr`The network dropped before all speech was turned into text.`;
       if(ticket())try{
-        const res=await post("voice",{ticket:ticket(),audio},s.cancel.signal);
+        const res=await post("voice",{ticket:ticket(),audio},AbortSignal.any?.([s.cancel.signal,AbortSignal.timeout(STALLED)])||s.cancel.signal);
         const data=await res.json().catch(()=>({}));
         if(res.ok){
           if(s.lost){s.lost=0;hint(tr`Connected again. Please go on.`);}
@@ -197,10 +201,12 @@ export function dictation({text,mic,hint,controls,post,ticket,renew}){
         if(res.status<409)throw new Error(problem);
         // The ticket belonged to the server before its restart.
         if(res.status===409)await renew();
-      }catch(err){if(!(err instanceof TypeError))throw err;}
+      }catch(err){if(!(err instanceof TypeError)&&err.name!=="TimeoutError")throw err;}
       else await renew();
-      s.lost||=Date.now();
-      if(Date.now()-s.lost>PATIENCE*1000)throw new Error(problem);
+      // A phone may cut off a page in the background. The words wait until the owner is back.
+      if(document.hidden)s.lost=0;
+      else s.lost||=Date.now();
+      if(s.lost && Date.now()-s.lost>PATIENCE*1000)throw new Error(problem);
       hint(s.stopping?tr`The service is restarting. One moment, the recording is safe…`:tr`The service is restarting. Recording goes on, keep talking…`);
       await new Promise(resolve=>setTimeout(resolve,700));
       if(active!==s)throw new DOMException("stopped","AbortError");
@@ -247,6 +253,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew}){
     }
     if(s.stopping && !s.queue.length && active===s){
       await again(s).catch(()=>{});
+      await turn(s).catch(()=>{s.unturned=active===s;});
       s.running=false;
       finish(s);
       return;
@@ -268,6 +275,19 @@ export function dictation({text,mic,hint,controls,post,ticket,renew}){
     await s.calm();
     if(active===s && !s.touched)s.replace(words);
   }
+  // What was just said in Chinese becomes an English prompt. The page keeps the Chinese, see `turned`.
+  async function turn(s){
+    if(active!==s || !s.words || !wanted(s.spoken(),true))return;
+    if(chineseView)return prompts.tongueOf(text)?.prepare(s.spoken());
+    clearTimeout(s.limit);
+    hint(prompts.chinese(s.spoken())?tr`Putting it into English…`:tr`Polishing your English…`);
+    const said=s.spoken(),words=await prompts.english(said,{post,ticket,renew,about},s.cancel.signal,true);
+    await s.calm();
+    if(active!==s || s.spoken()!==said)return;
+    if(!s.swap(words))throw new Error();
+    s.turned=prompts.chinese(said)?tr`Now in English. Check it, then send.`:tr`Your English is polished. Check it, then send.`;
+    turned(said,s.spoken());
+  }
   function stop(immediate=false){
     const s=active;
     if(!s)return Promise.resolve(false);
@@ -282,7 +302,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew}){
         if(active!==s)return;
         release(s);
         if(s.voiced)cut(s);
-        const limit=()=>{s.limit=setTimeout(()=>s.lost?limit():finish(s,tr`Recognition took too long. Please check the text so far.`),20000);};
+        const limit=()=>{s.slept=document.hidden;s.limit=setTimeout(()=>s.lost||s.slept?limit():finish(s,tr`Recognition took too long. Please check the text so far.`),20000);};
         limit();
         pump(s);
       },250);
@@ -330,11 +350,21 @@ export function dictation({text,mic,hint,controls,post,ticket,renew}){
       from=end=Math.min(now.length,Math.max(head,end+delta));
       shown=0;
     };
+    s.spoken=()=>text.value.slice(first,end);
+    s.swap=words=>{
+      const next=between(text.value.slice(0,first),words).slice(first);
+      if(text.value.length-(end-first)+next.length>text.maxLength)return false;
+      text.setRangeText(next,first,end,"end");
+      from=end=first+next.length;
+      last=text.value;
+      text.dispatchEvent(new Event("input"));
+      return true;
+    };
     s.replace=words=>{
       const old=text.value.slice(first,end),next=between(text.value.slice(0,first),words).slice(first);
       // A second reading that drops much of either language is worse than the first.
       if(next===old || text.value.length-old.length+next.length>text.maxLength ||
-        [HAN,LATIN].some(kind=>count(next,kind)<.7*count(old,kind)))return;
+        !better(old,next))return;
       const follow=text.selectionStart===end && text.selectionEnd===end;
       text.setRangeText(next,first,end,follow?"end":"preserve");
       from=end=first+next.length;

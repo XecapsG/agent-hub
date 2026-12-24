@@ -35,7 +35,7 @@ ABOUT = {"title": "Agent Hub · Demo",
                    "All projects, messages and numbers are invented. The page works in Chinese and English."}
 # Movements that the helper can do without, because the number of files is limited: she stays in her place, and a still picture or a
 # small turn of it stands for the others.
-NOT_MOVED = ("walk", "error", "dizzy")
+NOT_MOVED = ("walk", "error", "dizzy", "pout", "shy")
 LEFT_OUT = {"403.html", "403.css", "login.html", "login.css", "login.js", "app.js", "targets.js", "lane.js"}
 FILES, SIZE = 256, 64*2**20  # What one publication can hold.
 

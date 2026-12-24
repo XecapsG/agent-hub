@@ -1,4 +1,4 @@
-@import url("/app.css") layer(host);
+@import url("app.css") layer(host);
 /* The shared scale. Change a value here, not in a rule below. */
 :root {
   color-scheme:dark;
@@ -59,7 +59,8 @@ body {--accent:var(--space);--mint:var(--space);--tint:color-mix(in srgb,var(--s
 }
 *{box-sizing:border-box;min-width:0;scrollbar-width:thin;scrollbar-color:var(--fill-3) transparent}
 body,h1,h2,p,figure,dl,dd{margin:0}
-body{height:100vh;height:100dvh;display:flex;flex-direction:column;overflow:hidden;color:var(--ink);-webkit-font-smoothing:antialiased}
+/* --full: phone.js sets it while a keyboard covers a part of the window. */
+body{height:100vh;height:var(--full,100dvh);display:flex;flex-direction:column;overflow:hidden;color:var(--ink);-webkit-font-smoothing:antialiased}
 button,textarea,input,select{color:inherit;font:inherit;background:transparent;border:0}
 button,.row,header,nav,.find,.room,.by,.head,.side-action{display:flex;align-items:center;gap:9px}
 button{display:inline-flex;justify-content:center;gap:7px;flex:none;cursor:pointer;padding:7px 10px;transition:background .14s,color .14s}
@@ -75,6 +76,8 @@ p,dd,small,.error,#heading{overflow-wrap:anywhere;white-space:pre-wrap}
 p,dd{color:var(--soft);line-height:1.75}
 .fill{flex:1}
 .fade{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* The gap between Chinese and a name or a number, wherever a sentence of the page is put together. */
+html[lang^=zh]{text-autospace:normal}
 .push{margin-left:auto}
 .icon{padding:8px;color:var(--muted)}
 svg.i{display:block;width:18px;height:18px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;flex:none}
@@ -101,7 +104,13 @@ nav{flex-shrink:0}
 #hardware b{margin-left:4px}
 #connections{padding-left:16px;}
 .signal{display:inline-flex;align-items:center;gap:6px}
-.signal .past{opacity:.6}
+/* A number without a fresh reading looks the same everywhere, see reading() in ui.js. */
+[data-old] {opacity:.6}
+.stale {display:none;font-style:normal}
+[data-old]>.stale,[data-old] :not([data-until]) .stale {display:inline}
+[data-old] .current {display:none}
+/* An age inside a sentence looks like the sentence. */
+#thread :is(small,.dc-note,.context-live) time[data-brief] {font-size:inherit;color:inherit}
 .signal::before{content:"";background:#727886;flex:none}
 .signal[data-state="online"]::before{background:#77d9ae}
 .signal[data-state="busy"]::before{background:var(--gold)}
@@ -131,7 +140,7 @@ input::placeholder,textarea::placeholder{color:var(--muted)}
 .room .row{gap:5px}
 .room .portrait{height:34px;width:34px;border-radius:var(--r-1)}
 #archiveList .portrait{filter:saturate(.5)}
-.side-action{width:100%;font-size:var(--t-2);justify-content:flex-start;color:var(--muted);padding:9px 10px}
+.side-action{width:100%;text-align:left;font-size:var(--t-2);justify-content:flex-start;color:var(--muted);padding:9px 10px}
 footer{border-top:1px solid var(--line);margin:0 15px;padding:7px 0 calc(8px + env(safe-area-inset-bottom))}
 #thread{display:flex;flex-direction:column;min-height:0;position:relative;isolation:isolate}
 #topic{padding:11px var(--pad);gap:8px}
@@ -888,7 +897,7 @@ header .tools button {border-radius:var(--r-3)}
 #compose #plus:focus-visible {outline:2px solid white;outline-offset:-3px}
 #compose #target {background:none;height:44px;border-radius:var(--r-3)}
 #compose #target:hover {background:var(--fill-1)}
-#draft {min-height:44px;line-height:1.5;padding-block:10px}
+#draft {min-height:44px;line-height:1.5;padding-block:10px;height:auto;field-sizing:content;max-height:30dvh}
 #draft::placeholder {font-size:var(--t-3)}
 #compose #send {
   border-radius:50%;
@@ -1083,6 +1092,8 @@ header .brand {margin:0;align-items:initial}
 #view .chat-tip:not(:has(:not([hidden]):not(:empty))) {display:none}
 #view .chat-tip small {margin:0;font-size:inherit;color:var(--soft)}
 #view .chat-tip .voice-time {color:var(--gold);white-space:nowrap;flex:none}
+#view .chat-tip {flex-wrap:wrap}
+.chat-tip :is(.chat-swap,.chat-back) {flex:none;padding:2px 10px;min-height:0;border:0;border-radius:99px;font-size:inherit;color:var(--ink);background:var(--fill-2)}
 select option {background:var(--panel);color:white}
 #flow h3,.workspace h3 {margin:12px 0 5px;font-size:var(--t-4)}
 #flow .u-event {font-size:var(--t-2);margin:6px 0}
@@ -1191,9 +1202,34 @@ select option {background:var(--panel);color:white}
 #view .u-input #mic:hover,#view .u-input .receiver:hover {color:white;background:var(--fill-1)}
 #view .u-input #mic[aria-pressed=true] {color:var(--gold);background:#ddb48014;border-radius:50%;box-shadow:0 0 0 calc(var(--level,0)*7px) #ffbe8b55}
 #view .u-input #mic span {display:none}
+/* Chinese goes out as English: a word that is lit while this is so. */
+#view .u-input .tongue {padding:0 9px;height:28px;min-width:0;border:0;border-radius:99px;font-size:var(--t-1);font-weight:600;letter-spacing:.01em;color:var(--soft);margin-right:6px}
+#view .u-input .tongue[aria-pressed=true] {color:#10101c;background:var(--gold)}
+#view .u-input.long .tongue {margin-left:auto}
+#view .u-input.long .tongue+#mic {margin-left:0}
+:is(.c-under,#projectForm,#requests) .tongue {flex:none;align-self:center;min-height:0;height:32px;padding:0 11px;border-radius:99px;font-size:var(--t-2);font-weight:600;white-space:nowrap;color:var(--soft);background:var(--fill-1)}
+:is(.c-under,#projectForm,#requests) .tongue[aria-pressed=true] {color:#10101c;background:var(--gold)}
+.c-under {display:flex;align-items:center;gap:10px;margin-top:7px;padding-inline:9px}
+.c-under:not(:has(:not([hidden]):not(:empty))) {display:none}
+.c-under button {min-height:32px;font-size:var(--t-2)}
+.as-said {display:block;margin-top:6px}
+.as-said>summary {cursor:pointer;color:var(--soft);font-size:var(--t-1)}
+.as-said>p {margin:4px 0 0;color:var(--soft);white-space:pre-wrap;overflow-wrap:anywhere}
+/* Shows one answer, report, question or task in the other language, see shown.js. */
+.other.other {flex:none;display:inline-block;min-height:28px;padding:3px 11px;border:0;border-radius:99px;background:none;box-shadow:var(--rim);color:var(--soft);font-size:var(--t-1);font-weight:400;line-height:1.5;cursor:pointer}
+.other.other:hover {color:var(--ink)}
+.other.other[hidden] {display:none}
+.bubble>.other {margin-top:7px}
+h3>.other {margin-left:10px;vertical-align:middle}
+@media(hover:none) {.other.other {min-height:34px;padding:5px 14px}}
 #view .u-input button.primary {background:#fff;color:#111;border-radius:50%;font-size:0;gap:0;padding:0;width:38px}
 #view .u-input button.primary:disabled {background:var(--fill-2);color:#b4b4b8;opacity:1}
 #view .u-input button.primary::before {content:"↑";font-size:23px;font-weight:400;line-height:1}
+/* Stop: a square in a ring, beside Send while an answer runs. */
+:is(#view,#floating) .u-input button.stop {flex:none;width:38px;height:38px;padding:0;border:0;border-radius:50%;background:var(--fill-2);color:#fff}
+:is(#view,#floating) .u-input button.stop::before {content:"";width:12px;height:12px;border-radius:3px;background:currentColor}
+:is(#view,#floating) .u-input button.stop:hover {background:var(--fill-1);color:#ff9d8a}
+:is(#view,#floating) .u-input button.stop:disabled {opacity:.5}
 #view .u-input textarea {flex:1;min-height:36px;height:36px;line-height:26px;padding:5px;
   resize:none;margin:0;max-height:min(240px,32dvh);background:none;color:#fff;font-size:var(--t-3);outline:0}
 #view .u-input textarea:placeholder-shown {height:36px!important}
@@ -1228,6 +1264,7 @@ body,[data-space] {--drop:var(--light),linear-gradient(color-mix(in srgb,var(--s
 #status button:hover {background:var(--fill-2);color:white}
 #hardware [data-tone=warm] b {color:#ffc27d}
 #hardware [data-tone=hot] b {color:#ff8f7a}
+header:not([data-prompts]) #connections .prompts {display:none!important}
 #connections .signal b {margin-left:4px;font-weight:600;color:#f0f2f3;font-variant-numeric:tabular-nums}
 @media(min-width:731px) {
   #statusIcon {display:none}
@@ -1255,8 +1292,9 @@ body,[data-space] {--drop:var(--light),linear-gradient(color-mix(in srgb,var(--s
 @media(min-width:731px) and (max-width:930px) {
   #status {gap:2px}
   #status button {padding-inline:5px}
-  header #connections .signal {font-size:0;gap:0;padding:0;width:8px;height:8px}
-  header #connections .signal b {display:none}
+  header[data-bar] #connections .signal {font-size:0;gap:0;padding:0;width:8px;height:8px}
+  header[data-bar] #connections .signal b {display:none!important}
+  header[data-bar] #connections .signal:before {position:static;display:block}
 }
 @media(min-width:931px) and (max-width:1100px) {
   header #hardware i {display:none}
@@ -1278,9 +1316,14 @@ body,[data-space] {--drop:var(--light),linear-gradient(color-mix(in srgb,var(--s
 #projectForm .project-engine {align-items:end;gap:12px}
 #projectForm .project-engine label {flex:1}
 #projectForm .project-mic {flex:none;min-height:40px}
+#projectForm .row:has(.project-mic) {justify-content:flex-start}
 #projectForm .project-mic[aria-pressed=true] {color:var(--space);background:color-mix(in srgb,var(--space) 20%,transparent)}
 #projectList .project-row {display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;padding:10px 0;border-top:1px solid var(--line)}
 #projectList small {flex-basis:100%}
+#projectList h2 {margin:20px 0 8px}
+#folderRule {color:var(--soft)}
+/* The whole form with its button on one screen of a phone. */
+@media(max-width:730px) {#projectForm textarea {height:5.4em}}
 .project-state {font-size:13px;color:var(--space)}
 .project-row[data-state=failed] .project-state {color:#ff8f7a}
 #refresh.outdated {color:var(--space);background:color-mix(in srgb,var(--space) 20%,transparent)}
@@ -1397,6 +1440,7 @@ html.translating body {visibility:hidden}
 #rail .room>.fill:has(time) b {grid-area:1/1/2/-1}
 #rail .room>.fill:has(time)>.row:has(>.i) b {grid-column:2/-1}
 #rail .room>.fill:has(time)>.row:has(>.fresh) b {grid-column:1/-1;padding-right:34px}
+html[lang=en] #rail .room>.fill:has(time)>.row:has(>.fresh) b {padding-right:48px}
 #rail .room>.fill:has(time) .i {grid-area:1/1;align-self:center}
 #rail .room>.fill:has(time) .fresh {grid-area:1/3;justify-self:end;margin:0}
 #rail .room>.fill:has(time)>small {grid-area:2/1/3/3}
@@ -1441,7 +1485,7 @@ html.translating body {visibility:hidden}
 .quota {--bar-colour:#6fdcc0}
 .usage-page [data-tone=medium] {--bar-colour:var(--gold)}
 .usage-page [data-tone=high] {--bar-colour:#ff8f9a}
-.usage-page [data-tone=old] {--bar-colour:var(--muted)}
+.usage-page :is([data-tone=old],[data-old]) {--bar-colour:var(--muted)}
 .usage-page .meta {color:var(--muted)}
 .usage-page p.meta {margin:var(--gap) 0}
 .usage-page .usage-toolbar button[aria-pressed=true] {background:color-mix(in srgb,var(--space) 20%,transparent);font-weight:600}
@@ -1490,6 +1534,14 @@ html.translating body {visibility:hidden}
 .usage-page details.panel {margin:0 0 var(--gap);padding:12px 16px}
 .usage-page details.panel p {max-width:62em;line-height:1.7}
 .usage-page .table-scroll+.table-scroll {margin-top:18px}
+.prompt-use .row>b {flex:none;min-width:max-content;white-space:nowrap}
+/* The times are the least of it. A phone shows the tokens without a scroll. */
+@media(max-width:730px) {
+  .usage-page .prompt-use .quota .row {flex-wrap:wrap}
+  .usage-page .prompt-use .quota .row .push {flex:1 0 100%;margin:0;text-align:left}
+  .prompt-use :is(th,td):nth-child(2) {display:none}
+  .prompt-use :is(th,td) {padding-left:6px;padding-right:6px;white-space:normal}
+}
 @media(max-width:730px) {
   .usage-toolbar {width:100%}
   .usage-toolbar button {flex:1;padding-inline:6px;font-size:var(--t-2);white-space:nowrap}
@@ -1708,6 +1760,14 @@ header[data-bar~=corner] .tools :is(#decisionCount,#tasksCount,#reportCount):not
 #thread #view :is(.piece[data-state=done]>summary,.piece .note>small,.said,.follows li) {width:fit-content;background:var(--ground);box-shadow:var(--feather);border-radius:var(--r-1)}
 #topic .topic-name {flex:0 1 auto}
 #topic .topic-name+.mini-wrap {margin-left:auto}
+/* The title of a task may take two lines beside its brief. Any longer one stands in its tooltip. */
+@media(min-width:731px) {
+  #topic {flex-wrap:nowrap}
+  #topic>.portrait {flex:none}
+  #topic .topic-name:has(.long)+.mini-wrap {min-width:200px}
+}
+@media(max-width:730px) {#topic .topic-name:has(.long)+.mini-wrap {flex:none}}
+#topic h1.long {white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 #topic .topic-name .meta {color:var(--soft)}
 #thread #view .chat-head #presence {color:var(--soft)}
 /* Controls beside the text column sit on the bright part of the picture, so they bring their own dark ground. */
@@ -1941,3 +2001,29 @@ svg.i.duo path {fill:currentColor;fill-opacity:.17}
 #rail .live,#rail small:is([data-live=working],[data-live=off])::before {content:"";flex:none;display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--sign)}
 #rail small[data-live]::before {margin-right:6px}
 #rail .live[data-live=quiet] {background:none;box-shadow:inset 0 0 0 2px var(--gold)}
+
+/* A page that could not be read: the ways on stand in one row. */
+.workspace>.empty {background-color:var(--card);color:var(--ink)}
+.workspace>.ways {justify-content:flex-start;margin-top:14px;gap:10px}
+
+/* Wide tables on a phone: each row is a small list, the heading beside its value. */
+@media(max-width:730px) {
+  .stacked :is(table,tbody,tr) {display:block}
+  .stacked thead {display:none}
+  .stacked tr {padding:8px 0}
+  .stacked tr+tr {border-top:1px solid var(--line)}
+  .table-scroll.stacked td {display:grid;grid-template-columns:7.5em minmax(0,1fr);gap:0 12px;align-items:baseline;border:0;padding:3px 0;white-space:normal;min-width:0}
+  .stacked td::before {content:attr(data-name);color:var(--muted);font-size:var(--t-1)}
+  .stacked td>div {min-width:0;overflow-wrap:anywhere}
+}
+
+/* A phone held sideways has little height: the bars take one line each and the page the rest. */
+@media(max-height:540px) and (min-width:731px) {
+  body>header {padding-block:3px}
+  #topic {padding-block:3px;min-height:0}
+  #topic .meta {display:none}
+  .reports-page .rp-bar {flex-wrap:nowrap;margin-bottom:8px}
+  .workspace.reports-page .rp-tabs {flex:none}
+  .workspace.reports-page .rp-filter {flex-wrap:nowrap;overflow-x:auto;min-width:0}
+  .reports-page .rp-filter button {flex:none}
+}

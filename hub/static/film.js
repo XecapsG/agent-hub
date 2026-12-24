@@ -1,14 +1,16 @@
 // Plays the drawn movements of one character: sheets of 256 x 256 frames in rows of eight, listed in img/pet/pet.json.
 // The list says which movements exist. For a missing one the caller shows its still picture.
+import {onFilms,quiet,sparing} from "./phone.js";
 const FRAME=256,KEEP=["idle","wave","carried"],MORE=3,LATE=1500,BEGUN=6;
 const calm=matchMedia("(prefers-reduced-motion:reduce)");
 let list=null;
-const listed=()=>list||=fetch("/img/pet/pet.json").then(reply=>reply.ok?reply.json():{}).catch(()=>({}));
+// The server may only be busy. Then the next character asks again.
+const listed=()=>list||=fetch("/img/pet/pet.json").then(reply=>reply.ok?reply.json():Promise.reject()).catch(()=>{list=null;return {};});
 
 // watched() tells whether anybody can see her. shown(on) says whether the film or the still is to be seen.
 export function film(canvas,{watched,shown}){
   const pen=canvas.getContext("2d"),failed=new Set();
-  let index=null,who="",clips={},want="idle",turn="",soon=0,held=false,now="",way=0,frame=0,timer=0,job=0;
+  let index=null,who="",clips={},want="idle",turn="",soon=0,held=false,now="",way=0,frame=0,timer=0,job=0,spared=false;
   const entry=state=>index?.characters?.[who]?.[state];
   const ready=state=>!!clips[state]?.picture;
 
@@ -92,7 +94,7 @@ export function film(canvas,{watched,shown}){
   document.addEventListener("visibilitychange",()=>{if(!document.hidden&&now)beat();});
   calm.addEventListener("change",sync);
 
-  return {
+  const player={
     // The character in use. The sheets of the one before are given back.
     async use(name){
       if(name===who)return;
@@ -100,7 +102,11 @@ export function film(canvas,{watched,shown}){
       Object.keys(clips).forEach(drop);
       who=name;now="";frame=0;
       shown(false);beat();
-      index=await listed();
+      await quiet;
+      // Nothing listed means that the still stays.
+      const known=(spared=sparing())?{}:await listed();
+      if(own!==job)return;
+      index=known;
       // The others follow when they are needed.
       for(const state of new Set(["idle",turn||want]))if(own===job)await bring(state);
       if(own===job)sync();
@@ -136,4 +142,11 @@ export function film(canvas,{watched,shown}){
     },
     knows:state=>!calm.matches&&!!entry(state)&&!failed.has(entry(state).file),
     listed:async state=>Object.values((await listed()).characters||{}).some(own=>own[state])};
+  onFilms(()=>{
+    const name=who;
+    if(!index||!name||sparing()===spared)return;
+    who="";
+    player.use(name);
+  });
+  return player;
 }

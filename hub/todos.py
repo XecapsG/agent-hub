@@ -7,20 +7,21 @@ import re
 import time
 
 from . import alignment, helpers
+from .names import room
 from .store import Problem, require, string
 from .targets import BUILT_IN
 from .work import plain
-from .words import upper
 
 STATES = {"todo": "To do", "doing": "In progress", "waiting": "Waiting for you", "done": "Done", "dropped": "Dropped"}
+SAID = dict(zip(STATES.values(), ("to do", "in progress", "waits for the owner", "done", "dropped")))  # For an AI. The page has the words above.
 VERBS = {"start": "doing", "wait": "waiting", "done": "done", "drop": "dropped", "note": None}
 OPEN, CLOSED = ("doing", "waiting", "todo"), ("done", "dropped")  # In the order in which they are read.
 # How the task pages, made for project boards, name the same things.
 BOARD = {"todo": "queued", "doing": "active", "waiting": "blocked", "done": "done", "dropped": "done"}
 KINDS = {"todo": "assign", "doing": "start", "waiting": "blocked", "done": "done", "dropped": "drop", "": "progress"}
-TITLE, WHO, NOTE, MANY = 60, 40, 500, 40
+TITLE, WHO, NOTE, MANY = room(60), 40, room(500), 40
 IDENT, GONE = re.compile("T[1-9][0-9]*"), " (dropped)"
-UNSORTED = """SELECT id,at FROM seat_messages WHERE seat='host' AND role='owner'
+UNSORTED = """SELECT id,at FROM seat_messages WHERE seat='host' AND role='owner' AND author IS NULL
  AND id NOT IN (SELECT message FROM task_origins WHERE space='host' AND message IS NOT NULL)
  AND id NOT IN (SELECT message FROM todo_log WHERE message IS NOT NULL) ORDER BY id"""
 
@@ -32,7 +33,7 @@ def name(number):
 def line(value, size, what):
     """Only what the page can show in full."""
     value = string(value, 1000).strip()
-    require(plain(value, size) == value, f"{upper(what)} is one line of at most {size} characters, without paths, addresses or backquotes.")
+    require(plain(value, size) == value, f"{what} is one line of at most {size} characters, without paths, addresses or backquotes.")
     return value
 
 
@@ -49,9 +50,9 @@ def said(db, message):
 
 def add(store, actor, titles, message=None, who="", note=""):
     """One or more tasks, all from the same message. Message 0 means that no message asked for them."""
-    titles = [line(t, TITLE, "the title") for t in titles]
+    titles = [line(t, TITLE, "The title") for t in titles]
     require(titles and all(titles) and len(titles) <= MANY and len(set(titles)) == len(titles), "Give each task a title of its own.")
-    who, note, now = line(who, WHO, "the name"), string(note, NOTE).strip(), time.time()
+    who, note, now = line(who, WHO, "The name"), string(note, NOTE).strip(), time.time()
     with store.db(True) as db:
         for title in titles:
             old = db.execute("SELECT id FROM todos WHERE title=? AND state NOT IN ('done','dropped')", (title,)).fetchone()
@@ -74,15 +75,15 @@ def asked(db, idents):
     later = [i for i in idents if known.get(i, {}).get("state") == "later"]
     require(not later, f"The owner put off the question about {', '.join(later)}. Do not ask again: note it with `todo note` and go on with the rest.")
     silent = [i for i in idents if known.get(i, {}).get("state") != "open"]
-    require(not silent, f'No open question mentions {', '.join(silent)}. Say what the owner should do before you mark it as waiting: bin/hub ask host '
-                        f'--question "..." --why "..." --task {' '.join(silent)}')
+    require(not silent, f"No open question mentions {', '.join(silent)}. Say what the owner should do before you mark it as waiting: "
+            f'bin/hub ask host --question "..." --why "..." --task {" ".join(silent)}')
 
 
 def change(store, actor, verb, idents, note=None, who=None, message=None):
     """Move tasks to another state, or only add to them. A message named here belongs to these tasks and needs no new one."""
     state, now = VERBS[verb], time.time()
     note = None if note is None else string(note, NOTE).strip()
-    who = None if who is None else line(who, WHO, "the name")
+    who = None if who is None else line(who, WHO, "The name")
     require(state or note is not None or who is not None or message, "Give --note, --who or --from.")
     found = numbers(idents)
     with store.db(True) as db:
@@ -90,7 +91,7 @@ def change(store, actor, verb, idents, note=None, who=None, message=None):
             said(db, message)
         rows = {r["id"]: r for r in db.execute(f"SELECT * FROM todos WHERE id IN ({','.join('?'*len(found))})", found)}
         missing = [name(n) for n in found if n not in rows]
-        require(not missing, f"There are no such tasks: {', '.join(missing)}")
+        require(not missing, "There are no such tasks: "+", ".join(missing))
         if state == "waiting":
             asked(db, [name(n) for n in found])
         for number in found:
@@ -101,7 +102,7 @@ def change(store, actor, verb, idents, note=None, who=None, message=None):
                         now if after == "doing" != old["state"] else old["started"], now, number))
             db.execute("INSERT INTO todo_log(todo,message,state,who,note,at,actor) VALUES(?,?,?,?,?,?,?)",
                        (number, message or None, state or "", who or "", note or "", now, actor))
-    return [{"id": name(n), "title": rows[n]["title"], "state": STATES[state or rows[n]["state"]]} for n in found]
+    return [{"id": name(n), "title": rows[n]["title"], "state": SAID[STATES[state or rows[n]["state"]]]} for n in found]
 
 
 def nothing(store, actor, spans):
@@ -136,8 +137,8 @@ def listing(store, everything=False):
         from . import asks
         known = asks.naming(db, "host")
     # What the page tells the owner about a task that waits for them. Without a question it tells them nothing to do.
-    asking = {"open": "Question #{}", "later": "Question #{}, put off by the owner", "answered": "Question #{}, answered by the owner, go on", None: "No question mentions it. Ask with bin/hub ask host --task, or decide "
-                                                                                                                                                     "it yourself, or close it"}
+    asking = {"open": "Question #{}", "later": "Question #{}, put off by the owner", "answered": "Question #{}, answered by the owner, go on",
+              None: "No question mentions it. Ask with bin/hub ask host --task, or decide it yourself, or close it"}
 
     def ask(row):
         found = known.get(name(row["id"]), {"state": None, "id": ""})
@@ -145,7 +146,7 @@ def listing(store, everything=False):
     order = OPEN+CLOSED
     shown = sorted((r for r in rows if everything or r["state"] not in CLOSED), key=lambda r: (order.index(r["state"]), r["id"]))
     return {"unsorted": [{"id": r["id"], "at": clock(r["at"])} for r in unsorted],
-            "tasks": [{k: v for k, v in {"id": name(r["id"]), "title": r["title"], "state": STATES[r["state"]], "who": r["who"],
+            "tasks": [{k: v for k, v in {"id": name(r["id"]), "title": r["title"], "state": SAID[STATES[r["state"]]], "who": r["who"],
                                           "since": clock(r["changed"]), "from": source.get(name(r["id"])), "note": r["note"], "ask": ask(r)}.items() if v}
                       for r in shown],
             "closed": sum(r["state"] in CLOSED for r in rows),
@@ -158,8 +159,8 @@ def read(store, messages):
     with store.db() as db:
         for number in numbers(messages):
             said(db, number)
-            row = db.execute("SELECT id,at,text FROM seat_messages WHERE id=?", (number,)).fetchone()
-            found.append({"id": row["id"], "at": clock(row["at"]), "text": row["text"]})
+            row = db.execute("SELECT id,at,text,said FROM seat_messages WHERE id=?", (number,)).fetchone()
+            found.append({"id": row["id"], "at": clock(row["at"]), "text": row["text"], **({"said": row["said"]} if row["said"] else {})})
     return found
 
 
@@ -189,7 +190,7 @@ def board(store):
     owners = {r["id"]: r["who"] or ("" if r["state"] == "todo" else "host") for r in rows}
     tasks = [{"id": name(r["id"]), "title": r["title"]+(GONE if r["state"] == "dropped" else ""), "owner": owners[r["id"]],
               "state": BOARD[r["state"]], "createdAt": r["at"], "updatedAt": r["changed"], "summary": r["note"],
-              "next": ": ".join(filter(None, ("Waiting for you", plain(r["note"], 110)))) if r["state"] == "waiting" else "",
+              "next": ": ".join(filter(None, ("Waiting for you", plain(r["note"], room(110))))) if r["state"] == "waiting" else "",
               "waiting": r["state"] == "waiting", "dropped": r["state"] == "dropped"} for r in rows]
     return tasks, [{"taskId": name(e["todo"]), "at": e["at"], "kind": KINDS[e["state"]], "by": owners[e["todo"]]} for e in log]
 
@@ -201,7 +202,7 @@ def run(store, actor, args):
     if args.verb == "nothing":
         return nothing(store, actor, args.messages)
     if args.verb == "name":
-        return helpers.name(store, args.agent, line(args.name, WHO, "the name"))
+        return helpers.name(store, args.agent, line(args.name, WHO, "The name"))
     if args.verb == "read":
         return read(store, args.messages)
     if args.verb == "list":

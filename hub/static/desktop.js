@@ -1,15 +1,16 @@
 // The Windows program: whether this page runs inside it, its button for a new version, and its row in the settings.
-import {tr} from "./lang.js";
+import {language,tr} from "./lang.js";
 import {age,api} from "./ui.js";
 
 const HUB=document.documentElement.dataset.hub,SETUP=HUB.toUpperCase()+"-Setup.exe";
 export const DESKTOP=new RegExp("\\b"+HUB+"(-desktop)?/","i").test(navigator.userAgent);
 // Only the workbench window has this bridge, and only from 1.0.1 on: read the state, look now, install what is ready.
 const desk=DESKTOP&&window[HUB+"Update"]||null;
-const PLACE=HUB+"-restart"+(desk?"":"-small"),MINE=new RegExp("^"+HUB+"-(draft-.+|decide|floating)$");
+const PLACE=HUB+"-restart"+(desk?"":"-small"),MINE=new RegExp("^"+HUB+"-(window|floating)$");
 let now=null,draw=()=>{},restart=()=>{};
 
-// A refresh keeps unsent words in the memory of this tab, which ends with the program. boot.js brings them back.
+// The memory of this tab ends with the program. boot.js brings back what stands there: the name of the window, which its unsent words belong to,
+// and the mini chat.
 function putAside(){
   try{
     const items={...JSON.parse(localStorage.getItem(PLACE))?.items};
@@ -20,10 +21,13 @@ function putAside(){
 }
 
 // settle(word) keeps everything a refresh would lose, or says why not. waits() is the reason alone, keep() stores the drafts.
-export function startDesktop({settle,waits,keep,toast}){
+// reload() is a refresh that keeps them, and nothingLost() tells whether nobody would miss anything after it.
+export function startDesktop({settle,waits,keep,toast,nothingLost,reload}){
   if(!DESKTOP)return;
   const line=new BroadcastChannel(HUB+"-restart");
   addEventListener("beforeunload",()=>{keep();putAside();});
+  // The language was changed in the other window. This one follows, unless something here would be lost.
+  addEventListener("storage",e=>{if(e.key===HUB+"-language"&&e.newValue!==language&&nothingLost())reload();});
   if(!desk){
     // The small window ends together with the program. It has something against it, or puts its words aside.
     line.onmessage=({data})=>{

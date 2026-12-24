@@ -199,7 +199,7 @@ class DemoTests(unittest.TestCase):
 
         # Everything a page can read.
         answers = {}
-        api = ["ultra/host/dashboard", "usage", "look", "contexts", "rules", "rules/1", "collaboration", "load", "git", "dashboard", "asks", "reports", "overview", "pet", "client",
+        api = ["ultra/host/dashboard", "usage", "look", "contexts", "rules", "rules/1", "collaboration", "load", "git", "files", "mcp", "dashboard", "asks", "reports", "overview", "pet", "client",
                "health/sessions", "pictures/pixel", "pictures/pixel/hero-1", "plans/1",
                *(f"{name}/{space}" for name in ("alignment", "overview", "brief") for space in SPACES),
                *(f"{name}/{space}/{end}" for space in SPACES for name, end in (("ultra", "index"), ("alignment", "others"), ("brief", "export")))]
@@ -294,8 +294,7 @@ class DemoTests(unittest.TestCase):
         demo.until(lambda: "The new hero is in" in demo.words("/api/reports"), "the report after a decision")
         demo.until(lambda: "The scene for level 2 is finished" in demo.words("/api/reports"), "a report by itself", 40)
         said = {chat: demo.texts(chat) for chat in CHATS}
-        # The frame around a decision and the notes of the Hub about a stand-in are sentences of the server.
-        said["pixel"] = re.sub(r"\[Decision\] [^ ]*", "", said["pixel"])
+        # The notes of the Hub about a stand-in are sentences of the server.
         said["journal"] = said["journal"].replace(content_begun(), "")
         self.assertEqual({chat: chinese.findall(text) for chat, text in said.items() if chinese.search(text)}, {})
         for report in demo.json("/api/reports")["items"]:

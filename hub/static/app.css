@@ -389,6 +389,14 @@ progress {
   margin-bottom: .65rem;
 }
 
+.column.over {
+  outline: 2px solid var(--space, var(--line));
+}
+
+@media(hover:hover) {
+  .column [draggable=true] { cursor: grab; }
+}
+
 .column .card {
   padding: .7rem;
 }
@@ -1003,6 +1011,8 @@ body[data-view=briefing] .pill:is([data-state="Running"],[data-state="Recently a
 .picked-file button:last-child {grid-column:3;font-size:1.1rem}
 .picked-file progress {grid-column:1/-1;width:100%;height:4px;accent-color:#ffbe8b}
 .picked-file[data-failed] small {color:#ff9d8a;opacity:1}
+.composer .picked-file[data-failed] {max-width:100%;width:min(100%,34rem)}
+.picked-file[data-failed] small {max-width:none;white-space:normal}
 .composer[data-drop] {outline:2px dashed #ffbe8b;outline-offset:3px}
 .attachment-tray img {width:3.6rem;height:3.6rem;object-fit:contain}
 .media-preview {width:min(92vw,1100px);border:1px solid var(--line);color:var(--text);background:var(--panel-solid);border-radius:16px;padding:1rem;max-height:90dvh}

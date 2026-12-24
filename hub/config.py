@@ -1,4 +1,5 @@
 """The settings: config/hub.json over the defaults below, which name nobody and nothing of one server."""
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -34,6 +35,34 @@ def either(chinese, english):
     return chinese if tongue() == "zh" else english
 
 
+@cache
+def answers():
+    """The English of what the server says, from the second table of the page: [(pattern, places, English)], the most exact first."""
+    found = {}
+    for path in (ROOT/"hub/static/english.js", ROOT/"private/english.js"):
+        table = path.read_text().partition("\n},{")[2] if path.is_file() else ""
+        found |= {json.loads(m[1]): json.loads(m[2]) for m in re.finditer(r'^("(?:[^"\\]|\\.)*"):("(?:[^"\\]|\\.)*"),?$', table, re.M)}
+    bare = lambda key: re.sub(r"\{\d\}", "", key)
+    return [(re.compile("(.*?)".join(map(re.escape, re.split(r"\{\d\}", key))), re.S), re.findall(r"\{(\d)\}", key), found[key])
+            for key in sorted(found, key=lambda key: ("{" in key, -len(bare(key))))]
+
+
+def english(text):
+    """What the page says in both languages, for an AI or a terminal. The same as say() in hub/static/lang.js. Unknown words stay as they are."""
+    if not re.search(r"[\u3001-\u9fff\uff00-\uffef]", text):
+        return text
+    for pattern, places, meaning in answers():
+        if found := pattern.fullmatch(text):
+            values = dict(zip(places, found.groups()))
+
+            def fill(m):
+                value = values[m[1]]
+                return (m[3] if value == "1" else m[4]) if m[3] is not None else english(value) if m[2] == "~" else \
+                    value[:1].upper()+value[1:] if m[2] == ">" else value[:1].lower()+value[1:] if m[2] == "<" else value
+            return re.sub(r"\{(\d)([<>~]|:([^|}]*)\|([^}]*))?\}", fill, meaning)
+    return text
+
+
 def listen(origin, owners, tcp=None):
     """Where to listen: 127.0.0.1:PORT, or None for the UNIX socket. Refuses what would carry the key in the open."""
     def fits(ok, what):
@@ -53,7 +82,7 @@ def listen(origin, owners, tcp=None):
 
 NO_WAY = ('config/hub.json does not say how to sign in, or says it wrong. Write "sign_in": "device" (sign in once, the Hub remembers the device). '
           'Write "sign_in": "tailscale" only when Tailscale Serve stands in front.')
-NOBODY = ("config/hub.json names no owners, so nobody can sign in yet. Copy config/example.json to config/hub.json and put your name into owners.")
+NOBODY = ("config/hub.json names no owners, so nobody can sign in yet. Run bin/hub setup, or copy config/example.json to config/hub.json and put your name into owners.")
 
 
 def installed():
@@ -65,7 +94,7 @@ def installed():
     except FileNotFoundError:
         given = {}
     return {"brand": given.get("brand", "Agent Hub"), "slug": given.get("slug", "agents"), "address": given.get("address", ""),
-            "sign_in": given.get("sign_in"), "project_root": given.get("project_root", ""), "heard": given.get("heard", []), "page": given.get("page", ""), "language": given.get("language", "English"), "claude_only": given.get("claude_only", []), "rules": given.get("rules", ""),
+            "sign_in": given.get("sign_in"), "project_root": given.get("project_root", ""), "heard": given.get("heard", []), "page": given.get("page", ""), "prompts": given.get("prompts", ""), "shown": given.get("shown", ""), "as_is": given.get("as_is", []), "terms": given.get("terms", ""), "morning": given.get("morning", {}), "language": given.get("language", "English"), "claude_only": given.get("claude_only", []), "rules": given.get("rules", ""),
             "workspaces": given.get("workspaces", ALONE), "ledger": given.get("ledger", {}),
             "usage": {"skip": ["backups"], "balance": "", "payer": "", "notes": {}, **given.get("usage", {})}}
 

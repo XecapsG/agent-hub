@@ -2,6 +2,7 @@
 // in folds, so none of them looks like the reply to a question. When the owner writes meanwhile, the notes from then on get
 // a fold of their own below that message: the work goes on where the owner looks.
 import {formats,many,tr} from "./lang.js";
+import {ownFirst,whenShown} from "./shown.js";
 const clock=formats.time;
 const SHOWN=3,MOST=4,SOON=8000,LONG=60000;
 const make=(tag,name,...inside)=>{const el=document.createElement(tag);el.className=name;el.append(...inside);return el;};
@@ -19,8 +20,8 @@ function lasted(ms){
   return minutes<60?tr`${minutes} min`:tr`${Math.floor(minutes/60)} h${minutes%60?" "+tr`${minutes%60} min`:""}`;
 }
 // The first words of an owner message, as a reminder of which one it was.
-function words({text,files=[]}){
-  const line=text.split("\n").map(flat).find(Boolean)||files[0]?.name||tr`Message`;
+function words({text,said,files=[]}){
+  const line=ownFirst(text,said).split("\n").map(flat).find(Boolean)||files[0]?.name||tr`Message`;
   return (files.some(f=>f.image)?"▧ ":files.length?"▤ ":"")+line.slice(0,80);
 }
 // Put these elements into the box in this order and move only what stands elsewhere.
@@ -28,7 +29,7 @@ function place(box,wanted,at){
   for(const el of wanted)if(el===at)at=at.nextSibling;else box.insertBefore(el,at);
 }
 
-export function pieces(log){
+export function pieces(log,about,translated){
   let folds=new Set(),busy=false,running=null;
   // While the running fold is in view, the line over the conversation need not say the same.
   const said=on=>log.closest(".conversation")?.classList.toggle("shows-work",on);
@@ -59,7 +60,7 @@ export function pieces(log){
   }
   // `more`: the work goes on in another fold further down. `from` and `till`: how long the session was at this part.
   function paint(notes,{answer,over,more,from,till,above},used,held){
-    const f=fold(notes,used),state=answer||more?"done":busy&&!over?"busy":"left",who=notes[0].message.by==="codex"?"Codex ":"",last=flat(notes.at(-1).message.text);
+    const f=fold(notes,used),state=answer||more?"done":busy&&!over?"busy":"left",who=notes[0].message.by==="codex"?"Codex ":"",last=notes.at(-1).message.text;
     const quiet=state==="done";
     // Whoever has the notes open reads on in the next fold.
     if(!f.state&&above?.open&&!answer)f.el.open=true;
@@ -67,8 +68,7 @@ export function pieces(log){
     for(const note of notes)note.fold=f;
     place(f.body,notes.map(t=>t.block),f.body.firstChild);
     say(f.name,who+(state==="busy"?tr`Busy`:tr`Steps`+" · "+tr`${notes.length} ${many(notes.length,"step","steps")}${quiet?" · "+lasted(till-from):""}`));
-    say(f.now,quiet?"":last);
-    f.now.title=quiet?"":last;
+    if(f.last!==(quiet?"":last))whenShown(f.now,f.last=quiet?"":last,about,text=>{say(f.now,flat(text));f.now.title=flat(text);},{base:translated});
     say(f.tag,more?tr`goes on below ↓`:{busy:tr`Progress, not an answer`,left:tr`No answer yet`,done:""}[state]);
     // Someone who reads in the middle of the notes keeps them open.
     if(answer&&!f.answered&&f.el!==held)f.el.open=false;
@@ -83,7 +83,7 @@ export function pieces(log){
     let text="";
     if(answer)text=named?tr`See the answer ↓`:"";
     else if(step==="stored")text=during||age>SOON?tr`Not delivered yet, saved`:"";
-    else if(busy&&step==="seen"&&(passed||during&&turn.followed))text=(tr`Seen`+" · "+tr`Working`);
+    else if(busy&&step==="seen"&&(passed||during&&turn.followed))text=(tr`Seen`+" · "+tr`Busy`);
     else if(busy)text=during?(step==="seen"?tr`Seen`:tr`Delivered`)+" · "+tr`will answer after the current work`:"";
     else if(age>LONG)text=((step==="seen"?tr`Seen`:tr`Delivered`)+" · "+tr`No answer yet`);
     if(turn.said===text)return;
@@ -133,7 +133,8 @@ export function pieces(log){
 
   // Numbers, not arrival, decide the order. So late, repeated and older messages all end in the same picture.
   // `held` is what the reader is in the middle of.
-  function arrange(turns,held){
+  // `since` has a line that stands before everything from its time on, once something older is there to see.
+  function arrange(turns,held,since){
     const all=[...turns.values()].filter(t=>t.n).sort((a,b)=>a.n-b.n);
     if(!all.length)return;
     const line=[],used=new Set(),waiting=[];
@@ -183,6 +184,10 @@ export function pieces(log){
     }
     if(piece.length)close(null);
     for(const {turn,during,passed} of waiting)mark(turn,{during,passed});
+    if(since){
+      const next=all.find(t=>t.at>=since.since),at=next?line.findIndex(el=>el===next.block||el.contains(next.el)):line.length;
+      if(at>0)line.splice(at,0,since.line);else since.line.remove();
+    }
     place(log,line,log.querySelector(".welcome").nextSibling);
     for(const old of folds)if(!used.has(old))old.el.remove();
     folds=used;

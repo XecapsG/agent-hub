@@ -14,22 +14,29 @@ here writes to a board or approves a permission request, and no answer never cou
 
 What the owner already said in the chat needs no delivery: the controller closes the entry with those words, the page shows
 them as the controller's note, and the owner can put the entry back.
+
+`said` holds the owner's words before the page put them into English. The page shows them, and so does `hub todo read`. The
+message to the chat has only the English.
 """
 from collections import Counter
 from datetime import datetime
 import json
+import math
 import re
 import time
 
 from . import alignment, deliveries, reports
-from .collaboration import board, cards
+from .collaboration import board, cards, root_for
+from .config import english
+from .extras import extra
+from .names import room
+from .readonly import file_state
 from .store import Problem, dump, require, string
 from .system import timestamp
 from .targets import HUB, TARGETS, shown, workspaces
-from .words import upper
 
 HOLD, OPEN, BATCH, RECENT, NOTES = 20, 20, 10, 30, 20
-QUESTION, OPTION, WHY, LINE, WORDS = 120, 40, 300, 200, 16000  # An answer may be a whole report. The page has the same number.
+QUESTION, OPTION, WHY, LINE, WORDS = room(120), room(40), room(300), room(200), 16000  # An answer may be a whole report. The page has the same number.
 RUN, RUNS = 1000, 5  # Commands that the owner copies into a terminal. The Hub only shows them.
 WAITING = "decided IS NULL AND withdrawn IS NULL"
 DROPPED = 0  # The choice Never mind of a board decision. Options count from 1.
@@ -52,7 +59,15 @@ def line(value, limit, name, required=False, breaks=False):
     value = string(value, 20000).strip()
     require(value or not required, f"Please write {name}.")
     require(len(value) <= limit and all(c.isprintable() or breaks and c == "\n" for c in value),
-            f"{upper(name)}: at most {limit} characters{'.' if breaks else ', in one line.'}")
+            f"{name[0].upper()+name[1:]}: at most {limit} characters"+("." if breaks else ", in one line."))
+    return value
+
+
+def typed(value, name, required=False):
+    """What the owner wrote on the page, which shows these sentences in its own language."""
+    value = string(value, 20000).strip()
+    require(value or not required, f"Please write {name}.")
+    require(len(value) <= WORDS and all(c.isprintable() or c == "\n" for c in value), f"{name}: at most {WORDS} characters.")
     return value
 
 
@@ -129,7 +144,7 @@ def answered(store, seat, number, words):
         if not row:
             raise Problem(409, "No open question has this number. The owner may have answered on the page: see --list.")
         # What the Hub itself put into the chat for the owner says nothing about this question.
-        if not db.execute("SELECT 1 FROM seat_messages WHERE seat=? AND role='owner' AND at>? AND id NOT IN (SELECT message FROM asks "
+        if not db.execute("SELECT 1 FROM seat_messages WHERE seat=? AND role='owner' AND author IS NULL AND at>? AND id NOT IN (SELECT message FROM asks "
                           "WHERE message IS NOT NULL UNION SELECT message FROM ask_notes WHERE message IS NOT NULL)",
                           (seat, row["at"])).fetchone():
             raise Problem(409, "The owner has not said anything in this chat since the question, and nobody else may answer it.")
@@ -162,17 +177,18 @@ def listing(store, seat):
         settled = db.execute(ANSWERED.format("AND a.seat=?"), (seat, 10)).fetchall()
     return {"waiting": [{"id": r["id"], "question": r["question"], "asked": clock(r["at"]), "until": clock(r["until"]),
                          "overdue": bool(r["until"] and r["until"] < now), "later": str(r["id"]) in later,
-                         "notes": [{**note, "at": clock(note["at"])} for note in notes.get(str(r["id"]), ())]} for r in waiting],
+                         "notes": [{"owner": note["owner"], "text": note["text"], "at": clock(note["at"])} for note in notes.get(str(r["id"]), ())]} for r in waiting],
             # An answer the owner can still take back is not an answer yet.
-            "answered": [{"id": r["id"], "question": r["question"], "choice": chosen(r), "words": r["words"], "at": clock(r["decided"])}
+            "answered": [{"id": r["id"], "question": r["question"], "choice": english(chosen(r)), "words": r["words"], "at": clock(r["decided"])}
                          for r in settled if reached(r) != "held"]}
 
 
 def asides(db):
     """Entries the owner put off, and what was said about each entry, both by the name of the entry."""
     notes = {}
-    for row in db.execute("SELECT entry,owner,text,at FROM ask_notes ORDER BY id"):
-        notes.setdefault(row["entry"], []).append({"owner": bool(row["owner"]), "text": row["text"], "at": row["at"]})
+    for row in db.execute("SELECT entry,owner,text,at,said FROM ask_notes ORDER BY id"):
+        notes.setdefault(row["entry"], []).append({"owner": bool(row["owner"]), "text": row["text"], "at": row["at"],
+                                                     **({"said": row["said"]} if row["said"] else {})})
     return {row["entry"] for row in db.execute("SELECT entry FROM ask_later")}, notes
 
 
@@ -192,6 +208,25 @@ def naming(db, space):
     return found
 
 
+known = {}  # Board file: its state on disk and the decisions in it.
+
+
+def pending(store, cfg, space):
+    """The decisions on one board. Every open page asks four times a minute, so a board is read again only after its file changed."""
+    path = root_for(cfg, space)/extra(space).board
+    state, seen = file_state(path), known.get(path)
+    if not seen or seen[0] != state:
+        rows = []
+        for task, card in cards(board(store, cfg, space), space, math.inf):
+            if question := deliveries.decision(task):
+                raw = task.get("pending_decision_json", task.get("pendingDecision"))
+                asked = timestamp(raw.get("at", raw.get("askedAt"))) if isinstance(raw, dict) else None
+                rows.append({"key": deliveries.fingerprint([space, card["id"], raw]), "space": space, "seat": space, "question": question,
+                             "asked": asked, "changed": card["at"], "tasks": [{"id": card["id"], "title": card["title"]}]})
+        seen = known[path] = state, rows
+    return seen[1]
+
+
 def boards(store, cfg, now):
     """Open decisions on the boards, without those the owner has answered. Also the workspaces that cannot be read."""
     found, read, unread = {}, [], []
@@ -199,16 +234,9 @@ def boards(store, cfg, now):
         if space == "host":
             continue
         try:
-            for task, card in cards(board(store, cfg, space), space, now):
-                question = deliveries.decision(task)
-                if question:
-                    raw = task.get("pending_decision_json", task.get("pendingDecision"))
-                    asked = timestamp(raw.get("at", raw.get("askedAt"))) if isinstance(raw, dict) else None
-                    key = deliveries.fingerprint([space, card["id"], raw])
-                    found[key] = {"key": key, "space": space, "seat": space, "question": question, "asked": asked,
-                                  "changed": card["at"], "tasks": [{"id": card["id"], "title": card["title"]}]}
+            found.update((item["key"], dict(item)) for item in pending(store, cfg, space) if item["changed"] <= now+30)
             read.append(space)
-        except Problem:
+        except (Problem, OSError):
             unread.append(space)
     with store.db() as db:
         handled = {r["board"]: r["seat"] for r in db.execute("SELECT board,seat FROM asks WHERE board IS NOT NULL AND cleared IS NULL")}
@@ -244,18 +272,22 @@ def overview(store, cfg):
                   "public": bool(r["public"]), "space": chats[r["seat"]], "options": json.loads(r["options"]), "runs": json.loads(r["runs"]),
                   "tasks": json.loads(r["tasks"]), "pictures": reports.shown(db, "ask_pictures", r["id"]),
                   "later": str(r["id"]) in later, "notes": notes.get(str(r["id"]), [])} for r in rows]
-        decided = [{**{k: r[k] for k in ("id", "seat", "question", "words", "decided", "delivered")}, "space": workspace(r["seat"]),
+        decided = [{**{k: r[k] for k in ("id", "seat", "question", "words", "said", "board", "decided", "delivered")}, "space": workspace(r["seat"]),
                     "choice": chosen(r), "state": reached(r)} for r in db.execute(ANSWERED.format(""), (RECENT,))]
     return {"asked": asked, "boards": [{**item, "later": item["key"] in later, "notes": notes.get(item["key"], [])} for item in found], "unread": unread, "decided": decided, "hold": HOLD}
+
+
+def original(body):
+    return string(body.get("said", ""), WORDS).strip()
 
 
 def answers(value):
     require(isinstance(value, list) and 1 <= len(value) <= 40)
     for item in value:
-        require(isinstance(item, dict) and set(item) in ({"id", "choice", "words"}, {"key", "choice", "words"}))
+        require(isinstance(item, dict) and set(item)-{"said"} in ({"id", "choice", "words"}, {"key", "choice", "words"}))
         require(type(item.get("id", 1)) is int and re.fullmatch("[0-9a-f]{64}", str(item.get("key", "0"*64))))
         require(item["choice"] is None or type(item["choice"]) is int)
-        item["words"] = line(item["words"], WORDS, "your note", breaks=True)
+        item["words"], item["said"] = typed(item["words"], "your note"), original(item)
         require(item["choice"] is not None or item["words"], "Pick an option or write a line.")
     return value
 
@@ -267,14 +299,14 @@ def decide(store, cfg, actor, body):
         return undo(store, actor, body["undo"])
     if set(body) == {"entry", "later"}:
         return put_off(store, cfg, body["entry"], body["later"])
-    if set(body) == {"entry", "question"}:
-        return ask_back(store, cfg, actor, body["entry"], body["question"])
+    if set(body)-{"said"} == {"entry", "question"}:
+        return ask_back(store, cfg, actor, body["entry"], body["question"], original(body))
     require(set(body) == {"answers"})
     items, saved, refused = answers(body["answers"]), [], []
     found = {item["key"]: item for item in boards(store, cfg, now)[0]} if any("key" in item for item in items) else {}
     with store.db(True) as db:
         for item in items:
-            given = (item["choice"], item["words"], now, actor)
+            given = (item["choice"], item["words"], item["said"], now, actor)
             if "key" in item:
                 source = found.pop(item["key"], None)
                 # Two devices may answer the same one.
@@ -282,8 +314,8 @@ def decide(store, cfg, actor, body):
                     refused.append({"key": item["key"], "reason": "It is no longer on the task board, or it was just answered."})
                     continue
                 require(item["choice"] in (None, DROPPED))
-                number = db.execute("INSERT INTO asks(seat,question,options,tasks,at,actor,board,choice,words,decided,decider) "
-                                    "VALUES(?,?,'[]',?,?,'board',?,?,?,?,?)",
+                number = db.execute("INSERT INTO asks(seat,question,options,tasks,at,actor,board,choice,words,said,decided,decider) "
+                                    "VALUES(?,?,'[]',?,?,'board',?,?,?,?,?,?)",
                                     (source["seat"], source["question"], dump(source["tasks"]), source["asked"] or source["changed"],
                                      item["key"], *given)).lastrowid
             else:
@@ -293,7 +325,7 @@ def decide(store, cfg, actor, body):
                     refused.append({"id": number, "reason": "This was already answered, or the controller took it back."})
                     continue
                 require(item["choice"] is None or 1 <= item["choice"] <= len(json.loads(row["options"])))
-                db.execute("UPDATE asks SET choice=?,words=?,decided=?,decider=? WHERE id=?", (*given, number))
+                db.execute("UPDATE asks SET choice=?,words=?,said=?,decided=?,decider=? WHERE id=?", (*given, number))
             db.execute("DELETE FROM ask_later WHERE entry=?", (item.get("key", str(number)),))
             saved.append(number)
     return {"saved": saved, "refused": refused}
@@ -332,16 +364,16 @@ def put_off(store, cfg, name, later):
     return {"later": later}
 
 
-def ask_back(store, cfg, actor, name, text):
+def ask_back(store, cfg, actor, name, text, said=""):
     """Ask first. The entry stays open and moves up again. release() sends the text."""
-    text = line(text, WORDS, "your question", True, breaks=True)
+    text = typed(text, "your question", True)
     found = on_board(store, cfg, name)
     with store.db(True) as db:
         seat, about = found or asked(db, name)
         if db.execute("SELECT 1 FROM ask_notes WHERE entry=? AND owner=1 AND text=? AND message IS NULL", (str(name), text)).fetchone():
             raise Problem(409, "This is already being sent.")
-        db.execute("INSERT INTO ask_notes(entry,seat,owner,about,text,at,actor) VALUES(?,?,1,?,?,?,?)",
-                   (str(name), seat, about, text, time.time(), actor))
+        db.execute("INSERT INTO ask_notes(entry,seat,owner,about,text,at,actor,said) VALUES(?,?,1,?,?,?,?,?)",
+                   (str(name), seat, about, text, time.time(), actor, said))
         db.execute("DELETE FROM ask_later WHERE entry=?", (str(name),))
     return {"asked": name}
 
@@ -357,7 +389,7 @@ def undo(store, actor, number):
                        (str(number), noted["seat"], f"#{number} {noted['question']}",
                         f"You noted “{noted['words']}”, but that is not my answer. This is still open.", time.time(), actor))
         if not (db.execute(f"DELETE FROM asks WHERE {held} AND board IS NOT NULL", (number,)).rowcount or
-                db.execute(f"UPDATE asks SET choice=NULL,words='',decided=NULL,decider=NULL WHERE {held}", (number,)).rowcount):
+                db.execute(f"UPDATE asks SET choice=NULL,words='',said='',decided=NULL,decider=NULL WHERE {held}", (number,)).rowcount):
             raise Problem(409, "The decision has reached the chat and cannot be undone. To change it, say so in the chat.")
     return {"undone": number}
 
@@ -386,17 +418,22 @@ def message(rows):
         # An answer reaches no further than what the owner was shown.
         terms = [*([f"costs {row['costs']}"] if row["costs"] else []), *(["goes public on the internet"] if row["public"] else [])]
         if terms:
-            lines.append(f"Stated with the question: {', '.join(terms)}")
+            lines.append("Stated with the question: "+", ".join(terms))
         if tasks and not row["board"]:
             lines.append(f"Tasks: {tasks}")
         parts.append("\n".join(lines))
-    return f"[Decision] {"\n\n".join(parts)}\n\nThis only answers the questions above. It approves no other spending, publishing, deleting or permissions."
+    return "[DECISION] "+"\n\n".join(parts)+"\n\nThis answers only the question above. It approves no other spending, publishing, deletion or rights."
+
+
+def before(rows):
+    """What the owner said before it became English, as `said` of the message with these answers."""
+    return "\n\n".join((f"#{row['id']} " if len(rows) > 1 else "")+row["said"] for row in rows if row["said"]) or None
 
 
 def question(row):
-    how = (f'Add the explanation to this entry with `{HUB} ask {row['seat']} --explain {row['entry']} "..."`. There is no need for another question.'
+    how = (f"Add the explanation to this entry with `{HUB} ask {row['seat']} --explain {row['entry']} \"...\"`, not as another question."
            if len(row["entry"]) < 64 else "Please explain it in the chat.")
-    return f"[A question first] {row['about']}\nI say: {row['text']}\n\nThis is not an answer. It stays open. {how}"
+    return f"[QUESTION BACK] {row['about']}\nThe owner asks: {row['text']}\n\nThis is not an answer. It stays open. "+how
 
 
 def release(store, now=None):
@@ -405,21 +442,23 @@ def release(store, now=None):
     A question back goes out at once, as a message of its own."""
     from controller import bridge
     now = now or time.time()
-    due, back = f"{HELD} AND decided<=?", "owner=1 AND message IS NULL"
-    put = "INSERT INTO seat_messages(seat,role,text,at,final) VALUES(?,'owner',?,?,1)"
+    # A time that lies ahead comes from a clock that was set back since. The answer does not wait until the clock is there again.
+    due, back = f"{HELD} AND (decided<=? OR decided>?)", "owner=1 AND message IS NULL"
+    edges = now-HOLD, now+HOLD
+    put = "INSERT INTO seat_messages(seat,role,text,at,said,final) VALUES(?,'owner',?,?,?,1)"
     with store.db() as db:
         seats = [r["seat"] for r in db.execute(f"SELECT seat FROM asks WHERE {due} UNION SELECT seat FROM ask_notes WHERE {back}",
-                                               (now-HOLD,))]
+                                               edges)]
     for target in seats:
         # Without a running session the answer stays here, and the owner can still change it.
         if target not in TARGETS or not bridge.there(store, target):
             continue
         with store.db(True) as db:
             for row in db.execute(f"SELECT * FROM ask_notes WHERE {back} AND seat=? ORDER BY id", (target,)).fetchall():
-                number = db.execute(put, (target, question(row), now)).lastrowid
+                number = db.execute(put, (target, question(row), now, row["said"] or None)).lastrowid
                 db.execute("UPDATE ask_notes SET message=? WHERE id=?", (number, row["id"]))
-            rows = db.execute(f"SELECT * FROM asks WHERE {due} AND seat=? ORDER BY decided,id LIMIT ?", (now-HOLD, target, BATCH)).fetchall()
+            rows = db.execute(f"SELECT * FROM asks WHERE {due} AND seat=? ORDER BY decided,id LIMIT ?", (*edges, target, BATCH)).fetchall()
             rows = together(rows)
             if rows:
-                number = db.execute(put, (target, message(rows), now)).lastrowid
+                number = db.execute(put, (target, message(rows), now, before(rows))).lastrowid
                 db.executemany("UPDATE asks SET message=? WHERE id=?", [(number, r["id"]) for r in rows])

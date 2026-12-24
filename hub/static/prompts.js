@@ -1,0 +1,176 @@
+// The mode for speaking Chinese to English-speaking AIs: what the owner says or types in Chinese goes out as the English prompt that they meant. controller/english.py writes it.
+// `prompts` of the settings offers it: "en" starts with it on, "as-said" with it off. The choice stays in this browser.
+// Every field whose text goes to an AI uses promptSwitch(), tongue() and, outside the chats, gate().
+import {say,tr} from "./lang.js";
+import {asIs,chineseView} from "./shown.js";
+const KEY=document.documentElement.dataset.hub+"-english",AT=KEY+"-at",HAN=/[\u3400-\u9fff]/,shown=new Set();
+const offered=document.documentElement.dataset.prompts;
+// `touched`: when the switch was used last. Words that were taken back before that are no longer held back.
+let on=offered==="en",touched=0;
+function recall(){
+  try{on=(localStorage.getItem(KEY)||offered)==="en";touched=Number(localStorage.getItem(AT))||0;}catch{/* Private window: the setting of the server. */}
+}
+recall();
+// Chinese always, and English that was spoken once it is a sentence. The server looks again.
+const wanted=(text,spoken=false)=>!!offered&&on&&(HAN.test(text)||spoken&&text.trim().split(/\s+/).length>=5);
+export const state=()=>!offered?"none":on?"on":"off";
+export const chinese=text=>HAN.test(text);
+// The server starts with it on, and here it is switched off: the page says so once something Chinese stands in the draft.
+export const off=(text,about)=>offered==="en"&&!on&&HAN.test(text)&&!asIs(about);
+function paint(button){
+  button.setAttribute("aria-pressed",on);
+  button.textContent=on?tr`ZH→EN`:tr`My words`;
+  button.title=on?tr`Chinese goes out as an English prompt. Click to send your own words`:tr`Your own words go out. Click to send Chinese as an English prompt`;
+  button.setAttribute("aria-label",tr`Turn Chinese into an English prompt`);
+}
+// Cards and forms are drawn anew each time, and a chat keeps its switch while another page is shown. So only what is gone is forgotten.
+function paintAll(){
+  for(const one of shown){const button=one.deref();if(button)paint(button);else shown.delete(one);}
+}
+// `about`: the chat that the field is for. Some are kept as they are, see asIs().
+export function promptSwitch(about){
+  if(!offered||asIs(about))return [];
+  const button=document.createElement("button");
+  button.type="button";
+  button.className="tongue";
+  button.onclick=()=>{
+    on=!on;
+    touched=Date.now();
+    try{localStorage.setItem(AT,touched);localStorage.setItem(KEY,on?"en":"as-said");}catch{/* It holds until the page is loaded again. */}
+    paintAll();
+  };
+  shown.add(new WeakRef(button));
+  paint(button);
+  return [button];
+}
+// The page and the small window of the program are two windows with one choice.
+addEventListener("storage",e=>{
+  if(e.key!==KEY||!e.newValue)return;
+  recall();
+  paintAll();
+});
+
+// The way to the server for a field outside the chats. Its ticket only admits speech and English.
+// `about`: the chat that the words are for, also when they go by the gateway of another one. The server refuses words without it, because what
+// only Claude may read is put into English by Claude too.
+export function gate(about,target="host"){
+  let ticket="";
+  const post=(action,data,signal)=>fetch("/controller/"+action,{method:"POST",mode:"same-origin",redirect:"error",cache:"no-store",signal,
+    headers:{"X-Hub":"1","Content-Type":"application/json"},body:JSON.stringify({...data,target})});
+  const renew=async()=>{
+    try{const res=await post("status",{renew:true},AbortSignal.timeout?.(15000));ticket=res.ok?(await res.json()).ticket:"";}catch{ticket="";}
+  };
+  return {post,renew,about,ticket:()=>ticket};
+}
+
+// The English of a text, or an Error with words for the owner. What was spoken is polished when it is English already.
+// A busy translator, an old ticket and a Hub that is starting again are no failure: the page asks again after these pauses.
+const PAUSES=[0,1000,2000,4000,6000];
+export async function english(text,{post,ticket,renew,about},signal,spoken=false){
+  if(!ticket())await renew();
+  for(let n=0;;n++){
+    let answer,data={};
+    try{
+      answer=await post("voice",{ticket:ticket(),text,about,...spoken?{spoken:"yes"}:{}},signal);
+      data=await answer.json().catch(()=>({}));
+    }catch(err){if(signal?.aborted)throw err;}
+    if(answer?.ok&&typeof data.text==="string")return data.text;
+    if(n===PAUSES.length||answer&&![409,429,502].includes(answer.status))
+      throw Object.assign(new Error(answer?.status===400&&say(data.error)||tr`It could not be put into English, so the Chinese stays.`),{away:!answer});
+    await new Promise(resolve=>setTimeout(resolve,PAUSES[n]));
+    signal?.throwIfAborted();
+    if(answer?.status!==429)await renew();
+  }
+}
+
+// One field whose text goes to an AI. `kept` is plain data that a draft can store: `pairs` of the owner's words and their English, `own`: when
+// the owner took their words back, `failed`: the text that nobody could put into English. All of it ends when the field is empty again.
+const fresh=()=>({pairs:[],own:0,failed:""}),fields=new WeakMap();
+const usable=k=>Array.isArray(k?.pairs)&&k.pairs.every(p=>Array.isArray(p)&&p.length===2&&p.every(t=>t&&typeof t==="string"));
+// Words of a draft with every English part turned back into what the owner said.
+export const unturned=(value,pairs=[])=>pairs.reduceRight((all,[own,words])=>all.replace(words,()=>own),value);
+export function tongue({text,swap,kept,changed=()=>{},hint=()=>{},...way}){
+  const data={...fresh(),...usable(kept)?kept:{}};
+  const plain=asIs(way.about);
+  let coming=null;  // The English of what was just dictated, while it is being written.
+  const held=()=>data.own>touched;
+  const back=value=>unturned(value,data.pairs);
+  const forth=value=>data.pairs.reduce((all,[own,words])=>all.replace(own,()=>words),value);
+  function offer(){
+    const translated=back(text.value)!==text.value;
+    swap.hidden=!translated&&(plain||forth(text.value)===text.value);
+    swap.textContent=translated?tr`Back to my own words`:tr`Use the English`;
+  }
+  function put(value){
+    if(value.length>text.maxLength)throw new Error(tr`The English is longer than the ${text.maxLength} characters allowed here. Please make it shorter.`);
+    text.value=value;
+    text.dispatchEvent(new Event("input"));
+  }
+  const turned=(own,words)=>{
+    own=own.trim();words=words.trim();
+    if(own!==words)data.pairs.push([own,words]);
+    offer();
+    changed();
+  };
+  text.addEventListener("input",()=>{if(!text.value)Object.assign(data,fresh());offer();changed();});
+  swap.onclick=()=>{
+    if(text.readOnly)return;
+    const own=back(text.value),translated=own!==text.value;
+    try{put(translated?own:forth(text.value));}catch(err){return hint(err.message);}
+    data.own=translated&&!chineseView?Date.now():0;  // Taken back on purpose, so it stays as it is until it is sent or the switch is used.
+    changed();
+    text.focus();
+  };
+  // A page in Chinese keeps the words as they were said. Their English is made meanwhile, waits in `pairs` and goes out on sending.
+  function prepare(said){
+    const before=coming?.done,one=coming={said:said=said.trim(),done:english(said,way,undefined,true).then(words=>{if(text.value.includes(said))turned(said,words);})
+      .catch(()=>{/* Sending asks once more. */}).then(()=>before).then(()=>{if(coming===one)coming=null;})};
+  }
+  const use=()=>chineseView&&!plain&&!!offered&&on&&!held()&&data.failed!==text.value.trim();
+  // What of the draft has no English yet.
+  const rest=value=>data.pairs.reduce((all,[own,words])=>(chineseView?all.replace(own,()=>""):all).replace(words,()=>""),value);
+  const field={kept:data,offer,turned,prepare,
+    // What goes out: the draft, in a page in Chinese with the English in the place of the owner's words.
+    words:()=>use()?forth(text.value):text.value,
+    wanted:(value,spoken)=>!plain&&!held()&&wanted(value,spoken),
+    // What the owner said, when the text that goes out is not that.
+    said(){const own=back(text.value).trim();return own===field.words().trim()?undefined:own.slice(0,text.maxLength);},
+    // Before sending: what is still Chinese becomes English. A name may stay Chinese in what is English already.
+    async ready(){
+      const locked=text.readOnly;
+      if(coming&&use()&&text.value.includes(coming.said)){
+        text.readOnly=true;
+        hint(tr`Putting it into English…`);
+        await coming.done;
+        hint("");
+        text.readOnly=locked;
+      }
+      const own=text.value.trim();
+      if(!own||data.failed===own||!field.wanted(rest(own)))return;
+      text.readOnly=true;
+      hint(tr`Putting it into English…`);
+      try{
+        const words=await english(own,way);
+        if(chineseView){
+          if(words.length>text.maxLength)throw new Error(tr`The English is longer than the ${text.maxLength} characters allowed here. Please make it shorter.`);
+          data.pairs=[];
+        }else put(words);
+        turned(own,words);
+        hint("");
+      }catch(err){
+        hint("");
+        if(err.away)throw err;  // Without a network nothing goes out, neither like this nor like that.
+        data.failed=own;  // The next click sends it as it is.
+        changed();
+        throw new Error(tr`${err.message} Click send again to send it as it is.`);
+      }finally{text.readOnly=locked;}
+    },
+    restore(json){
+      try{const old=JSON.parse(json);if(usable(old))Object.assign(data,fresh(),old);}catch{/* Without it the draft is only a text. */}
+      offer();
+    }};
+  fields.set(text,field);
+  offer();
+  return field;
+}
+export const tongueOf=text=>fields.get(text);

@@ -76,12 +76,7 @@ def yes(question, default=True):
 
 def translated(text):
     """A sentence of the server in the language of this terminal. A copy that is English throughout has no such table."""
-    table, key = ROOT/"hub/static/english.js", json.dumps(text, ensure_ascii=False)+":"
-    if config.tongue() == "en" and table.is_file():
-        for row in table.read_text().splitlines():
-            if row.startswith(key):
-                return json.loads(row[len(key):].rstrip().rstrip(","))
-    return text
+    return config.english(text) if config.tongue() == "en" else text
 
 
 # ---- 1. this computer
@@ -370,6 +365,7 @@ def new_project(store, cfg):
     while True:
         folder = ask("Folder of your first project (one that is there, or a new name)", "" if there else "first-project")
         if not folder:
+            say("   "+"Type one of the names above, or a new name.")
             continue
         title = ask("Its name on the page", re.sub(r"[\W_]+", " ", folder).strip().title()[:16].strip())
         purpose = ask("What is it for? One sentence (Enter: you say so in the first message)")

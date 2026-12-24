@@ -1,14 +1,15 @@
 // The moving version of a background picture. It lies exactly over the still, with the same strength behind text.
 // It plays only while somebody can see it. Until it plays, and whenever it cannot, the still stays.
+import {onFilms,quiet,sparing} from "./phone.js";
 import {films,live} from "./scenes.js";
 
 const calm=matchMedia("(prefers-reduced-motion: reduce)"),broken=new Set();
 const wall=document.querySelector("#wall");
-let wanted=null,name="",player=null,layer=null,behind=0,seen=[0,0];
+let wanted=null,name="",player=null,layer=null,behind=0,seen=[0,0],may=false;
 
 // The settings dialog lies beside the picture. Every other dialog covers it, and some show a video themselves.
 const visible=()=>!document.hidden&&!document.querySelector("dialog[open]:not(#sheet)");
-export const allowed=()=>!calm.matches&&!navigator.connection?.saveData;
+export const allowed=()=>!calm.matches;
 
 function stop(){
   if(!layer)return;
@@ -29,7 +30,8 @@ function start(){
 }
 function fail(){broken.add(name);stop();}
 function sync(){
-  if(!wanted||!allowed()||broken.has(name))return stop();
+  if(!may)return;
+  if(!wanted||!allowed()||broken.has(name)||sparing())return stop();
   if(!visible())return player?.pause();
   if(!layer)start();
   player.play();
@@ -50,6 +52,8 @@ setInterval(()=>{
   behind=late?behind+1:0;
   if(behind===3)fail();
 },10000);
+quiet.then(()=>{may=true;sync();});
+onFilms(sync);
 document.addEventListener("visibilitychange",sync);
 calm.addEventListener("change",sync);
 const dialogs=new MutationObserver(sync);

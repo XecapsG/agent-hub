@@ -17,8 +17,8 @@ to decide. So with several projects running at once you can see:
 
 ## Try it in one minute
 
-You need Linux and Python 3.12 or newer (we test with 3.12), or [Windows with WSL 2](#on-windows). There is nothing to install, and no
-account is asked for.
+You need Linux with Git and Python 3.12 or newer, or [Windows with WSL 2](#on-windows). Ubuntu 24.04, Debian 13, Fedora 40 and newer ones bring that
+Python: `/usr/bin/python3 --version` shows it. The Hub itself needs no packages, and no account is asked for.
 
 ```
 git clone https://github.com/XecapsG/agent-hub.git
@@ -58,9 +58,10 @@ The Hub is a Linux program. On Windows it runs in WSL 2, the Linux that Microsof
 
 1. [Install WSL](https://learn.microsoft.com/windows/wsl/install): `wsl --install` in PowerShell as administrator, then restart. That sets up Ubuntu
    with WSL 2.
-2. Open Ubuntu and clone and run the Hub there, in your Linux home folder and not under `/mnt/c`. Files on the Windows drive are
+2. Git and Python have to be inside Ubuntu: those of Windows do not count there. The current Ubuntu brings both.
+3. Open Ubuntu and clone and run the Hub there, in your Linux home folder and not under `/mnt/c`. Files on the Windows drive are
    [slower from Linux](https://learn.microsoft.com/windows/wsl/filesystems).
-3. Open the printed address in your Windows browser. WSL [passes `localhost` on](https://learn.microsoft.com/windows/wsl/networking).
+4. Open the printed address in your Windows browser. WSL [passes `localhost` on](https://learn.microsoft.com/windows/wsl/networking).
 
 The services of `bin/hub setup` need systemd. It is [on by default](https://learn.microsoft.com/windows/wsl/systemd) in the current Ubuntu that
 `wsl --install` sets up. `bin/hub setup --check` says if it is off.
@@ -79,6 +80,8 @@ Two things to know first:
 Every project has one lasting chat with its controller. You can send files and pictures, and add something while it is still working: the
 steps after that stand below your latest message. A sound or a film that it links plays in the chat and can be downloaded. The helpers
 it has started are listed under it. Click the face beside the message box to change the model and the reasoning effort.
+
+What you typed stays until the server has it, also when the page reloads. A running answer can be stopped with one click.
 
 Controllers run on Claude Code. A project can also show sessions of other AIs that it runs itself, such as a reviewer on Gemini or Grok:
 [docs/session-bridge.md](docs/session-bridge.md).
@@ -106,6 +109,23 @@ it. The small round helper opens a mini chat on any page, so you can talk about 
 For pictures there is a page of its own: variants side by side, with buttons to choose one, send it back or discuss it.
 
 ![The list of reports, with a mini chat with another project's controller open on top](docs/pictures/reports.webp)
+
+### One report every morning
+
+If you like, the Hub asks each controller once a day what is finished, what was tried and what came out, and what is stuck, and puts it into one report
+at the hour you choose: `"morning": {"at": "08:00", "zone": "Europe/Berlin"}` in `config/hub.json`.
+
+### Speak your language, while the AIs read English
+
+Two settings for people who read and speak Chinese. With `"prompts": "en"` what you type in Chinese goes out as an English prompt, and your own words
+stay with the message. With `"shown": "zh"` the page shows the English answers, questions and tasks in Chinese, with a button for the original. DeepSeek's
+API translates if you gave its key, or else Claude. So the texts go to that provider, except for projects that you list in `claude_only`:
+[docs/language.md](docs/language.md).
+
+### Files, Git and MCP tools
+
+Three pages that only read: the files of a project, the state of its Git folder, and the MCP servers its AIs can use. Files that usually hold passwords or keys are
+left out.
 
 ### The brief, and somebody to stand in
 
@@ -150,6 +170,7 @@ which does not allow commercial use. The page is in English, and one click in th
 ### On the phone
 
 It is the same page with everything in it. A device signs in once, by link, QR code or a short code, and stays signed in until you remove it.
+Without a network the page says so, and a message goes out by itself once the network is back. The menu has a switch for reading in bright light.
 
 <p align="center">
   <img src="docs/pictures/phone-chat.webp" width="300" alt="A chat on the phone, with a before and after picture and a table">
@@ -222,10 +243,11 @@ The page shows the temperatures and fans that Linux reports. To choose which, an
  one process per chat                 in the folder of the project
 ```
 
-- The server uses only the Python standard library, and one SQLite file holds everything except attachments.
+- The server uses only the Python standard library. One SQLite file, `data/hub.sqlite3`, holds everything except your attachments and your own wallpapers.
+  These lie beside it, and so do the daily copies of the database, in `data/backups`.
 - The page is plain HTML, CSS and JavaScript. There is no build step, and nothing is loaded from other sites.
 - The page and the chats are separate processes. You can restart the page while the AIs go on working.
-- Each project keeps its own task board, `agents/board.json` in its folder. The page reads it and never writes to it.
+- Each project keeps its own task board, `agents/board.json` in its folder (`agents` is `slug` in the settings). The page reads it and never writes to it.
 
 Run the tests with `python3 -m unittest discover -s tests`.
 
@@ -239,6 +261,7 @@ Read [docs/security.md](docs/security.md) before you do that. It also says what 
 ## What is missing
 
 - **Voice input.** The page can record and has the button, but the speech recognition that belongs to it is not part of this version.
+- **An iPhone.** The phone page was checked in Chrome at the size of a phone, not on a real iPhone.
 - **More people.** It is made for one person per server.
 - **Moving characters.** The small figure of each AI is a few still pictures for now, one for each state.
 - **Other systems.** It has been tried on one Linux server, with Chrome, and not yet [on Windows](#on-windows).

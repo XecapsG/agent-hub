@@ -18,7 +18,7 @@
 
 ## 一分钟先看看
 
-有 Linux 和 Python 3.12 或更新的版本就够了（我们用 3.12 测试），[Windows 可以用 WSL 2](#在-windows-上)。什么都不用装，也不需要任何账号。
+需要 Linux、Git 和 Python 3.12 或更新的版本，[Windows 可以用 WSL 2](#在-windows-上)。Ubuntu 24.04、Debian 13、Fedora 40 和更新的系统自带这样的 Python，运行 `/usr/bin/python3 --version` 就能看到版本。Hub 本身不用装别的包，也不需要任何账号。
 
 ```
 git clone https://github.com/XecapsG/agent-hub.git
@@ -26,12 +26,14 @@ cd agent-hub
 bin/hub demo --lang zh
 ```
 
-它会打印两行字，然后一直占着这个终端，直到你按 Ctrl+C：
+它会打印两行英文（终端里的文字都是英文），然后一直占着这个终端，直到你按 Ctrl+C：
 
 ```
-Agent Hub 演示已打开：http://127.0.0.1:8190/
-里面的项目、对话和数字都是编的，不连接任何 AI、账号或网络。按 Ctrl+C 结束，临时文件会一起删掉。
+The Agent Hub demo is open: http://127.0.0.1:8190/
+Its projects, chats and numbers are invented. It connects to no AI, account or network. Ctrl+C ends it and removes its files.
 ```
+
+意思是：演示已经打开，里面的内容都是编的，不连接任何 AI、账号或网络，按 Ctrl+C 结束并删掉临时文件。
 
 接着自己在浏览器里打开这个地址。换端口加 `--port 8191`。如果演示开在远处的服务器上，先在自己电脑上运行 `ssh -L 8190:127.0.0.1:8190 you@server`，再在自己电脑上打开同一个地址。
 
@@ -51,8 +53,9 @@ Agent Hub 演示已打开：http://127.0.0.1:8190/
 Hub 是 Linux 程序。在 Windows 上，它在 WSL 2 里运行，也就是微软给 Windows 10（2004 或更新的版本）和 11 提供的 Linux。
 
 1. [安装 WSL](https://learn.microsoft.com/zh-cn/windows/wsl/install)：用管理员身份打开 PowerShell，运行 `wsl --install`，然后重启。装好的是 Ubuntu 和 WSL 2。
-2. 打开 Ubuntu，在里面克隆和运行 Hub。放在自己的 Linux 主目录里，不要放在 `/mnt/c` 下面：从 Linux 读写 Windows 盘上的文件[比较慢](https://learn.microsoft.com/zh-cn/windows/wsl/filesystems)。
-3. 在 Windows 的浏览器里打开它打印的地址。WSL 会[把 `localhost` 接过去](https://learn.microsoft.com/zh-cn/windows/wsl/networking)。
+2. Git 和 Python 要在 Ubuntu 里面有，Windows 上装的不算。当前版本的 Ubuntu 两样都自带。
+3. 打开 Ubuntu，在里面克隆和运行 Hub。放在自己的 Linux 主目录里，不要放在 `/mnt/c` 下面：从 Linux 读写 Windows 盘上的文件[比较慢](https://learn.microsoft.com/zh-cn/windows/wsl/filesystems)。
+4. 在 Windows 的浏览器里打开它打印的地址。WSL 会[把 `localhost` 接过去](https://learn.microsoft.com/zh-cn/windows/wsl/networking)。
 
 `bin/hub setup` 的后台服务需要 systemd。`wsl --install` 装的当前版 Ubuntu [默认就开着](https://learn.microsoft.com/zh-cn/windows/wsl/systemd)。没开的话，`bin/hub setup --check` 会告诉你。
 
@@ -66,6 +69,8 @@ Hub 是 Linux 程序。在 Windows 上，它在 WSL 2 里运行，也就是微�
 ### 一直在的对话
 
 每个项目有一个长期的对话。可以发文件和图片，它还在做的时候也能补一句，之后的步骤就接在你最新那条下面。它给你的声音和视频能在对话里直接放，也能下载。它开的帮手列在下面。点输入框旁边的头像，可以换模型和思考强度。
+
+你打的字在服务器收到之前一直留着，刷新页面也不会丢。正在写的回答，点一下就能停。
 
 总控用 Claude Code 运行。项目自己开的其他 AI 也能放进来，比如用 Gemini 或 Grok 做审查：[docs/session-bridge.md](docs/session-bridge.md)（英文）。
 
@@ -88,6 +93,18 @@ AI 的问题不会淹没在对话里。每一条都写明为什么要定、花�
 图片另有一页：几个方案并排放，可以选定、退回或者讨论。
 
 ![汇报列表，上面开着和另一个项目总控的小窗](docs/pictures/reports.webp)
+
+### 每天早上一份汇报
+
+需要的话，Hub 每天问一次各个总控：做完了什么，试了什么、结果怎样，卡在哪里，然后在你定的时间合成一份汇报。在 `config/hub.json` 里写 `"morning": {"at": "08:00", "zone": "Asia/Shanghai"}` 就打开。
+
+### 你说中文，AI 用英文干活
+
+有两个设置。写上 `"prompts": "en"`，你用中文打的话会变成英文提示词发出去，原话跟着消息一起保留。写上 `"shown": "zh"`，AI 用英文写的回答、问题和任务在页面上显示成中文，点一下可以看原文。填了 DeepSeek 的密钥就由它的 API 翻译，没有就由 Claude 翻译。也就是说，这些文字会发给那一家；写进 `claude_only` 的项目只交给 Claude。详见 [docs/language.md](docs/language.md)（英文）。
+
+### 文件、Git 和 MCP 工具
+
+三个只读的页面：项目里的文件，Git 文件夹的状态，以及它的 AI 能用哪些 MCP 服务器。通常放密码或密钥的文件不会列出来。
 
 ### 简报，和有人代班
 
@@ -122,7 +139,7 @@ AI 的问题不会淹没在对话里。每一条都写明为什么要定、花�
 
 ### 手机上
 
-同一个页面，功能都在。每台设备用链接、二维码或短码登录一次，之后一直有效，直到你移除它。
+同一个页面，功能都在。每台设备用链接、二维码或短码登录一次，之后一直有效，直到你移除它。没有网络时页面会说明，网络回来后，没发出去的消息会自己发出。菜单里有一个“强光下看”的开关。
 
 <p align="center">
   <img src="docs/pictures/phone-chat.webp" width="300" alt="手机上的对话，有前后对比图和一张表">
@@ -184,10 +201,10 @@ AI 给你写字用的语言由 `config/hub.json` 里的 `language` 决定，和�
  one process per chat                 in the folder of the project
 ```
 
-- 服务器只用 Python 标准库。除了附件，所有内容都在一个 SQLite 文件里。
+- 服务器只用 Python 标准库。除了附件和你自己的壁纸，所有内容都在一个 SQLite 文件 `data/hub.sqlite3` 里。附件和壁纸放在它旁边，数据库每天的备份在 `data/backups`。
 - 页面是普通的 HTML、CSS 和 JavaScript，不用编译，也不从别处加载东西。
 - 页面和对话是分开的进程。重启页面时，AI 照样干活。
-- 每个项目自己维护任务板，就是它文件夹里的 `agents/board.json`。页面只读，不写。
+- 每个项目自己维护任务板，就是它文件夹里的 `agents/board.json`（`agents` 是设置里的 `slug`）。页面只读，不写。
 
 运行测试：`python3 -m unittest discover -s tests`。
 
@@ -200,6 +217,7 @@ AI 给你写字用的语言由 `config/hub.json` 里的 `language` 决定，和�
 ## 还缺什么
 
 - **语音输入。** 页面能录音，也有按钮，但配套的语音识别不在这个版本里。
+- **iPhone。** 手机页面是在 Chrome 里按手机大小检查的，没有在真的 iPhone 上试过。
 - **多人使用。** 一台服务器只给一个人用。
 - **会动的小人。** 每家 AI 的小人现在是几张不动的图，按状态换。
 - **别的系统。** 只在一台 Linux 服务器上用 Chrome 试过，[Windows](#在-windows-上) 还没有试过。

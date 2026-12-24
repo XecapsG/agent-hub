@@ -16,7 +16,8 @@ export function findRoom(want,{girl:{w,h},top},walls,area){
     xs.push(wall.l-APART-w,wall.r+APART);
     ys.push(wall.t-APART-h,wall.b+APART+top);
   }
-  const sorted=(list,axis)=>list.filter(n=>n>=low[axis]&&n<=high[axis]).sort((a,b)=>Math.abs(a-want[axis])-Math.abs(b-want[axis]));
+  // Rows of buttons share their edges.
+  const sorted=(list,axis)=>[...new Set(list.map(Math.round))].filter(n=>n>=low[axis]&&n<=high[axis]).sort((a,b)=>Math.abs(a-want[axis])-Math.abs(b-want[axis]));
   const across=sorted(xs,"x"),down=sorted(ys,"y");
   let best=null;
   for(const x of across){
@@ -27,7 +28,8 @@ export function findRoom(want,{girl:{w,h},top},walls,area){
       const body=rect(x,y-top,w,h+top);
       for(const wall of walls){
         const hit=shared(body,wall);
-        if(hit)cost+=wall.weight+hit;
+        // Covering less of a long row frees nothing, so she does not shuffle about for it.
+        if(hit)cost+=wall.weight+(wall.weight<1e7?0:hit);
       }
       if(!best||cost<best.cost)best={x,y,cost};
     }

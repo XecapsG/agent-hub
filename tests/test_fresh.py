@@ -40,7 +40,7 @@ def get(path, host=HOST, key=key):
     return [answer.status, answer.read().decode("utf-8", "replace")]
 paths = ["/ultra", "/targets.js", "/app.webmanifest", *("/api/"+p for p in (
     "ultra/host/dashboard", "ultra/host/index", "ultra/first/index", "ultra/first/A/messages", "collaboration/first/A", "overview", "overview/first", "brief/first",
-    "brief/first/export", "alignment/first", "reports", "asks", "rules", "usage", "contexts", "load", "git", "pet", "look", "collaboration", "health/sessions"))]
+    "brief/first/export", "alignment/first", "reports", "asks", "rules", "usage", "contexts", "load", "git", "files", "mcp", "pet", "look", "collaboration", "health/sessions"))]
 out = {"pages": {p: get(p) for p in paths}, "assets": {p: get(p)[0] for p in server.ASSETS},
        "none": [get(p)[0] for p in ("/ultra-studio.js", "/api/ultra/first/tools/report", "/api/ultra/other/index")],
        "hosts": [get("/api/look", h)[0] for h in ("127.0.0.1:8190", "localhost:8190", "evil.example")], "stranger": get("/api/look", key="x")[0],

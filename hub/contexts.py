@@ -101,7 +101,7 @@ def idle(store, space):
 
 def live(store, space, now=None):
     at, value = store.cache("context/live/"+space)
-    return {**value, "at": at, "fresh": -30 <= (now or time.time())-at <= FRESH} if value else None
+    return {**value, "at": at, "fresh": -30 <= (now or time.time())-at <= FRESH, "until": at+FRESH} if value else None
 
 
 def listing(store):

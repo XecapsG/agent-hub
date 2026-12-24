@@ -5,14 +5,15 @@ import time
 
 from . import collaboration as tasks, deliveries, pictures
 from .extras import extra
+from .names import room
 from .store import Problem, dump, require
 from .system import timestamp
 from .targets import workspaces
 from .work import PRIVATE, handle, plain
 
-PAGE = 100
+PAGE = 1000  # Every part costs the whole reading again, so nearly always there is one.
 # The pages of the host. The tools of a project come from hub/extras.py.
-HOST = ("plan", "server", "projects", "storage", "requests", "usage", "contexts", "accounts", "rules", "git")
+HOST = ("plan", "server", "projects", "storage", "requests", "usage", "contexts", "accounts", "rules", "git", "files", "mcp")
 
 
 def profile(store, actor, space, cards, now, action=None, lock=False):
@@ -71,7 +72,7 @@ def profile(store, actor, space, cards, now, action=None, lock=False):
                and uid not in prefs["kept"] and now-by_id[uid]["at"] >= freq*3600]
         if op == "organize" or due:
             chosen = value if op == "organize" and value else due or eligible
-            require(all(uid in eligible for uid in chosen), "Only finished chats that are not pinned, paused or waiting for a signature can be tidied up")
+            require(all(uid in eligible for uid in chosen), "Only finished tasks that are not pinned, paused or waiting for a signature can be tidied up")
             moved = {uid: eligible[uid] for uid in chosen if uid not in prefs["hidden"]}
             if moved:
                 prefs["undo"] = moved
@@ -107,7 +108,8 @@ def receipt_states(data, now):
     return received, started
 
 
-def index(store, cfg, actor, space, offset=0, stamp=None, action=None, now=None):
+def index(store, cfg, actor, space, offset=0, stamp=None, action=None, now=None, have=None):
+    """`have`: the stamp of the rows that the page holds already. The same ones are not sent again."""
     now = now or time.time()
     data, pairs, pending = tasks.linked(store, cfg, space, now)
     received, started = receipt_states(data, now)
@@ -120,7 +122,7 @@ def index(store, cfg, actor, space, offset=0, stamp=None, action=None, now=None)
                     held=bool(task.get("hold") or task.get("paused") or task.get("onHold")),
                     awaitingReview=bool(task.get("pendingReview") or task.get("awaitingSignoff") or
                                         ((item or card.get("reviewer")) and not signed)),
-                    summary=plain(task.get("summary"), 200), next=plain(task.get("next"), 120))
+                    summary=plain(task.get("summary"), room(200)), next=plain(task.get("next"), room(120)))
         cards.append(card)
     cards.sort(key=lambda t: (tasks.STATES.index(t["state"]), -t["at"], t["id"]))
     management = []
@@ -131,12 +133,15 @@ def index(store, cfg, actor, space, offset=0, stamp=None, action=None, now=None)
             management.append({"id": handle(row.get("id")), "at": timestamp(row.get("updatedAt")),
                                **{k: plain(row.get(k), 320) for k in ("title", "summary", "next")}})
     prefs = profile(store, actor, space, cards, now, action)
-    revision = deliveries.fingerprint([[c["revision"], c["acceptedAt"], c["startedAt"]] for c in cards])
+    # Over everything that the page shows of them, because it keeps its rows while this stays the same.
+    revision = deliveries.fingerprint(cards)
     if offset and (revision != stamp or offset >= len(cards) or offset % PAGE):
         raise Problem(409, "The project’s tasks have changed. Please load them again")
     result = {"space": space, "stamp": revision, "rows": cards[offset:offset+PAGE],
               "total": len(cards), "next": offset+PAGE if offset+PAGE < len(cards) else None}
     if not offset:
+        if have == revision:
+            result.update(rows=[], next=None, same=True)
         result.update(at=now, prefs=prefs, pending=pending, management=management,
                       members=tasks.roster(cfg, space), pictures=pictures.summary(store, cfg, actor, space),
                       receipts=store.task_links(space)[:100])
@@ -182,12 +187,16 @@ def route(store, cfg, actor, method, path, body):
             row.pop("hub_url", None)
             for proc in row.get("processes", []):
                 proc.pop("remote", None)
+        if body.get("short"):
+            # Only the pages of the host show these, and they ask for the whole. They are nine tenths of the answer.
+            del result["projects"]
+            result.get("hardware", {}).get("monitor", {}).pop("history", None)
         return result
     match = re.fullmatch(r"/api/ultra/([a-z0-9-]{1,24})/index(?:/([1-9][0-9]{0,6})/([a-f0-9]{64}))?", path)
     try:
         if match and (method == "GET" or method == "POST" and not match[2]):
             return index(store, cfg, actor, match[1], int(match[2] or 0), match[3],
-                         body if method == "POST" else None)
+                         body if method == "POST" else None, have=body.get("have") if method == "GET" else None)
         match = re.fullmatch(r"/api/ultra/([a-z0-9-]{1,24})/([A-Za-z0-9_-]{1,30})/messages(?:/([1-9][0-9]{0,7}-[a-f0-9]{64}))?", path)
         if match and method == "GET":
             now = time.time()

@@ -24,6 +24,7 @@ from importlib.util import find_spec
 import json
 from pathlib import Path
 import re
+import time
 
 from .names import BRAND, SETTINGS
 from .providers import PROVIDERS, page
@@ -105,7 +106,7 @@ RESERVED = frozenset(BUILT_IN) | frozenset(
     "all api asks chat task tool consult pictures briefing reports alignment tasks collaboration reviews review plan requests server "
     "projects storage usage contexts accounts rules report production team teams agents holds technology ops policy checks parts "
     "desk legacy board cost overview history operations studio studio-rules inbox index "
-    "tools others before messages events brief export health sessions controller img app ultra targets constructor seat hub".split())
+    "tools files mcp others before messages events brief export health sessions controller img app ultra targets constructor seat hub".split())
 
 
 def plain_name(value, limit):
@@ -137,6 +138,7 @@ class Registry(Mapping):
     """The built-in table plus the projects and connected sessions of the attached database, read when asked."""
     def __init__(self):
         self.store, self.home = None, Path(SETTINGS["project_root"] or Path.home())
+        self.last = None
 
     def attach(self, store, home=None):
         self.store, self.home = store, home or self.home
@@ -151,8 +153,18 @@ class Registry(Mapping):
             self.store, self.home = before
 
     def added(self):
+        """One answer of the page asks for this table up to a hundred times. It is read again after any write, and after a second."""
         if self.store is None:
             return {}
+        if self.store.writing():
+            return self.read()
+        now, mark = time.monotonic(), (self.store.path, self.home, self.store.stamp())
+        last = self.last
+        if not last or last[0] != mark or now-last[1] > 1:
+            last = self.last = mark, now, self.read()
+        return dict(last[2])
+
+    def read(self):
         with self.store.db() as db:
             rows = db.execute("SELECT * FROM projects WHERE state IN ('opening','open') ORDER BY opened,id").fetchall()
             guests = db.execute("SELECT * FROM bridges WHERE closed IS NULL ORDER BY opened,id").fetchall()
@@ -230,6 +242,20 @@ def folders():
     found = {t.folder.name: (t.id, t.title) for t in shown() if t.kind == "controller"}
     titles = dict(found.values())
     return {**found, **{name: (ident, titles[ident]) for name, ident in MORE.items() if ident in titles}}
+
+
+def whose(folder):
+    """Every id under which the settings may speak of a folder of the owner's home: its workspaces, also closed ones, and its own name."""
+    found = {t.id for t in BUILT_IN.values() if t.kind == "controller" and t.folder.name == folder} | {MORE.get(folder)}
+    if TARGETS.store is not None:
+        with TARGETS.store.db() as db:
+            found |= {row["id"] for row in db.execute("SELECT id FROM projects WHERE folder=?", (folder,))}
+    return found-{None} | {re.sub("[^a-z0-9]+", "-", folder.lower()).strip("-")}
+
+
+def private(folder):
+    """Only Claude may read this project, `claude_only` in the settings."""
+    return not whose(folder).isdisjoint(SETTINGS["claude_only"])
 
 
 def script():

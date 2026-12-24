@@ -6,8 +6,8 @@ takes their place and writes what they would have stored. guard.py refuses whate
 from pathlib import Path
 import time
 
-from controller import accounts, gateway, seat, session, speech, temporary
-from hub import asks, crew, rules, signs, thumbnails
+from controller import accounts, english, gateway, seat, session, speech, temporary
+from hub import asks, crew, files, mcp, repos, rules, signs, thumbnails
 from hub.store import Problem
 from hub.targets import BUILT_IN
 from . import words
@@ -44,7 +44,7 @@ class NoConsultations(temporary.Consultations):
         return []
 
     def start(self, room, target):
-        raise Problem(409, "Quick consults are not part of the demo.")
+        raise Problem(409, "Quick questions are not part of the demo.")
 
 
 def first():
@@ -58,6 +58,35 @@ def named(ident):
     pin = seat.pin(ident)
     pin.parent.mkdir(parents=True, exist_ok=True)
     pin.write_text("demo-"+ident)
+
+
+# The pages of files and of MCP servers. No folder is read for them.
+FILES = {
+    "README.md": "# Read me\n\nEvery file on this page is **invented**.\n\n- `src` holds the program\n- `docs` says how it works\n",
+    "docs/plan.md": "# Plan\n\n- [x] First version\n- [ ] Phone version\n",
+    "src/app.ts": "import {start} from './start';\n\n// One page, no accounts.\nstart(document.querySelector('main'));\n",
+    "src/start.ts": "export function start(place: Element | null) {\n  if (!place) return;\n  place.textContent = 'Hello';\n}\n",
+    "package.json": '{\n  "name": "demo",\n  "private": true\n}\n',
+}
+
+
+def file_names(row):
+    return {"state": "open", "files": {files.mark(row["name"], path): path for path in FILES}, "more": 0, "hidden": 2}
+
+
+def file_content(cfg, key, ident):
+    row = files.project(cfg, key)
+    path = file_names(row)["files"].get(ident)
+    if not path:
+        raise Problem(404, "This file is not on the current list. Please read it again.")
+    drawn = path.endswith(".md")
+    return {"path": path, "size": len(FILES[path]), "at": time.time()-3000, "cut": False, "covered": 0, "kind": "markdown" if drawn else "text",
+            **({"html": files.render(FILES[path])} if drawn else {"text": FILES[path]})}
+
+
+def servers(cfg):
+    pixel = BUILT_IN["pixel"].folder.name
+    return {p["key"]: [{"name": "blender", "kind": "stdio"}] if p["name"] == pixel else [] for p in files.projects(cfg)}
 
 
 def replace(store):
@@ -76,7 +105,11 @@ def replace(store):
     signs.workers.run = nothing
     crew.workers.look = tuple  # Nobody, until the story names its people.
     thumbnails.encode = preview
+    repos.present = lambda path: True
+    files.SALT = b"demo"  # Each recording of the story has the same marks.
+    files.names, files.content, mcp.look = file_names, file_content, servers
     speech.transcribe = spoken
+    english.WAYS = lambda private: ()  # Nothing leaves the demo.
     accounts.catalog, accounts.probe = catalog, lambda key, binary: "Signed in"
     # An answer can be taken back for this many seconds. In the real Hub it is twenty.
     asks.HOLD = 6

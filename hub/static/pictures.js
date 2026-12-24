@@ -1,9 +1,11 @@
 // Picture reviews a project publishes. Columns are versions, rows are camera angles. Read-only.
 import {many,tr} from "./lang.js";
-import {api,age,esc,when} from "./ui.js";
+import {ago,api,esc,when} from "./ui.js";
 import {targets} from "./targets.js";
+import {inChinese,toRead} from "./shown.js";
 
 const names=Object.fromEntries(targets.map(t=>[t.id,t.title]));
+document.addEventListener("joined",({detail:t})=>{names[t.id]=t.title;});
 const source=(space,id,r,c)=>`/pictures/${space}/${id}/${r}-${c}`;
 const title=c=>[c.label,c.version&&c.version!==c.label?c.version:"",c.author].filter(Boolean).join(" · ");
 
@@ -116,10 +118,10 @@ export async function picturesPage({space,id,quote,go,toast,seen,home}){
   if(set.id===sets[0].id)api("pictures/"+space+"/"+set.id,"POST",{seen:true}).then(seen,()=>{});
   let lines=0;
   const shape=set.cells.flat().find(c=>c?.width&&c.height);
-  root.innerHTML=`<div class="row picture-head"><h2>${esc(set.title)}</h2><span class="latest">${set.id===sets[0].id?tr`Latest set`:tr`Earlier set`}</span><small>${set.at?tr`added ${age(set.at)}`+" · "+when(set.at):tr`time unknown`}</small>
-      ${sets.length>1?`<select class="push" aria-label="${tr`Another set of pictures`}">${sets.map(s=>`<option value="${s.id}"${s.id===set.id?" selected":""}>${esc(s.title)}${s.at?" · "+when(s.at):""}</option>`).join("")}</select>`:""}
+  root.innerHTML=`<div class="row picture-head"><h2>${toRead(set.title,space)}</h2><span class="latest">${set.id===sets[0].id?tr`Latest set`:tr`Earlier set`}</span><small>${set.at?tr`added ${ago(set.at)}`+" · "+when(set.at):tr`time unknown`}</small>
+      ${sets.length>1?`<select class="push" aria-label="${tr`Another set of pictures`}">${sets.map(s=>`<option value="${s.id}"${s.id===set.id?" selected":""}>${esc(inChinese(s.title,space)||s.title)}${s.at?" · "+when(s.at):""}</option>`).join("")}</select>`:""}
       ${set.id===sets[0].id?'<button type="button" class="soft picture-home"></button>':""}</div>
-    ${set.note?`<details class="picture-note" open><summary>${tr`What to look for`}</summary><p>${esc(set.note)}</p></details>`:""}
+    ${set.note?`<details class="picture-note" open><summary>${tr`What to look for`}</summary><p>${toRead(set.note,space)}</p></details>`:""}
     <div class="picture-scroll"><div class="picture-grid">
       <div class="picture-heads">${set.columns.map((c,n)=>`<div class="picture-column"><b title="${esc(title(c))}">${esc(c.label)}</b>
         <div class="row"><button type="button" data-column="${n}" data-verdict="${tr`Choose`}">${tr`Choose`}</button><button type="button" data-column="${n}" data-verdict="${tr`Send back for changes`}">${tr`Send back`}</button><button type="button" data-column="${n}" data-verdict="">${tr`Discuss`}</button></div></div>`).join("")}</div>
@@ -129,13 +131,13 @@ export async function picturesPage({space,id,quote,go,toast,seen,home}){
           ${n?"":`<span class="picture-angle">${esc(name)}</span>`}</div>`;
       }).join("")).join("")}
     </div></div>
-    <div class="picture-draft row" hidden><span></span><button type="button" class="primary">${tr`Go and send`}</button></div>`;
+    <div class="picture-draft row" hidden><span></span><button type="button" class="primary">${tr`Go to the chat`}</button></div>`;
   const grid=root.querySelector(".picture-grid");
   grid.style.setProperty("--columns",set.columns.length);
   if(shape)grid.style.setProperty("--shape",shape.width+"/"+shape.height);
   for(const img of root.querySelectorAll("img"))img.onerror=()=>{img.closest(".picture-cell").replaceChildren(tr`This picture cannot be opened. Please ask the controller to check.`);};
   const say=(r,c,verdict)=>{
-    if(!quote(tr`Picture “${set.title}” ${r==null?tr`whole version`:set.rows[r]} · ${title(set.columns[c])}: ${verdict}`,!verdict)){toast(tr`The draft is too long or being sent. Please deal with it in the chat first.`);return;}
+    if(!quote(tr`Picture “${set.title}” ${r==null?tr`whole version`:set.rows[r]} · ${title(set.columns[c])}: ${verdict}`,!verdict)){toast(tr`The draft is too long or being sent. Send or shorten the one in the chat first.`);return;}
     if(!verdict)return;
     lines++;
     const bar=root.querySelector(".picture-draft");

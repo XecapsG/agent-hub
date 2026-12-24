@@ -14,8 +14,12 @@ let written="",near=[],rest=[],home="host",section=null,open="backgrounds";
 const guests={};  // Temporary consultations live in this page only.
 const plains={};  // What an agent with a conversation shows until the owner gives it a face.
 const controllers=table.filter(t=>t.kind==="controller").map(t=>t.id);
+document.addEventListener("joined",({detail:t})=>{if(t.kind==="controller")controllers.push(t.id);});
 
 export const avatar=name=>/codex|gpt-|astra/i.test(name)?"Codex":/claude|opus/i.test(name)?"Claude":/gemini|carbon|neon/i.test(name)?"Gemini":/grok/i.test(name)?"Grok":/deepseek|whale/i.test(name)?"Deepseek":"";
+// Claude's drawings look alike when small. This is their order from the most different on: dark and straight ahead, pale with a
+// wink, laughing in red light, laughing with the flower on the other side. Faces nobody chose are given out in this order.
+const APART={claude:[0,2,4,3,6,1,5]};
 const numbers=model=>Object.keys(index.faces[model]||{}).map(Number);
 const file=(model,n)=>`/img/face_${model}_${n}.webp?v=${index.faces[model][n]}`;
 // Switched off means this drawing. Another drawing under the same number starts switched on.
@@ -32,7 +36,7 @@ function chosen(id,model){
 }
 // The faces of all controllers: the owner's choice, or else what a controller got before, also when the owner gives the same face to
 // another one, because a choice changes nobody else. A new controller gets a face that is still free.
-const autoKey=(id,model)=>`lead/${id}/${model}`;
+const autoKey=(id,model)=>`${APART[model]?"apart":"lead"}/${id}/${model}`;
 function leaders(model){
   const faces={host:lead(model)},waiting=[];
   if(faces.host===undefined)return {};
@@ -47,7 +51,7 @@ function leaders(model){
   for(const id of waiting){
     const least=Math.min(...list.map(held)),free=list.filter(n=>held(n)===least);
     // Number 0 is drawn for a controller, so it goes first when the host wears another.
-    faces[id]=free.includes(0)?0:favourite(autoKey(id,model),free);
+    faces[id]=free.includes(0)?0:next(model,autoKey(id,model),free);
   }
   return faces;
 }
@@ -65,6 +69,7 @@ function chance(text){
 }
 // The favourite of the remaining faces stays the favourite when any other face goes.
 const favourite=(key,list)=>list.reduce((a,b)=>chance(key+"/"+b)>chance(key+"/"+a)?b:a);
+const next=(model,key,list)=>APART[model]?.find(n=>list.includes(n))??favourite(key,list);
 // An agent such as codex:ohm is one agent everywhere. Work without a named agent goes by its own id.
 const keyOf=(name,id)=>String(name).includes(":")?String(name):id.split("/").slice(0,3).join("/");
 const given=key=>guests[key]??look.seats[key];
@@ -74,7 +79,7 @@ function numberOf(model,key){
   const chat=key.startsWith("chat/")&&table.find(t=>t.id===key.slice(5));
   if(chat){
     const faces=leaders(model),pick=faces[chat.id]??chosen(chat.id,model),free=list.filter(n=>n!==faces[chat.parent]);
-    return pick??favourite(key,free.length?free:list);
+    return pick??next(model,key,free.length?free:list);
   }
   return list.includes(own)?own:favourite(key,list);
 }
@@ -82,6 +87,11 @@ function shape(who,key){
   const model=who.toLowerCase();
   if(plains[key]&&chosen(key.slice(5),model)===undefined)return ["portrait "+who,plains[key]];
   return numbers(model).length?[`portrait ${who} f${numberOf(model,key)}`,""]:["portrait "+who,nobody];
+}
+// The AI whose face the owner chose for a chat, for the character of the small window.
+export function picked(id,name){
+  const model=avatar(name).toLowerCase();
+  return chosen(id,model)===undefined?"":model;
 }
 // A chat goes by chat/<id>, for controllers too. Without an id it is any session of that model.
 export function face(name,id="",plain=""){
@@ -122,7 +132,7 @@ export function seat(listed=near,folded=rest,space=home){
     // Those who share a face come before newcomers.
     for(const [key,model,holds] of waiting.sort((a,b)=>b[2]-a[2])){
       const list=pool(model),least=Math.min(...list.map(n=>count(model,n)));
-      give(model,key,holds&&least?given(key):favourite(key,list.filter(n=>count(model,n)===least)));
+      give(model,key,holds&&least?given(key):next(model,key,list.filter(n=>count(model,n)===least)));
     }
   }
   if(Object.keys(seats).length)save({seats});
@@ -156,10 +166,10 @@ function facePanel({id,title,who}){
   root.id="faces";
   const image=(model,n)=>`<img alt="" src="${file(model,n)}">`;
   const tile=(model,n)=>`<div class="face-tile" data-model="${model}" data-n="${n}"><button type="button" data-switch>${image(model,n)}</button></div>`;
-  root.innerHTML=!models.length?"<p>"+tr`The list of faces did not load. Please refresh the page.`+"</p>":`<div class="face-for">${face(who,key)}<div><b>${esc(title)}</b><small>${tr`Tap a face to use it, only here.`}${table.find(t=>t.id===id)?.ai?"":tr` For ${esc(titles[mine]||"")} on duty.`}</small></div><button type="button" class="soft" data-auto>${tr`Reset`}</button></div>
+  root.innerHTML=!models.length?"<p>"+tr`The list of faces did not load. Please refresh the page.`+"</p>":`<div class="face-for">${face(who,key)}<div><b>${esc(title)}</b><small>${tr`Click a face to use it here only.`}${table.find(t=>t.id===id)?.ai?"":tr` For ${esc(titles[mine]||"")} on duty.`}</small></div><button type="button" class="soft" data-auto>${tr`Reset`}</button></div>
     <div class="face-grid face-pick">${numbers(mine).map(n=>`<div class="face-tile" data-n="${n}"><button type="button" data-give>${image(mine,n)}</button><small></small></div>`).join("")}</div>
     <p class="face-note" role="status"></p>
-    <details class="face-off"><summary>${tr`Turn off faces you do not like`}</summary><small>${tr`Tap to turn one off, tap again to bring it back. No agent gets one that is off.`}</small>
+    <details class="face-off"><summary>${tr`Turn off faces you do not like`}</summary><small>${tr`Click to turn one off, click again to bring it back. No agent gets one that is off.`}</small>
       ${models.map(model=>`<h3>${titles[model]}</h3><div class="face-grid">${numbers(model).map(n=>tile(model,n)).join("")}</div>`).join("")}</details>`;
   const note=text=>{root.querySelector(".face-note").textContent=text;};
   // Who holds a face by choice, or as a controller.
@@ -167,7 +177,10 @@ function facePanel({id,title,who}){
     const faces=leaders(model);
     return table.filter(t=>(faces[t.id]??chosen(t.id,model))===n).map(t=>t.short||t.title);
   };
-  const set=(n,more={})=>save({...id==="host"?{lead:{[mine]:n}}:{leads:{[id+"/"+mine]:n}},...more});
+  const set=(n,more={})=>{
+    save({...id==="host"?{lead:{[mine]:n}}:{leads:{[id+"/"+mine]:n}},...more});
+    document.dispatchEvent(new CustomEvent("face",{detail:id}));
+  };
   root.sync=()=>{
     if(!models.length)return;
     const own=chosen(id,mine),now=lone&&own===undefined&&plains[key]?undefined:numberOf(mine,key);
@@ -183,7 +196,7 @@ function facePanel({id,title,who}){
       const {model}=node.dataset,n=Number(node.dataset.n),on=!isOff(model,n)||holders(model,n).length>0,toggle=node.firstChild;
       toggle.setAttribute("aria-pressed",on);
       toggle.setAttribute("aria-label",tr`${titles[model]} face ${n}`+(on?"":tr`, off`));
-      toggle.title=on?tr`Tap to turn off`:tr`Tap to bring back`;
+      toggle.title=on?tr`Click to turn off`:tr`Click to bring back`;
     }
   };
   root.onclick=e=>{

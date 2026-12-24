@@ -33,15 +33,21 @@ export function startSwitcher({nav,spaces,titles,short,face,about,queue,go}){
   panel.setAttribute("role","dialog");panel.setAttribute("aria-label",tr`Switch workspace`);
   // With a field on top the focus stays there, without one it is on the list. Either way the arrows move the mark in the list.
   const field=spaces.length>MANY;
+  const line=(id,n)=>`<div role="option" id="space-${esc(id)}" class="sw-row" data-go="chat/${esc(id)}" data-space="${esc(id)}"${n<9?` aria-keyshortcuts="Alt+${n+1}"`:""}><span class="sw-who"></span>
+      <span class="sw-what"><b class="fade">${esc(titles[id])}</b><small class="fade"></small></span><span class="sw-news"></span>${n<9?`<kbd>Alt ${n+1}</kbd>`:""}</div>`;
   panel.innerHTML=`${field?`<label class="sw-find">${svg("M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0m-2.3 5.7 6 6")}<input type="search" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="spaceList" placeholder="${tr`Search workspaces`}" aria-label="${tr`Search workspaces`}" autocomplete="off"></label>`:""}
-    <div id="spaceList" role="listbox" aria-label="${tr`Workspaces`}" tabindex="${field?-1:0}">${spaces.map((id,n)=>`<div role="option" id="space-${esc(id)}" class="sw-row" data-go="chat/${esc(id)}" data-space="${esc(id)}"${n<9?` aria-keyshortcuts="Alt+${n+1}"`:""}><span class="sw-who"></span>
-      <span class="sw-what"><b class="fade">${esc(titles[id])}</b><small class="fade"></small></span><span class="sw-news"></span>${n<9?`<kbd>Alt ${n+1}</kbd>`:""}</div>`).join("")}</div>
+    <div id="spaceList" role="listbox" aria-label="${tr`Workspaces`}" tabindex="${field?-1:0}">${spaces.map(line).join("")}</div>
     <p class="empty" hidden>${tr`No workspace with this name.`}</p>
     <button type="button" class="sw-row sw-add" data-new-project><span class="sw-who">${svg("M12 5v14M5 12h14")}</span><span class="sw-what"><b>${tr`New project`}</b><small class="fade"></small></span></button>`;
   document.body.append(panel);
   const capsule=nav.querySelector("#switch"),row=nav.querySelector("#recent"),list=panel.querySelector("#spaceList"),find=panel.querySelector("input");
   const add=panel.querySelector(".sw-add"),options=[...list.children],keeper=find||list;
   const shown=()=>options.filter(o=>!o.hidden);
+  document.addEventListener("joined",({detail:t})=>{
+    if(t.kind!=="controller")return;
+    list.insertAdjacentHTML("beforeend",line(t.id,options.length));
+    options.push(list.lastElementChild);recent.push(t.id);
+  });
   // Only what changed is written again, so a press or a pointer on it is never lost.
   const put=(node,html)=>{if(node.written!==html)node.innerHTML=node.written=html;};
   const say=(node,name,text)=>{if(node.getAttribute(name)!==text)node.setAttribute(name,text);};
@@ -50,7 +56,7 @@ export function startSwitcher({nav,spaces,titles,short,face,about,queue,go}){
     const {state,started,doing,answered}=about(id),last=answered?tr`answered ${age(answered)}`:answered===undefined?tr`Loading…`:tr`No answers yet`;
     if(state!=="active")return ({offline:tr`Offline`+" · ",unknown:tr`Status unknown`+" · "}[state]||"")+last;
     const minutes=started?Math.floor((Date.now()/1000-started)/60):0;
-    return doing?tr`Working`+" · "+doing:minutes>0?`${tr`Working`} · ${tr`for ${minutes<60?tr`${minutes} min`:tr`${Math.floor(minutes/60)} h`}`}`:tr`Working`;
+    return doing?tr`Busy`+" · "+doing:minutes>0?`${tr`Busy`} · ${tr`for ${minutes<60?tr`${minutes} min`:tr`${Math.floor(minutes/60)} h`}`}`:tr`Busy`;
   }
   // Red is something to read, gold waits for the owner, the ring breathes while the controller works.
   function mark(node,id){
@@ -72,7 +78,7 @@ export function startSwitcher({nav,spaces,titles,short,face,about,queue,go}){
       if(!button){button=row.appendChild(document.createElement("button"));button.innerHTML='<span class="sw-who"></span>';}
       button.type="button";button.className="sw-face";button.dataset.go="chat/"+id;button.dataset.space=id;
       face(button.firstChild,id);
-      const words=[titles[id],...about(id).state==="active"?[tr`Working`]:[],...mark(button,id)].join(" · ");
+      const words=[titles[id],...about(id).state==="active"?[tr`Busy`]:[],...mark(button,id)].join(" · ");
       say(button,"aria-label",words);say(button,"title",words+(spaces.indexOf(id)<9?tr` (Alt ${spaces.indexOf(id)+1})`:""));
     });
     while(row.children.length>faces.length)row.lastChild.remove();

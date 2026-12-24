@@ -1,17 +1,22 @@
-import {say,tr} from "./lang.js";
+import {english,say,tr} from "./lang.js";
 import {stream} from "./lane.js";
 import {api} from "./ui.js";
 import {agentFor,linkFor,observeSession,paintSessions} from "./rules.js";
 import {timeline} from "./timeline.js";
 import {dictation} from "./dictation.js";
+import * as prompts from "./prompts.js";
 import {attachment,preview,picker} from "./media.js";
 import {showPictures,thumbs} from "./thumbs.js";
 import {sender} from "./uploads.js";
 import {decisions} from "./attention.js";
 import {targets} from "./targets.js";
 import {onlyNames} from "./floating.js";
+import {chatDraft} from "./drafts.js";
+import {stopButton} from "./stop.js";
 import {dutyLine,writer} from "./shift.js";
 const names=Object.fromEntries(targets.map(t=>[t.id,t.name]));
+// A workspace that was opened while the page is on screen, see grow() in ultra.js. The other modules with a table of their own do the same.
+document.addEventListener("joined",({detail:t})=>{names[t.id]=t.name;start(t);});
 const chats=new Map(), bar=document.querySelector("#recording");
 let recording=null;
 let elapsedTimer;
@@ -23,14 +28,14 @@ panel.className = "conversation";
 panel.dataset.chat = target;
 panel.innerHTML = `
   <div class="chat-head" hidden>
-    <img src="/img/codex_idle.webp" alt="" width="64" height="64">
+    <img src="/img/codex_idle.webp" loading="lazy" alt="" width="64" height="64">
     <div><h2></h2><small id="presence" role="status"></small></div>
     <button id="check" type="button" hidden>${tr`Retry`}</button>
   </div>
   <div class="dialogue" tabindex="0" role="log" aria-label="${tr`Controller chat`}">
     <button type="button" id="earlier" hidden>${tr`Load earlier messages ↑`}</button>
     <div class="welcome">
-      <img src="/img/codex_wave.webp" alt="" width="128" height="128">
+      <img src="/img/codex_wave.webp" loading="lazy" alt="" width="128" height="128">
       <h2></h2>
       <p>${tr`Loading the chat…`}</p>
       <div class="suggestions"><button>${tr`Check the server’s health`}</button><button>${tr`Show open to-dos`}</button></div>
@@ -38,7 +43,7 @@ panel.innerHTML = `
   </div>
   <button id="latest" type="button" hidden>${tr`Back to latest ↓`}</button>
   <p class="chat-away" role="status" hidden></p>
-  <div class="chat-tip"><small class="voice-time" hidden></small><small class="chat-info" role="status"></small></div>
+  <div class="chat-tip"><small class="voice-time" hidden></small><small class="chat-info" role="status"></small><button type="button" class="chat-swap" hidden></button><small class="chat-wait" role="status" hidden></small><button type="button" class="chat-back" hidden>${tr`Don’t send`}</button></div>
   <form class="composer">
     <div class="choices">
       <label>${tr`Model`}<select id="model"><option value="">${tr`Keep as is`}</option></select></label>
@@ -46,7 +51,7 @@ panel.innerHTML = `
     </div>
     <div class="review-mode" hidden>
       <label>${tr`Picture size`} <select class="review-scale">
-        <option value="512">${tr`Overview`} · 512 px</option>
+        <option value="512">${tr`Quick look`} · 512 px</option>
         <option value="1024">${tr`Closer look`} · 1024 px</option>
         <option value="2048">${tr`High resolution`} · 2048 px</option>
       </select></label>
@@ -55,7 +60,7 @@ panel.innerHTML = `
     <div class="attachment-tray"></div>
     <textarea aria-label="${tr`Message the controller`}" maxlength="16000" rows="3" placeholder="${tr`Type or speak, check it, then send…`}"></textarea>
     <div class="compose-actions">
-      <button type="button" id="mic" aria-pressed="false" disabled title="${tr`Tap to start speaking, tap again to stop. Chinese and English both work, and speech is recognized on your own server.`}">
+      <button type="button" id="mic" aria-pressed="false" disabled title="${tr`Click to start speaking, click again to stop. Chinese and English both work, and speech is recognized on your own server.`}">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="8.8" y="2.8" width="6.4" height="11.6" rx="3.2" fill="currentColor" fill-opacity=".17"/><path d="M5.3 11.2a6.7 6.7 0 0 0 13.4 0M12 17.9V21M9 21h6"/></svg>
         <span>${tr`Voice input`}</span>
       </button>
@@ -63,6 +68,7 @@ panel.innerHTML = `
       <button type="button" class="choose-image" title="${tr`Any format, up to 500 MB each. You can also drag files in or paste them`}" disabled>${tr`+ File`}</button>
       <label class="original" title="${tr`Keep the original file of this picture, with its camera data`}"><input type="checkbox">${tr`Original`}</label>
       <small>${tr`⌘ / Ctrl + Enter to send`}</small>
+      <button type="button" class="stop" title="${tr`Stop the running answer. What is written already stays`}" aria-label="${tr`Stop`}" hidden></button>
       <button type="submit" class="primary" disabled>${tr`Send ↑`}</button>
     </div>
   </form>`;
@@ -78,7 +84,7 @@ if(target!=="host"){
   $(".suggestions").remove();
   $(".welcome p").textContent=tr`Syncing ${name}…`;
 }
-const decisionsForChat=decisions(target,name,post,value=>{
+const decisionsForChat=decisions(target,name,{post,ticket:()=>ticket,renew,about:target},value=>{
   if(text.readOnly || text.value.length+value.length+1>text.maxLength)return false;
   text.value+=(text.value?"\n":"")+value;
   controls();
@@ -105,7 +111,7 @@ document.addEventListener("workstatus",presence);
 const app=()=>agentFor(target)==="Claude"?tr`the Claude app`:tr`the Codex app`;
 // The Codex seat does not know a repeated send.
 const offline = agentFor(target)==="Claude"||ai?tr`No reply, so it is unclear whether it arrived. Just send again. It will not arrive twice.`:tr`Could not confirm that it was sent. Please check in ${app()}, so it is not sent twice.`;
-const earlier=$("#earlier"), small=thumbs(log,bring,(file,label)=>attachment(file,()=>openFile(file,[{file,label}]),label)), feed=timeline(log,earlier,openFile,by=>writer(by,name,duty.offered()),small);
+const earlier=$("#earlier"), small=thumbs(log,bring,(file,label)=>attachment(file,()=>openFile(file,[{file,label}]),label)), feed=timeline(log,earlier,openFile,by=>writer(by,name,duty.offered()),small,target,!agent);
 // Another controller has other models and another state, so the page asks for all of it again.
 const duty=dutyLine(target,$("form"),hint,()=>{disconnect();check();},()=>feed.rename());
 function identify(){
@@ -126,10 +132,16 @@ async function openFile(file,pictures){
   return preview(file,signal=>whole(file,signal));
 }
 const welcome=$(".welcome"), welcomeTitle=$(".welcome h2"), welcomeText=$(".welcome p");
-const voice=dictation({text,mic,hint,controls,post,ticket:()=>ticket,renew:()=>check()});
+const way={post,ticket:()=>ticket,renew,about:target};
+let unsent=null;  // The stored draft, see the end of this function.
+const own=prompts.tongue({text,swap:$(".chat-swap"),hint,changed:()=>unsent?.save(),...way});
+const voice=dictation({text,mic,hint,controls,...way,turned:own.turned,wanted:own.wanted});
+let gone=false,later=null;  // No network, or nobody at its other end. And the message that waits for it, see hold().
 let models={}, ready=false, activeTurn="", sending=false, ticket="", binding, boot, timer, checking=false, checked=Promise.resolve(), queued=false;
 // A Claude seat keeps one saved choice. The Codex app takes a choice per message instead.
 let standing=false,waiting=false;
+let canStop=false;
+const stopping=stopButton($(".stop"),{post,hint,controls,check,take:()=>{const own=ticket;ticket="";return own;}});
 let canSteer=false, observer, retry, currentModel="", currentEffort="", customized=false, stale=false;
 const visible=()=>!document.hidden;
 function updateRecording(){
@@ -160,11 +172,14 @@ function updateRecording(){
 
 function controls(){
   updateRecording();
+  unsent?.save();
+  if(later && !sending && later.mark!==written())forgo();
   const busy=!!activeTurn;
+  stopping(canStop?activeTurn:"",!!ticket&&!sending&&!stale,standing);
   images.update(supportsImages && !stale,sending);
   const draftReady=voice.current()?voice.listening():!!text.value.trim()||images.has();
   // A click during the short connection check counts: submit() waits for the result.
-  send.disabled=images.undecided() || images.loading() || sending || queued || !draftReady || (!checking && (!ticket || (!ready && !busy)));
+  send.disabled=images.undecided() || images.loading() || sending || queued || !draftReady || (!checking && !(gone && !stale) && (!ticket || (!ready && !busy)));
   send.textContent=sending?tr`Sending…`:tr`Send ↑`;
   send.title=busy?tr`Add to the task in progress`:tr`Send message`;
   model.disabled=sending || !ready && !standing || !Object.keys(models).length;
@@ -229,17 +244,18 @@ function state(given, turn){
   ready=value==="idle";
   const offline=!ready && value!=="active";
   if(offline)observeSession(target,{state:"offline"});
-  $("#presence").textContent=ready?linkFor(target)?.text||(tr`Connected`+" · "+tr`in sync with the app`):activeTurn?tr`Working. You can add something any time`:value==="active"?tr`Checking the task. You can start a draft`:value;
+  $("#presence").textContent=ready?linkFor(target)?.text||(tr`Connected`+" · "+tr`in sync with the app`):activeTurn?tr`Busy. You can add something any time`:value==="active"?tr`Checking the task. You can start a draft`:value;
   $("#presence").dataset.state=offline?"offline":ready?"ready":"busy";
   line(offline);
   if(!welcome.hidden){
     welcomeTitle.textContent=offline?tr`Could not connect to ${name}`:tr`Chat with ${name}`;
-    welcomeText.textContent=offline?value+(stale?"":(" "+tr`It reconnects by itself.`)):tr`Loading the chat…`;
+    welcomeText.textContent=offline?value+(stale?"":(english?" ":"")+tr`It reconnects by itself.`):tr`Loading the chat…`;
   }
   const tab=document.querySelector('[data-studio="'+target+'"]');
   if(tab)tab.dataset.state=$("#presence").dataset.state;
   if(ready || value==="active")feed.working(!ready);
   controls();
+  resume();
 }
 function post(action,data,signal){
   return (action==="watch"?stream:fetch)("/controller/"+action,{method:"POST",mode:"same-origin",referrerPolicy:"same-origin",
@@ -280,8 +296,10 @@ async function watch(){
       if(data.error)throw new Error(say(data.error));
       decisionsForChat.update(data);
       if(data.state || data.syncedAt || data.contextStats)observeSession(target,data);
+      if("newSince" in data)feed.began(data.newSince);
+      if("canStop" in data)canStop=data.canStop;
       if(data.state)state(data.state,data.activeTurn);
-      if(data.notice)hint(data.notice);
+      if(data.notice)hint(say(data.notice));
       if(data.turns || data.background){
         if(data.turns){feed.page(data);hydrated=true;}
         if(data.background && panel.isConnected)loadLatest();
@@ -312,12 +330,20 @@ async function watch(){
   }
 }
 function check(){
-  if(checking || sending || !visible() || stale)return;
+  if(checking || sending || !visible() && !voice.current() || stale)return;
   clearTimeout(timer);
   checking=true;
   if(!ticket)broken||=setTimeout(admit,PATIENCE);
   controls();
   checked=status();
+}
+// A new ticket for the same conversation. While a message is on its way check() waits, and only the ticket is asked for.
+async function renew(){
+  if(!sending){check();return checked;}
+  try{
+    const res=await post("status",{renew:true},AbortSignal.timeout?.(15000)),data=await res.json();
+    if(res.ok && data.binding===binding)ticket=data.ticket;
+  }catch{/* The next try asks again. */}
 }
 async function status(){
   try{
@@ -330,7 +356,7 @@ async function status(){
       disconnect();
       voice.stop(true);
       feed.clear();
-      throw new Error(tr`The connection of ${name} has changed. Tap “Retry” to load the page again. Your draft is kept.`);
+      throw new Error(tr`The connection of ${name} has changed. Click “Retry” to load the page again. Your draft is kept.`);
     }
     binding=data.binding;
     if(boot && boot!==data.boot){
@@ -342,6 +368,7 @@ async function status(){
     observeSession(target,data);
     identify();
     canSteer=data.canSteer===true;
+    canStop=data.canStop===true;
     supportsImages=data.media===true;
     lazy=data.lazy===true;
     const chosen=model.value;
@@ -354,6 +381,7 @@ async function status(){
     else if(chosen)hint(tr`The model you chose is no longer available. Please check the current settings.`);
     if(!standing)updateLevels(effort.value);
     ticket=data.ticket;
+    gone=false;
     presence();
     state(data.state,data.activeTurn);
     watch();
@@ -361,10 +389,12 @@ async function status(){
     disconnect();
     // A recording goes on by itself and asks for a new ticket until the server is back.
     ticket="";
+    gone=err.name!=="Error";  // Otherwise the server itself said no.
     state(err.name==="Error"?err.message:tr`Could not connect. Please try again later`);
   }finally{
     checking=false;
     controls();
+    resume();
     if(!stale && visible())timer=setTimeout(check,ticket?120000:3000);
   }
 }
@@ -388,32 +418,46 @@ earlier.onclick=async()=>{
   earlier.disabled=true;
   try{
     const res=await post("history",{ticket,cursor:earlier.dataset.cursor});
+    // The Hub has restarted, for example. The same button would never work again, and the answer says what does.
+    if(res.status===409)return hint(say((await res.json()).error));
     if(!res.ok)throw new Error();
     for await(const data of events(res)){
       if(data.error)throw new Error();
       if(data.turns && !stale)feed.page(data,true);
     }
-  }catch{hint(tr`Could not get earlier messages. Please tap again.`);}
+  }catch{hint(tr`Could not get earlier messages. Please click again.`);}
   finally{earlier.disabled=false;}
 };
-log.onscroll=()=>{$("#latest").hidden=feed.nearEnd();};
+let atEnd=true;
+log.onscroll=()=>{$("#latest").hidden=atEnd=feed.nearEnd();};
+// The keyboard of a phone takes the lower half. Whoever reads the end keeps seeing it.
+new ResizeObserver(()=>{if(atEnd)feed.scroll();}).observe(log);
 $("#latest").onclick=feed.scroll;
 
 // Every message has a number, kept until the page knows that it was accepted. The server stores a number once.
 let number="";
+// A bad network keeps silent instead of failing. Pictures travel inside the message, so a large one gets more time.
+const SILENT=20000,SLOWEST=8;  // Milliseconds, and characters in one of them.
 async function* deliver(body){
   number||=crypto.randomUUID();
+  unsent.save();  // Also over a reload the same message keeps it.
+  const size=JSON.stringify(body).length;
+  let tried=false;
   for(const pause of [500,2000,0]){
+    const hung=new AbortController(),clock=setTimeout(()=>hung.abort(),SILENT+size/SLOWEST);
     try{
-      const res=await post("send",{...body,request:number});
+      const res=await post("send",{...body,request:number},hung.signal);
       if(res.status===423&&pause){
         // Another writer held the database and nothing was stored. The number stays the same, so it cannot arrive twice.
         await new Promise(resolve=>setTimeout(resolve,pause));
         continue;
       }
+      // The ticket was used by the try before, whose answer did not come.
+      if(res.status===409&&tried){yield {error:offline};return;}
       if(!res.ok){yield {error:say((await res.json()).error)||offline};return;}
       let heard=false;
       for await(const data of events(res)){
+        clearTimeout(clock);
         if(data.accepted || data.already)number="";
         heard||=data.accepted||!!data.error;
         yield data;
@@ -422,15 +466,47 @@ async function* deliver(body){
     }catch(err){
       if(!number)return;
       if(!pause)throw err;
-    }
+    }finally{clearTimeout(clock);}
+    tried=true;
     if(!pause)return;
     hint(tr`The connection dropped for a moment. Checking whether it arrived…`);
     await new Promise(resolve=>setTimeout(resolve,pause));
   }
 }
-async function submit(e){
-  e.preventDefault();
+// A message that did not get out waits here for the network, as long as the page is open and nobody changes it. It then goes the usual
+// way with the number it has, so it cannot arrive twice. `tries`: how often it went out by itself. `sent`: an earlier try may have arrived.
+const TRIES=3;
+const written=()=>JSON.stringify([prompts.unturned(text.value,own.kept.pairs),images.list().map(f=>[f.name,f.size]),images.look()]);
+// Only a seat of Claude, or a session of the project itself, knows the number of a message again.
+const knows=()=>agentFor(target)==="Claude"||!!ai;
+function hold(tries,sent=false){
+  if(tries>=TRIES || sent && !knows()){hint(sent?offline:tr`Not connected, so this has not been sent. Press send again once it is back.`);return;}
+  later={mark:written(),tries,sent};
+  hint("");
+  $(".chat-wait").textContent=sent?tr`No reply, so it is unclear whether it arrived. It tries again by itself once you are back online, and never arrives twice.`:tr`No network, so this has not been sent. It goes out by itself once you are back online.`;
+  $(".chat-wait").hidden=$(".chat-back").hidden=false;
+}
+function forgo(){
+  later=null;
+  $(".chat-wait").hidden=$(".chat-back").hidden=true;
+}
+$(".chat-back").onclick=()=>{
+  const {sent}=later;
+  forgo();
+  hint(sent?offline:tr`Not sent. It is still in the field.`);
+};
+function resume(){
+  if(!later || sending || checking || gone || !ticket || !visible() || voice.current() || send.disabled)return;
+  const {tries,sent}=later;
+  // Another AI may be on duty by now.
+  if(sent && !knows()){forgo();hint(offline);return;}
+  submit(null,tries+1);
+}
+async function submit(e,tries=0){
+  e?.preventDefault();
   if(send.disabled)return;
+  forgo();
+  if(gone && !stale && !voice.current()){hold(0);check();return;}
   // Bind the click to the task the owner saw, even while finalizing speech.
   const expectedTurn=activeTurn;
   if(checking){
@@ -448,14 +524,21 @@ async function submit(e){
       hint(tr`Finishing the last sentence…`);
       if(!await voice.stop())return;
     }
+    if(!ticket&&!stale&&gone){hold(tries);return;}
+    if(!ticket&&!stale){hint(tr`Not connected, so this has not been sent. Press send again once it is back.`);return;}
     if(!visible() || !ticket || stale || expectedTurn!==activeTurn || (!expectedTurn && !ready)){
       hint(tr`The task has changed, so the message was not sent. Please check the draft.`);
       return;
     }
-    const message=[text.value.trim(),...images.references()].filter(Boolean).join("\n");
+    const whole=()=>[own.words().trim(),...images.references()].filter(Boolean).join("\n");
+    // Before the translation, which may write such a line in another way.
+    if(whole() && !images.has() && onlyNames(whole())){hint(tr`You have not said anything about it yet. Write or say something, then send.`);text.focus();return;}
+    try{await own.ready();}catch(err){if(err.away)hold(tries);else hint(err.message);return;}
+    if(tries && !visible()){hold(tries-1);return;}
+    if(!visible() || !ticket || stale){hint(tr`The task has changed, so the message was not sent. Please check the draft.`);return;}
+    const said=own.said(),message=whole();
     if(message.length>text.maxLength){hint(tr`Too long with the picture notes. Please shorten the draft.`);return;}
     if(!message && !images.has())return;
-    if(message && !images.has() && onlyNames(message)){hint(tr`You have not said anything about it yet. Write or say something, then send.`);text.focus();return;}
     const attachments=images.values(),files=images.files();
     const override=customized && !expectedTurn;
     posted=true;
@@ -464,14 +547,16 @@ async function submit(e){
     // Negotiate the short acknowledgement only when advertised by the server.
     if(!canSteer)disconnect();
     let accepted=false, legacyTurn;
-    for await(const data of deliver({text:message,ticket,images:attachments.length?attachments:undefined,files:files.length?files:undefined,expectedTurn:canSteer?expectedTurn:undefined,
+    for await(const data of deliver({text:message,ticket,said,images:attachments.length?attachments:undefined,files:files.length?files:undefined,expectedTurn:canSteer?expectedTurn:undefined,
       model:override?model.value:"",effort:override?effort.value:""})){
+      if(data.error===offline){hold(tries,true);return;}
       if(data.error){hint(say(data.error));return;}
       if(data.accepted){
         accepted=true;
         text.value="";
         text.dispatchEvent(new Event("input"));  // The field gets low again.
         images.accepted();
+        unsent.sent();
         customized=false;
         if(!canSteer){
           legacyTurn=data.turn;
@@ -481,13 +566,13 @@ async function submit(e){
         hint(away()?tr`Saved. It arrives once the chat is back online.`:data.steered?tr`Added to the current task.`:tr`Sent. You can keep typing or speaking.`,true);
         feed.scroll();
       }else if(legacyTurn && data.item)feed.live({...data,turn:legacyTurn});
-      else if(data.notice)hint(data.notice);
+      else if(data.notice)hint(say(data.notice));
     }
-    if(!accepted)hint(offline);
-  }catch{hint(offline);}
+    if(!accepted)hold(tries,true);
+  }catch{hold(tries,true);}
   finally{
     sending=false;
-    if(posted){
+    if(posted || later){
       ticket="";
       check();
     }
@@ -516,27 +601,36 @@ text.oninput=()=>{
 text.onkeydown=e=>{
   if(e.key==="Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing)submit(e);
 };
-$("form").onsubmit=submit;
+$("form").onsubmit=e=>submit(e);
 for(const btn of panel.querySelectorAll(".suggestions button")){
   btn.onclick=()=>{if(!text.readOnly){text.setRangeText(btn.textContent,text.selectionStart,text.selectionEnd,"end");text.focus();controls();}};
 }
-function leave(){
+// In the background nobody is listening any more, but what was said is still written down. Only leaving the page ends that.
+document.addEventListener("visibilitychange",()=>{if(visible())check();else{disconnect();voice.stop();}});
+window.addEventListener("pagehide",()=>{disconnect();voice.stop(true);feed.clear();});
+// A phone knows at once that it has no network, and that it is out of the tunnel. A message on its way finds out by itself.
+window.addEventListener("offline",()=>{
+  if(sending||stale)return;
   disconnect();
-  voice.stop(true);
-}
-document.addEventListener("visibilitychange",()=>visible()?check():leave());
-window.addEventListener("pagehide",()=>{leave();feed.clear();});
+  ticket="";
+  gone=true;
+  state(tr`No network. The page connects by itself once there is one.`);
+  clearTimeout(broken);
+  admit();
+  timer=setTimeout(check,3000);
+});
+window.addEventListener("online",()=>{clearTimeout(retry);check();});
 window.addEventListener("pageshow",e=>{if(e.persisted)check();});
+unsent=chatDraft("chat/"+target,text,{images,number:{get:()=>number,set:value=>{number=value;}}});
 return {panel,check,scroll:()=>{feed.scroll();loadLatest();}};
 }
 
-export function startChats(){
-  for(const target of targets){
-    const entry=makeChat(target);
-    chats.set(target.id,entry);
-    entry.check();
-  }
+function start(target){
+  const entry=makeChat(target);
+  chats.set(target.id,entry);
+  entry.check();
 }
+export function startChats(){targets.forEach(start);}
 // The newest note of a controller at work, if this page has read its conversation.
 export const noteOf=target=>chats.get(target)?.panel.querySelector(".piece[data-state=busy] .piece-now")?.textContent||"";
 export function chat(target="host"){

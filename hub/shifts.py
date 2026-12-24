@@ -12,7 +12,7 @@ from .closed import closed
 from .names import SETTINGS
 from .store import Problem, Store, require
 from .targets import BUILT_IN, TARGETS, agent
-from .usage import cached
+from .usage import cached, lasts
 
 NAMES = {"claude": "Claude", "codex": "Codex"}
 # Nobody has changed the duty in this chat yet.
@@ -97,7 +97,7 @@ def begin(db, seat, holder, why, actor, now=None, brief=None):
 def ask(store, actor, seat, holder, seen):
     """The owner's tap. `seen` is the number the page showed, so a second tap or an old page changes nothing."""
     require(isinstance(seat, str) and holder in NAMES and type(seen) is int)
-    require(offered(seat), "This chat cannot change shifts yet.")
+    require(offered(seat), "Codex cannot stand in for this chat yet.")
     require(able(store, seat), "This controller has not been restarted with the new version yet and would not notice a change of shift. Please tell "
                                f"{BUILT_IN['host'].called}.")
     with store.db(True) as db:
@@ -168,8 +168,9 @@ def quota(store, provider, now):
     if not account or not account["windows"]:
         return None
     window = max(account["windows"], key=lambda w: w["used"])
+    until = lasts(provider, account, window)
     return {"left": round(100-window["used"], 1), "window": window["label"], "reset": window.get("reset"), "at": account["at"],
-            "old": bool(account.get("unavailable")) or now-account["at"] > 1800}
+            "old": until <= now, "until": until}
 
 
 def form(store, seat, alive, signed_in, now=None):

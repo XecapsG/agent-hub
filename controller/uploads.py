@@ -20,13 +20,19 @@ LIMIT = 500*MIB
 QUOTA = 20*1024*MIB
 COUNT = 10
 UNSENT = 7*86400
-HEAD = "Attachments (saved on this server, read them directly):\n"
+HEAD = "Attachments (saved on the server, read them there):\n"
+HEADS = (HEAD,)
+WINDOWS = os.name == "nt"
+# Windows opens a device instead of a file of this name, whatever ending it has, and reads a colon as a hidden part of another file.
+DEVICE = re.compile(r"(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(COM|LPT)[0-9\u00b9\u00b2\u00b3]) *(\.|$)", re.IGNORECASE)
 
 
 def clean(name):
     """One plain path component that keeps the extension."""
     name = unicodedata.normalize("NFC", name)
-    name = "".join(c if c.isprintable() and c not in '/\\' else "_" for c in name).strip().lstrip(".")
+    name = "".join(c if c.isprintable() and c not in ('/\\:*?"<>|' if WINDOWS else '/\\') else "_" for c in name).strip().lstrip(".")
+    if WINDOWS and DEVICE.match(name):
+        name = "_"+name
     stem, dot, suffix = name.rpartition(".")
     if not dot or not re.fullmatch(r"\w{1,12}", suffix):
         stem, suffix = name, ""

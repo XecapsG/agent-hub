@@ -2,7 +2,7 @@
 <html lang="en" data-hub="%SLUG%">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0c0c0e">
 <title>%BRAND%</title>
@@ -19,9 +19,11 @@
 <link rel="stylesheet" href="/ring.css">
 <link rel="stylesheet" href="/load.css">
 <link rel="stylesheet" href="/repos.css">
+<link rel="stylesheet" href="/files.css">
 <link rel="stylesheet" href="/shift.css">
 <link rel="stylesheet" href="/thumbs.css">
 <link rel="stylesheet" href="/switcher.css">
+<link rel="stylesheet" href="/phone.css">
 <script src="/boot.js"></script>
 <script type="module" src="/ultra.js"></script>
 </head>
@@ -29,7 +31,7 @@
 <div id="wall" aria-hidden="true"></div>
 <header>
   <div class="workspaces">
-    <button class="icon" id="menu" aria-label="Open chats" aria-controls="rail" aria-expanded="false" data-icon="menu"></button>
+    <button class="icon" id="menu" aria-label="Show the sidebar" aria-controls="rail" aria-expanded="false" data-icon="menu"></button>
     <button class="brand" id="home" title="Back to the controller" aria-label="%BRAND% controller">
       <span>%BRAND%</span>
       <small></small>
@@ -55,7 +57,7 @@
       <div class="row">
         <button id="create" class="primary fill"><span data-icon="plus"></span>New agent</button>
         <button id="searchOpen" class="icon" data-icon="search" aria-label="Search" title="Search · Ctrl K" aria-expanded="false" aria-controls="find"></button>
-        <button id="closeRail" class="icon" data-icon="close" aria-label="Hide chats"></button>
+        <button id="closeRail" class="icon" data-icon="close" aria-label="Hide the sidebar"></button>
       </div>
       <label class="find" hidden><span data-icon="search"></span><input type="search" id="find" placeholder="Search chats, tools or results" aria-label="Search chats, tools or results" autocomplete="off"><kbd>Ctrl K</kbd></label>
     </div>
@@ -63,7 +65,7 @@
     <div id="list"><p class="empty">Loading chats…</p></div>
     <div id="shelves"></div>
     <div id="bulk" hidden></div>
-    <footer><button class="side-action" data-new-project aria-haspopup="dialog"><span data-icon="plus"></span>New project</button><button class="side-action" id="manager" aria-haspopup="dialog"><span data-icon="settings"></span>Settings</button></footer>
+    <footer><button class="side-action" id="quotaRow" data-go="usage"><span data-icon="pulse"></span>Quota<small class="push"></small></button><button class="side-action" id="sun" aria-pressed="false"><span data-icon="sun"></span>Bright light<i></i></button><button class="side-action" data-new-project aria-haspopup="dialog"><span data-icon="plus"></span>New project</button><button class="side-action" id="manager" aria-haspopup="dialog"><span data-icon="settings"></span>Settings</button></footer>
   </section>
   <section id="thread" aria-label="Task chat">
     <div id="topic" class="row"></div>

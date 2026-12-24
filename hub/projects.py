@@ -13,8 +13,9 @@ from .system import command, fresh, read_text, timestamp
 def project_for(cwd, projects):
     if not isinstance(cwd, str) or not cwd:
         return None
-    path = Path(cwd)
-    return next((p["name"] for p in projects if path.is_relative_to(p["path"])), None)
+    # As text: thousands of folders are compared at every look, and paths as objects took most of its time.
+    path = str(Path(cwd))+"/"
+    return next((p["name"] for p in projects if path.startswith(p["path"].rstrip("/")+"/")), None)
 
 
 def agent_kind(argv):

@@ -1,7 +1,12 @@
 // Who uses this computer: four bars divided by project, a row for each project, and what may be stuck. It only shows.
 import {english,formats,many,say,tr} from "./lang.js";
-import {ago,api,empty} from "./ui.js";
-import {fillOf,OTHER} from "./projectcolours.js";
+import {ago,api,empty,isOld,sampled,stale} from "./ui.js";
+import {targets} from "./targets.js";
+
+// The colour of a project in charts, from the table in hub/targets.py. It belongs to the project, never to its place in a
+// list. Text keeps the normal ink.
+const OTHER="#8b90a6";
+export const fillOf=id=>targets.find(t=>t.id===id)?.fill||OTHER;
 
 const measures=[["cpu",tr`CPU`],["memory",tr`Memory`],["graphics",tr`GPU compute`],["video",tr`GPU memory`]];
 const GB=2**30;
@@ -133,8 +138,8 @@ export function told(r,now){
   const long=span(now-r.since),keeps=holds(r,tr`holding`)||tr`, using almost nothing`;
   const who=[r.title||tr`No project`,{wait:tr`Heavy job in the queue`,job:tr`Heavy job ${r.name}`,session:tr`Session ${r.name}`,helper:r.name||tr`Unnamed agent`}[r.what]||tr`Program ${r.name}`].join(" · ");
   if(r.state==="busy")return [who,({job:tr`Running for ${long}, longer than usual, but working`,session:tr`Nothing written for ${long}, but its program is working`}[r.what]||tr`Running for ${long} and working`)+holds(r,tr`using`)];
-  return [who,{wait:tr`Waiting for ${long}, not its turn yet`,job:tr`Running for ${long}, almost idle for the last 10 minutes${keeps}`,session:tr`Has work, but no sign of life for ${long}${keeps}`,
-    helper:tr`Has work, but no sign of life for ${long}`,silent:tr`Its session has been quiet for ${long}${keeps}`,left:tr`Its session is gone, but it still runs, for ${long}${keeps}`}[r.what]];
+  return [who,{wait:tr`Waiting for ${long}, not its turn yet`,job:tr`Running for ${long}, almost idle for the last 10 minutes${keeps}`,session:tr`Has work, but no activity for ${long}${keeps}`,
+    helper:tr`Has work, but no activity for ${long}`,silent:tr`Its session has been quiet for ${long}${keeps}`,left:tr`Its session is gone, but it still runs, for ${long}${keeps}`}[r.what]];
 }
 function stuck(data,propose){
   const box=make("div","load-stuck"),open=data.stuck.filter(r=>r.state==="stuck"),busy=data.stuck.filter(r=>r.state==="busy");
@@ -161,7 +166,8 @@ export function draw(root,data,propose){
   const head=make("div","section-head"),rows=[...data.projects||[],...data.other?[{...data.other,title:say(data.other.title)}]:[]];
   head.append(make("h2","",tr`Who is using this computer`));
   if(!data.at){root.replaceChildren(head);root.insertAdjacentHTML("beforeend",empty(tr`Waiting for the first reading, about 20 seconds`));return;}
-  head.insertAdjacentHTML("beforeend",Date.now()/1000-data.at>120?'<span class="pill gold">'+tr`Out of date`+"</span>"+ago(data.at):ago(data.at));
+  head.insertAdjacentHTML("beforeend","<small>"+ago(data.at)+stale()+"</small>");
+  root.dataset.until=sampled(data.at).until;root.toggleAttribute("data-old",isOld(sampled(data.at)));
   const card=make("div","load-card"),bars=make("div","load-bars"),legend=make("p","load-legend"),list=make("div","load-rows"),titles=make("div","load-row load-heads");
   for(const [key,label] of measures)bars.append(bar(data,rows,key,label));
   for(const row of rows){const item=make("span");item.append(dot(row),row.title);legend.append(item);}
@@ -181,10 +187,9 @@ export async function loadPanel(propose){
   const root=make("section","load");
   const read=async()=>draw(root,await api("load"),propose);
   try{await read();}catch(error){root.innerHTML=('<div class="section-head"><h2>'+tr`Who is using this computer`+"</h2></div>"+empty(error.message||tr`Cannot be read right now`));}
-  let shown=false;
   const timer=setInterval(()=>{
-    if(!root.isConnected){if(shown)clearInterval(timer);return;}
-    shown=true;
+    // Also when the owner left before the first turn: the page would stay in memory for good.
+    if(!root.isConnected)return clearInterval(timer);
     if(!document.hidden)read().catch(()=>{/* The last reading stays, with its age. */});
   },20000);
   return root;

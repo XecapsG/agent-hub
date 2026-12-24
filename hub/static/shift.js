@@ -1,17 +1,14 @@
 // Who is on duty in a chat: Claude as usual, or Codex because the owner asked for it.
 import {english,formats,say,tr} from "./lang.js";
-import {ago,esc} from "./ui.js";
+import {ago,answer,esc,reading} from "./ui.js";
 
 const names={claude:"Claude",codex:"Codex"};
 // The name belongs to the seat. Where the duty can change, the AI that wrote a message stands beside it.
 export const writer=(by,seat,offered)=>by==="hub"?tr`System note`:by==="codex"?seat+" · "+tr`Codex standing in`:offered&&names[by]?seat+" · "+names[by]:seat;
 
 async function ask(target,op,number){
-  const res=await fetch("/controller/shift",{method:"POST",mode:"same-origin",redirect:"error",cache:"no-store",
-    headers:{"X-Hub":"1","Content-Type":"application/json"},body:JSON.stringify({target,op,...(op==="form"?{}:{number})})});
-  const data=await res.json();
-  if(!res.ok)throw new Error(say(data.error)||tr`No connection. Please try again.`);
-  return data;
+  return answer(fetch("/controller/shift",{method:"POST",mode:"same-origin",redirect:"error",cache:"no-store",
+    headers:{"X-Hub":"1","Content-Type":"application/json"},body:JSON.stringify({target,op,...(op==="form"?{}:{number})})}),tr`No connection. Please try again.`);
 }
 const clock=formats.day;
 const until=at=>at?tr`, back ${clock.format(at*1000)}`:"";
@@ -68,7 +65,7 @@ export function dutyLine(target,before,report,changed,named){
   return show;
 }
 
-const share=q=>q?tr`${esc(q.left)}% left (${esc(say(q.window))}${esc(until(q.reset))})${q.old?(" · "+tr`older reading, `):" · "}${ago(q.at)}`:tr`no reading`;
+const share=q=>q?tr`${reading(q,esc(q.left)+"%")} left (${esc(say(q.window))}${esc(until(q.reset))}) · ${ago(q.at)}`:tr`no reading`;
 // What the owner should know before the tap: what Codex gets, what stops, and what it may not do.
 export async function shiftDialog({target,done},{modal,sheet,panel,toast,guarded}){
   modal(tr`Ask Codex to stand in`,"<small>"+tr`Checking…`+"</small>");
@@ -88,7 +85,7 @@ export async function shiftDialog({target,done},{modal,sheet,panel,toast,guarded
     <p>${tr`Codex can only change its own copy. It cannot merge, deploy, delete, publish or spend money. You can press “Bring Claude back” at any time.`}</p>
     ${info.window?("<p>"+tr`While Codex stands in, this chat is offline in the Claude app. Please talk on this page. The app picks up again afterwards.`+"</p>"):""}
     ${info.online?"":("<p>"+tr`The controller is not running right now. The change is noted, and Codex takes over when it starts, usually within a minute.`+"</p>")}
-    ${ready?"":('<p class="warn">'+tr`Codex has not confirmed that it is signed in and may not be able to take over. If so, the chat goes back to Claude by itself.`+"</p>")}
+    ${ready?"":('<p class="warn">'+tr`Codex has not confirmed that it is signed in, so it may not be able to take over. If it cannot, the chat goes back to Claude by itself.`+"</p>")}
     <button type="button" class="primary">${tr`Ask Codex to stand in`}</button></div>`);
   panel.querySelector(".shift-form .primary").onclick=guarded(async()=>{
     done(await ask(target,"codex",info.number));

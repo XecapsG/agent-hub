@@ -16,6 +16,7 @@ from .collaboration import cards
 from .extras import extra
 from .readonly import file_state
 from .signs import workers
+from .names import room
 from .store import Problem
 from .system import timestamp
 from .targets import shown, workspaces
@@ -52,7 +53,7 @@ def digest(data, space):
                      "state": card["state"], "at": card["at"], "started": started.get(uid), "ended": ended.get(uid),
                      "sign": signs.get((uid, card["owner"])) if card["owner"] else None, "asks": deliveries.decision(task),
                      "key": deliveries.fingerprint([space, uid, task.get("pending_decision_json", task.get("pendingDecision"))]),
-                     "step": plain(task.get("next"), 120), "waiting": task.get("waiting") is True, "dropped": task.get("dropped") is True or task.get("state") == "closed",
+                     "step": plain(task.get("next"), room(120)), "waiting": task.get("waiting") is True, "dropped": task.get("dropped") is True or task.get("state") == "closed",
                      "held": bool(task.get("hold") or task.get("paused") or task.get("onHold"))})
     notes = []
     for task in data["tasks"]:
@@ -194,6 +195,17 @@ def hub(store, cfg, now):
     return sorted((i for i in shown if now-RECENT < i["at"] <= now+AHEAD), key=lambda i: -i["at"])
 
 
+def present(store, space, note, now):
+    """What the controller said last about the present, on its board or in its brief. After a day without a word nobody knows it any more."""
+    from .briefs import latest
+    brief = latest(store, space)
+    said = [note] if note else []
+    if brief and brief["state"]:
+        said.append({"at": brief["checked"], "text": brief["state"][0], "next": brief["next"][0] if brief["next"] else ""})
+    newest = max(said, key=lambda n: n["at"], default=None)
+    return newest if newest and now-newest["at"] < DAY else None
+
+
 def card(store, cfg, space, now, seen, help=None):
     more = {"items": hub(store, cfg, now)[:1]} if space == "host" else {}
     rows, note = tasks(store, cfg, space, now, seen)
@@ -206,7 +218,7 @@ def card(store, cfg, space, now, seen, help=None):
         more["crew"] = crew.join(space, crew.workers.current(), read(store, cfg, space)[0], rows, help, now)
     # Somebody is there, but has several tasks. That is more than silence and less than a task in work.
     more["unsure"] = sum(t["group"] == "quiet" and "open" in t for t in rows)
-    return {**more, "now": note, "counts": counts, "total": len(rows)-dropped, "working": rows[:min(FEW, counts["working"])],
+    return {**more, "now": present(store, space, note, now), "counts": counts, "total": len(rows)-dropped, "working": rows[:min(FEW, counts["working"])],
             "yours": len(yours), "calls": yours[:LINES], "today": len(today), "finished": today[:LINES], "stuck": len(stuck), "stops": stuck[:LINES]}
 
 

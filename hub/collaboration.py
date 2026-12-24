@@ -4,6 +4,7 @@ from pathlib import Path
 import time
 
 from . import deliveries
+from .names import room
 from .store import Problem
 from .extras import Project, extra
 from .readonly import read_json
@@ -24,11 +25,11 @@ EVENTS = {"assign": "task logged", "start": "started", "progress": "progress", "
 
 def root_for(cfg, space):
     if space == "host" or space not in TARGETS or TARGETS[space].kind != "controller":
-        raise Problem(404, "Workbench not found")
+        raise Problem(404, "There is no such workspace")
     project = TARGETS[space].folder.name
     if (not cfg.get("project_root") or project in cfg.get("exclude", ()) or
             cfg.get("projects", {}).get(project, {}).get("hidden")):
-        raise Problem(404, "The workbench is not available")
+        raise Problem(404, "This workspace is not available")
     # `home` is there only in settings that were read from the file, and then the table knows the place.
     return TARGETS[space].folder if cfg.get("home") else Path(cfg["project_root"]) / project
 
@@ -71,7 +72,7 @@ def cards(data, space, now):
         if not at or at > now + 30:
             continue
         yield t, {"space": space, "id": uid, "state": state, "at": at,
-                  "title": plain(t.get("title"), 110) or uid, "owner": person(data, t.get("owner")),
+                  "title": plain(t.get("title"), room(110)) or uid, "owner": person(data, t.get("owner")),
                   "due": timestamp(t.get("dueAt"))}
 
 
@@ -192,7 +193,7 @@ def detail(store, cfg, space, uid, now=None, *, cursor=None):
             label, at = EVENTS.get(e["kind"]), timestamp(e.get("at"))
             if label and at and at <= now + 30:
                 events.append({"at": at, "label": label, "by": person(data, e.get("by"))})
-        return {**card, "summary": plain(task.get("summary"), 200), "next": plain(task.get("next"), 120),
+        return {**card, "summary": plain(task.get("summary"), room(200)), "next": plain(task.get("next"), room(120)),
                 "depends": [handle(k) for k in task.get("depends", []) if handle(k)] if isinstance(task.get("depends", []), list) else [],
                 **history_page(space, uid, "events", events, cursor)}
     raise Problem(404, "There is no such task, or its id is not unique")

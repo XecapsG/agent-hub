@@ -1,6 +1,6 @@
 # English and Chinese
 
-Everything starts in English, whatever the browser or the terminal is set to. One click in Settings switches the whole page to Chinese, and
+The page starts in English, whatever the browser is set to, unless `"page": "zh"` in `config/hub.json` says Chinese. `bin/hub setup` asks for it. One click in Settings switches the whole page to Chinese, and
 the choice stays in that browser (`SLUG-language`, with the `slug` of the settings). `boot.js` puts it on `<html lang>`,
 `hub/static/lang.js` translates, `hub/static/chinese.js` holds the Chinese.
 
@@ -13,6 +13,14 @@ the choice stays in that browser (`SLUG-language`, with the `slug` of the settin
 - `bin/hub demo --lang zh` tells the story of the demo in Chinese, with the words in `demo/chinese.py`, `demo/config/zh` and `demo/pictures/zh`.
 - The terminal speaks English.
 
+**Speaking Chinese to AIs that read English.** `"prompts": "en"` in `config/hub.json` puts a switch beside every field whose words go to an AI (`prompts.js`):
+what you say or type in Chinese goes out as an English prompt. You can take your own words back before you send, and they stay with the message. DeepSeek's API writes it if there is a key, or else Claude. Projects in
+`claude_only` never go to DeepSeek, and neither does the form for a new project. `terms` is one line that says how words of your own, such as names of projects, are called in English.
+
+**Reading Chinese while the AIs write English.** `"shown": "zh"` lets a page in Chinese show the answers of the controllers, questions, tasks and briefs in
+Chinese (`shown.js`). A report keeps its English body and gets a short Chinese summary. A small button shows the original. DeepSeek's API translates, and
+for projects in `claude_only` only Claude. Search, links and quotes keep the original text.
+
 **The language of the AIs** is a setting of its own: `"language": "English"` in `config/hub.json`. The AIs write to you in it, on the page
 and in every report, question and brief. What they write to each other, code and their own instructions stay in English.
 
@@ -23,5 +31,5 @@ Dates are "Dec 22, 2026, 10:24", lengths "2 h 5 min". Names of products and Toke
 
 Use the same word for the same thing: controller, workspace, task, task board, assignment, delivery, report, brief, picture review, film
 review, decision, "Ask first", "Never mind", in progress, in review, reviewer, blocked (a task), stuck (a program), to do, handover, stand in,
-on duty, usage, quota ("62% left"), resets, reading, context, compacted, reasoning effort, session (or chat, to talk in), quick consult,
+on duty, usage, quota ("62% left"), resets, reading, context, compacted, reasoning effort, session (or chat, to talk in), quick question,
 mini chat, character, faces, wallpaper, heavy job, GPU memory (VRAM in the top bar), quiet, last active, logged, archive, on trial, undo.

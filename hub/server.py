@@ -1,4 +1,5 @@
 """Fixed-route HTTP API shared by the UNIX and loopback transports."""
+import ctypes
 import fcntl
 import gzip
 import hashlib
@@ -11,11 +12,12 @@ import sqlite3
 import stat
 import sys
 import traceback
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
-from . import alignment, asks, client, collaboration, contexts, engines, health, look, pictures, reports, rules, targets, usage, wallpapers
+from . import alignment, asks, client, collaboration, contexts, engines, files, health, look, pictures, reports, rules, targets, usage, wallpapers
 from .dashboard import Sampler, mark_boot, web_dashboard
 from .extras import coded
 from .names import BRAND, HOSTNAME, RUN, SETTINGS, SLUG
@@ -24,15 +26,15 @@ from .store import Problem, require
 # Addresses of pages that /ultra has replaced. The browser keeps the part after the #.
 MOVED = ("/", "/collaboration")
 ASSETS = {"/app.css": ("app.css", "text/css")}
-for module in ("ui.js", "views.js", "plan.js", "chat.js", "lane.js", "dictation.js", "recorder.js", "uploads.js", "timeline.js", "attention.js", "media.js", "rules.js", "accounts.js", "usage.js", "usage-sums.js", "contexts.js", "pictures.js", "newproject.js", "shift.js"):
+for module in ("ui.js", "views.js", "plan.js", "chat.js", "lane.js", "dictation.js", "hearing.js", "prompts.js", "recorder.js", "uploads.js", "timeline.js", "attention.js", "shown.js", "media.js", "rules.js", "accounts.js", "usage.js", "usage-sums.js", "contexts.js", "pictures.js", "newproject.js", "shift.js"):
     ASSETS["/"+module] = (module, "text/javascript")
 ASSETS["/ultra"] = ("ultra.html", "text/html")
-for module in ("boot.js", "putaway.js", "ultra.js", "ultra-host.js", "ultra-viewer.js", "look.js", "motion.js", "scenes.js", "backgrounds.js", "faces.js", "load.js", "repos.js", "projectcolours.js", "ultra.css", "load.css", "repos.css"):
+for module in ("boot.js", "putaway.js", "ultra.js", "ultra-host.js", "ultra-viewer.js", "look.js", "motion.js", "scenes.js", "backgrounds.js", "faces.js", "load.js", "repos.js", "files.js", "mcp.js", "ultra.css", "load.css", "repos.css", "files.css"):
     ASSETS["/"+module] = (module, "text/css" if module.endswith(".css") else "text/javascript")
-for module in ("reports.js", "asks.js", "reports.css"):
+for module in ("reports.js", "asks.js", "drafts.js", "stop.js", "reports.css"):
     ASSETS["/"+module] = (module, "text/css" if module.endswith(".css") else "text/javascript")
 ASSETS["/app.webmanifest"] = ("app.webmanifest", "application/manifest+json")
-for module in ("floating.js", "helper.js", "spring.js", "film.js", "touch.js", "manner.js", "sparks.js", "ring.js", "desktop.js", "devices.js", "glass.js", "floating.css", "ring.css", "devices.css"):
+for module in ("floating.js", "helper.js", "spring.js", "film.js", "touch.js", "phone.js", "manner.js", "sparks.js", "ring.js", "desktop.js", "devices.js", "glass.js", "floating.css", "ring.css", "devices.css", "phone.css"):
     ASSETS["/"+module] = (module, "text/css" if module.endswith(".css") else "text/javascript")
 for size in ("192", "512"):
     ASSETS[f"/app-{size}.png"] = (f"img/app-{size}.png", "image/png")
@@ -68,13 +70,52 @@ def named(content):
     if SETTINGS["page"] in ("en", "zh"):
         # The language for a browser that has not chosen one, see boot.js.
         content = content.replace(b' data-hub="%SLUG%"', b' data-hub="%SLUG%" data-language="'+SETTINGS["page"].encode()+b'"', 1)
+    if SETTINGS["prompts"] in ("en", "as-said"):
+        # What is said or typed in Chinese can go out as an English prompt, see prompts.js.
+        content = content.replace(b' data-hub="%SLUG%"', b' data-hub="%SLUG%" data-prompts="'+SETTINGS["prompts"].encode()+b'"', 1)
+    if SETTINGS["shown"] == "zh":
+        # A page in Chinese shows what the AIs wrote in Chinese too, see shown.js.
+        content = content.replace(b' data-hub="%SLUG%"', b' data-hub="%SLUG%" data-shown="zh"', 1)
+    if SETTINGS["as_is"]:
+        # Projects whose people keep their own language: nothing of them is translated, neither way.
+        content = content.replace(b' data-hub="%SLUG%"', b' data-hub="%SLUG%" data-as-is="'+" ".join(SETTINGS["as_is"]).encode()+b'"', 1)
     return content.replace(b"%HUB%", whole.encode()).replace(b"%BRAND%", BRAND.encode()).replace(b"%SLUG%", SLUG.encode())
 
 
-def build():
-    """Changes whenever a file of the page changes, so an open page knows that it is outdated."""
+def code():
+    """Changes whenever a file of the page changes."""
     rows = [(p.name, p.stat().st_mtime_ns, p.stat().st_size) for p in (*sorted(STATIC.glob("*.*")), *sorted(OWN.glob("*.js")))]
-    return hashlib.sha256((repr(rows)+targets.script()).encode()).hexdigest()[:12]
+    return hashlib.sha256(repr(rows).encode()).hexdigest()[:12]
+
+
+def build():
+    """Changes with the files and with the table of workspaces, so an open page knows that it is outdated. It takes a new workspace
+    in by itself, and tells by code() that nothing else is new."""
+    return hashlib.sha256((code()+targets.script()).encode()).hexdigest()[:12]
+
+
+@lru_cache(4)
+def modules(mark):
+    """Every module that the page needs before it can start, by following its imports. `mark` is code(): other files, another list."""
+    found = ["ultra.js"]
+    for name in found:
+        text = (STATIC/name).read_text() if name != "targets.js" else ""
+        found += [n for n in dict.fromkeys(re.findall(r'^import .*?from "\./([a-z-]+\.js)";', text, re.M)) if n not in found]
+    return found
+
+
+def versioned(page):
+    """The page with addresses that carry its version. A browser keeps those files, so only a new version loads them again. The
+    modules are named at once: found one import after the other, each step costs a phone the whole way to the server and back.
+    boot.js adds the words, once it knows the language."""
+    place = b"/v/"+build().encode()
+    page = re.sub(rb'(href|src)="(/[a-z-]+\.(?:css|js))"', lambda m: m[1]+b'="'+place+m[2]+b'"', page)
+    words = " ".join(n for n in re.findall(r'await import\("\./([a-z-]+\.js)"\)', (STATIC/"lang.js").read_text()) if "/"+n in ASSETS)
+    page = page.replace(b'<html ', b'<html data-words="'+words.encode()+b'" ', 1)
+    # ultra.css imports it, and nothing is drawn before both are there.
+    page = page.replace(b'<link rel="stylesheet"', b'<link rel="preload" as="style" href="'+place+b'/app.css">\n<link rel="stylesheet"', 1)
+    ahead = b"".join(b'<link rel="modulepreload" href="'+place+b"/"+name.encode()+b'">\n' for name in modules(code()))
+    return page.replace(b'<script type="module"', ahead+b'<script type="module"', 1)
 
 
 PUBLIC = {"/403.css": ("403.css", "text/css"), "/img/bg_403.webp": ("img/bg_403.webp", "image/webp")}
@@ -165,6 +206,15 @@ def api(store, cfg, actor, method, path, body):
     if method == "GET" and path == "/api/git":
         from .repos import view
         return view(store)
+    if method == "GET" and path == "/api/mcp":
+        from .mcp import view
+        return view(store, cfg)
+    if method == "GET" and path == "/api/files":
+        return files.listing(cfg)
+    # Two marks that this server made itself, never a path. See hub/files.py.
+    shown = re.fullmatch(r"/api/files/([0-9a-f]{12})(?:/([0-9a-f]{24}))?", path)
+    if method == "GET" and shown:
+        return files.content(cfg, *shown.groups()) if shown[2] else files.view(store, cfg, shown[1])
     if method == "GET" and path == "/api/dashboard":
         return web_dashboard(store, cfg, actor)
     if method == "POST" and path == "/api/briefing/seen":
@@ -245,8 +295,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def end_headers(self):
         for key, value in (("Content-Security-Policy", getattr(self, "policy", CSP)), ("X-Frame-Options", "DENY"),
-                           ("X-Content-Type-Options", "nosniff"),
-                           ("Cache-Control", "private, max-age=86400" if getattr(self, "cacheable", False) else "no-store"),
+                           ("X-Content-Type-Options", "nosniff"), ("Cross-Origin-Resource-Policy", "same-origin"),
+                           ("Cache-Control", {"version": "private, max-age=2592000, immutable", True: "private, max-age=86400"}.get(
+                               getattr(self, "cacheable", False), "no-store")),
                            ("Referrer-Policy", "no-referrer")):
             self.send_header(key, value)
         super().end_headers()
@@ -349,17 +400,26 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
-            if self.command == "GET" and (asset := entry(path, self.server.cfg)):
-                filename, mime = asset
-                content = (STATIC/filename).read_bytes()
-                self.reply(200, named(content) if filename in NAMED else content, mime)
+            kept = re.fullmatch(r"/v/([0-9a-f]{12})(/[a-z-]+\.(?:css|js))", path)
+            if self.command == "GET" and kept:
+                path = kept[2]
+            if self.command == "GET" and ((asset := entry(path, self.server.cfg)) or path == "/targets.js"):
+                filename, mime = asset or ("targets.js", "text/javascript")
+                content = (STATIC/filename).read_bytes() if asset else targets.script().encode()
+                if filename in NAMED:
+                    content = named(content)
+                if filename == "ultra.html":
+                    content = versioned(content)
+                # Asked after reading: an old page that meets new files must not keep them under the old version.
+                if kept and kept[1] == build():
+                    self.cacheable = "version"
+                self.reply(200, content, mime)
                 return
-            if self.command == "GET" and path == "/targets.js":
-                self.reply(200, targets.script().encode(), "text/javascript")
-                return
+            # Whoever asks with a mark of the content may keep the answer: another picture has another mark.
+            marked = "version" if re.fullmatch(r"v=[0-9a-f]{1,16}", urlsplit(self.path).query) else True
             image = re.fullmatch(r"/img/([a-z0-9_]{1,40})\.webp", path)
             if self.command == "GET" and image and (STATIC/"img"/(image[1]+".webp")).is_file():
-                self.cacheable = True
+                self.cacheable = marked
                 self.reply(200, (STATIC/"img"/(image[1]+".webp")).read_bytes(), "image/webp")
                 return
             # Workspace backgrounds and the list of avatars.
@@ -368,12 +428,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             wallpaper = re.fullmatch(r"/img/bg/([a-z0-9-]{1,30}-[pl](?:-small)?)\.webp", path)
             if self.command == "GET" and wallpaper and (STATIC/"img/bg"/(wallpaper[1]+".webp")).is_file():
-                self.cacheable = True
+                self.cacheable = marked
                 self.reply(200, (STATIC/"img/bg"/(wallpaper[1]+".webp")).read_bytes(), "image/webp")
                 return
             # The owner's own ones lie beside the database.
             if self.command == "GET" and wallpaper and wallpaper[1].startswith("own-") and (file := wallpapers.file(self.server.store, wallpaper[1])):
-                self.cacheable = True
+                self.cacheable = marked
                 self.reply(200, file.read_bytes(), "image/webp")
                 return
             # The drawn movements of the helper. Each file carries the time of its last change, so a browser may keep it.
@@ -382,14 +442,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
             sheet = re.fullmatch(r"/img/pet/([a-z0-9_]{1,40}\.webp)", path)
             if self.command == "GET" and sheet and (STATIC/"img/pet"/sheet[1]).is_file():
-                self.cacheable = True
+                self.cacheable = marked
                 self.reply(200, (STATIC/"img/pet"/sheet[1]).read_bytes(), "image/webp")
                 return
             # Moving backgrounds are too large for Git. They lie beside the database.
             if self.command == "GET" and path.startswith("/films/") and path[7:] in films():
                 film = self.server.store.path.parent/"films"/path[7:]
                 if film.is_file():
-                    self.cacheable = True
+                    self.cacheable = "version"  # The names carry a mark of the content as well.
                     if film.suffix == ".mp4":
                         self.stream(film.open("rb"), "video/mp4")
                     else:  # The parts of a live scene are small.
@@ -422,6 +482,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.cacheable = True
                 self.stream(file, mime)
                 return
+            drawn = re.fullmatch(r"/files/([0-9a-f]{12})/([0-9a-f]{24})", path)
+            if self.command == "GET" and drawn:
+                file, mime = files.picture(self.server.cfg, *drawn.groups())
+                self.policy = SEALED
+                self.stream(file, mime)
+                return
             if self.command == "GET" and path in client.FILES:
                 name, mime = client.FILES[path]
                 try:
@@ -433,7 +499,8 @@ class Handler(BaseHTTPRequestHandler):
                 query = parse_qsl(urlsplit(self.path).query, keep_blank_values=True, max_num_fields=5)
                 self.reply(200, health.route(self.server.store, query))
                 return
-            body = {}
+            # What a page that asks every minute can do without, see hub/ultra.py.
+            body = {name: value for name in ("short", "have") if (value := self.headers.get("X-"+name))}
             if self.command != "GET":
                 lengths = self.headers.get_all("Content-Length", [])
                 require(len(lengths) == 1 and re.fullmatch(r"[0-9]{1,7}", lengths[0])
@@ -467,6 +534,10 @@ class UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 
 def serve(store, cfg, tcp=None, directory=None, unix_handler=Handler, local=None):
     """`local` makes the server for 127.0.0.1. Without one there is none: who trusts a header must not be reachable by everybody on this computer."""
+    # Every request has a thread of its own, and the C library would give those many heaps that stay large. Two are enough (M_ARENA_MAX).
+    libc = ctypes.CDLL(None)
+    if hasattr(libc, "mallopt"):
+        libc.mallopt(-8, 2)
     sampler = Sampler(store, cfg)
     def run(server):
         with server:

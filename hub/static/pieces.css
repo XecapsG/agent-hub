@@ -1,6 +1,8 @@
 /* Pieces of work in a chat: the notes in one quiet fold, the state of a message, and what an answer came after. */
 .dialogue {--indent:49px}
 .piece {margin:-8px 0 20px var(--indent);max-width:46em;font-size:var(--t-2);color:var(--soft)}
+.new-session {display:flex;align-items:center;gap:12px;margin:22px 0;font-size:var(--t-2);color:var(--soft);text-align:center;text-shadow:var(--aura)}
+.new-session::before,.new-session::after {content:"";flex:1;min-width:14px;height:1px;background:currentColor;opacity:.35}
 .piece>summary {display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 9px;width:fit-content;max-width:100%;padding:5px 12px 5px 10px;border-radius:var(--r-2);list-style:none;cursor:pointer}
 .piece>summary::-webkit-details-marker {display:none}
 .piece>summary::before {content:"";flex:none;align-self:center;width:6px;height:6px;margin:0 2px;border:solid currentColor;border-width:0 1.5px 1.5px 0;rotate:-45deg;opacity:.75}
@@ -44,3 +46,6 @@
 #floating .piece {margin-block:0 12px}
 @media(max-width:730px) {.dialogue {--indent:37px}}
 @media(prefers-reduced-motion:reduce) {.piece[data-state=busy]>summary::before {animation:none}}
+/* An answer of a quick question. */
+#thread #flow article .rich {width:fit-content;max-width:min(100%,46em);line-height:1.7;overflow-wrap:anywhere;background:var(--ground);box-shadow:var(--feather);border-radius:var(--r-1)}
+#thread #flow article .rich p {background:none;box-shadow:none}

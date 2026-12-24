@@ -6,10 +6,10 @@ import pwd
 import sys
 import uuid
 
-from .config import NO_WAY, ROOT, load_config
+from .config import NO_WAY, ROOT, english, load_config
 from .collaboration import SPACES
 from .dashboard import brief, health
-from .names import LANGUAGE, WAY
+from .names import LANGUAGE, WAY, room
 from .server import serve
 from .store import PRIORITIES, REQUEST_FIELDS, STATUSES, Problem, Store, require
 from .targets import AIS, BUILT_IN, EXAMPLE, TARGETS
@@ -25,11 +25,12 @@ def run(argv, root):
     parser = argparse.ArgumentParser(prog="hub")
     subs = parser.add_subparsers(dest="cmd", required=True)
     subs.add_parser("serve").add_argument("--tcp", metavar="127.0.0.1:8190")
-    # bin/hub starts controller/setup.py itself, because this program cannot be loaded without settings. Here it is only named.
+    # bin/hub starts these two itself, because this program cannot be loaded without settings. Here they are only named.
+    subs.add_parser("demo", help="Look around first, with invented projects and no account: bin/hub demo")
     subs.add_parser("setup", help="Connect your AIs, make the first project and start everything: bin/hub setup")
     login = subs.add_parser("login", help="With `sign_in: device`: a link that signs one browser in, once and for ten minutes")
     login.add_argument("--list", action="store_true", help="Show the devices that are signed in")
-    login.add_argument("--remove", metavar="ID", help="Throw a device out, or all of them: --remove all")
+    login.add_argument("--remove", metavar="ID", help="Remove a device, or all of them: --remove all")
     subs.add_parser("health")
     subs.add_parser("rules")
     size = subs.add_parser("context", help="Show or set context sizes: context [space role provider [400k|1m|default]]")
@@ -43,8 +44,8 @@ def run(argv, root):
     report = subs.add_parser("report", help="Tell the owner about one finished big task or important version")
     # Added projects are known only after the database is open, so each command checks the id itself.
     report.add_argument("space", metavar="WORKSPACE", nargs="?", help="Not needed with --add")
-    report.add_argument("--title", help="One line, at most 60 characters")
-    report.add_argument("--summary", help="Plain words, at most 600 characters")
+    report.add_argument("--title", help=f"One line, at most {room(60)} characters")
+    report.add_argument("--summary", help=f"Plain words, at most {room(600)} characters")
     report.add_argument("--picture", nargs="+", action="extend", default=[], metavar="FILE",
                         help="At most 8 PNG, JPEG or WebP files, absolute or relative to the project folder")
     report.add_argument("--task", nargs="+", action="extend", default=[], metavar="ID")
@@ -52,14 +53,23 @@ def run(argv, root):
                         help=f"Up to five times: an https address, a workspace page such as pictures/{EXAMPLE}/head-1, or a file in a public "
                              "folder of the project. WHO is a short word on who can open it. A workspace page may stand without a name")
     report.add_argument("--add", type=int, metavar="ID", help="Add the --link to a report that exists. It does not become unread again")
+    dawn = subs.add_parser("morning", help="Your lines for the owner's next morning report. A part given again replaces the older one")
+    dawn.add_argument("space", metavar="WORKSPACE", nargs="?")
+    for part, about in (("done", "Finished and checked, with the evidence"), ("tried", "A trial or review and what came out"),
+                        ("stuck", "Late or stuck, and why"), ("today", "What comes next"), ("waits", "What waits for the owner besides the open questions")):
+        dawn.add_argument("--"+part, action="append", default=[], metavar="SENTENCE", help=about)
+    dawn.add_argument("--owe", metavar="RESULT", help="Name a result the owner was promised. It stays in every morning report until it is closed")
+    dawn.add_argument("--ask", type=int, metavar="ID", help="With --owe: the question in which the owner agreed")
+    dawn.add_argument("--paid", type=int, metavar="ID", help="The owner has this result now")
+    dawn.add_argument("--show", action="store_true", help="What the next one would say now")
     align = subs.add_parser("align", help="Correct which owner message led to which tasks. Without options: list recent messages")
     align.add_argument("space", metavar="WORKSPACE")
     align.add_argument("--message", type=int, metavar="ID", help="Message number, or 0 when no owner message led to the tasks")
     align.add_argument("--task", nargs="+", action="extend", default=[], metavar="ID")
-    align.add_argument("--understood", metavar="SENTENCE", help="What you understood, in one sentence of at most 200 characters")
+    align.add_argument("--understood", metavar="SENTENCE", help=f"What you understood, in one sentence of at most {room(200)} characters")
     todo = subs.add_parser("todo", help="The host controller's own list of what the owner asked for").add_subparsers(dest="verb", required=True)
     add = todo.add_parser("add", help="One or more tasks from one message")
-    add.add_argument("titles", nargs="+", metavar="TITLE", help=f"One short line in plain {LANGUAGE}, at most 60 characters")
+    add.add_argument("titles", nargs="+", metavar="TITLE", help=f"One short line in plain {LANGUAGE}, at most {room(60)} characters")
     for verb, about in (("start", "Someone works on it"), ("wait", "It waits for the owner"), ("done", "Finished"),
                         ("drop", "It will not be done"), ("note", "Add to it without moving it")):
         todo.add_parser(verb, help=about).add_argument("ids", nargs="+", metavar="ID")
@@ -67,7 +77,7 @@ def run(argv, root):
         todo.choices[verb].add_argument("--from", type=int, dest="source", metavar="MESSAGE",
                                         help="Number of the owner's message. 0 for a task that no message asked for")
         todo.choices[verb].add_argument("--who", metavar="NAME", help="Who does it. Nobody named: the controller itself")
-        todo.choices[verb].add_argument("--note", metavar="TEXT", help="At most 500 characters")
+        todo.choices[verb].add_argument("--note", metavar="TEXT", help=f"At most {room(500)} characters")
     todo.add_parser("nothing", help="These messages need no task").add_argument("messages", nargs="+", metavar="MESSAGE", help="12, or 3-12")
     named = todo.add_parser("name", help=f"Give a helper of yours the name in {LANGUAGE} that the owner sees. Tasks with this --who are its tasks")
     named.add_argument("agent", metavar="AGENT", help="Its id, or the first characters of it")
@@ -76,22 +86,22 @@ def run(argv, root):
     todo.add_parser("list", help="Messages not sorted yet, and every open task").add_argument("--all", action="store_true", help="Also what is closed")
     ask = subs.add_parser("ask", help="Ask the owner something, open or with options, and keep your questions up to date")
     ask.add_argument("space", metavar="CHAT", help="Your own id: "+", ".join(BUILT_IN)+" or an added project")
-    ask.add_argument("--question", metavar="TEXT", help="One line in plain words, at most 120 characters")
+    ask.add_argument("--question", metavar="TEXT", help=f"One line in plain words, at most {room(120)} characters")
     ask.add_argument("--option", action="append", default=[], metavar="TEXT", help="Two to five short answers, or none for a free answer")
     ask.add_argument("--recommend", type=int, metavar="N", help="Number of the option you recommend, from 1")
-    ask.add_argument("--why", default="", help="Why it matters, at most 300 characters")
+    ask.add_argument("--why", default="", help=f"Why it matters, at most {room(300)} characters")
     ask.add_argument("--run", action="append", default=[], metavar="COMMAND",
                      help="A command that the owner has to type in a terminal, one line. The card shows it with a copy button. Up to five times")
     ask.add_argument("--waiting", default="", metavar="TEXT", help="What stands still until the answer. Leave it out when nothing does")
     ask.add_argument("--costs", default="", metavar="TEXT", help="Money this would spend, such as 'about 10 USD'")
     ask.add_argument("--public", action="store_true", help="This would put something on the open internet")
-    ask.add_argument("--meanwhile", default="", help="What goes on without an answer, at most 200 characters")
+    ask.add_argument("--meanwhile", default="", help=f"What goes on without an answer, at most {room(200)} characters")
     ask.add_argument("--until", default="", metavar="'YYYY-MM-DD HH:MM'", help="Server time. Passing it is never a yes")
     ask.add_argument("--task", nargs="+", action="extend", default=[], metavar="ID")
     ask.add_argument("--picture", nargs="+", action="extend", default=[], metavar="FILE")
     ask.add_argument("--list", action="store_true", help="Show your open questions and the latest answers")
     ask.add_argument("--withdraw", type=int, metavar="ID")
-    ask.add_argument("--explain", nargs=2, metavar=("ID", "TEXT"), help="Add an explanation to an open question, at most 600 characters")
+    ask.add_argument("--explain", nargs=2, metavar=("ID", "TEXT"), help=f"Add an explanation to an open question, at most {room(300)*2} characters")
     ask.add_argument("--answered", nargs=2, metavar=("ID", "WORDS"), help="The owner answered in the chat: close it with their words")
     session = subs.add_parser("session", help="A session that a project runs itself and shows below its controller: docs/session-bridge.md")
     session = session.add_subparsers(dest="verb", required=True)
@@ -154,8 +164,8 @@ def run(argv, root):
     project.add_argument("--model", default="claude-opus-5-6")
     project.add_argument("--effort", default="xhigh")
     args = parser.parse_args(argv)
-    if args.cmd == "setup":
-        parser.error("start it as bin/hub setup")
+    if args.cmd in ("demo", "setup"):
+        parser.error("start it as bin/hub "+args.cmd)
     try:
         cfg = load_config(root)
         store = Store(root/"data/hub.sqlite3")
@@ -193,7 +203,8 @@ def run(argv, root):
             elif len(args.choice) == 4:
                 result = contexts.save(store, actor, *args.choice[:3], contexts.parse(args.choice[3]))
             else:
-                contexts.require(not args.choice, f"Usage: hub context [{'|'.join(SPACES)} manager|worker|reviewer claude|codex [400k|default]]{"".join( f", for an agent {t.id} manager claude" for t in BUILT_IN.values() if t.kind == "agent")}")
+                contexts.require(not args.choice, "Usage: hub context ["+"|".join(SPACES)+" manager|worker|reviewer claude|codex [400k|default]]"+"".join(
+                    f", for an agent {t.id} manager claude" for t in BUILT_IN.values() if t.kind == "agent"))
                 result = contexts.listing(store)
         elif args.cmd == "report":
             from . import reports
@@ -206,6 +217,9 @@ def run(argv, root):
                 if not args.link:
                     # Beside the JSON, which programs read.
                     print(reports.HINT.format(result["id"]), file=sys.stderr)
+        elif args.cmd == "morning":
+            from . import morning
+            result = morning.run(store, cfg, actor, args)
         elif args.cmd == "ask":
             from . import asks
             asks.require(args.space in TARGETS, "There is no such chat.")
@@ -285,7 +299,8 @@ def run(argv, root):
         print(json.dumps(result, ensure_ascii=False))
         return 0
     except (Problem, ValueError, OSError) as exc:
-        print(str(exc), file=sys.stderr)
+        # Some sentences are the page's own, which has them in Chinese and translates them itself.
+        print(english(str(exc)), file=sys.stderr)
         return 1
 
 

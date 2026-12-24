@@ -8,7 +8,7 @@ import json
 import re
 import time
 
-from .names import LANGUAGE
+from .names import LANGUAGE, room
 from .store import Problem, require
 from .work import plain
 
@@ -65,7 +65,7 @@ def view(store, seat, now=None):
                 given.setdefault(r["who"], []).append({"id": f"T{r['id']}", "title": r["title"]})
     found = []
     for row in rows(store, seat, now):
-        sign, title = touched(place, row["ident"]), row["name"] or plain(row["title"], 60)
+        sign, title = touched(place, row["ident"]), row["name"] or plain(row["title"], room(60))
         title = title if readable(title) else ""
         found.append({"title": title, "since": row["started"], "sign": min(sign, now) if sign else None, "ended": row["ended"],
                       "tasks": given.get(title, []) if row["ended"] is None else [], **(engine(place, row["ident"]) if row["ended"] is None else {})})
@@ -77,7 +77,7 @@ def name(store, start, text):
 
     One that no hook has reported yet is entered here. The next end of a turn corrects whether it still runs."""
     require(isinstance(start, str) and len(start) >= 6 and IDENT.fullmatch(start), "Give at least the first 6 characters of the agent’s id.")
-    require(readable(text), "Write a name that the owner can read.")
+    require(readable(text), f"Write a name in {LANGUAGE}, so that the owner can read it.")
     place = folder("host")
     with store.db(True) as db:
         found = {r["ident"] for r in db.execute("SELECT ident FROM helpers WHERE seat='host' AND substr(ident,1,?)=?", (len(start), start))}
