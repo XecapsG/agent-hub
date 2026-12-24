@@ -1,5 +1,4 @@
 """Heavy jobs share a fixed number of slots."""
-import fcntl
 import os
 from pathlib import Path
 import re
@@ -8,6 +7,11 @@ import tempfile
 import threading
 import time
 import unittest
+
+try:
+    import fcntl
+except ImportError:  # On Windows, where this class is left out.
+    fcntl = None
 
 from hub import machine
 import ground

@@ -120,3 +120,5 @@ through `nice` and `ionice`, so it never counted; the Chinese page and `demo --e
   had gone silent. Seen once and not explained: nothing of this round touches it, and run 8 passed. If it comes again, find the cause before the limit is touched.
 - Run 8 (eefcf2c): everything passed on 3.12 and 3.14, now also questions with a picture and tasks from Windows PowerShell and Git Bash, and PowerShell 7
   where the computer has it. Not covered: the same as after run 5.
+- Run 12 (d546935): 9 of 11 groups. Two tests asked for what Windows does not have: `test_heavy` loaded `fcntl` before it was left out, and `test_files` made a folder
+  whose name ends with a space. The program was not changed.

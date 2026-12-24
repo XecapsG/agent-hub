@@ -202,6 +202,7 @@ class ListTests(Case):
                "\uff0eenv", ".e\u200bnv", " .ssh /config", "\uff53ecrets/a.txt", "netrc\u2060", "sk-"+"a1"*12+".txt")
         good = ("environment.py", "history.py", "chat.js", "schema.sql", "env.d.ts", "alembic/env.py", "vite.env.js", "api_keys.py", "service-account.ts", "changelog.md", "logs/a.py",
                 "keys.py", "mock.db.ts", ".config/app.yml", "migrations/001.sql", "catalog.json", "docs/sk-learn/a-long-name-of-a-page-2.md", "session.py", "passwd.go", "yarn.lock", "bundle/a.js", ".cargo/config.toml", "main.tf", "wrangler.toml")
+        bad = [name for name in bad if not (machine.WINDOWS and any(map(machine.reserved, name.split("/"))))]  # " .ssh " ends with a space.
         for name in (*bad, *good):
             self.put(path, name)
         self.assertEqual(set(self.seen()), {"keep.txt", *good})
