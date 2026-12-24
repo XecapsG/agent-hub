@@ -266,7 +266,7 @@ class DeviceTests(Base):
         first, second = self.sign_in(User_Agent="Firefox/140 Linux"), self.sign_in(User_Agent="iPhone Safari/605")
         lane = {name: self.link("POST", "/controller/lane", {"lane": name*32}, key).makefile("rb") for name, key in (("a", first), ("b", second))}
         for file in lane.values():
-            while file.readline() != b"{}\n":
+            while file.readline().strip() != b"{}":
                 pass
         ask = lambda **body: self.ask("POST", "/login/devices", body, first)
         rows = json.loads(self.ask("GET", "/login/devices", key=first).data)["devices"]
@@ -414,7 +414,7 @@ class DeviceTests(Base):
         key = self.sign_in()
         with patch.object(door, "PATIENCE", .3):
             lane = self.link("POST", "/controller/lane", {"lane": "d"*32}, key).makefile("rb")
-            while lane.readline() != b"{}\n":
+            while lane.readline().strip() != b"{}":
                 pass
             slow = [self.link("POST", "/login", {"code": "x"}, hold=True)[0], self.link("POST", "/login/devices", {"op": "add"}, key, hold=True)[0]]
             big, _ = self.link("POST", "/api/plans", {}, key, {"Content-Length": 600000}, hold=True)

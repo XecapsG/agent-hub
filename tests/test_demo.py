@@ -235,7 +235,7 @@ class DemoTests(unittest.TestCase):
         given = {"X-Hub": "1", "Content-Type": "application/json", "Origin": f"http://127.0.0.1:{demo.port}"}
         name = "0123456789abcdef"*2
         lane = request.urlopen(request.Request(f"http://127.0.0.1:{demo.port}/controller/lane", json.dumps({"lane": name}).encode(), given), timeout=20)
-        self.assertEqual(lane.readline(), b"{}\n")
+        self.assertEqual(json.loads(lane.readline()), {})
         ticket = demo.json("/controller/status", {"target": "pixel"})["ticket"]
         self.assertEqual(demo.ask("/controller/watch", {"target": "pixel", "ticket": ticket}, headers={"X-Lane": name+"/3"})[0], 202)
         self.assertEqual(json.loads(lane.readline()), {"id": 3, "status": 200})

@@ -6,6 +6,21 @@ The newest comes first, dates in UTC. To update, run `git pull` in the folder of
 `systemctl --user restart agents-hub` and, when a chat is not busy, the chat too, for example `systemctl --user restart agents-seat@host`
 ("agents" is `slug` in your settings). Your chats, questions, pictures and settings stay: Git does not touch `data/` and `config/hub.json`.
 
+## 24 December 2026, later: chats on an iPhone
+
+**Repaired**
+
+- **On an iPhone the page opened, but every chat stayed empty,** in Safari, Chrome and any other browser there. They send some requests of
+  a page without its address, and the Hub refused those.
+- A chat no longer goes away when its live connection is refused or stays silent: it then asks in another way.
+- A page that was open while its chat got a new session loads itself again, shows the conversation and keeps your unsent words.
+
+**Better**
+
+- The page Tasks shows a helper of a controller and its task as one line, with model and level. Put the ticket at the end of the helper's name, or
+  let the task say "start" within two minutes after the helper has begun.
+- A Codex run that goes on with an earlier thread shows the model of that thread.
+
 ## 24 December 2026: the translation is a plugin
 
 **New**

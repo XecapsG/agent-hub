@@ -441,7 +441,8 @@ class OwnerHandler(Handler):
             way = way or self.lines()
             way[0](data)
         try:
-            self.lanes.serve(self.actor, name, write)
+            # Safari may hold an answer back until some of it has come.
+            self.lanes.serve(self.actor, name, write, 0 if packs(self.headers) else 2048)
             way[1]()
         except OSError:
             pass  # The page left.

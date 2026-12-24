@@ -265,7 +265,7 @@ Read [docs/security.md](docs/security.md) before you do that. It also says what 
 ## What is missing
 
 - **Voice input.** The page can record and has the button, but the speech recognition that belongs to it is not part of this version.
-- **An iPhone.** The phone page was checked in Chrome at the size of a phone, not on a real iPhone.
+- **An iPhone.** The phone page was checked in Chrome and in Safari's engine at the size of a phone, not on a real iPhone.
 - **More people.** It is made for one person per server.
 - **Moving characters.** The small figure of each AI is a few still pictures for now, one for each state.
 - **Other systems.** It has been tried on one Linux server, with Chrome, and not yet [on Windows](#on-windows).

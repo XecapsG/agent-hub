@@ -88,15 +88,15 @@ class Lanes:
             raise Problem(410, "The connection dropped. Reconnecting.")
         return lane
 
-    def serve(self, actor, name, write):
-        """Everything for one page, until it leaves. The first line says that streams may come."""
+    def serve(self, actor, name, write, first=0):
+        """Everything for one page, until it leaves. The first line says that streams may come, and has at least so many bytes."""
         lane = Lane()
         with self.lock:
             if (actor, name) in self.open:
                 raise Problem(409, "This connection is already in use.")
             self.open[actor, name] = lane
         try:
-            write(b"{}\n")
+            write(b"{}".ljust(first)+b"\n")
             while not lane.closed.is_set():
                 try:
                     line = json.dumps(lane.lines.get(timeout=BEAT), ensure_ascii=False).encode()

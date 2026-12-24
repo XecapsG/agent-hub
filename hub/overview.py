@@ -83,6 +83,10 @@ def running(row, load, seen):
     for kind in ("service", "thread"):
         if row["id"] in seen.get(kind, ()):
             return kind
+    if row["id"] in seen.get("helper", ()):
+        return "agent"
+    if row["owner"] == "host" and seen.get("turn") and (row["started"] or 0) >= seen["turn"]:
+        return "seat"  # The controller has begun it in the turn that still runs.
     for kind in ("window", "agent", "seat"):
         if row["owner"] and row["owner"] in seen.get(kind, ()):
             return kind if load[row["owner"]] == 1 else "unsure "+kind
@@ -104,9 +108,17 @@ def signals(store, space, help, now):
     """The signs of running workers for one workspace."""
     if space != "host":
         return signs(space)
-    seat = contexts.live(store, "host", now)
+    seat, lead = contexts.live(store, "host", now), next((p for p in crew.workers.current() if p["chat"] == "host" and p["busy"]), {})
     return part_time(space, {"agent": {h["title"] for h in help["rows"] if h["ended"] is None and h["title"]},
-                             "seat": {"host"} if seat and seat["fresh"] and seat["busy"] else ()})
+                             "seat": {"host"} if seat and seat["fresh"] and seat["busy"] else (), "turn": lead.get("turn")})
+
+
+def helped(store, cfg, space, seen, help):
+    """The signs, and the tasks on which helpers of a project's controller work. Its board does not name them, see crew.match()."""
+    if space == "host":
+        return seen  # Its own list names them.
+    crew.match(help, read(store, cfg, space)[0], seen)
+    return {**seen, "helper": {t["id"] for h in help if h["ended"] is None for t in h["tasks"]}}
 
 
 def group(row, now, sign=""):
@@ -208,6 +220,7 @@ def present(store, space, note, now):
 
 def card(store, cfg, space, now, seen, help=None):
     more = {"items": hub(store, cfg, now)[:1]} if space == "host" else {}
+    seen = helped(store, cfg, space, seen, help or ())
     rows, note = tasks(store, cfg, space, now, seen)
     counts = {kind: sum(t["group"] == kind for t in rows) for kind in GROUPS}
     today = [t for t in rows if t["group"] == "done" and now-t["at"] < DAY]
@@ -247,6 +260,8 @@ def summary(store, cfg, now=None):
     order = sorted(workspaces(), key=lambda s: s == "host")
     waiting = questions(store)
     help = {t.id: helpers.view(store, t.id, now) for t in shown()}
+    for chat, view in help.items():
+        crew.level(chat, crew.workers.current(), view["rows"])
     spaces = []
     for space in order:
         near = [h for t in shown() if (t.parent or t.id) == space and t.id in help for h in help[t.id]["rows"]]
@@ -261,10 +276,9 @@ def listed(store, cfg, space, stamp=None, now=None):
     now = now or time.time()
 
     def rows():
-        if space == "host":
-            seen = signals(store, space, helpers.view(store, space, now), now)
-            return {"tasks": tasks(store, cfg, space, now, seen)[0], "items": hub(store, cfg, now)}
-        return {"tasks": tasks(store, cfg, space, now, signs(space))[0]}
+        help = helpers.view(store, space, now)
+        seen = helped(store, cfg, space, signals(store, space, help, now), help["rows"])
+        return {"tasks": tasks(store, cfg, space, now, seen)[0], **({"items": hub(store, cfg, now)} if space == "host" else {})}
     result = {"space": space, **guarded(rows)}
     mark = deliveries.fingerprint(result)
     # An open page asks again and again. An unchanged list is not sent again.

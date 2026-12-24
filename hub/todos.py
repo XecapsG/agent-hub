@@ -20,6 +20,7 @@ OPEN, CLOSED = ("doing", "waiting", "todo"), ("done", "dropped")  # In the order
 BOARD = {"todo": "queued", "doing": "active", "waiting": "blocked", "done": "done", "dropped": "done"}
 KINDS = {"todo": "assign", "doing": "start", "waiting": "blocked", "done": "done", "dropped": "drop", "": "progress"}
 TITLE, WHO, NOTE, MANY = room(60), 40, room(500), 40
+ITSELF = {"host", "controller", "controller", "the controller"}  # Names under which the controller has put itself down.
 IDENT, GONE = re.compile("T[1-9][0-9]*"), " (dropped)"
 UNSORTED = """SELECT id,at FROM seat_messages WHERE seat='host' AND role='owner' AND author IS NULL
  AND id NOT IN (SELECT message FROM task_origins WHERE space='host' AND message IS NOT NULL)
@@ -187,7 +188,7 @@ def board(store):
         rows = db.execute("SELECT * FROM todos ORDER BY id").fetchall()
         log = db.execute("SELECT todo,state,at FROM todo_log WHERE todo IS NOT NULL ORDER BY id").fetchall()
     # Nobody named means that the controller does it itself, once it has begun.
-    owners = {r["id"]: r["who"] or ("" if r["state"] == "todo" else "host") for r in rows}
+    owners = {r["id"]: "host" if r["who"].lower() in ITSELF else r["who"] or ("" if r["state"] == "todo" else "host") for r in rows}
     tasks = [{"id": name(r["id"]), "title": r["title"]+(GONE if r["state"] == "dropped" else ""), "owner": owners[r["id"]],
               "state": BOARD[r["state"]], "createdAt": r["at"], "updatedAt": r["changed"], "summary": r["note"],
               "next": ": ".join(filter(None, ("Waiting for you", plain(r["note"], room(110))))) if r["state"] == "waiting" else "",
