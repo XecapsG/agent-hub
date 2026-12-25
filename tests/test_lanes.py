@@ -219,17 +219,18 @@ class LaneTests(unittest.TestCase):
         # A browser opens six connections at most. One chat is on the screen, first 4, then 5 and 6. Everybody talks without a pause, no answer
         # ever ends by itself, and the one to chat 8 never even begins.
         script = """
-          const later=globalThis.setTimeout,clock=Date.now,zero=clock(),FAST=50;
+          const later=globalThis.setTimeout,every=globalThis.setInterval,clock=Date.now,zero=clock(),FAST=50;
           globalThis.setTimeout=(fn,ms,...more)=>later(fn,ms/FAST,...more);
+          globalThis.setInterval=(fn,ms,...more)=>every(fn,ms/FAST,...more);
           Date.now=()=>zero+(clock()-zero)*FAST;
-          let open=0,most=0,lanes=0,shown=4;const heard=Array(9).fill(0),begun=Array(9).fill(0);
+          let open=0,most=0,lanes=0,shown=4,was=0;const heard=Array(9).fill(0),begun=Array(9).fill(0);
           globalThis.fetch=(route,o)=>{
             if(route==='/controller/lane'){lanes++;return Promise.resolve(new Response('{}',{status:403}));}
             most=Math.max(most,++open);
             const n=JSON.parse(o.body);begun[n]++;
             if(n===8)return new Promise((_,fail)=>o.signal.addEventListener('abort',()=>{open--;fail(new DOMException('x','AbortError'));}));
             return Promise.resolve(new Response(new ReadableStream({start(c){
-              const say=()=>c.enqueue(new TextEncoder().encode('{}\\n')),talk=setInterval(say,10);say();
+              const say=()=>c.enqueue(new TextEncoder().encode('{}\\n')),talk=every(say,10);say();
               o.signal.addEventListener('abort',()=>{open--;clearInterval(talk);c.error(new DOMException('x','AbortError'));});}})));};
           const {stream}=await import('data:text/javascript,'+encodeURIComponent((await import('node:fs')).readFileSync(process.argv[1],'utf8')));
           const ending=new AbortController();
@@ -237,9 +238,9 @@ class LaneTests(unittest.TestCase):
             try{const answer=await stream('/controller/watch',{method:'POST',headers:{},body:String(n),signal:ending.signal,near:()=>n===shown});
               let some=0;for await(const _ of answer.body)some||=++heard[n];}catch{}
             await new Promise(go=>setTimeout(go,500));}})();
-          later(()=>{shown=5;},100);later(()=>{shown=6;},180);
+          later(()=>{shown=5;},300);later(()=>{shown=6;was=begun[6];},650);  // Far apart: the clock of Windows ticks every 16 ms.
           await new Promise(go=>later(go,1900));
-          const seen=[most,lanes,heard,begun[6]];
+          const seen=[most,lanes,heard,begun[6]-was];
           ending.abort();await new Promise(go=>later(go,60));
           console.log(JSON.stringify([...seen,open]));process.exit(0);"""
         run = subprocess.run([shutil.which("node"), "--input-type=module", "-e", script, str(HERE.parent/"hub/static/lane.js")], capture_output=True, text=True, timeout=20)
@@ -250,7 +251,7 @@ class LaneTests(unittest.TestCase):
         self.assertGreaterEqual(min(heard[:8]), 2, heard)  # In 95 seconds.
         self.assertEqual(heard[8], 0)
         self.assertIn(tries, (2, 3))  # Asked again after a minute.
-        self.assertLessEqual(near, 6)  # The one on the screen keeps its connection.
+        self.assertLessEqual(near, 3)  # The one on the screen keeps its connection for the rest of the minute.
 
     def talk(self, agent):
         truth, stop = Truth(), threading.Event()
