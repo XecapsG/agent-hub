@@ -259,7 +259,7 @@ function state(given, turn){
 }
 function post(action,data,signal){
   return (action==="watch"?stream:fetch)("/controller/"+action,{method:"POST",mode:"same-origin",referrerPolicy:"same-origin",
-    redirect:"error",cache:"no-store",signal,
+    redirect:"error",cache:"no-store",signal,...(action==="watch"&&{near:()=>panel.isConnected}),
     headers:{"X-Hub":"1","Content-Type":"application/json"},body:JSON.stringify({...data,target})});
 }
 async function* events(res){
@@ -644,6 +644,8 @@ function start(target){
 export function startChats(){targets.forEach(start);}
 // The newest note of a controller at work, if this page has read its conversation.
 export const noteOf=target=>chats.get(target)?.panel.querySelector(".piece[data-state=busy] .piece-now")?.textContent||"";
+// The same without touching what the owner looks at.
+export const panelOf=target=>chats.get(target)?.panel;
 export function chat(target="host"){
   const entry=chats.get(target);
   if(!entry)return document.createTextNode(tr`Unknown controller.`);

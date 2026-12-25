@@ -288,7 +288,7 @@ def level(chat, found, help):
     documentation of Claude Code. With another model it stays unknown."""
     lead = next((p for p in found if p["chat"] == chat and p["ai"] == "claude" and p["model"] and p["effort"]), None)
     for h in help if lead else ():
-        if h["ended"] is None and not h.get("effort") and h.get("model") == lead["model"].partition("[")[0]:
+        if h["ended"] is None and not h.get("effort") and (h.get("model") or "").partition("[")[0] == lead["model"].partition("[")[0]:
             h.update(effort=lead["effort"], usual=["effort"])
     for h in help:
         if h.get("model"):
@@ -299,23 +299,32 @@ def match(help, board, seen):
     """On which task of a project's board each helper of its controller works. The board names a role there, such as claude:maps, and the
     helper has a title of its own.
 
-    It is certain when the title carries the ticket. Otherwise the times have to tell: the task says that somebody has begun, within
-    two minutes after the helper has started, and neither of them fits another one. `seen`: the signs of all other workers."""
+    It is certain when the title carries the ticket and nobody else is at work on it. Otherwise the times have to tell: the task says
+    that somebody has begun, within two minutes after the helper has started, and neither of them fits another one, also none that has
+    ended since. `seen`: the signs of all other workers."""
     known = {*seen.get("service", ()), *seen.get("thread", ())}
     free = {t["id"]: t for t in board if t["state"] == "active" and not t["held"] and not t["dropped"]}
+    known |= {i for i, t in free.items() if t["owner"] in seen.get("window", ())} | {t["id"] for h in help if h["ended"] is None for t in h["tasks"]}
+    several = set()
     left = [h for h in help if h["ended"] is None and not h["tasks"]]
-    for h in list(left):
-        named = [w for w in re.split(r"[^A-Za-z0-9_-]+", h["title"]) if w in free]
-        if len(set(named)) == 1:
+    for h in sorted(left, key=lambda h: -h["since"]):  # Of two with the same ticket the later one.
+        # A ticket has a number or a hyphen. A word like API in a title is none.
+        named = [w for w in re.split(r"[^A-Za-z0-9_-]+", h["title"]) if w in free and re.search(r"[\d-]", w)]
+        if not named:
+            continue
+        left.remove(h)  # It says itself what it works on, so its start says nothing about another task.
+        if len(set(named)) > 1:
+            several.update(named)
+        elif named[0] not in known:
+            known.add(named[0])
             ticket = re.escape(named[0])
             h["tasks"] = [{"id": named[0], "title": free[named[0]]["title"]}]
             h["title"] = re.sub(rf"^{ticket}\W+|\W+{ticket}$", "", h["title"])
-            left.remove(h)
-    known |= {t["id"] for h in help for t in h["tasks"]}
-    fits = [(h, t) for h in left for t in free.values() if t["id"] not in known and t["owner"] not in seen.get("window", ())
-            and MAKERS.get(t["owner"].split(":")[0].lower()) == "claude" and t["started"] and -10 <= t["started"]-h["since"] <= NEAR]
+    fits = [(h, t) for h in help for t in free.values() if t["id"] not in known | several and (h in left or h["ended"] is not None and not h["tasks"])
+            and MAKERS.get(t["owner"].split(":")[0].lower()) == "claude" and t["started"] and -10 <= t["started"]-h["since"] <= NEAR
+            and (h["ended"] is None or h["ended"] >= t["started"])]
     for h, t in fits:
-        if sum(h is other for other, _ in fits) == sum(t is other for _, other in fits) == 1:
+        if h["ended"] is None and sum(h is other for other, _ in fits) == sum(t is other for _, other in fits) == 1:
             h.update(tasks=[{"id": t["id"], "title": t["title"]}], matched=True)
 
 

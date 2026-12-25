@@ -93,6 +93,7 @@ def controller(payload):
 
 
 # File keys and history cursors live only as long as this process.
+FIRST = 2048  # Safari may hold an answer back until so many bytes of it have come.
 BOOT = secrets.token_hex(6)
 
 
@@ -436,8 +437,7 @@ class OwnerHandler(Handler):
             way = way or self.lines()
             way[0](data)
         try:
-            # Safari may hold an answer back until some of it has come.
-            self.lanes.serve(self.actor, name, write, 0 if packs(self.headers) else 2048)
+            self.lanes.serve(self.actor, name, write, 0 if packs(self.headers) else FIRST)
             way[1]()
         except OSError:
             pass  # The page left.
@@ -573,9 +573,11 @@ class OwnerHandler(Handler):
                             return self.reply(415, {"error": "This file has no small picture."})
                         kind = "image/png"
                     return self.reply(200, data, kind)
+                line = json.dumps(event,ensure_ascii=False,separators=(",",":")).encode("utf-8","replace")
                 if not started:
                     started, (write, end) = True, self.lines()
-                write(json.dumps(event,ensure_ascii=False,separators=(",",":")).encode("utf-8","replace") + b"\n")
+                    line = line if packs(self.headers) else line.ljust(FIRST)
+                write(line + b"\n")
                 self.wfile.flush()
             if started:
                 end()

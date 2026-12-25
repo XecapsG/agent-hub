@@ -276,8 +276,8 @@ def listed(store, cfg, space, stamp=None, now=None):
     now = now or time.time()
 
     def rows():
-        help = helpers.view(store, space, now)
-        seen = helped(store, cfg, space, signals(store, space, help, now), help["rows"])
+        help = {t.id: helpers.view(store, t.id, now) for t in shown() if space in (t.id, t.parent)}
+        seen = helped(store, cfg, space, signals(store, space, help[space], now), [h for view in help.values() for h in view["rows"]])
         return {"tasks": tasks(store, cfg, space, now, seen)[0], **({"items": hub(store, cfg, now)} if space == "host" else {})}
     result = {"space": space, **guarded(rows)}
     mark = deliveries.fingerprint(result)

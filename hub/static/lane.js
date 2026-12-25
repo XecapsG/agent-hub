@@ -1,9 +1,10 @@
 // All chats of the page hear the server through one connection. A browser opens only six to an address without HTTP/2, and every
 // chat needs one that stays open. controller/lanes.py is the other end and says how a break is handled: every stream in the lane
 // ends, and each chat asks for its state again.
-const SILENT=25000,LOOK=5000,WITHOUT=60000,FIRST=8000;
+const SILENT=25000,LOOK=5000,WITHOUT=60000,FIRST=8000,BRIEF=2000,FEW=3;
 const text=new TextEncoder(),headers={"X-Hub":"1","Content-Type":"application/json"};
-let current=null,older=0;
+let current=null,older=0,busy=0;
+const waiting=[],ended=()=>new DOMException("aborted","AbortError");
 
 function connect(){
   const ending=new AbortController(),open=new Map(),dropped=new Map();
@@ -37,7 +38,7 @@ function connect(){
     if(!answer.ok)throw new TypeError("no lane");
     const reader=answer.body.pipeThrough(new TextDecoderStream()).getReader();
     const first=await reader.read();
-    if(first.done)throw new TypeError("no lane");
+    if(first.done){lane.missing=true;throw new TypeError("no lane");}
     clearTimeout(mute);
     listen(reader,first.value);
   })();
@@ -63,11 +64,63 @@ function connect(){
   return lane;
 }
 
-// Like fetch(route,options) for an answer that stays open.
-export async function stream(route,options){
-  const {signal}=options,ended=()=>new DOMException("aborted","AbortError");
-  if(Date.now()-older<WITHOUT)return fetch(route,options);
+// Without a lane: a connection of its own. The browser may have only six for everything, so it stays open for a chat on the screen
+// (`near`) alone. The others come one after the other, a few at a time, each for a moment. After a minute all try the lane again.
+async function alone(route,{near,signal,...options}){
   if(signal?.aborted)throw ended();
+  const far=near&&!near(),ending=new AbortController(),abort=()=>ending.abort();
+  if(far&&busy>=FEW)await new Promise((go,fail)=>{
+    const turn=()=>{signal?.removeEventListener("abort",leave);go();};
+    const leave=()=>{waiting.splice(waiting.indexOf(turn),1);fail(ended());};
+    waiting.push(turn);
+    signal?.addEventListener("abort",leave,{once:true});
+  });
+  else if(far)busy++;
+  let place=far,first=far,out,timer,clock;
+  const over=()=>{
+    clearTimeout(timer);
+    clearInterval(clock);
+    signal?.removeEventListener("abort",abort);
+    if(!place)return;
+    place=false;
+    if(waiting.length)waiting.shift()();
+    else busy--;
+  };
+  // For the chat this is an answer that has come to its end. It asks again.
+  const stop=()=>{over();try{out.close();}catch{/* Not begun, or already closed. */}abort();};
+  const until=ms=>{clearTimeout(timer);timer=setTimeout(stop,ms);};
+  if(signal?.aborted){over();throw ended();}  // It left in the moment in which its turn came.
+  signal?.addEventListener("abort",abort);
+  until(far?FIRST:SILENT);
+  let answer;
+  try{answer=await fetch(route,{...options,signal:ending.signal});}
+  catch(err){over();throw err;}
+  if(!answer.ok||!answer.body){over();return answer;}
+  const reader=answer.body.getReader();
+  return new Response(new ReadableStream({
+    start(control){
+      out=control;
+      if(far)return;
+      until(Math.max(BRIEF,older+WITHOUT-Date.now()));
+      if(near)clock=setInterval(()=>{if(!near())stop();},BRIEF);  // Another chat came on the screen.
+    },
+    async pull(){
+      try{
+        const {done,value}=await reader.read();
+        if(done){over();return out.close();}
+        out.enqueue(value);
+        if(first){first=false;until(BRIEF);}
+      }catch(err){over();out.error(err);}
+    },
+    cancel(){over();abort();},
+  }),{status:answer.status,headers:answer.headers});
+}
+
+// Like fetch(route,options) for an answer that stays open. `near` in the options tells whether its chat is on the screen.
+export async function stream(route,options){
+  const {signal}=options;
+  if(signal?.aborted)throw ended();
+  if(Date.now()-older<WITHOUT)return alone(route,options);
   const lane=current||=connect();
   lane.users++;
   try{await lane.ready;}
@@ -75,8 +128,8 @@ export async function stream(route,options){
     lane.leave();
     if(signal?.aborted)throw ended();
     if(!lane.missing)throw err;
-    older=Date.now();
-    return fetch(route,options);
+    if(Date.now()-older>=WITHOUT)older=Date.now();
+    return alone(route,options);
   }
   if(signal?.aborted){lane.leave();throw ended();}
   const number=++lane.count;
@@ -98,7 +151,7 @@ export async function stream(route,options){
       if(said.end){finish();lane.leave();}
     });
     signal?.addEventListener("abort",abort);
-    fetch(route,{...options,signal:undefined,headers:{...options.headers,"X-Lane":lane.name+"/"+number}}).then(async reply=>{
+    fetch(route,{...options,near:undefined,signal:undefined,headers:{...options.headers,"X-Lane":lane.name+"/"+number}}).then(async reply=>{
       if(reply.status===202)return;
       if(reply.status===410)return lane.lost();
       // Refused before it reached the lane.
