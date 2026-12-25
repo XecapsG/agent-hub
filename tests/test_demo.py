@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from urllib import error, request
 
 from hub.server import ASSETS
@@ -21,7 +22,7 @@ CHATS = (*SPACES, "paint", "taste", "data", "tester")
 
 # Runs in the process of the demo, before anything of it is loaded.
 WATCH = '''
-import json, os, sys, sysconfig
+import json, os, sys, sysconfig, urllib.parse
 root, seen, count = sys.argv[1], [], {}
 library = tuple({os.path.realpath(sysconfig.get_path(n))+"/" for n in ("stdlib", "platstdlib")})
 closed = tuple(root+"/"+name for name in ("data", "config", ".work", ".git"))
@@ -44,7 +45,8 @@ def watch(event, args):
         return
     name = os.fsdecode(args[0])
     if event == "sqlite3.connect":
-        name = name.removeprefix("file:").split("?")[0]
+        if name.startswith("file:"):
+            name = urllib.parse.unquote(name.removeprefix("file:").split("#")[0].split("?")[0])
         if name == ":memory:":
             return
     count[event] = count.get(event, 0)+1
@@ -333,6 +335,34 @@ class DemoTests(unittest.TestCase):
                                         check=True, timeout=30).stdout)
         self.assertEqual({name for name, result in out.items() if result != "refused"}, set(), out)
         self.assertEqual((home/".claude/one").read_text(), "private")
+
+    def test_the_guard_allows_encoded_sqlite_uris_in_paths_with_spaces_or_non_ascii(self):
+        from demo import guard
+        root = (self.folder/"My Projects"/"café"/"agent-hub").resolve()
+        own = (self.folder/"My Run"/"café").resolve()
+        (root/"demo/data").mkdir(parents=True)
+        (root/"data").mkdir(parents=True)
+        own.mkdir(parents=True)
+        g = guard.Guard(own)
+        with patch.object(guard, "ROOT", root):
+            self.assertTrue(g.allows("sqlite3.connect", ((root/"demo/data/hub.sqlite3").as_uri()+"?mode=ro",)))
+            self.assertTrue(g.allows("sqlite3.connect", ((own/"hub.sqlite3").as_uri()+"?mode=ro",)))
+            self.assertFalse(g.allows("sqlite3.connect", ((root/"data/hub.sqlite3").as_uri()+"?mode=ro",)))
+            self.assertFalse(g.allows("sqlite3.connect", ((own/"hub.sqlite3").as_uri().replace("hub.sqlite3", "..%2foutside.sqlite3")+"?mode=ro",)))
+
+    def test_the_watch_hook_decodes_encoded_sqlite_uris(self):
+        root = (self.folder/"My Projects"/"café"/"agent-hub").resolve()
+        own = (self.folder/"My Run"/"café").resolve()
+        code = WATCH.split("\nsys.path[:]", 1)[0]
+        ns = {}
+        with patch.object(sys, "argv", ["", str(root)]), patch.dict(os.environ, {"TMPDIR": str(own)}):
+            exec(code, ns)
+            ns["watch"]("sqlite3.connect", ((root/"demo/data/hub.sqlite3").as_uri()+"?mode=ro",))
+            ns["watch"]("sqlite3.connect", ((own/"hub.sqlite3").as_uri()+"?mode=ro",))
+            self.assertEqual(ns["seen"], [])
+            ns["watch"]("sqlite3.connect", ((root/"data/hub.sqlite3").as_uri()+"?mode=ro",))
+            ns["watch"]("sqlite3.connect", ((own/"hub.sqlite3").as_uri().replace("hub.sqlite3", "..%2foutside.sqlite3")+"?mode=ro",))
+        self.assertEqual(len(ns["seen"]), 2)
 
     def test_the_same_seed_tells_the_same_story_and_the_clock_can_stand_still(self):
         def story(seed):

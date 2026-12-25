@@ -35,7 +35,13 @@ def connect(*, experimental=False):
             yield client
 
 
+class Refused(OSError):
+    """Codex answered with an error: what was asked did not happen."""
+
+
 class Client:
+    patience = None  # Seconds one call may take, if the usual few are not enough.
+
     def __init__(self, sock, reader):
         self.sock = sock
         self.reader = reader
@@ -128,12 +134,14 @@ class Client:
     def call(self, method, params):
         self.serial += 1
         self.send({"method": method, "id": self.serial, "params": params})
-        deadline = time.monotonic() + 8
+        deadline = time.monotonic() + (self.patience or 8)
+        if self.patience:
+            self.sock.settimeout(self.patience)
         while time.monotonic() < deadline:
             msg = self.receive()
             if msg.get("id") == self.serial and "method" not in msg:
                 if "error" in msg or not isinstance(msg.get("result"), dict):
-                    raise OSError("request rejected")
+                    raise Refused("request rejected")
                 return msg["result"]
             if self.capture and "method" in msg:
                 self.pending.append(msg)

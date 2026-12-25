@@ -22,7 +22,6 @@ COUNT = 10
 UNSENT = 7*86400
 HEAD = "Attachments (saved on the server, read them there):\n"
 HEADS = (HEAD,)
-WINDOWS = os.name == "nt"
 # Windows opens a device instead of a file of this name, whatever ending it has, and reads a colon as a hidden part of another file.
 DEVICE = re.compile(r"(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(COM|LPT)[0-9\u00b9\u00b2\u00b3]) *(\.|$)", re.IGNORECASE)
 
@@ -30,15 +29,16 @@ DEVICE = re.compile(r"(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(COM|LPT)[0-9\u00b9\u00b
 def clean(name):
     """One plain path component that keeps the extension."""
     name = unicodedata.normalize("NFC", name)
-    name = "".join(c if c.isprintable() and c not in ('/\\:*?"<>|' if WINDOWS else '/\\') else "_" for c in name).strip().lstrip(".")
-    if WINDOWS and DEVICE.match(name):
-        name = "_"+name
+    name = "".join(c if c.isprintable() and c not in '/\\:*?"<>|' else "_" for c in name).strip(" .")
     stem, dot, suffix = name.rpartition(".")
     if not dot or not re.fullmatch(r"\w{1,12}", suffix):
         stem, suffix = name, ""
     while len(stem.encode()) > 160:
         stem = stem[:-1]
-    return (stem.strip() or "file")+("."+suffix if suffix else "")
+    stem = stem.strip(" .") or "file"
+    if DEVICE.match(stem):
+        stem = "_"+stem
+    return stem+("."+suffix if suffix else "")
 
 
 def folder(store):

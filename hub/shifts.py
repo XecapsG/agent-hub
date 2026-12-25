@@ -96,10 +96,11 @@ def begin(db, seat, holder, why, actor, now=None, brief=None):
 
 def ask(store, actor, seat, holder, seen):
     """The owner's tap. `seen` is the number the page showed, so a second tap or an old page changes nothing."""
-    require(isinstance(seat, str) and holder in NAMES and type(seen) is int)
-    require(offered(seat), "Codex cannot stand in for this chat yet.")
-    require(able(store, seat), "This controller has not been restarted with the new version yet and would not notice a change of shift. Please tell "
-                               f"{BUILT_IN['host'].called}.")
+    require(isinstance(seat, str) and seat in TARGETS and holder in NAMES and type(seen) is int)
+    if holder == "codex":
+        require(offered(seat), "Codex cannot stand in for this chat yet.")
+        require(able(store, seat), "This controller has not been restarted with the new version yet and would not notice a change of shift. Please "
+                                   f"tell {BUILT_IN['host'].called}.")
     with store.db(True) as db:
         row = current(db, seat)
         if row["id"] != seen:
@@ -151,7 +152,7 @@ def view(store, seat, now=None):
         row = current(db, seat)
     here = able(store, seat)
     return {"number": row["id"], "holder": row["holder"], "name": NAMES[row["holder"]], "state": row["state"], "why": row["why"],
-            "since": row["began"] or row["at"], "offered": here,
+            "since": row["began"] or row["at"], "offered": here or row["holder"] == "codex",
             "suggest": suggestion(store, now) if here and row["holder"] == "claude" else None}
 
 
@@ -167,7 +168,8 @@ def quota(store, provider, now):
         account = cached(db)["limits"].get(provider)
     if not account or not account["windows"]:
         return None
-    window = max(account["windows"], key=lambda w: w["used"])
+    active = [w for w in account["windows"] if not w.get("reset") or w["reset"] > now]
+    window = max(active or account["windows"], key=lambda w: w["used"])
     until = lasts(provider, account, window)
     return {"left": round(100-window["used"], 1), "window": window["label"], "reset": window.get("reset"), "at": account["at"],
             "old": until <= now, "until": until}

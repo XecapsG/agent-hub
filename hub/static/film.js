@@ -83,10 +83,11 @@ export function film(canvas,{watched,shown}){
       if(own!==job||clips[state]!==clip)return picture.close();
       Object.assign(clip,{across,cell,picture});
     }catch{
-      if(own!==job)return;
+      if(own!==job||clips[state]!==clip)return;
       // The server may only be busy, so ask once more. Until then the still stands in.
+      delete clips[state];
       failed.add(data.file);
-      setTimeout(()=>{if(own===job){delete clips[state];failed.delete(data.file);bring(state);}},20000);
+      setTimeout(()=>{failed.delete(data.file);if(entry(state)?.file===data.file)bring(state);},20000);
       if(turn===state)turn="";
     }
     sync();

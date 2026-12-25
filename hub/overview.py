@@ -184,6 +184,8 @@ def tasks(store, cfg, space, now, seen):
             item["silent"] = True
         if ask:
             item["ask"] = ask["id"]
+            if ask.get("seat"):  # Its chat may have a rule of its own for the translation.
+                item["asker"] = ask["seat"]
         if kind != "working" and waits:
             # A worker that runs is not stuck, whatever the board says. An answered task is the controller's again.
             item["group"] = {"open": "yours", "answered": "queued" if row["waiting"] else kind}.get(waits, "blocked")

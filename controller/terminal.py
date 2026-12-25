@@ -157,7 +157,7 @@ class Terminal(Desk):
         """The Claude Code of this seat's window, also when its tmux server is gone. Only what this program itself has started: our
         user, this very program, and in its --settings the hooks with this database and this chat. The session alone says nothing, it
         may be open somewhere else, and a line that merely mentions all this belongs to somebody else."""
-        marks, found = [json.dumps(self.hook())[1:-1]+end for end in (" ", '"')], []
+        marks, names, found = [json.dumps(self.hook())[1:-1]+end for end in (" ", '"')], {str(CLAUDE), str(CLAUDE.resolve())}, []
         for folder in PROC.iterdir():
             if folder.name.isdigit():
                 try:
@@ -168,8 +168,9 @@ class Terminal(Desk):
                     continue
                 given = words[words.index("--settings")+1:][:1] if "--settings" in words else []
                 # The program itself, or a script behind its interpreter. The tmux server carries the whole line as well.
-                runs = words[:1] if not Path(words[0]).name.startswith("python") else words[1:3]
-                if str(CLAUDE) in runs and any(mark in text for text in given for mark in marks):
+                name = Path(words[0]).name
+                runs = words[1:3] if name.startswith(("python", "node", "bun")) or name in ("sh", "bash", "env") else words[:1]
+                if any(run in names for run in runs) and any(mark in text for text in given for mark in marks):
                     found.append(int(folder.name))
         return found
 
@@ -279,12 +280,19 @@ class Terminal(Desk):
     def remind(self):
         """Never here. Everything typed into this window carries the owner's mark, and the Hub does not speak as the owner."""
 
+    def helping(self):
+        with self.store.db() as db:
+            return db.execute("SELECT 1 FROM helpers WHERE seat=? AND ended IS NULL LIMIT 1", (self.target,)).fetchone() is not None
+
     def step(self, wait=1):
         time.sleep(wait)
         hook.catch_up(self.store.path, self.target)
         self.report()
         now = contexts.live(self.store, self.target)
-        if not now["busy"] and not now.get("tasks") and self.wanted() != (self.applied, self.engine):
+        if not now:
+            contexts.observe(self.store, self.target, None, self.applied, False)
+            return
+        if not now["busy"] and self.wanted() != (self.applied, self.engine) and not self.helping():
             self.close()
             self.start()
             return

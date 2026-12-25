@@ -15,7 +15,7 @@ const renew=tr`Please update the brief of this workspace: goal, progress, next s
 // How is it going, what comes next, what do I have to do.
 function lines(d){
   const q=d.questions,none=d.brief||d.lines.from?tr`Not written.`:tr`Not written yet.`;
-  const mine=q.problem?esc(say(q.problem)):q.total?tr`${q.total} ${many(q.total,"thing needs","things need")} your decision${q.items[0].waits?tr`, and work is waiting for it`:""}${q.total>1?tr`. Most urgent: `:tr`: `}${toRead(q.items[0].question,d.space)}`:tr`Nothing for you to do right now.`;
+  const mine=q.problem?esc(say(q.problem)):q.total?tr`${q.total} ${many(q.total,"thing needs","things need")} your decision${q.items[0].waits?tr`, and work is waiting for it`:""}${q.total>1?tr`. Most urgent: `:tr`: `}${toRead(q.items[0].question,q.items[0].seat||d.space)}`:tr`Nothing for you to do right now.`;
   return `<dl class="bf-lines"><div><dt>${tr`Now`}</dt><dd>${d.lines.now?toRead(starter(d.lines.now),d.space):none}</dd></div><div><dt>${tr`Next step`}</dt><dd>${d.lines.next?toRead(starter(d.lines.next),d.space):none}</dd></div>
     <div class="${q.total?"mine":""}"><dt>${tr`For you`}</dt><dd>${mine}${q.total?go("briefing/decide/"+d.space,tr`Answer →`,"bf-answer"):""}</dd></div></dl>`;
 }
@@ -48,14 +48,14 @@ function seen(d){
       [w.total?tr`${w.total} ${many(w.total,"entry","entries")} in 7 days`:tr`No entries`,"<p>"+tr`This workspace has no task board.`+"</p>"+go("tasks/"+d.space,tr`See reports and marks →`)];
   })+add(tr`Latest reports`,d.reports,r=>[r.length?toRead(r[0].title,d.space,{cut:18})+" · "+told(r[0].at):tr`None`,
     list(r.map(i=>`${own(i.title)} · ${told(i.at)}${reportLinks(i,d.space)}`))+go("briefing/reports/"+d.space,tr`See reports →`)]
-  )+add(tr`Your latest answers`,d.answers,a=>[a.length?told(a[0].at):tr`None`,list(a.map(i=>`${own(i.question)} <b>${own(i.answer)}</b>${told(i.at)}`))]
+  )+add(tr`Your latest answers`,d.answers,a=>[a.length?told(a[0].at):tr`None`,list(a.map(i=>`${toRead(i.question,i.seat||d.space)} <b>${toRead(i.answer,i.seat||d.space)}</b>${told(i.at)}`))]
   )+add(tr`Quota`,d.quota,q=>{
     const all=Object.entries(q).filter(([,a])=>"left" in a),name=k=>makers[k]||esc(k),b=q.deepseek?.balance;
     const money=b?[`<b>DeepSeek</b>${reading(b,tr`balance ${esc(b.sign)}${b.total.toFixed(2)}`)} · ${tr`read ${told(b.at)}`}`]:[];
     return [all.map(([k,a])=>`${name(k)} ${a.reset&&a.reset*1000<=Date.now()?tr`out of date`:reading(a,tr`${Math.round(a.left)}% left`)}`).join(" · ")||tr`unknown`,
       list([...all.map(([k,a])=>`<b>${name(k)}</b>${reading(a,tr`${a.left}% left`)} · ${a.reset?tr`resets ${esc(when(a.reset))}`:tr`reset time unknown`} · ${told(a.at)}${a.manual?tr` entered by hand`:tr` read`}`),...money],"ul",tr`No reading.`)];
   })+add(tr`Version`,d.git,g=>[g.dirty==null?esc(g.state||tr`unknown`):g.dirty?tr`${g.dirty} uncommitted`:tr`All committed`,
-    list([tr`Folder ~/${esc(g.folder)}`,g.branch&&tr`Branch ${esc(g.branch)}`,g.commit?tr`Last commit ${told(g.commit)}: ${esc(g.subject)}`:esc(g.state||tr`Status unknown`),
+    list([tr`Folder ~/${esc(g.folder)}`,g.branch&&tr`Branch ${esc(g.branch)}`,g.commit?(g.subject?tr`Last commit ${told(g.commit)}: ${esc(g.subject)}`:tr`Last commit ${told(g.commit)}`):esc(g.state||tr`Status unknown`),
       g.dirty!=null&&tr`${g.dirty} uncommitted ${many(g.dirty,"change","changes")}`,g.at?tr`read ${told(g.at)}`:tr`not read yet`].filter(Boolean))]
   )+add(tr`Controller’s session`,d.session,s=>{
     if("began" in s)return [tr`Codex standing in`,list([s.began?tr`Codex has been standing in since ${told(s.began)}`:tr`You asked Codex to stand in. It has not started yet`])];
@@ -94,8 +94,15 @@ export async function briefPage({space,projects,toast}){
         root.querySelector(".bf-old>.bf-cols").innerHTML=`<section class="panel"><h2>${tr`Version of ${esc(old.textContent)}`}</h2>${written(await api("brief/"+space+"/"+old.dataset.version),space)}</section>`;
         return;
       }
+      if(act==="copy"){
+        // Safari expires the click gesture after an awaited fetch, so start the clipboard write before waiting.
+        if(typeof ClipboardItem==="function"&&navigator.clipboard?.write){
+          let fail;
+          await navigator.clipboard.write([new ClipboardItem({"text/plain":api("brief/"+space+"/export").then(r=>new Blob([r.text],{type:"text/plain"}),e=>{fail=e;throw e;})})]).catch(e=>{throw fail||e;});
+        }else await navigator.clipboard.writeText((await api("brief/"+space+"/export")).text);
+        toast(tr`The whole brief is copied. You can paste it into the new session.`);return;
+      }
       const {name,text}=await api("brief/"+space+"/export");
-      if(act==="copy"){await navigator.clipboard.writeText(text);toast(tr`The whole brief is copied. You can paste it into the new session.`);return;}
       const link=document.createElement("a");
       link.href=URL.createObjectURL(new Blob([text],{type:"text/markdown"}));link.download=name;link.click();
       setTimeout(()=>URL.revokeObjectURL(link.href),1000);

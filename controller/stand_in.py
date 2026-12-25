@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import re
 import shutil
 import sqlite3
 import stat
@@ -35,7 +36,6 @@ from . import decisions, handover, hook, media, seat
 from .desk import TIED, Desk
 
 CODEX = providers.place("codex")
-SETTINGS = Path.home()/".codex/config.toml"
 ACTING = seat.ROOT/".work/acting"
 PROFILE = "standin"
 EFFORT = "high"  # Without this the step in the owner's own Codex settings would count here too.
@@ -67,6 +67,7 @@ cannot reach the other controllers: never write or promise a message to them, pr
 this server nor its services, the database, the task list or other projects, only your copy: say so when the owner asks about them,
 and never guess a state. Your change of the Hub is only a proposal, tests included, until Claude has read it."""
 ENDS = ("completed", "failed")  # Any other state of a stored turn means that it was cut off.
+NOTICES = frozenset(("turn/started", "item/started", "item/completed", "thread/tokenUsage/updated", "turn/completed"))
 CONTINUE = "[HUB] Your program was restarted in the middle of your work. Check your last step, then go on."
 LAST = f"""[HUB] The owner takes Claude back. Stop here and start nothing new. Write the return brief for Claude now, as one message in
 {LANGUAGE}, at most 2000 characters: what the owner wanted, what you did, commits on your branch, what is half done, what
@@ -174,8 +175,8 @@ def prepare(target, number):
         held = [row.split("\t", 1) for row in step("ls-tree", "-r", "-z", commit).split("\0") if row]
         if any(rule.shut(name) or rule.added(name) and not facts.startswith("100") for facts, name in held):
             raise Refused("the copy for Codex still has files it must not see")
-        if words and git("-C", repo, "grep", "-qaiF", "-f", "-", commit, text="\n".join(map(os.fsdecode, words))).returncode != 1:
-            # A file that changed while it was copied. Only 1 means that there is none.
+        if words and not clean_commit(repo, held, words):
+            # A file that changed while it was copied.
             raise Refused("the copy for Codex still has files it must not see")
         (home/"index").unlink()
         added = git("-C", repo, "worktree", "add", "-q", "-b", place["branch"], place["files"], commit,
@@ -201,12 +202,67 @@ def private_words():
     return words
 
 
+SHORT = re.compile(rb"[a-z0-9_]{1,3}")
+
+
+def folded(data):
+    return data.decode("utf-8", "surrogateescape").lower().encode("utf-8", "surrogateescape")
+
+
+def matches(data, words):
+    low = folded(data)
+    # Short ASCII word tokens match only whole words, so names like "me" or "bob" do not exclude ordinary prose.
+    return any(word in low and (not SHORT.fullmatch(word) or re.search(rb"(?<![a-z0-9_])"+re.escape(word)+rb"(?![a-z0-9_])", low)) for word in words)
+
+
+def clean_commit(repo, held, words):
+    """Re-check every committed blob with the same UTF-8-folded matcher in case a file changed during copying."""
+    shas = sorted({facts.split()[2] for facts, _ in held})
+    if not shas:
+        return True
+    env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0",
+           "GIT_LFS_SKIP_SMUDGE": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
+    proc = subprocess.Popen(["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", str(repo), "cat-file", "--batch"],
+                            env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+    def feed():
+        try:
+            proc.stdin.write(("\n".join(shas)+"\n").encode())
+        except OSError:
+            pass
+        finally:
+            proc.stdin.close()
+    writer = threading.Thread(target=feed, daemon=True)
+    writer.start()
+    found, seen = False, 0
+    try:
+        for _ in shas:
+            head = proc.stdout.readline().split()
+            if len(head) != 3 or head[1] != b"blob" or not head[2].isdigit():
+                return False
+            size = int(head[2])
+            data = proc.stdout.read(size)
+            if len(data) != size or proc.stdout.read(1) != b"\n":
+                return False
+            seen += 1
+            if matches(data, words):
+                found = True
+                break
+    finally:
+        proc.stdout.close()
+        if (found or seen < len(shas)) and proc.poll() is None:
+            proc.terminate()
+        proc.wait()
+        writer.join()
+    return not found and seen == len(shas) and proc.returncode == 0
+
+
 def holds(path, words):
     try:
         text = os.fsencode(os.readlink(path)) if path.is_symlink() else path.read_bytes()
     except FileNotFoundError:
         return False  # Gone since the look before. Git leaves it out too.
-    return any(word in text.lower() for word in words)
+    return matches(text, words)
 
 
 def listed(target):
@@ -282,13 +338,33 @@ def table(rows):
 TRY = """for path; do if [ -d "$path" ]; then ls -A "$path"; else head -c1 "$path"; fi >/dev/null 2>&1 && printf '%s\\n' "$path"; done; echo tried"""
 
 
+SYSTEM_SETTINGS = (Path("/etc/codex/config.toml"), Path("/etc/codex/managed_config.toml"))
+
+
+def codex_home():
+    return Path(os.environ.get("CODEX_HOME") or Path.home()/".codex").resolve()
+
+
+def settings():
+    return codex_home()/"config.toml"
+
+
 def connectors(path=None):
     """Names of the owner's tool servers. They would run outside the sandbox. Nothing else of the settings is used."""
-    try:
-        with open(path or SETTINGS, "rb") as file:
-            return sorted(tomllib.load(file).get("mcp_servers", {}))
-    except (OSError, ValueError, AttributeError):
-        return []
+    paths = (path,) if path is not None else (settings(), *SYSTEM_SETTINGS)
+    found = set()
+    for item in paths:
+        try:
+            with open(item, "rb") as file:
+                servers = tomllib.load(file).get("mcp_servers", {})
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, RecursionError) as exc:
+            raise Refused("the Codex settings could not be read") from exc
+        if not isinstance(servers, dict):
+            raise Refused("the Codex settings could not be read")
+        found.update(servers)
+    return sorted(found)
 
 
 class StandIn(Desk):
@@ -308,12 +384,13 @@ class StandIn(Desk):
         flags = {"default_permissions": PROFILE, "approval_policy": "never", "check_for_update_on_startup": False, "web_search": "disabled",
                  "shell_environment_policy.inherit": "core",
                  "model_reasoning_effort": EFFORT,
-                 **{f"features.{name}": False for name in ("apps", "plugins", "browser_use", "browser_use_external", "computer_use")},
-                 **{f"mcp_servers.{name}.enabled": False for name in connectors()}}
+                 **{f"features.{name}": False for name in ("apps", "plugins", "browser_use", "browser_use_external", "computer_use")}}
         # Without a mark Codex would enter this folder as trusted into the owner's settings file when a thread starts. This mark
         # stays on the command line, and it also keeps Codex settings that a project brings along from changing anything.
         mark = "projects={"+json.dumps(str(place["files"]))+'={trust_level="untrusted"}}'
         rows = [f"{k}={json.dumps(v)}" for k, v in flags.items()]
+        if names := connectors():
+            rows.append("mcp_servers={"+",".join(f"{json.dumps(name, ensure_ascii=False)}={{enabled=false}}" for name in names)+"}")
         rows += [f"permissions.{PROFILE}.filesystem={table(rights(place))}", f"permissions.{PROFILE}.network={{enabled=false}}", mark]
         return [part for row in rows for part in ("-c", row)]
 
@@ -323,13 +400,17 @@ class StandIn(Desk):
     def proof(self, place, flags):
         """Try to read what is closed, in the same sandbox and with the same limits. A setting that Codex ignores or understands in
         another way must not open anything, and the next version of Codex may differ."""
-        paths = (place["files"], *beside(TARGETS[self.target].folder, place["home"]), place["home"]/"ready", SETTINGS, Path.home()/".claude",
-                 Path.home()/".ssh", seat.ROOT/"data", *reserved())
+        home = codex_home()
+        paths = (place["files"], *beside(TARGETS[self.target].folder, place["home"]), place["home"]/"ready", home/"config.toml",
+                 Path.home()/".claude", Path.home()/".ssh", seat.ROOT/"data", *reserved())
         done = subprocess.run([str(CODEX), "sandbox", "-P", PROFILE, "-C", str(place["files"]), *flags, "--", "bash", "-c", TRY, "try",
                                *map(str, paths)], cwd=place["files"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, text=True, timeout=60)
+                              stderr=subprocess.DEVNULL, text=True, timeout=60, env={**os.environ, "CODEX_HOME": str(home)})
         if done.stdout.splitlines() != [str(place["files"]), "tried"]:
             raise Refused("the reading limits for Codex did not take effect")
+
+    def keep(self, event):
+        return "id" in event or isinstance(method := event.get("method"), str) and method in NOTICES
 
     def post(self, **message):
         self.child.stdin.write(json.dumps(message, ensure_ascii=False)+"\n")
@@ -339,13 +420,24 @@ class StandIn(Desk):
         """Ask and wait for the answer. What else arrives meanwhile is handled afterwards, in order."""
         self.serial += 1
         self.post(id=self.serial, method=method, params=params)
-        deadline = time.monotonic()+patience
+        now = time.monotonic()
+        deadline, check = now+patience, now+1
         while True:
+            left = deadline-now
+            if left <= 0:
+                raise TimeoutError("Codex did not answer")
             try:
-                child, event = self.events.get(timeout=max(.01, deadline-time.monotonic()))
+                child, event = self.events.get(timeout=min(left, 1))
+                empty = False
             except queue.Empty:
-                raise Refused("Codex did not answer") from None
-            if child is not self.child:
+                empty = True
+            now = time.monotonic()
+            if now >= check:
+                if isinstance(self.store, shifts.Seated):
+                    with contexts.heartbeat():
+                        self.store.duty()
+                check = now+1
+            if empty or child is not self.child:
                 continue
             if event is None:
                 raise ConnectionError("session ended")
@@ -376,17 +468,19 @@ class StandIn(Desk):
             if asked:
                 self.limit = time.monotonic()+READY  # Copying and looking through a large project does not count.
             self.child = self.spawn(command, cwd=place["files"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                    stderr=subprocess.DEVNULL, text=True, bufsize=1, env={**os.environ, "TMPDIR": str(place["tmp"])})
+                                    stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace", bufsize=1,
+                                    env={**os.environ, "CODEX_HOME": str(codex_home()), "TMPDIR": str(place["tmp"])})
             threading.Thread(target=self.read, args=(self.child,), daemon=True).start()
             self.call("initialize", clientInfo={"name": SLUG+"_acting", "version": "1"}, capabilities={"experimentalApi": True})
             self.post(method="initialized")
             self.check_account()
+            self.check_connectors()
             self.begin(place, self.open(place))
         except (Refused, OSError, subprocess.SubprocessError) as exc:
             if self.row["state"] == "on":
                 raise ConnectionError("Codex does not start") from exc
             # Not begun yet, or about to go back anyway.
-            self.give_back(str(exc) if isinstance(exc, Refused) else "Codex did not start")
+            self.give_back(str(exc) if isinstance(exc, (Refused, TimeoutError)) else "Codex did not start")
 
     def check_account(self):
         account = self.call("account/read")
@@ -394,6 +488,14 @@ class StandIn(Desk):
             raise Refused(WRONG["unauthorized"])
         if self.call("account/rateLimits/read").get("ordinaryUsageAllowed") is False:
             raise Refused(WRONG["usageLimitExceeded"])
+
+    def check_connectors(self):
+        """Confirm that Codex started no tool server. It lists those that are switched off as well, but without a word about them."""
+        listed = self.call("mcpServerStatus/list")
+        rows = listed.get("data")
+        if not isinstance(rows, list) or listed.get("nextCursor") or any(
+                not isinstance(row, dict) or any(row.get(k) for k in ("serverInfo", "serverCapabilities", "tools", "toolsError", "resources", "resourceTemplates")) for row in rows):
+            raise Refused("Codex did not confirm its limits for standing in")
 
     def open(self, place):
         """The conversation of this shift, with its limits confirmed by Codex itself. Returns the turns it already holds."""
@@ -421,12 +523,15 @@ class StandIn(Desk):
         rows = self.log.rows("m.role='agent' AND m.author='codex' AND m.at>=?", (self.row["at"],), "DESC", 500)
         missing = []
         for turn in reversed(turns):
-            items = turn.get("items") or ()
-            if any("-brief-" in (item.get("clientId") or "") for item in items):
+            if not isinstance(turn, dict):
+                continue
+            items = [i for i in turn.get("items") if isinstance(i, dict)] if isinstance(turn.get("items"), (list, tuple)) else []
+            if any(isinstance(cid := item.get("clientId"), str) and "-brief-" in cid for item in items):
                 continue  # finish() asks for that one again.
-            said = [hook.fitting(item["text"]) for item in items if item.get("type") == "agentMessage" and item.get("text", "").strip()]
+            said = [hook.fitting(text) for item in items if item.get("type") == "agentMessage" and isinstance(text := item.get("text"), str) and text.strip()]
             # An equal text from before this turn's own messages is another answer.
-            asked = max((int(ident[8:]) for item in items if (ident := item.get("clientId") or "").startswith("message-")), default=0)
+            asked = max((int(ident[8:]) for item in items if isinstance(ident := item.get("clientId"), str)
+                         and ident.startswith("message-") and ident[8:].isdigit()), default=0)
             after = [row["text"] for row in rows if row["id"] > asked]
             if any(text == said[-1] or text.startswith(said[-1]+"\n\n"+hook.BROKEN) if said else
                    turn.get("status") == "failed" and text.startswith(hook.BROKEN) for text in after):
@@ -442,8 +547,10 @@ class StandIn(Desk):
 
     def begin(self, place, turns):
         opening = f"shift-{self.row['id']}"
-        arrived = {item.get("clientId") for turn in turns for item in turn.get("items") or () if item.get("type") == "userMessage"}
-        cut = bool(turns) and turns[-1].get("status") not in ENDS
+        arrived = {item.get("clientId") for turn in turns if isinstance(turn, dict)
+                   for item in (turn.get("items") if isinstance(turn.get("items"), (list, tuple)) else ())
+                   if isinstance(item, dict) and item.get("type") == "userMessage"}
+        cut = bool(turns) and isinstance(turns[-1], dict) and turns[-1].get("status") not in ENDS
         self.recover(turns)
         if self.row["state"] != "ending":
             if opening not in arrived:
@@ -507,51 +614,67 @@ class StandIn(Desk):
     def wanted(self):
         return self.applied, self.engine
 
+    def claimable(self):
+        return self.limit is None  # Not while it takes over: if Codex fails, Claude must still get the message.
+
+    def remind(self):
+        """Never here. Codex cannot edit the brief or run hub commands, and its stdin speaks JSON-RPC."""
+
     def stoppable(self):
         return self.active and self.limit is None  # Not while it takes over: without a sign of work it would be sent away.
 
     def halt(self):
         try:
             self.call("turn/interrupt", threadId=self.thread, turnId=self.active)
-        except Refused:
-            self.halted = False  # That turn has just ended.
+        except (Refused, TimeoutError):
+            self.halted = False  # That turn has just ended, or did not answer so the owner can tap Stop again.
 
     def handle(self, event):
-        method, facts = event.get("method"), event.get("params") or {}
-        if not method:
-            return  # An answer nobody waits for any more.
-        if "id" in event:
-            self.request(event["id"], method, facts)
-            return
-        if facts.get("threadId") not in (None, self.thread):
-            return  # A subagent's own conversation.
-        item = facts.get("item") or {}
-        if method == "turn/started":
-            self.active, self.busy, self.turn = facts["turn"]["id"], True, True
-        elif method == "item/started" and item.get("type") != "userMessage":
-            self.ready()
-        elif method == "item/completed":
-            kind = item.get("type")
-            if kind == "userMessage":
-                if item.get("clientId") in self.waiting:
-                    self.heard.append(self.waiting.pop(item["clientId"]))
-                    self.arrive()
-            elif kind == "agentMessage" and item.get("text", "").strip():
+        try:
+            method, facts = event.get("method"), event.get("params")
+            facts = facts if isinstance(facts, dict) else {}
+            if not isinstance(method, str) or not method:
+                return  # An answer nobody waits for any more.
+            if "id" in event:
+                self.request(event["id"], method, facts)
+                return
+            if facts.get("threadId") not in (None, self.thread):
+                return  # A subagent's own conversation.
+            item = facts.get("item") if isinstance(facts.get("item"), dict) else {}
+            if method == "turn/started":
+                turn = facts.get("turn")
+                if isinstance(turn, dict) and isinstance(turn.get("id"), str):
+                    self.active, self.busy, self.turn = turn["id"], True, True
+            elif method == "item/started" and item.get("type") != "userMessage":
                 self.ready()
-                self.heed(item["text"])
-            elif kind == "contextCompaction":
-                with contexts.heartbeat(), self.store.db(True) as db:
-                    health.compacted(db, self.thread, self.used, provider="codex")
-        elif method == "thread/tokenUsage/updated":
-            usage = facts["tokenUsage"]
-            self.used, self.applied = health.number(usage["last"].get("totalTokens")), health.number(usage.get("modelContextWindow"))
-        elif method == "turn/completed":
-            self.completed(facts["turn"])
-        self.beat = 0
+            elif method == "item/completed":
+                kind = item.get("type")
+                if kind == "userMessage":
+                    if isinstance(cid := item.get("clientId"), str) and cid in self.waiting:
+                        self.heard.append(self.waiting.pop(cid))
+                        self.arrive()
+                elif kind == "agentMessage" and isinstance(text := item.get("text"), str) and text.strip():
+                    self.ready()
+                    self.heed(text)
+                elif kind == "contextCompaction":
+                    with contexts.heartbeat(), self.store.db(True) as db:
+                        health.compacted(db, self.thread, self.used, provider="codex")
+            elif method == "thread/tokenUsage/updated":
+                if isinstance(usage := facts.get("tokenUsage"), dict):
+                    last = usage.get("last")
+                    if isinstance(last, dict) and (used := health.number(last.get("totalTokens"))) is not None:
+                        self.used = used
+                    if (window := health.number(usage.get("modelContextWindow"))) is not None:
+                        self.applied = window
+            elif method == "turn/completed":
+                if isinstance(turn := facts.get("turn"), dict):
+                    self.completed(turn)
+        except (KeyError, TypeError, AttributeError) as exc:
+            print("ignored malformed event:", type(exc).__name__, file=sys.stderr, flush=True)
 
     def completed(self, turn):
         text, self.pending = self.pending, None
-        why = turn.get("error") or {}
+        why = turn.get("error") if isinstance(turn.get("error"), dict) else {}
         if turn.get("status") == "failed":
             code = why.get("codexErrorInfo")
             reason = WRONG.get(code if isinstance(code, str) else "", "Codex had an error in this turn")
@@ -566,10 +689,11 @@ class StandIn(Desk):
             self.final = text or ""
         # Codex accepted these into the turn and it ended without confirming them. They go out again, with the note that they may
         # have arrived already.
-        for ident in [i for i in self.waiting if self.into.get(i) == turn["id"]]:
+        tid = turn.get("id")
+        for ident in [i for i in self.waiting if tid is not None and self.into.get(i) == tid]:
             self.log.release({"id": self.waiting.pop(ident), "again": True})
         self.shown = None
-        if self.active == turn["id"]:
+        if tid is not None and self.active == tid:
             self.active, self.turn, self.busy = None, False, False
             self.ended(self.halted and turn.get("status") == "interrupted")
 
@@ -619,7 +743,7 @@ class StandIn(Desk):
 
     def step(self, wait=1):
         if self.store.duty()["state"] == "ending":
-            self.finish()
+            return self.finish()
         if self.limit is not None and self.begun:
             self.ready()
         if self.limit is not None and time.monotonic() > self.limit:
@@ -628,25 +752,69 @@ class StandIn(Desk):
             self.handle(self.later.pop(0))
         super().step(wait)
 
+    def drain(self):
+        """Keep what Codex said until it ended, without replying on its closed stdin."""
+        while self.later:
+            event = self.later.pop(0)
+            if "id" not in event:
+                self.handle(event)
+        try:
+            while (entry := self.events.get(timeout=2))[1] is not None:
+                if entry[0] is self.child and "id" not in entry[1]:
+                    self.handle(entry[1])
+        except queue.Empty:
+            pass
+        if self.pending:
+            self.say(self.pending, False)
+
+    def catch(self, reply=True):
+        """Handle everything already heard from Codex."""
+        while self.later:
+            event = self.later.pop(0)
+            if reply or "id" not in event:
+                self.handle(event)
+        while True:
+            try:
+                child, event = self.events.get_nowait()
+            except queue.Empty:
+                return
+            if child is self.child:
+                if event is None:
+                    if reply:
+                        raise ConnectionError("session ended")
+                    return
+                if reply or "id" not in event:
+                    self.handle(event)
+
     def finish(self):
         """The owner wants Claude back. Codex writes down where it stands, if it still can."""
         self.row = self.store.duty()
+        self.final = None
         try:
-            if self.active:
-                self.call("turn/interrupt", threadId=self.thread, turnId=self.active)
+            self.catch()
+            if self.active and not self.stopping:
+                try:
+                    self.call("turn/interrupt", threadId=self.thread, turnId=self.active)
+                except Refused:
+                    pass  # That turn may have just ended; its completion is waiting in self.later.
                 self.listen(10, lambda: not self.active)
-            self.final = None
-            self.say_to(LAST, f"shift-{self.row['id']}-brief-{time.time_ns()}")
-            self.final = ""
-            self.listen(BRIEF, lambda: not self.active)
+            if self.stopping:
+                return
+            if not self.active:
+                self.say_to(LAST, f"shift-{self.row['id']}-brief-{time.time_ns()}")
+                self.final = ""
+                self.listen(BRIEF, lambda: not self.active)
         except (Refused, OSError):
-            pass
-        self.give_back(brief=self.final or None)
+            self.catch(reply=False)
+            if self.pending and self.final is None:
+                self.say(self.pending, False)
+        if not self.stopping:
+            self.give_back(brief=self.final or None)
 
     def listen(self, patience, done):
         """Go on hearing Codex, and stop at once when the owner does not want to wait."""
         end = time.monotonic()+patience
-        while not done() and time.monotonic() < end:
+        while not self.stopping and not done() and time.monotonic() < end:
             self.store.duty()
             if self.later:
                 self.handle(self.later.pop(0))

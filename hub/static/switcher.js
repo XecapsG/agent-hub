@@ -19,7 +19,7 @@ export function seats(faces,recent,now,before,room){
 // face(node,id) draws its head into a node. queue() lists the projects that are being set up. go(id) opens a workspace.
 export function startSwitcher({nav,spaces,titles,short,face,about,queue,go}){
   const KEY=document.documentElement.dataset.hub+"-spaces";
-  const tiny=matchMedia("(max-width:350px)"),phone=matchMedia("(max-width:730px)"),slim=matchMedia("(max-width:1420px)"),fine=matchMedia("(pointer:fine)");
+  const tiny=matchMedia("(max-width:350px),(pointer:coarse) and (max-width:380px)"),phone=matchMedia("(max-width:730px)"),slim=matchMedia("(max-width:1420px)"),fine=matchMedia("(pointer:fine)");
   let now="",active="",open=false,recent=[...spaces],faces=[];
   try{
     const kept=JSON.parse(localStorage.getItem(KEY));

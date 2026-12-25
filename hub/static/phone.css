@@ -31,7 +31,7 @@ body {scroll-padding-bottom:env(safe-area-inset-bottom);padding:env(safe-area-in
   :is(input:not([type=checkbox],[type=radio],[type=range]),textarea,select) {font-size:16px!important}
   /* No finger is thinner than 40px, whatever the other files say about a button. */
   :is(main,dialog,#floating,#spaces,#toast,#recording) :is(button:not(.linked-file),summary,select,a.rp-way,.pill[role=button]),header button {min-height:40px!important}
-  :is(main,dialog,#floating,#spaces) :is(.icon,[data-away],.moreTools,#mic,.stop,[type=submit],[data-act]),header .tools button,#menu {min-width:40px!important}
+  :is(main,dialog,#floating,#spaces) :is(.icon,[data-away],.moreTools,#mic,.stop,[type=submit],[data-act]),header .tools button,header .sw-face,#menu {min-width:40px!important}
   :is(#view,#floating) .u-input button:is(.moreTools,#mic,.stop,.primary) {width:40px!important;height:40px!important}
   .workspace summary {display:flex;align-items:center}
   .piece>summary {align-content:center}

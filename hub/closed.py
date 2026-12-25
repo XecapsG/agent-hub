@@ -104,7 +104,7 @@ class Closed:
 def secret_words(cfg, links):
     """What no file of the copy may hold where the entry says so: the owner's logins and the links with a key in them. `links` is the
     file that hub/config.py reads them from."""
-    words = {name for name in cfg.get("owners", ()) if isinstance(name, str)}
+    words = {name.strip() for name in cfg.get("owners", ()) if isinstance(name, str) and name.strip()}
     try:
         rows = json.loads(Path(links).read_text())
     except FileNotFoundError:
@@ -113,7 +113,7 @@ def secret_words(cfg, links):
         for url in project.values():
             # The key alone, too: it is the last part of the link.
             words |= {url, *(part for part in re.split(r"[#?&=/]", url) if len(part) >= 16)}
-    return sorted(word.lower().encode() for word in words if len(word) > 3)
+    return sorted({word.lower().encode() for word in words if word.strip()})
 
 
 def closed(seat):

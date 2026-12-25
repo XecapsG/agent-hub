@@ -74,7 +74,7 @@ export function uploads(transfer,changed){
 }
 
 // fetch cannot report upload progress.
-export function sender(target,ticket){
+export function sender(target,ticket,renew){
   const once=(file,signal,progress)=>new Promise((resolve,reject)=>{
     // Taken away during a pause between two tries.
     if(signal.aborted)return reject(Error(tr`Cancelled`));
@@ -102,11 +102,16 @@ export function sender(target,ticket){
     for(let n=0;;n++){
       // Not connected just now. The page gets its ticket by itself.
       while(!ticket() && !signal.aborted)await new Promise(resolve=>setTimeout(resolve,1000));
+      const used=ticket();
       try{return await once(file,signal,progress);}
       catch(err){
-        // The page renews its ticket by itself, and a phone finds its network again. Give them a moment.
+        // Ask for a new ticket on 409; a phone that lost its network gets a moment to come back.
         if(err.status!==409&&!err.lost || n===3 || signal.aborted)throw err;
-        await new Promise(resolve=>setTimeout(resolve,err.lost?2000*(n+1):1000));
+        if(err.status===409){
+          if(ticket()===used)await renew?.();
+          if(signal.aborted)throw Error(tr`Cancelled`);
+          if(ticket()===used)await new Promise(resolve=>setTimeout(resolve,1000));
+        }else await new Promise(resolve=>setTimeout(resolve,2000*(n+1)));
       }
     }
   };

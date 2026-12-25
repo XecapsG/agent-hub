@@ -17,7 +17,7 @@ to decide. So with several projects running at once you can see:
 
 ## Try it in one minute
 
-You need Linux with Git and Python 3.12 or newer, or [Windows with WSL 2](#on-windows). Ubuntu 24.04, Debian 13, Fedora 40 and newer ones bring that
+You need Linux with Git and Python 3.12 or newer, or [Windows with WSL 2](#on-windows); macOS is not supported as a host. Ubuntu 24.04, Debian 13, Fedora 40 and newer ones bring that
 Python: `/usr/bin/python3 --version` shows it. The Hub itself needs no packages, and no account is asked for.
 
 ```

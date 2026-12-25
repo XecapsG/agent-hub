@@ -124,8 +124,10 @@ function toast(text,undo,label=tr`Undo`,stay=9000){
   $("#toast span").textContent=text;
   // An open window lies over it, so its own line says it as well.
   if(sheet.open&&!undo)$("#problem").textContent=text;
+  const pic=$("dialog.picture-viewer[open] .picture-status");
+  if(pic&&!undo)pic.textContent=text;
   $("#toast").hidden=false;
-  toastId=setTimeout(()=>$("#toast").hidden=true,undo?stay:5500);
+  toastId=setTimeout(()=>{$("#toast").hidden=true;if(pic&&pic.textContent===text)pic.textContent="";},undo?stay:5500);
 }
 // A field takes only what fits and drops the end of a long text without a word.
 document.addEventListener("paste",e=>{
@@ -196,11 +198,14 @@ const liveMark=id=>({busy:"working",active:"working",offline:"off"})[linkFor(id)
 const accounts=Object.fromEntries(providers.filter(p=>!p.quiet).toSorted((a,b)=>(b.id==="claude")-(a.id==="claude")).map(p=>[p.id,p.bar])),makers=Object.fromEntries(providers.map(p=>[p.id,p.name]));
 let availability=null;
 function providerState(key){
-  if(key==="deepseek")return dashboard?.quota?.deepseek?.day?dashboard.payer?`Connected · used by ${dashboard.payer}`:"Connected":"Pay as you go";
-  // Grok has no sign-in query, and a program cannot ask this build for its plan. Only a reading by the program proves a sign-in.
-  if(key==="grok")return dashboard?.quota?.grok&&!isOld(dashboard.quota.grok)&&!dashboard.quota.grok.manual?"Signed in":"Sign-in unknown";
   const passed=Date.now()/1000-availability?.at;
   const state=passed>=-30&&passed<600?availability.providers?.find(p=>p.id===key)?.state:"";
+  if(key==="deepseek"){
+    if(state==="Key not accepted"||state==="Set up · API"&&!dashboard?.quota?.deepseek?.day)return state;
+    return dashboard?.quota?.deepseek?.day?dashboard.payer?`Connected · used by ${dashboard.payer}`:"Connected":"Pay as you go";
+  }
+  // Grok has no sign-in query, and a program cannot ask this build for its plan. Only a reading by the program proves a sign-in.
+  if(key==="grok")return state==="Client not found"?state:dashboard?.quota?.grok&&!isOld(dashboard.quota.grok)&&!dashboard.quota.grok.manual?"Signed in":"Sign-in unknown";
   if(state)return state;
   if(scopes.some(s=>agentFor(s)===makers[key]&&["idle","active"].includes(controllerStatus(s).state)))return "Controller connected";
   return "Sign-in unknown";
@@ -243,15 +248,15 @@ function status(){
   const fresh=ageSeconds>=-30&&ageSeconds<=180;
   const memory=Number(hardware?.gpus?.[0]?.memory);
   const heat=n=>n>=90?"hot":n>=82?"warm":"";
-  const metric=(name,n,suffix,tone="")=>`<span data-tone="${fresh?tone:""}">${name}<b>${fresh&&Number.isFinite(n)?Math.round(n*10)/10+suffix:"—"}</b></span>`;
-  fill($("#hardware"),metric("CPU",Math.round(sample?.cpu_temp_c),"°",heat(sample?.cpu_temp_c))+metric("GPU",Math.round(sample?.gpu_temp_c),"°",heat(sample?.gpu_temp_c))+
-    metric(tr`<i>Free</i> VRAM`,memory>0&&Number.isFinite(sample?.gpu_mem_mib)?Math.round((memory-sample.gpu_mem_mib)/1024):null," G"));
+  const metric=(name,n,suffix,tone="")=>`<span data-tone="${fresh?tone:""}">${name}<b>${fresh&&Number.isFinite(n)?Math.round(n)+suffix:"—"}</b></span>`;
+  fill($("#hardware"),metric("CPU",sample?.cpu_temp_c,"°",heat(sample?.cpu_temp_c))+metric("GPU",sample?.gpu_temp_c,"°",heat(sample?.gpu_temp_c))+
+    metric(tr`<i>Free</i> VRAM`,memory>0&&Number.isFinite(sample?.gpu_mem_mib)?(memory-sample.gpu_mem_mib)/1024:null," G"));
   $("#hardware").title=tr`Hardware read ${when(sample?.at)}. Click for hardware and services`;
   const quota=dashboard?.quota||{};
   fill($("#connections"),Object.entries(accounts).map(([key,name])=>{
     const state=providerState(key),q=quota[key==="neon"?"gemini":key];
     const [left,more,past]=key==="deepseek"?money(q):key==="grok"?grokPlan(q):plan(q,state),hint=name+" · "+say(state)+more;
-    return `<span class="signal" title="${esc(hint)}" data-state="${/Signed in|Connected/.test(state)?"online":/Signed out|Not found/.test(state)?"wrong":"unknown"}">${name}<b${past?" data-old":""}${/^\d+%$/.test(left)?` data-left="${parseInt(left)<15?"little":parseInt(left)<40?"some":"much"}"`:""}>${left}</b></span>`;
+    return `<span class="signal" title="${esc(hint)}" data-state="${/\b(Signed in|Set up|Connected)\b/i.test(state)?"online":/Signed out|not found|Key not accepted/i.test(state)?"wrong":"unknown"}">${name}<b${past?" data-old":""}${/^\d+%$/.test(left)?` data-left="${parseInt(left)<15?"little":parseInt(left)<40?"some":"much"}"`:""}>${left}</b></span>`;
   }).join("")+prompted(quota.prompts));
   for(const b of $("#connections").querySelectorAll("[data-left]"))b.style.setProperty("--left",parseInt(b.textContent));
   if($("#modelStates")){
@@ -781,13 +786,13 @@ function ownWords(s,text,draft,changed){
 async function chooseAgent(){
   const s=space;
   modal(tr`New agent`,`<small>${tr`Checking current subscriptions and models…`}</small>`);
-  const [catalog]=await Promise.all([post(s,{op:"models"},"consult",AbortSignal.timeout(12000)).catch(err=>({away:err.away})),checkProviders()]);
+  const [catalog]=await Promise.all([post(s,{op:"models"},"consult",AbortSignal.timeout(12000)).catch(err=>({away:err.away})),checkProviders(),gathered]);
   if(!sheet.open||s!==space)return;
   const models=catalog?.models||[];
   // A project that only Claude may read has no quick consult, which another maker answers.
   modal(tr`New agent`,(catalog?.private?"":"<h3>"+tr`Quick question`+"</h3>"+models.map(m=>`<button class="option" data-model="${esc(m)}">${face(m)}<b>${esc(m)}</b></button>`).join("")+(models.length?`<p>${tr`An assistant starts only when you send the first line, and stops after ${Math.round(catalog.timeout/60)} idle minutes or when you archive it. A refresh keeps only the id, model, time, status and what you have not sent. The text stays on this page.`}</p>`:
      empty(catalog?.away?tr`The server is not answering.`:tr`No subscription model is confirmed for quick questions, so no assistant was started.`)))+"<h3>"+tr`Ask the ${projects[s]} controller for a new worker`+"</h3>\n    <small>"+tr`This takes you to the controller’s chat with the first words already in the box. Add the task and send it. The controller sees it only then.`+"</small>"+["claude","neon","codex"].map(id=>[id,makers[id]]).map(([key,name])=>`<button class="option" data-worker="${name}">${face(name)}<b>${name}</b>
-        <small>${esc(say(providerState(key)))} · ${/Signed in|Connected/.test(providerState(key))?tr`Ask the controller to check the model`:tr`Waiting for a check. No work before that`}</small></button>`).join(""));
+        <small>${esc(say(providerState(key)))} · ${/\b(Signed in|Set up|Connected)\b/i.test(providerState(key))?tr`Ask the controller to check the model`:tr`Waiting for a check. No work before that`}</small></button>`).join(""));
   panel.querySelectorAll("[data-worker]").forEach(b=>b.onclick=()=>propose(s,tr`Please open a new ${b.dataset.worker} worker for this task: `));
   panel.querySelectorAll("[data-model]").forEach(b=>b.onclick=()=>askNew(s,b.dataset.model));
 }
@@ -926,7 +931,7 @@ function decorateComposer(root,s){
   send.setAttribute("aria-label",tr`Send`);
   row.className="u-input";
   row.innerHTML=`<button class="moreTools" type="button" aria-label="${tr`Add files or pictures`}" title="${tr`Add files or pictures. Any format works, and you can also drag them in or paste`}">${icon("plus")}</button>
-    <button class="receiver" type="button" aria-expanded="false" aria-label="${tr`${agent?titleOf(agent):tr`${projects[s]} controller`}, open input options`}" title="${esc(agent?titleOf(agent):tr`${projects[s]} controller`)} · ${tr`click to choose ${agent?.ai?tr`the picture size`:tr`the model, reasoning effort and picture size`}`}">${chatFace(s)}${icon("down")}</button>`;
+    <button class="receiver" type="button" aria-expanded="false" aria-label="${esc(tr`${agent?titleOf(agent):tr`${projects[s]} controller`}, open input options`)}" title="${esc(agent?titleOf(agent):tr`${projects[s]} controller`)} · ${tr`click to choose ${agent?.ai?tr`the picture size`:tr`the model, reasoning effort and picture size`}`}">${chatFace(s)}${icon("down")}</button>`;
   const extra=document.createElement("div");
   extra.className="extraTools";
   extra.hidden=true;
@@ -1026,6 +1031,8 @@ const floating=startFloating({prepare,quote,go,toast,
   portrait:chatFace,wears:id=>picked(id,agents.get(id)?.ai||agentFor(id))});
 // Add one line to a chat's draft without sending it. With now, the owner goes on speaking or typing behind it.
 function quote(s,line,now){
+  if(!panelOf(s))return false;
+  if(!panelOf(s))return false;
   const text=prepare(s).querySelector(".composer textarea");
   if(text.readOnly||text.value.length+line.length+1>text.maxLength)return false;
   // A running dictation puts the line between the words before and after it.

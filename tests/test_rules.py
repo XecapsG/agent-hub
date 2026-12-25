@@ -58,3 +58,12 @@ class RulesTests(unittest.TestCase):
     def test_no_arbitrary_fields_or_empty_reason(self):
         for fields in ({"command":"x"},{"status":"Forced"},{"body":"  "},{"note":""},{"title":"x"*141}):
             with self.assertRaises(Problem):self.call("POST",body={**self.data,**fields})
+
+    def test_to_be_confirmed_status_can_be_saved(self):
+        item=self.call("POST",body={**self.data,"status":"To be confirmed"})
+        self.assertEqual(item["version"],1)
+        path="/"+str(item["id"])
+        self.call("PATCH",path,{**self.data,"version":1,"status":"On trial","note":"Tried"})
+        self.call("PATCH",path,{**self.data,"version":2,"status":"To be confirmed","note":"Re-check"})
+        history=self.call("GET",path)["history"]
+        self.assertEqual([h["status"] for h in history],["To be confirmed","On trial","To be confirmed"])

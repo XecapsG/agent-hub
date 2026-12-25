@@ -105,7 +105,7 @@ def questions(store, cfg, space):
     rows = [i for i in page["asked"]+page["boards"] if i["space"] == space and not i["later"]]
     # Work that stands still goes first.
     rows.sort(key=lambda i: not i.get("waits"))
-    return {"total": len(rows), "items": [{"id": i.get("id"), "question": i["question"], "waits": i.get("waits", ""),
+    return {"total": len(rows), "items": [{"id": i.get("id"), "seat": i.get("seat") or space, "question": i["question"], "waits": i.get("waits", ""),
                                            "at": i.get("at") or i.get("asked") or i.get("changed")} for i in rows[:SHOWN]]}
 
 
@@ -115,7 +115,7 @@ def answers(store, space):
         # Only this workspace, before the limit: the answers of the others must not push these out.
         seats = [r["seat"] for r in db.execute("SELECT DISTINCT seat FROM asks") if asks.workspace(r["seat"]) == space]
         rows = db.execute(asks.ANSWERED.format(f"AND a.seat IN ({','.join('?'*len(seats))})"), (*seats, asks.RECENT*4)).fetchall()
-    return [{"question": r["question"], "answer": ". ".join(filter(None, (asks.chosen(r), r["words"]))), "at": r["decided"]}
+    return [{"seat": r["seat"], "question": r["question"], "answer": ". ".join(filter(None, (asks.chosen(r), r["words"]))), "at": r["decided"]}
             for r in rows if asks.reached(r) != "held"]
 
 
@@ -289,7 +289,8 @@ def markdown(data):
     def version(g):
         return ["- "+", ".join(filter(None, (
             f"folder ~/{g['folder']}", g["branch"] and f"branch {g['branch']}", english(g["state"] or "") or "state unknown",
-            g["commit"] and f"last commit {when(g['commit'])} “{g['subject']}”", g["dirty"] is not None and f"uncommitted changes: {g['dirty']}",
+            g["commit"] and (f"last commit {when(g['commit'])} “{g['subject']}”" if g["subject"] else f"last commit {when(g['commit'])}"),
+            g["dirty"] is not None and f"uncommitted changes: {g['dirty']}",
             f"read {since(g['at'])}")))]
 
     def quota(q):

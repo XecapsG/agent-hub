@@ -113,14 +113,14 @@ const app=()=>agentFor(target)==="Claude"?tr`the Claude app`:tr`the Codex app`;
 const offline = agentFor(target)==="Claude"||ai?tr`No reply, so it is unclear whether it arrived. Just send again. It will not arrive twice.`:tr`Could not confirm that it was sent. Please check in ${app()}, so it is not sent twice.`;
 const earlier=$("#earlier"), small=thumbs(log,bring,(file,label)=>attachment(file,()=>openFile(file,[{file,label}]),label)), feed=timeline(log,earlier,openFile,by=>writer(by,name,duty.offered()),small,target,!agent);
 // Another controller has other models and another state, so the page asks for all of it again.
-const duty=dutyLine(target,$("form"),hint,()=>{disconnect();check();},()=>feed.rename());
+const duty=dutyLine(target,$("form"),hint,()=>{models={};disconnect();check();},()=>feed.rename());
 function identify(){
   const before=panel.dataset.agent;
   panel.dataset.agent=agentFor(target);
   if(before&&before!==panel.dataset.agent)document.dispatchEvent(new CustomEvent("holder",{detail:target}));
 }
 identify();
-const images=picker($("form"),panel,hint,controls,sender(target,()=>ticket),name);
+const images=picker($("form"),panel,hint,controls,sender(target,()=>ticket,renew),name);
 let supportsImages=false, lazy=false, hydrated=false, background=false, fetching=false;
 async function bring(file,signal,small){
   return ticket && !stale?post("asset",{ticket,key:file.key,...(small?{small}:{})},signal):null;
@@ -137,7 +137,7 @@ let unsent=null;  // The stored draft, see the end of this function.
 const own=prompts.tongue({text,swap:$(".chat-swap"),hint,changed:()=>unsent?.save(),...way});
 const voice=dictation({text,mic,hint,controls,...way,turned:own.turned,wanted:own.wanted});
 let gone=false,later=null;  // No network, or nobody at its other end. And the message that waits for it, see hold().
-let models={}, ready=false, activeTurn="", sending=false, ticket="", binding, boot, timer, checking=false, checked=Promise.resolve(), queued=false;
+let models={}, ready=false, activeTurn="", sending=false, ticket="", binding, boot, timer, checking=false, checked=Promise.resolve(), queued=false, recheck=false;
 // A Claude seat keeps one saved choice. The Codex app takes a choice per message instead.
 let standing=false,waiting=false;
 let canStop=false;
@@ -172,6 +172,7 @@ function updateRecording(){
 
 function controls(){
   updateRecording();
+  if(!sending && !text.value.trim() && !images.has())number="";
   unsent?.save();
   if(later && !sending && later.mark!==written())forgo();
   const busy=!!activeTurn;
@@ -212,7 +213,10 @@ function current(data){
   currentEffort=data.effort;
   if(waiting && !data.waiting)hint(tr`The new model settings are active. The chat goes on where it was.`,true);
   waiting=data.waiting;
-  if(changed)settings();
+  if(changed){
+    settings();
+    if(data.model && (!Object.hasOwn(models,data.model) || data.effort && !(models[data.model]?.levels||[]).includes(data.effort)))check();
+  }
   return true;
 }
 async function choose(){
@@ -284,7 +288,8 @@ function disconnect(){
   decisionsForChat.reset();
 }
 async function watch(){
-  if(!visible() || sending || observer || !ticket || stale)return;
+  if(!visible() || observer || !ticket || stale)return;
+  if(sending){recheck=true;return;}
   const active=observer=new AbortController();
   background=lazy && !panel.isConnected && !hydrated;
   let delay=500;
@@ -330,16 +335,19 @@ async function watch(){
   }
 }
 function check(){
-  if(checking || sending || !visible() && !voice.current() || stale)return;
+  if(checking || !visible() && !voice.current() || stale)return;
+  if(sending){recheck=true;return;}
+  recheck=false;
   clearTimeout(timer);
   checking=true;
   if(!ticket)broken||=setTimeout(admit,PATIENCE);
   controls();
   checked=status();
 }
-// A new ticket for the same conversation. While a message is on its way check() waits, and only the ticket is asked for.
+// A new ticket for the same conversation. While a message is on its way or the page is hidden, check() waits and only the ticket is asked for.
 async function renew(){
-  if(!sending){check();return checked;}
+  if(stale)return;
+  if(!sending && (visible() || voice.current())){check();return checked;}
   try{
     const res=await post("status",{renew:true},AbortSignal.timeout?.(15000)),data=await res.json();
     if(res.ok && data.binding===binding)ticket=data.ticket;
@@ -373,7 +381,7 @@ async function status(){
     supportsImages=data.media===true;
     lazy=data.lazy===true;
     const chosen=model.value;
-    if(!data.renewed)models=data.models;
+    if(!data.renewed || Object.keys(data.models||{}).length)models=data.models;
     standing=data.standing===true;
     model.replaceChildren(...(standing?[]:[new Option(tr`Keep as is`,"")]),
       ...Object.entries(models).map(([id,m])=>new Option(m.label,id)));
@@ -583,8 +591,9 @@ async function submit(e,tries=0){
   }catch{hold(tries,true);}
   finally{
     sending=false;
-    if(posted || later){
-      ticket="";
+    if(posted || later)ticket="";
+    if(posted || later || recheck){
+      recheck=false;
       check();
     }
     controls();

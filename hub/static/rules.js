@@ -313,7 +313,7 @@ export function rulesPage(data,reload){
         <div class="row"><small>${tr`Source`} · ${tr`${esc(sourceLabel(item.source))} · updated ${when(item.updated)}`}</small>
         <div><button>${tr`Earlier versions`}</button> <button>${tr`Edit`}</button></div></div>
         <div class="rule-history" hidden></div>`;
-      const [history,revise]=card.querySelectorAll("button");
+      const [history,revise]=card.querySelectorAll("button:not(.other)");
       revise.onclick=()=>edit(item,reload,data.profiles);
       history.onclick=async()=>{
         const block=card.querySelector(".rule-history");

@@ -154,15 +154,15 @@ def returning(store, target, row):
                             (target, row["id"])).fetchone()
     if not former:
         return "You are on duty in this chat."
-    left = unanswered(log, former["at"])
-    half = f"\n\nYou were stopped before you finished with these messages:\n{left}" if left else ""
-    half += stopped(store, target, former, former["began"] or row["at"])
     if not former["began"]:
+        left = unanswered(log, former["at"])
+        half = (f"\n\nYou were stopped before you finished with these messages:\n{left}" if left else "")+\
+            stopped(store, target, former, row["at"])
         return f"""You are on duty again. At {clock(former['at'])} the owner asked Codex to stand in for you, and it did not start. Nothing was
 changed. Check your own last step, then go on.{half}"""
-    if late := unanswered(log, row["at"], row["brief"]):
-        half = f"\n\nThese messages were taken and not answered. Take care of them first:\n{late}"+\
-            stopped(store, target, former, former["began"])
+    late = unanswered(log, row["at"], row["brief"])
+    half = (f"\n\nThese messages were taken and not answered. Take care of them first:\n{late}" if late else "")+\
+        stopped(store, target, former, former["began"])
     spoken = messages(log, "m.at>=? AND m.at<=?", (former["at"], row["at"]), 40, WORDS)
     if len(spoken) > 4*ANSWERS:
         spoken = "(older messages left out)\n"+spoken[-4*ANSWERS:]

@@ -232,6 +232,7 @@ export async function preview(file,request){
 }
 
 const MAX=3*1024*1024;
+let webp=true;
 function read(blob,original){
   return new Promise((resolve,reject)=>{
     const reader=new FileReader();
@@ -260,8 +261,14 @@ async function prepare(file,room,original,edge){
       const ctx=canvas.getContext("2d");
       ctx.imageSmoothingQuality="high";
       ctx.drawImage(image,0,0,canvas.width,canvas.height);
-      const format=n===0 && file.type==="image/png"?"image/png":"image/webp";
-      const blob=await new Promise(resolve=>canvas.toBlob(resolve,format,n===0 ? .92 : .84));
+      const format=n===0 && file.type==="image/png"?"image/png":webp?"image/webp":"image/jpeg",quality=n===0 ? .92 : .84;
+      let blob=await new Promise(resolve=>canvas.toBlob(resolve,format,quality));
+      if(format==="image/webp" && blob?.type!=="image/webp"){
+        // WebKit on iOS ignores quality and returns lossless PNG for image/webp.
+        webp=false;
+        ctx.globalCompositeOperation="destination-over";ctx.fillStyle="#fff";ctx.fillRect(0,0,canvas.width,canvas.height);
+        blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/jpeg",quality));
+      }
       if(blob && blob.size<=room){
         return {...await read(blob,false),width:canvas.width,height:canvas.height};
       }
@@ -453,7 +460,7 @@ export function picker(form,zone,hint,controls,transfer,whom=tr`Controller`){
     },
     choose:()=>{if(!choose.disabled)input.click();},
     loading:()=>loading||!others.ready(),undecided,
-    has:()=>!!(items.length||awaited.length||later.length||gone.length)||others.has(),
+    has:()=>!!(items.length||coming.length||awaited.length||later.length||gone.length)||others.has(),
     // Before sending: what is still being read or added, and whether everything in the tray can go out.
     pending:()=>unready()||!!later.length,
     whole:()=>!unready()&&!later.length&&!gone.length&&others.ready(),

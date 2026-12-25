@@ -13,6 +13,10 @@ import sqlite3
 import sys
 import time
 
+ROOT = str(Path(__file__).resolve().parents[1])
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
 MARK = "[WEB PAGE] "
 MARKS = (MARK.strip(),)
 TYPED = "shift/typed/"  # Then the id of a seat.
@@ -246,10 +250,9 @@ def handle(db, target, event, now=None, ref=None):
         note = BROKEN+str(event.get("error_details") or event.get("error") or "")[:600]
         add(db, target, "agent", note if name == "StopFailure" else "Stopped.", now, True, ref)
         if name == "StopFailure":
-            sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-            from hub.shifts import REFUSALS, REFUSED
-            if why := REFUSALS.get(str(event.get("error"))):
-                db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", (REFUSED, now, json.dumps({"why": why, "reset": None})))
+            from hub import shifts
+            if why := shifts.REFUSALS.get(str(event.get("error"))):
+                db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", (shifts.REFUSED, now, json.dumps({"why": why, "reset": None})))
         arrived(db, target, "steered IS NOT NULL", now)
         told(db, target, now, True)
         busy(db, target, False, now)
@@ -257,7 +260,6 @@ def handle(db, target, event, now=None, ref=None):
         cut(db, target, now)
     elif name == "SessionStart" and event.get("source") == "compact":
         # The context was compacted. The status line has just told how much it held.
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from hub.health import compacted
         used = db.execute("SELECT json_extract(value,'$.used') FROM cache WHERE name=?", ("context/live/"+target,)).fetchone()
         compacted(db, str(event["session_id"]), used and used[0], now=now)
@@ -269,7 +271,6 @@ def handle(db, target, event, now=None, ref=None):
 def spool(path, target):
     """Files in memory, private to this user. They work with a full disk and outlive the process, not a reboot."""
     try:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from hub.names import SLUG
     except ValueError:
         SLUG = "hub"  # The settings are broken. Keep the words all the same.

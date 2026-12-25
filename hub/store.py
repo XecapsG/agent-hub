@@ -123,6 +123,7 @@ CREATE TABLE IF NOT EXISTS todo_log (
 CREATE TABLE IF NOT EXISTS helpers (
  seat TEXT NOT NULL, ident TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, started REAL NOT NULL, ended REAL,
  name TEXT NOT NULL DEFAULT '', PRIMARY KEY(seat,ident));
+CREATE INDEX IF NOT EXISTS helpers_seat_ended ON helpers(seat,ended);
 CREATE TABLE IF NOT EXISTS bridges (
  id TEXT PRIMARY KEY, parent TEXT NOT NULL, title TEXT NOT NULL, about TEXT NOT NULL, ai TEXT NOT NULL, state TEXT NOT NULL,
  sign REAL, opened REAL NOT NULL, closed REAL, changed REAL NOT NULL, actor TEXT NOT NULL);

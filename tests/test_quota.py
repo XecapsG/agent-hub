@@ -77,6 +77,11 @@ class QuotaTests(unittest.TestCase):
         self.assertEqual([row["id"] for row in providers.page(["grok"]) if row.get("quiet")], ["grok"])
         self.assertEqual(sorted({*usage.quota(self.store, now)}-{"deepseek"}), ["codex", "grok"])
 
+    def test_gemini_quota_card_keeps_its_account_name(self):
+        report = usage.report(self.store, 1797923000)
+        self.assertIn(report["accounts"]["gemini"], ("Gemini / Antigravity", "AGY"))
+        self.assertTrue(all(report["accounts"].values()))
+
     def test_a_plan_that_is_no_longer_read_is_gone(self):
         now = 1797923000
         window = lambda used: [{"label": "Current period", "used": used, "reset": now+86400}]

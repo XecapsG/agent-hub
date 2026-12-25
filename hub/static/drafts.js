@@ -13,26 +13,32 @@ const remember=()=>{try{sessionStorage.setItem(WINDOW,me);}catch{/* As above. */
 remember();
 // An open window holds a lock with its name. The browser frees it when the window is gone, however that ended.
 const hold=name=>new Promise(done=>{
-  navigator.locks.request(ROOT+name,{ifAvailable:true},lock=>{done(!!lock);return lock&&new Promise(()=>{});}).catch(()=>done(false));
+  navigator.locks.request(ROOT+name,{ifAvailable:true},lock=>{const ok=!!lock&&name===me;done(ok);return ok&&new Promise(()=>{});}).catch(()=>done(false));
 });
 // The names of the windows that are open at this moment.
 const windows=async()=>new Set((await navigator.locks.query()).held.map(lock=>lock.name.slice(ROOT.length)));
 // Resolves once the drafts of closed windows are here too. Nothing waits for it at the top of the file: older versions of Safari would start the other files too early.
-let late=false;
+let late=false,owned=false,timer;
 const counted=(async()=>{
   if(!navigator.locks)return;
   // After a reload the page before may need a moment to go. A copied tab has the same name, and the first one keeps it.
   for(let n=0;!await hold(me);n++){
-    if(known&&n<3){await wait(100);continue;}
+    if(late)return;
+    if(known&&n<3){await wait(100);if(late)return;continue;}
     if(n>5)return;
     me=crypto.randomUUID();
     remember();
   }
+  owned=true;
   const open=await windows();
   if(!late)inherit(open);
-})().catch(()=>{/* Only its own then. */});
+})().catch(()=>{/* Only its own then. */}).finally(()=>clearTimeout(timer));
 // The page waits for this, but not for ever.
-export const ready=Promise.race([counted,wait(2000).then(()=>{late=true;})]);
+export const ready=Promise.race([counted,new Promise(done=>{timer=setTimeout(()=>{
+  late=true;
+  if(known&&!owned){me=crypto.randomUUID();remember();if(navigator.locks)hold(me).catch(()=>{});}
+  done();
+},2000);})]);
 
 const full=new Set();  // Places whose words this browser did not take.
 export const kept=()=>!full.size;
@@ -89,31 +95,46 @@ try{
 // Attachments are too large for that memory. The browser's own database takes them, up to a limit. Of the others only the names stay.
 const ROOM=64*1024*1024;
 let shelf;
-const base=()=>shelf??=new Promise((done,fail)=>{
-  const ask=indexedDB.open(HUB+"-unsent",1);
-  ask.onupgradeneeded=()=>ask.result.createObjectStore("files");
-  ask.onsuccess=()=>done(ask.result);
-  ask.onerror=()=>fail(ask.error);
-});
-async function box(way,run){
-  const db=await base();
-  return new Promise((done,fail)=>{
-    const work=db.transaction("files",way),ask=run(work.objectStore("files"));
-    work.oncomplete=()=>done(ask.result);
-    work.onerror=work.onabort=()=>fail(work.error);
+function base(){
+  if(shelf)return shelf;
+  const open=new Promise((done,fail)=>{
+    const drop=()=>{if(shelf===open)shelf=null;};
+    const ask=indexedDB.open(HUB+"-unsent",1);
+    ask.onupgradeneeded=()=>ask.result.createObjectStore("files");
+    ask.onsuccess=()=>{const db=ask.result;db.onclose=drop;db.onversionchange=()=>{drop();db.close();};done(db);};
+    ask.onerror=()=>{drop();fail(ask.error);};
   });
+  open.catch(()=>{if(shelf===open)shelf=null;});
+  return shelf=open;
+}
+async function box(way,run,again=true){
+  const open=base(),db=await open;
+  try{
+    return await new Promise((done,fail)=>{
+      const work=db.transaction("files",way),ask=run(work.objectStore("files"));
+      work.oncomplete=()=>done(ask.result);
+      work.onabort=()=>fail(work.error||ask.error);
+    });
+  }catch(err){
+    // WebKit drops the IndexedDB connection after sleep without always firing onclose first.
+    if(!again||!["InvalidStateError","UnknownError","AbortError"].includes(err?.name))throw err;
+    if(shelf===open)shelf=null;
+    try{db.close();}catch{}
+    return box(way,run,false);
+  }
 }
 const same=(a,b)=>a.name===b.name&&a.size===b.size;
 
 // The draft of one chat: its words, the owner's own words behind them, the number of a message that may have arrived already, and the attachments.
 export function chatDraft(place,text,{number,images}){
-  let id=crypto.randomUUID(),last="null",listed="[]",coming=null,turn=Promise.resolve();  // `coming`: a draft whose files are still being read.
+  let id=crypto.randomUUID(),last="null",listed="[]",coming=null,settled=false,turn=Promise.resolve();  // `coming`: a draft whose files are still being read.
   function store(files){
     let room=ROOM;
     const take=files.filter(f=>f instanceof File&&f.size<=room&&(room-=f.size,true)),name=id;
     turn=turn.then(()=>box("readwrite",all=>take.length?all.put(take,name):all.delete(name))).catch(()=>{/* Then their names are what stays. */});
   }
   function save(){
+    if(!settled)return;
     const files=images.list(),names=coming?coming.files:files.map(({name,size})=>({name,size})),own=prompts.tongueOf?.(text)?.kept;
     const line=JSON.stringify(text.value||names.length?{text:text.value,number:number.get(),files:names,
       ...names.length?{box:id,look:coming?coming.look:images.look()}:{},...own?{own}:{}}:null),list=JSON.stringify(names);
@@ -141,11 +162,10 @@ export function chatDraft(place,text,{number,images}){
       text.dispatchEvent(new Event("input"));
     }
   }
-  fill(read(place));
-  // What a closed window left comes only into an empty field.
-  ready.then(()=>{last="";if(!text.value&&!coming&&!images.list().length)fill(read(place));save();});
+  // Wait until this window has its own name, so a copied tab does not read or overwrite the first one's draft.
+  ready.then(()=>{if(!text.value&&!coming&&!images.list().length)fill(read(place));settled=true;last="";save();});
   addEventListener("pagehide",save);
-  return {save,sent(){forget(place);last="";save();}};
+  return {save,sent(){if(!settled)return;forget(place);last="";save();}};
 }
 
 // A plain form: what stands in it comes back until it was sent.

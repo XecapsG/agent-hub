@@ -250,7 +250,8 @@ def whose(folder):
     if TARGETS.store is not None:
         with TARGETS.store.db() as db:
             found |= {row["id"] for row in db.execute("SELECT id FROM projects WHERE folder=?", (folder,))}
-    return found-{None} | {re.sub("[^a-z0-9]+", "-", folder.lower()).strip("-")}
+    slug = re.sub("[^a-z0-9]+", "-", folder.lower()).strip("-") if folder.isascii() else ""
+    return (found | {slug}) - {None, ""}
 
 
 def private(folder):

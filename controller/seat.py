@@ -103,7 +103,7 @@ def identity(target="host"):
 def exclusive(target="host", patience=5):
     """Hold the seat for the life of its process. The kernel releases it on exit."""
     path = lock(target)
-    path.parent.mkdir(mode=0o711, parents=True, exist_ok=True)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
         deadline = time.monotonic()+patience
@@ -171,14 +171,26 @@ class Log:
                            "AND delivered IS NULL", (now, now, answers, self.target))
         return number
 
-    def repeated(self, request, text):
+    def repeated(self, request, text, images=(), files=()):
         """The answer for a message that an earlier try with this number has stored, if any."""
         rows = self.rows("m.ref=?", ("send/"+request,), "ASC", 1)
         if not rows:
             return None
-        if self.view(rows[0])["messages"][0]["text"] != text.strip():
+        if (not isinstance(images, (list, tuple)) or len(images) > 4 or not all(isinstance(i, (bytes, str)) for i in images)
+                or not isinstance(files, (list, tuple)) or len(files) > uploads.COUNT or not all(isinstance(i, str) for i in files)):
+            raise ValueError("invalid attachments")
+        number = rows[0]["id"]
+        want = [image if isinstance(image, bytes) else media.inline(image) for image in images]
+        with self.store.db() as db:
+            kept_images = [r["data"] for r in db.execute("SELECT data FROM seat_files WHERE message=? ORDER BY position", (number,))]
+            kept_files = [(r["sha256"], r["name"]) for r in uploads.of(db, number)]
+            found = {r["id"]: (r["sha256"], r["name"]) for r in db.execute(
+                f"SELECT id,sha256,name FROM uploads WHERE seat=? AND (message IS NULL OR message=?) AND id IN ({','.join('?'*len(files))})",
+                (self.target, number, *files))} if files else {}
+            same_text = self.words(number, rows[0]["text"])[0] == text.strip()
+        if not same_text or kept_images != want or kept_files != [found.get(ident) for ident in files]:
             return {"error": "The first version had already been sent, and the changed one was not. Look at the chat, then press again to send the changed one.", "already": True}
-        return {"accepted": True, "turn": "m"+str(rows[0]["id"]), "steered": False}
+        return {"accepted": True, "turn": "m"+str(number), "steered": False}
 
     def claim(self):
         """Mark the next owner message as handed over and return it. `again`: an earlier process may have sent it.
@@ -350,7 +362,7 @@ class Log:
         now = self.state()
         if now["state"] != "active" or now["activeTurn"] != turn:
             return {"error": "That answer has ended or changed, so nothing was stopped. Please look at the chat.", "attempted": False}
-        self.store.cache_put(STOP+self.target, time.time(), True)
+        self.store.cache_put(STOP+self.target, time.time(), time.clock_gettime(time.CLOCK_BOOTTIME))
         return {"stopped": True}
 
     def holds(self, seat):

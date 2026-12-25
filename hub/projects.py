@@ -6,7 +6,9 @@ import sqlite3
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
+from . import repos, targets
 from .readonly import read_rows
+from .shut import cover
 from .system import command, fresh, read_text, timestamp
 
 
@@ -250,26 +252,34 @@ def unit_matches(path, working, exec_start):
                      exec_start.replace(r"\x20", " ")) is not None
 
 
-def git_info(path, now, run):
-    if not (Path(path)/".git").exists():
+def git_info(path, now, run=None):
+    if not repos.present(path):
         return {"state": "Not a repository", "at": now}
-    prefix = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-C", path]
-    branch = run(prefix + ["symbolic-ref", "--short", "-q", "HEAD"])
-    log = run(prefix + ["log", "-1", "--format=%ct%x00%s"])
-    status = run(prefix + ["status", "--porcelain=v1", "-z", "--untracked-files=all"])
+    unknown = {"state": "Unknown", "branch": None, "commit": None, "subject": None, "dirty": None, "at": now}
+    if not repos.own(path) or (repos.run(path, "rev-parse", "--is-inside-work-tree") or b"").strip() != b"true":
+        return unknown
+    private = targets.private(Path(path).name)
+    log = repos.run(path, "log", "-1", "--format=%ct" if private else "--format=%ct%x00%s")
+    branch = None if private and log else repos.run(path, "symbolic-ref", "--short", "-q", "HEAD")
+    calm = repos.unfiltered(path)
+    status = None if calm is None else repos.run(path, "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=dirty", more=calm)
+    if not repos.present(path) or not repos.own(path):
+        return unknown
     count = None
     if status is not None:
-        records = iter(status.split("\x00"))
+        records = iter(status.split(b"\x00"))
         count = 0
         for record in records:
             if record:
                 count += 1
-                if "R" in record[:2] or "C" in record[:2]:
+                if b"R" in record[:2] or b"C" in record[:2]:
                     next(records, None)
-    when, _, subject = (log or "").strip().partition("\x00")
-    return {"state": "Has commits" if log else "No commits yet" if branch and status is not None else "Unknown",
-            "branch": branch.strip() if branch else ("Detached HEAD" if log else None),
-            "commit": timestamp(when), "subject": subject, "dirty": count, "at": now}
+    when, _, subject = (log.decode("utf-8", "replace").strip() if log else "").partition("\x00")
+    head = branch.decode("utf-8", "replace").strip() if branch else ""
+    return {"state": "Has commits" if log else "No commits yet" if head and status is not None else "Unknown",
+            "branch": None if private else (cover(head)[0] if head else ("Detached HEAD" if log else None)),
+            "commit": timestamp(when), "subject": None if private or not log else (cover(subject)[0] or None),
+            "dirty": count, "at": now}
 
 
 def state(project, now, seconds):
@@ -334,7 +344,7 @@ def collect_projects(projects, associations, now, home, run=command, proc=Path("
             pane["agent_pids"] = [r["pid"] for r in local if pane["pid"] in r["_lineage"]]
         p.update(at=now, processes=groups[name], proc_ok=proc_ok, panes=panes[name], claude=claude[name],
                  codex=codex[name], gemini=gemini[name], units=units,
-                 git=git_info(p["path"], now, run))
+                 git=git_info(p["path"], now))
         times = [v for v in (p["claude"]["latest"], p["codex"]["latest"], p["gemini"]["latest"]) if v is not None]
         p["activity"] = max(times, default=None)
     for rows in [*groups.values(), unmatched]:

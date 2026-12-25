@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import sys
 import sysconfig
+from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parent.parent
 # Parts of the repository's folder that belong to the real Hub.
@@ -56,7 +57,9 @@ class Guard:
         for name in names:
             if name is None or isinstance(name, int):
                 continue  # A file that is open already.
-            name = os.fsdecode(name).removeprefix("file:").split("?")[0] if event == "sqlite3.connect" else os.fsdecode(name)
+            name = os.fsdecode(name)
+            if event == "sqlite3.connect" and name.startswith("file:"):
+                name = unquote(name.removeprefix("file:").split("#")[0].split("?")[0])
             if name != ":memory:" and not self.inside(name):
                 return False
         return True

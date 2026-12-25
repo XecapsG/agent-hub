@@ -30,17 +30,20 @@ def probe(key, binary):
                 if account is None:
                     return "Signed out"
                 return {"chatgpt":"Signed in · ChatGPT","apiKey":"Set up · API"}.get(account.get("type"),"Connected")
-            except FileNotFoundError:
+            except (FileNotFoundError,ConnectionRefusedError):
                 # No app-server runs here, so the program itself is asked.
+                binary=binary or installed(key)
                 if binary is None:
                     raise
-        if key=="deepseek" and deepseek.kept():
-            return {deepseek.FINE:"Set up · API",deepseek.REFUSED:"Key not accepted"}.get(deepseek.look(),"Not confirmed")
-        if key=="deepseek" and (money:=usage.balance()) and not money["old"]:
-            return "Set up · API"
+        if key=="deepseek":
+            if deepseek.kept():
+                return {deepseek.FINE:"Set up · API",deepseek.REFUSED:"Key not accepted"}.get(deepseek.look(),"Not confirmed")
+            if usage.PAID["balance"] and (money:=usage.balance()):
+                return "Not confirmed" if money["old"] else "Set up · API"
+            return "Signed out"
         flags=BY_ID[key].status
         if not flags:
-            return "Check in the client"
+            return "Check in the client" if binary else "Not confirmed"
         # Use only documented status exit codes. Never capture output.
         result=subprocess.run([str(binary),*flags],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL,timeout=5,env={**os.environ,**FILE_SIGN_IN})
@@ -63,7 +66,7 @@ def phase(state):
 
 def command(row, binary):
     """The official sign-in, to be typed on the server."""
-    return typed(row,binary)+" "+row.login
+    return row.login if row.id=="deepseek" else typed(row,binary)+" "+row.login
 
 
 def card(row, binary, state, stands, there=True, until=None):
@@ -82,7 +85,7 @@ def catalog(verify=False, store=None):
 
     def item(row):
         binary=installed(row.id)
-        there=bool(binary) or row.id=="deepseek" and deepseek.kept()
+        there=bool(binary) or row.id=="deepseek"
         state="Not checked" if there else "Client not found"
         if there and verify:
             state=probe(row.id,binary)
@@ -91,7 +94,7 @@ def catalog(verify=False, store=None):
         if stands in (READY,UNKNOWN) and there and row.maker in empty:
             stands=EMPTY
         return card(row,binary,state,stands,there,empty.get(row.maker))
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=len(PROVIDERS)) as pool:
         rows=list(pool.map(item,PROVIDERS))
     # Without one of these no chat can answer. When nobody can tell, the page does not claim that something is missing.
     lead=[r for r in rows if r["role"]==CONTROLLER]

@@ -84,7 +84,7 @@
   .rp-filter .full {display:none}
   .rp-filter .short {display:inline}
   .reports-page .rp-tabs button {flex:1}
-  .workspace.reports-page .rp-filter button {padding-inline:5px;font-size:var(--t-1);flex:1 0 auto;gap:4px}
+  .workspace.reports-page .rp-filter button {min-width:40px;padding-inline:9px;font-size:var(--t-1);flex:1 0 auto;gap:4px}
   .rp-card {padding:15px 16px 17px}
   .rp-pictures {gap:7px}
   .ta-row {grid-template-columns:minmax(0,1fr)}

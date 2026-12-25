@@ -65,7 +65,7 @@ PROVIDERS = (
              "After the device sign-in, type /usage in grok-xai to check the quota. This page does not read account details.",
              places=(".grok-xai/bin", ".grok/bin"), reading="grok-xai"),
     Provider("deepseek", "deepseek", "DeepSeek", "OpenCode adapter", "DeepSeek", ("opencode",), "API, pay as you go",
-             "https://opencode.ai/docs/", "auth login --provider deepseek",
+             "https://opencode.ai/docs/", "bin/hub setup deepseek",
              "https://api-docs.deepseek.com/", ("DeepSeek platform", "https://platform.deepseek.com/"), HELPER,
              "A helper, never a controller. Every use costs money.",
              "Can be connected through OpenCode. Manage API keys on the DeepSeek platform and set them up only in the official client on this server "

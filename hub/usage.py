@@ -15,7 +15,7 @@ from .targets import HOST_LEDGER, LEDGER as NAMES, SETTINGS, shown
 PROVIDERS = {**{row.maker:row.called for row in providers.PROVIDERS},"gemini":"Gemini / Antigravity","openai":"OpenAI API"}
 # Accounts with a limit of their own. Two programs are called Grok: only the plan of the one from xAI (~/.grok-xai) is shown. Tokens of
 # the other one (~/.grok) still count in the sums of Grok.
-ACCOUNTS = {**PROVIDERS,"gemini":providers.BY_ID["neon"].bar,"grok-xai":"Grok Build · this server"}
+ACCOUNTS = {**PROVIDERS,"gemini":providers.BY_ID["neon"].bar or PROVIDERS["gemini"],"grok-xai":"Grok Build · this server"}
 # A project that holds the key of DeepSeek writes only what is left on the account, and `balance` names its file. Without one,
 # controller/deepseek.py writes it for the key that the owner gave to `bin/hub setup`. The server never sees either key.
 PAID = SETTINGS["usage"]

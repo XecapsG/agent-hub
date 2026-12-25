@@ -233,9 +233,11 @@ def opened(store, cfg, number, position):
 
 def add(store, cfg, actor, space, title, summary, pictures=(), tasks=(), link="", links=()):
     workspace(space)
-    title, summary = string(title, 1000, True).strip(), string(summary, 10000, True).strip()
-    require(len(title) <= TITLE and title.isprintable(), f"The title is one line of at most {TITLE} characters.")
-    require(len(summary) <= SUMMARY and all(c.isprintable() or c == "\n" for c in summary), f"The summary may have at most {SUMMARY} characters.")
+    title, summary = string(title, 1000, True).strip(), string(summary, 10000, True).replace("\r\n", "\n").replace("\r", "\n").strip()
+    require(len(title) <= TITLE and "\n" not in title and "\r" not in title, f"The title is one line of at most {TITLE} characters.")
+    require(title.isprintable())
+    require(len(summary) <= SUMMARY, f"The summary may have at most {SUMMARY} characters.")
+    require(all(c.isprintable() or c in "\n\t" for c in summary))
     require(not link or leads(link), f"--link is a place in the workbench, such as task/{EXAMPLE}/T12 or pictures/{EXAMPLE}/head-1.")
     found = together([], [target(cfg, space, one) for one in links])
     # A version from before the named links shows the first page.
@@ -274,7 +276,7 @@ def listing(store, space=None, before=None):
         items = []
         for row in rows[:PAGE]:
             items.append({**{k: row[k] for k in ("id", "space", "title", "summary", "link", "at")},
-                          **({"morning": {"day": row["day"], "rows": told(row["summary"])}} if row["day"] else {}), "links": linked(row), "fresh": row["seen"] is None, "tasks": json.loads(row["tasks"]),
+                          **({"morning": {"day": row["day"], "rows": told(row["summary"], db)}} if row["day"] else {}), "links": linked(row), "fresh": row["seen"] is None, "tasks": json.loads(row["tasks"]),
                           "pictures": shown(db, "report_pictures", row["id"])})
     return {"items": items, "next": items[-1]["id"] if len(rows) > PAGE else None, "unread": unread(store)}
 

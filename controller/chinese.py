@@ -5,7 +5,7 @@ Each text is translated once and kept in the database under its fingerprint; the
 above a report whose body stays English. Code, commands, addresses and file names never leave this server: a mark stands in their place.
 What cannot be translated stays English. A day has a limit in dollars, so that no fault of a page can spend the owner's balance.
 """
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections import Counter
 import hashlib
 import json
@@ -26,6 +26,7 @@ from . import deepseek
 from .english import HAN, MARK, MODELS, MONTHS, NAMES, ROOT, SPARE, TERMS, added, alone, as_is, coins, figures, indented, request, turned_round
 
 TEXTS, SIZE, PIECE, SHORT, BUNDLE, BRIEF = 40, 60000, 2500, 300, 25, 130  # Texts in one request, their characters, a part, what counts as a title, titles in one call, a summary.
+AHEAD, ROOM = 8, 8000  # One background round: as small as a request of shown.js, so visible pages never wait behind forty texts.
 KEPT, DAILY = 90*86400, 3.  # Seconds until an unused text is forgotten, dollars in 24 hours.
 # Seconds until a failed text is tried again: each time later, up to a day. When somebody did not answer at all, never later than an hour.
 AGAIN, SOON = (600, 3600, 6*3600, 86400), 3600
@@ -278,7 +279,7 @@ def strays(lines, n, answer):
     return bool(set().union(*there)-there[n-1])
 
 
-def titles(texts, private, count):
+def titles(texts, private, count, put=None):
     """Many short texts in one call. What comes back wrong is asked again on its own."""
     kept, lines = [], []
     for n, text in enumerate(texts, 1):
@@ -288,13 +289,13 @@ def titles(texts, private, count):
         for line in answer.splitlines():
             if (row := LINE.fullmatch(line)) and 0 < (n := int(row[1])) <= len(texts) and not strays(lines, n, row[2]):
                 yield n-1, lines[n-1].split(" | ", 1)[1], row[2]
-    return bundle("titles", texts, "\n".join(lines), kept, read, private, count)
+    return bundle("titles", texts, "\n".join(lines), kept, read, private, count, put=put)
 
 
-def bundle(kind, texts, words, kept, read, private, count, best=False):
-    """One call for all of them. `read` finds the lines of the answer: which text, its words with marks, the Chinese."""
+def bundle(kind, texts, words, kept, read, private, count, best=False, put=None):
+    """One call for all of them. `read` finds the lines of the answer: which text, its words with marks, the Chinese. `put` gets what is finished at once."""
     found = {}
-    for name, way in ways(private, best)[:1]:
+    for name, way in (ways(private, best)[:1] if words else ()):
         try:
             with calls:
                 answer, used = way(kind, words)
@@ -306,8 +307,14 @@ def bundle(kind, texts, words, kept, read, private, count, best=False):
         except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError, Problem) as exc:
             print("chinese:", kind, name, type(exc).__name__, flush=True)
     left = [n for n in range(len(texts)) if n not in found]
+    if put and found:  # Nobody waits for the slow ones of the others.
+        put([(texts[n], chinese) for n, chinese in found.items()])
     with ThreadPoolExecutor(4) as pool:
-        found.update(zip(left, pool.map(lambda n: long(texts[n], private, count, best=best), left)))
+        futures = {pool.submit(long, texts[n], private, count, best=best): n for n in left}
+        for future in as_completed(futures):
+            found[futures[future]] = future.result()
+            if put:
+                put([(texts[futures[future]], future.result())])
     return [found[n] for n in range(len(texts))]
 
 
@@ -320,18 +327,23 @@ def card(rows, careful, private, count):
 
     def read(answer):
         for n, ((label, _), words) in enumerate(zip(rows, marked)):
+            if "\n" in words:
+                continue
             for line in answer.splitlines():
                 if line.strip().startswith(start := f"{label} | {words} => "):
                     yield n, words, line.strip()[len(start):]
-    texts, words = [text for _, text in rows], "\n".join(f"{label} | {words}" for (label, _), words in zip(rows, marked))
+    texts = [text for _, text in rows]
+    words = "\n".join(f"{label} | {w}" for (label, _), w in zip(rows, marked) if "\n" not in w)
     for last in (False, True) if careful else (True,):  # A careful card is written once more before the English has to help.
-        done = dict(zip(texts, bundle("card", texts, words, kept, read, private, count, careful))) if rows else {}
-        done = {text: chinese for text, chinese in done.items() if chinese}
+        results = bundle("card", texts, words, kept, read, private, count, careful) if rows else []
+        if None in results:
+            return None
+        done = {text: chinese for text, chinese in zip(texts, results) if chinese}
         if not careful or not done or same(done, kept, private, count):
             break
         if last:
             done = {text: chinese if chinese.endswith("\n"+text) else chinese+"\n"+text for text, chinese in done.items()}
-    return json.dumps(done) if done else None
+    return json.dumps(done) if done else ""
 
 
 def same(done, kept, private, count):
@@ -352,35 +364,45 @@ def same(done, kept, private, count):
 def cards(store, about, texts):
     """The open questions of this workspace to which some of the texts belong, as card() takes them: what stands on a card is translated together."""
     with store.db() as db:
-        rows = [r for r in db.execute(f"SELECT * FROM asks WHERE {asks.WAITING}") if asks.workspace(r["seat"]) == asks.workspace(about)]
+        rows = [r for r in db.execute(f"SELECT * FROM asks WHERE {asks.WAITING}") if asks.workspace(r["seat"]) == asks.workspace(about) and not as_is(r["seat"])]
     found = []
     for r in rows:
         lines = [("question", r["question"]), *((f"option {n}", text) for n, text in enumerate(json.loads(r["options"]), 1)), ("why", r["why"]),
                  ("until there is an answer", r["meanwhile"]), ("what waits", r["waits"]), ("costs", r["costs"])]
         if any(text in texts for _, text in lines if text and foreign(text)):
-            found.append(json.dumps([lines, bool(r["costs"] or r["public"] or json.loads(r["runs"]) or RISKY.search(r["question"]+r["options"]))]))
+            found.append((r["seat"], json.dumps([lines, bool(r["costs"] or r["public"] or json.loads(r["runs"]) or RISKY.search(r["question"]+r["options"]))])))
     return found
 
 
-def work(kind, texts, private, count):
+def work(kind, texts, private, count, put=None):
     """All new texts of one request, side by side: the titles in bundles, the others each on its own."""
+    done = {}
     if kind == "card":
         with ThreadPoolExecutor(4) as pool:
-            return dict(zip(texts, pool.map(lambda t: card(*json.loads(t), private, count), texts)))
+            futures = {pool.submit(card, *json.loads(t), private, count): t for t in texts}
+            for future in as_completed(futures):
+                rows = [(futures[future], future.result())]
+                done.update(rows)
+                if put:
+                    put(rows)
+        return done
     small = [t for t in texts if kind == "text" and len(t) <= SHORT and "\n" not in t]
     small = small if len(small) > 1 else []
     jobs = [small[n:n+BUNDLE] for n in range(0, len(small), BUNDLE)]+[[t] for t in texts if t not in small]
-    done = {}
 
     def do(job):
         if job[0] in small:
-            return zip(job, titles(job, private, count))
+            return list(zip(job, titles(job, private, count, put)))
         text = job[0]
         # A report that is as short as its summary would be is simply translated.
         return [(text, long(text[:12000], private, count, "gist") if kind == "gist" and len(text) > 240 else long(text, private, count))]
     with ThreadPoolExecutor(6) as pool:
-        for rows in pool.map(do, jobs):
+        futures = [pool.submit(do, job) for job in jobs]
+        for future in as_completed(futures):
+            rows = future.result()
             done.update(rows)
+            if put and rows[0][0] not in small:  # The bundles have put theirs already.
+                put(rows)
     return done
 
 
@@ -398,10 +420,15 @@ def shown(store, about, kind, texts, patience=45):
         return [None]*len(texts)
     texts, whole, end = [t.strip() for t in texts], {}, time.monotonic()+patience
     if kind == "text" and (some := cards(store, about, texts)):
-        for words in made(store, about, "card", some, patience):
-            for text, chinese in json.loads(words or "{}").items():
-                whole[text] = max(whole.get(text, ""), chinese, key=len)  # The one with the English below it.
-        ours = {text for one in some for _, text in json.loads(one)[0]}
+        groups = {}
+        for seat, one in some:
+            groups.setdefault(alone(seat) or alone(about), []).append((seat, one))
+        for items in groups.values():
+            owner = next((seat for seat, _ in items if alone(seat)), about)
+            for words in made(store, owner, "card", [one for _, one in items], max(0, end-time.monotonic())):
+                for text, chinese in json.loads(words or "{}").items():
+                    whole[text] = max(whole.get(text, ""), chinese, key=len)  # The one with the English below it.
+        ours = {text for _, one in some for _, text in json.loads(one)[0]}
         rest = [t for t in texts if t not in ours]
         whole.update(zip(rest, made(store, about, kind, rest, max(0, end-time.monotonic()))))
         return [whole.get(t) for t in texts]
@@ -420,11 +447,13 @@ def made(store, about, kind, texts, patience):
     broke = not private and spent(store) >= DAILY
     with lock:
         with store.db() as db:
-            failed = {m for m in rest.values() if db.execute("SELECT 1 FROM shown_failed WHERE digest=? AND asked=? AND until>?", (m, ASKED, now)).fetchone()}
+            known.update({m: row[0] for m in rest.values() if (row := db.execute("SELECT text FROM shown WHERE digest=?", (m,)).fetchone())})
+            failed = {m for m in rest.values() if m not in known and db.execute("SELECT 1 FROM shown_failed WHERE digest=? AND asked=? AND until>?", (m, ASKED, now)).fetchone()}
+        rest = {t: m for t, m in rest.items() if m not in known}
         mine = {t: m for t, m in rest.items() if m not in running and m not in failed and not broke}
-        others = [running[m] for m in rest.values() if m in running]
-        ended = threading.Event()
-        running.update(dict.fromkeys(mine.values(), ended))
+        others = [running[m] for m in dict.fromkeys(rest.values()) if m in running]
+        events = {m: threading.Event() for m in mine.values()}
+        running.update(events)
     try:
         if mine:
             def count(name, used):
@@ -432,25 +461,35 @@ def made(store, about, kind, texts, patience):
                     prompting.add(store, "shown", name, *used)
                 except sqlite3.Error as exc:  # The numbers may get lost, a finished translation not.
                     print("chinese: not counted", type(exc).__name__, flush=True)
-            done = work(kind, list(mine), private, count)
+
+            def put(rows):
+                with store.db(True) as db:
+                    for text, words in rows:
+                        if words:
+                            db.execute("INSERT OR REPLACE INTO shown(digest,text,at) VALUES(?,?,?)", (mine[text], words, now))
+                            db.execute("DELETE FROM shown_failed WHERE digest=?", (mine[text],))
+                            continue
+                        row = db.execute("SELECT times FROM shown_failed WHERE digest=? AND asked=?", (mine[text], ASKED)).fetchone()
+                        times = row["times"] if row else 0
+                        wait = AGAIN[min(times, len(AGAIN)-1)]
+                        db.execute("INSERT OR REPLACE INTO shown_failed(digest,asked,times,until) VALUES(?,?,?,?)",
+                                   (mine[text], ASKED, times+1, now+(min(wait, SOON) if words is None else wait)))
+                with lock:
+                    for text, _ in rows:
+                        m = mine[text]
+                        if running.get(m) is events[m]:
+                            running.pop(m, None)
+                        events[m].set()
+            work(kind, list(mine), private, count, put)
             with store.db(True) as db:
-                for text, words in done.items():
-                    if words:
-                        db.execute("INSERT OR REPLACE INTO shown(digest,text,at) VALUES(?,?,?)", (mine[text], words, now))
-                        db.execute("DELETE FROM shown_failed WHERE digest=?", (mine[text],))
-                        continue
-                    row = db.execute("SELECT times FROM shown_failed WHERE digest=? AND asked=?", (mine[text], ASKED)).fetchone()
-                    times = row["times"] if row else 0
-                    wait = AGAIN[min(times, len(AGAIN)-1)]
-                    db.execute("INSERT OR REPLACE INTO shown_failed(digest,asked,times,until) VALUES(?,?,?,?)",
-                               (mine[text], ASKED, times+1, now+(min(wait, SOON) if words is None else wait)))
                 db.execute("DELETE FROM shown WHERE at<?", (now-KEPT,))
                 db.execute("DELETE FROM shown_failed WHERE until<?", (now-KEPT,))
     finally:
         with lock:
-            for m in mine.values():
-                running.pop(m, None)
-        ended.set()
+            for m, event in events.items():
+                if running.get(m) is event:
+                    running.pop(m, None)
+                event.set()
     end = time.monotonic()+patience
     for other in others:
         other.wait(max(0, end-time.monotonic()))
@@ -476,9 +515,9 @@ def ahead(store, now=None):
         from hub.morning import rows
         for r in db.execute("SELECT id,space,title,summary FROM reports WHERE at>? ORDER BY id DESC LIMIT 20", (now-3600,)):
             if r["id"] in mornings:  # Line by line, each for the project whose AI wrote it.
-                for row in rows(r["summary"]):
+                for row in rows(r["summary"], db):
                     if row.get("space") and row["kind"] != "name":
-                        wanted.setdefault((row["space"], "text"), []).append(row["words"])
+                        wanted.setdefault((row.get("seat") or row["space"], "text"), []).append(row["words"])
                 continue
             wanted.setdefault((r["space"], "text"), []).append(r["title"])
             wanted.setdefault((r["space"], "gist"), []).append(r["summary"])
@@ -486,7 +525,7 @@ def ahead(store, now=None):
         texts = [t for t in dict.fromkeys(texts) if t.strip()]
         while texts:
             some, size = [], 0
-            while texts and len(some) < TEXTS and size+len(texts[0]) <= SIZE:
+            while texts and len(some) < AHEAD and (not some and len(texts[0]) <= SIZE or size+len(texts[0]) <= ROOM):
                 size += len(texts[0])
                 some.append(texts.pop(0))
             if not some:

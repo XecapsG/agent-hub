@@ -168,7 +168,7 @@ def systemctl(*args):
 @contextmanager
 def alone():
     """One command at a time. The kernel releases the lock with the process."""
-    seat.LOCKS.mkdir(mode=0o711, parents=True, exist_ok=True)
+    seat.LOCKS.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(seat.LOCKS/"projects.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
         try:
@@ -281,6 +281,12 @@ def prepare(store, cfg, row, say):
         raise Problem(409, f"{at(cfg, row['folder'])}/{collaboration.BOARD} was there already, but its format is unreadable. It was not changed. Please check it first.") from None
     pin = seat.pin(ident)
     pin.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if pin.with_name("quiet").exists() and not seat.alive(ident) and known(ident, path):
+        with store.db() as db:
+            spoke = db.execute("SELECT 1 FROM seat_messages WHERE seat=? AND (delivered IS NOT NULL OR role='agent') LIMIT 1", (ident,)).fetchone()
+        if not spoke:
+            # A quiet start may have left an empty session file with no conversation in it, see Desk.session().
+            pin.write_text(str(uuid.uuid4()))
     first = (BRIEFS/"project.md").read_text().format(
         title=row["title"], folder=path, date=datetime.fromtimestamp(row["at"], timezone.utc).date(),
         start=f"The folder is new and empty except for `{base.name}/`." if all(p == base for p in path.iterdir()) else
@@ -341,19 +347,29 @@ def furnish(store, cfg, ident):
         row = find(store, ident)
         if row["state"] != "open":
             mark(store, ident, state="opening", note="", opened=row["opened"] or time.time())
-            prepare(store, cfg, row, lambda text: None)
-            waits(ident)
-            mark(store, ident, state="open")
+            try:
+                prepare(store, cfg, row, lambda text: None)
+                waits(ident)
+            except (Problem, OSError, ValueError) as exc:
+                reason = str(exc) if isinstance(exc, Problem) else f"Something went wrong while setting it up: {type(exc).__name__}"
+                mark(store, ident, state="failed", note=reason[:300])
+                raise Problem(409, reason) from None
+            mark(store, ident, state="open", note="")
 
 
 def quietly(ident, say, run, patience=30):
     """Start a chat that waits for the owner's first word."""
+    started = False
     if not seat.alive(ident):
         waits(ident)
         start(ident, say, run)
+        started = True
     deadline = time.monotonic()+patience
     while not seat.alive(ident):
-        require(time.monotonic() < deadline, f"The service {unit(ident)} started but did not keep running. systemctl --user status shows why.")
+        if time.monotonic() >= deadline:
+            if started:
+                stop(ident, run)
+            raise Problem(400, f"The service {unit(ident)} started but did not keep running. systemctl --user status shows why.")
         time.sleep(.2)
 
 
@@ -362,6 +378,11 @@ def launch(store, row, path, say, run, patience, poll):
     if seat.alive(ident) and any(FAILED not in text for text in said(store, ident)):
         say("The controller is running and has answered before, so it was not restarted")
         return
+    note = seat.pin(ident).with_name("quiet")
+    if seat.alive(ident) and note.exists():
+        say("The controller is running and waiting for your first message")
+        return
+    note.unlink(missing_ok=True)
     before = last(store, ident)
     if known(ident, path) and not seat.alive(ident):
         # The session has read its first message in an earlier run. Ask it for a sign of life.

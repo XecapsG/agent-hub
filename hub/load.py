@@ -194,7 +194,7 @@ class Watch:
         from . import helpers
         nothing = {"cores": 0, "memory": 0, "video": 0}
         for seat in TARGETS:
-            for row in helpers.view(self.store, seat, now)["rows"]:
+            for row in helpers.view(self.store, seat, now, running=True)["rows"]:
                 # Without a sign to read nothing is known, and nothing is claimed.
                 if row["ended"] is None and row["sign"] and now-row["sign"] > SILENT:
                     add("stuck", "helper", None, row["title"], row["sign"], nothing, TARGETS[seat].parent or seat)

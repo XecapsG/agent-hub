@@ -59,16 +59,17 @@ def run(path, *args, most=None, more={}):
         try:
             out = reading.result(timeout=TIME)
         except (TimeoutError, OSError):
-            out = b""
-        if reading.running() or len(out) > most:
+            out = None
+        if out is None or len(out) > most:
             end(proc)
     try:
         code = proc.wait(timeout=TIME)
     except subprocess.TimeoutExpired:
         end(proc)
         code = proc.wait()
+        out = None
     proc.stdout.close()
-    return None if code or len(out) > most else out
+    return None if out is None or code or len(out) > most else out
 
 
 def commits(log):
@@ -204,7 +205,7 @@ class Watch:
             else:
                 if targets.private(project["name"]) and not item.get("error"):
                     # The database keeps numbers of such a project, no names and no words.
-                    item.update(hidden=len(item["files"])+item["more"]+item["hidden"], files=[], more=0, last=None, commits=[])
+                    item.update(branch=None, hidden=len(item["files"])+item["more"]+item["hidden"], files=[], more=0, last=None, commits=[])
                 rows.append({"name": project["name"], "title": project["title"], **item})
         self.store.cache_put("git", now, {"at": now, "every": EVERY, "rows": rows, "rest": rest})
 

@@ -10,7 +10,7 @@ export const rect=(x,y,w,h)=>({l:x,t:y,r:x+w,b:y+h});
 // The free place nearest to the wanted one for her and the name above her head. Each wall has a weight: what it costs to
 // cover it.
 export function findRoom(want,{girl:{w,h},top},walls,area){
-  const low={x:area.l,y:area.t+top},high={x:Math.max(area.l,area.r-w),y:Math.max(area.t+top,area.b-h)};
+  const low={x:Math.ceil(area.l),y:Math.ceil(area.t+top)},high={x:Math.max(low.x,Math.floor(area.r-w)),y:Math.max(low.y,Math.floor(area.b-h))};
   const xs=[within(want.x,low.x,high.x)],ys=[within(want.y,low.y,high.y)];
   for(const wall of walls){
     xs.push(wall.l-APART-w,wall.r+APART);

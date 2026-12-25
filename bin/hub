@@ -1,5 +1,6 @@
 #!/bin/sh
 cd "$(dirname "$0")/.." || exit 1
+[ -r /proc/version ] || { echo "Agent Hub runs on Linux (or Windows with WSL 2), not on macOS." >&2; exit 1; }
 # Where a beginner starts. An older Python would only show an error of its own.
 case "$1" in demo | setup | serve | login)
   if ! /usr/bin/python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null; then

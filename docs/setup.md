@@ -25,7 +25,8 @@ You still do by hand:
 1. **The AI.** Install [Claude Code](https://code.claude.com/docs/en/setup), then run `claude auth login`. `claude auth status` ends with exit code 0 when you are signed in. The
    program has to lie in `~/.local/bin`, `/usr/local/bin` or `/usr/bin`, because services do not know the PATH of your terminal.
 2. **The settings.** `cp config/example.json config/hub.json`. Put your own name into `owners`, as the only one. Each row of `workspaces` is one project: an `id`, a `title` and its `folder`,
-   written from your home folder, such as `code/first-project`. Make the folder if it is not there. Usage per project is counted only for folders that lie directly in `project_root`.
+   written from your home folder, such as `code/first-project`. Make the folder if it is not there. If your projects live in a subfolder like `code`, set `project_root` to its full path
+   (it ends with `/code` then): Files, Git, MCP tools, Load, Storage and Usage all look directly under `project_root` (empty means your home folder).
 3. **The services.** `config/units` holds two templates. Change `%h/agent-hub` in both if the Hub lies elsewhere.
 
        mkdir -p ~/.config/systemd/user
@@ -35,7 +36,7 @@ You still do by hand:
        systemctl --user enable --now agents-hub agents-seat@host agents-seat@first
 
    `host` is the chat of the Hub itself, which sets up the projects that you ask for on the page. `first` is the `id` from the settings. A chat that you start like this
-   writes first and uses quota for it. To let it wait for you, do this before its first start: `mkdir -p .work/seats/first && touch .work/seats/first/quiet`.
+   writes first and uses quota for it. To let them wait for you, do this before their first start: `mkdir -p .work/seats/host .work/seats/first && touch .work/seats/host/quiet .work/seats/first/quiet`.
 4. **The page.** `bin/hub login` prints a link for your browser. [security.md](security.md) says how to reach the Hub from other computers.
 
 Without systemd, keep `bin/hub serve` and one `python3 -B -m controller.desk first` for each chat running in terminals, from the folder of the Hub.

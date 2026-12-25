@@ -56,18 +56,23 @@ def written(value):
 
 
 def line(value, limit, name, required=False, breaks=False):
-    value = string(value, 20000).strip()
+    value = string(value, 20000)
+    if breaks:
+        value = value.replace("\r\n", "\n").replace("\r", "\n")
+    value = value.strip()
     require(value or not required, f"Please write {name}.")
-    require(len(value) <= limit and all(c.isprintable() or breaks and c == "\n" for c in value),
+    require(len(value) <= limit and (breaks or "\n" not in value and "\r" not in value),
             f"{name[0].upper()+name[1:]}: at most {limit} characters"+("." if breaks else ", in one line."))
+    require(all(c.isprintable() or breaks and c in "\n\t" for c in value))
     return value
 
 
 def typed(value, name, required=False):
     """What the owner wrote on the page, which shows these sentences in its own language."""
-    value = string(value, 20000).strip()
+    value = string(value, 20000).replace("\r\n", "\n").replace("\r", "\n").strip()
     require(value or not required, f"Please write {name}.")
-    require(len(value) <= WORDS and all(c.isprintable() or c == "\n" for c in value), f"{name}: at most {WORDS} characters.")
+    require(len(value) <= WORDS, f"{name}: at most {WORDS} characters.")
+    require(all(c.isprintable() or c in "\n\t" for c in value))
     return value
 
 
@@ -204,7 +209,7 @@ def naming(db, space):
         for task in json.loads(row["tasks"]):
             old = found.get(task["id"])
             if not old or (order.index(state), -(row["decided"] or 0)) < (order.index(old["state"]), -(old["decided"] or 0)):
-                found[task["id"]] = {"state": state, "id": row["id"], "question": row["question"], "decided": row["decided"]}
+                found[task["id"]] = {"state": state, "id": row["id"], "seat": row["seat"], "question": row["question"], "decided": row["decided"]}
     return found
 
 

@@ -336,7 +336,7 @@ def join(space, found, board, tasks, help, now):
     titles = {t["id"]: t for t in board}
     working = [t for t in tasks if t["group"] == "working"]
     unsure = Counter(t["owner"] for t in tasks if t["group"] == "quiet" and "open" in t)
-    rows, taken, lead = [], set(), None
+    rows, taken, jobbed, lead = [], set(), set(), None
 
     def add(worker, task=None, own=True, **more):
         row = {k: worker.get(k) for k in ("key", "ai", "name", "model", "effort", "usual", "since", "sign", "busy")}
@@ -369,6 +369,8 @@ def join(space, found, board, tasks, help, now):
                 task = shown.get(first) or {k: titles[first][k] for k in ("id", "title", "owner")}
                 # Gemini or DeepSeek often does one part of somebody else's ticket.
                 own = not review and MAKERS.get(task["owner"].split(":")[0].lower()) == p["ai"] if p.get("job") else first == ident
+                if p.get("job") and not p.get("review"):
+                    jobbed.add(ident)
                 add(p, task, own, **review, **does)
             elif p.get("job"):
                 add(p, **review, **does)
@@ -395,6 +397,12 @@ def join(space, found, board, tasks, help, now):
     for task in working:
         if task["id"] not in taken:
             own = task["owner"] == "host" and space == "host"
+            if task["id"] in jobbed:
+                sign = titles.get(task["id"], {}).get("sign")
+                active = own and lead and lead.get("busy") and (bool(lead.get("turn") and (task.get("started") or 0) >= lead["turn"])
+                                                                or sum(t["owner"] == "host" and t["state"] == "active" and not t.get("held") for t in board) == 1)
+                if not (sign is not None and -30 <= now-sign < SILENT or active):
+                    continue
             told = lead if own and lead else {}
             add({"key": "board-"+task["owner"], "ai": "claude" if own else MAKERS.get(task["owner"].split(":")[0].lower()), "busy": True,
                  "model": told.get("model"), "effort": told.get("effort")}, task, **({} if own else {"told": True}))

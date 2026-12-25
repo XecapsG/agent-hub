@@ -2,7 +2,7 @@
 import {tr} from "./lang.js";
 import {esc,empty,ago,section,card} from "./ui.js";
 
-const branch=r=>r.empty?tr`No commits yet`:r.branch?esc(r.branch):tr`Not on a branch`;
+const branch=r=>r.empty?tr`No commits yet`:r.branch?esc(r.branch):r.detached?tr`Not on a branch`:"";
 const counts=r=>tr`${r.changed} changed · ${r.new} new · ${r.deleted} deleted`;
 const track=r=>{
   const parts=[];
@@ -21,7 +21,8 @@ function commits(r){
 }
 function repo(r){
   if(r.error)return card('<div class="row"><h3>'+esc(r.title)+'</h3></div><p class="meta">'+tr`This repository cannot be read`+'</p>'+ago(r.at));
-  const head='<summary><span class="repo-title">'+esc(r.title)+'</span><span class="repo-branch">'+branch(r)+'</span>'+
+  const tag=branch(r);
+  const head='<summary><span class="repo-title">'+esc(r.title)+'</span>'+(tag?'<span class="repo-branch">'+tag+'</span>':"")+
     '<span class="repo-counts">'+counts(r)+'</span>'+(track(r)?'<span class="repo-track">'+track(r)+'</span>':"")+
     (r.last?'<span class="repo-last">'+esc(r.last.subject)+'</span>'+ago(r.last.at):'')+'</summary>';
   return '<details class="panel repo">'+head+files(r)+commits(r)+'</details>';

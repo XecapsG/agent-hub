@@ -65,21 +65,40 @@ export function gate(about,target="host"){
 
 // The English of a text, or an Error with words for the owner. What was spoken is polished when it is English already.
 // A busy translator, an old ticket and a Hub that is starting again are no failure: the page asks again after these pauses.
-const PAUSES=[0,1000,2000,4000,6000];
+const PAUSES=[0,1000,2000,4000,6000],WAIT=70000;
 export async function english(text,{post,ticket,renew,about},signal,spoken=false){
-  if(!ticket())await renew();
-  for(let n=0;;n++){
-    let answer,data={};
-    try{
-      answer=await post("voice",{ticket:ticket(),text,about,...spoken?{spoken:"yes"}:{}},signal);
-      data=await answer.json().catch(()=>({}));
-    }catch(err){if(signal?.aborted)throw err;}
-    if(answer?.ok&&typeof data.text==="string")return data.text;
-    if(n===PAUSES.length||answer&&![409,429,502].includes(answer.status))
-      throw Object.assign(new Error(answer?.status===400&&say(data.error)||tr`It could not be put into English, so the Chinese stays.`),{away:!answer});
-    await new Promise(resolve=>setTimeout(resolve,PAUSES[n]));
-    signal?.throwIfAborted();
-    if(answer?.status!==429)await renew();
+  signal?.throwIfAborted();
+  const own=new AbortController(),fail=(msg,away)=>Object.assign(new Error(msg||tr`It could not be put into English, so the Chinese stays.`),{away});
+  let late=false;
+  const stop=()=>own.abort(signal.reason);
+  signal?.addEventListener("abort",stop,{once:true});
+  const clock=setTimeout(()=>{late=true;own.abort();},WAIT);
+  try{
+    if(!ticket())await renew();
+    for(let n=0;;n++){
+      signal?.throwIfAborted();
+      if(late)throw fail("",true);
+      let answer,data={};
+      try{
+        answer=await post("voice",{ticket:ticket(),text,about,...spoken?{spoken:"yes"}:{}},own.signal);
+        data=await answer.json().catch(()=>({}));
+      }catch(err){if(signal?.aborted)throw err;}
+      signal?.throwIfAborted();
+      if(answer?.ok&&typeof data.text==="string")return data.text;
+      if(late||n===PAUSES.length||answer&&![409,429,502].includes(answer.status))
+        throw fail(answer?.status===400&&say(data.error),late||!answer);
+      await new Promise(resolve=>{
+        const pause=setTimeout(()=>{own.signal.removeEventListener("abort",wake);resolve();},PAUSES[n]);
+        const wake=()=>{clearTimeout(pause);resolve();};
+        own.signal.addEventListener("abort",wake,{once:true});
+      });
+      signal?.throwIfAborted();
+      if(late)throw fail("",true);
+      if(answer?.status!==429)await renew();
+    }
+  }finally{
+    clearTimeout(clock);
+    signal?.removeEventListener("abort",stop);
   }
 }
 
@@ -87,8 +106,11 @@ export async function english(text,{post,ticket,renew,about},signal,spoken=false
 // the owner took their words back, `failed`: the text that nobody could put into English. All of it ends when the field is empty again.
 const fresh=()=>({pairs:[],own:0,failed:""}),fields=new WeakMap();
 const usable=k=>Array.isArray(k?.pairs)&&k.pairs.every(p=>Array.isArray(p)&&p.length===2&&p.every(t=>t&&typeof t==="string"));
+// In a page in Chinese both stand side by side, and a short part may stand inside a longer one. So the longest is set first, and nothing is set twice.
+const parts=(pairs,own)=>pairs.flatMap(([said,words],n)=>[[words,1,n],...own?[[said,0,n]]:[]]).sort((a,b)=>b[0].length-a[0].length||b[1]-a[1]||b[2]-a[2]);
+const set=(value,pairs,want)=>parts(pairs,true).reduce((all,[part,,n])=>all.replace(part,()=>`\0${n}\0`),value).replace(/\0(\d+)\0/g,(_,n)=>pairs[n][want]);
 // Words of a draft with every English part turned back into what the owner said.
-export const unturned=(value,pairs=[])=>pairs.reduceRight((all,[own,words])=>all.replace(words,()=>own),value);
+export const unturned=(value,pairs=[])=>chineseView?set(value,pairs,0):pairs.reduceRight((all,[own,words])=>all.replace(words,()=>own),value);
 export function tongue({text,swap,kept,changed=()=>{},hint=()=>{},...way}){
   const data={...fresh(),...usable(kept)?kept:{}};
   const plain=asIs(way.about);
@@ -96,9 +118,8 @@ export function tongue({text,swap,kept,changed=()=>{},hint=()=>{},...way}){
   let heard=false;
   const held=()=>data.own>touched;
   const back=value=>unturned(value,data.pairs);
-  // In a page in Chinese the parts lie side by side, and the English of one may quote the words of the next. Elsewhere one is made from the other.
-  const forth=value=>chineseView?data.pairs.reduce((all,[own],n)=>all.replace(own,()=>`\0${n}\0`),value).replace(/\0(\d+)\0/g,(_,n)=>data.pairs[n][1]):
-    data.pairs.reduce((all,[own,words])=>all.replace(own,()=>words),value);
+  // In a page in English one part is made from the other.
+  const forth=value=>chineseView?set(value,data.pairs,1):data.pairs.reduce((all,[own,words])=>all.replace(own,()=>words),value);
   function offer(){
     const translated=back(text.value)!==text.value;
     swap.hidden=!translated&&(plain||forth(text.value)===text.value||edited(text.value));
@@ -132,8 +153,8 @@ export function tongue({text,swap,kept,changed=()=>{},hint=()=>{},...way}){
       .catch(()=>{/* Sending asks once more. */}).then(()=>before).then(()=>{if(coming===one)coming=null;})};
   }
   const use=()=>chineseView&&!plain&&!!offered&&on&&!held()&&data.failed!==text.value.trim();
-  // What of the draft has no English yet.
-  const rest=value=>data.pairs.reduce((all,[own,words])=>(chineseView?all.replace(own,()=>""):all).replace(words,()=>""),value);
+  // What of the draft has no English yet. Strip English before own words, so an appended "(Original words: ...)" is removed whole.
+  const rest=value=>parts(data.pairs,chineseView).reduce((all,[part])=>all.replace(part,()=>"\0"),value).replaceAll("\0"," ");
   // Something was written beside words that have their English already: "200" became "2000". Then the English no longer belongs to the draft.
   const edited=value=>chineseView&&forth(value)!==value&&!!rest(value).trim();
   const field={kept:data,offer,turned,prepare,

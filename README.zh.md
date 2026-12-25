@@ -18,7 +18,7 @@
 
 ## 一分钟先看看
 
-需要 Linux、Git 和 Python 3.12 或更新的版本，[Windows 可以用 WSL 2](#在-windows-上)。Ubuntu 24.04、Debian 13、Fedora 40 和更新的系统自带这样的 Python，运行 `/usr/bin/python3 --version` 就能看到版本。Hub 本身不用装别的包，也不需要任何账号。
+需要 Linux、Git 和 Python 3.12 或更新的版本，[Windows 可以用 WSL 2](#在-windows-上)，不支持在 macOS 上运行服务端。Ubuntu 24.04、Debian 13、Fedora 40 和更新的系统自带这样的 Python，运行 `/usr/bin/python3 --version` 就能看到版本。Hub 本身不用装别的包，也不需要任何账号。
 
 ```
 git clone https://github.com/XecapsG/agent-hub.git

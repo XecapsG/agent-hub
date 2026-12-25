@@ -22,7 +22,7 @@ const find=id=>targets.find(t=>t.id===id);
 const nameOf=t=>t.parent?called(t):t.name,name=id=>nameOf(find(id));
 
 // A button that puts a reference into the draft of one chat. The words of the owner follow it.
-export const sayThis=(to,line,label=tr`Discuss`)=>`<button type="button" class="soft say-this" data-to="${esc(to)}" data-say="${esc(line)}" title="${tr`Puts it into the mini chat’s draft, so you can go on from there`}"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 5.5h13A2.5 2.5 0 0 1 21 8v6.5a2.5 2.5 0 0 1-2.5 2.5H12l-4.5 3.5V17h-2A2.5 2.5 0 0 1 3 14.5V8a2.5 2.5 0 0 1 2.5-2.5zM8 11.2h.01M12 11.2h.01M16 11.2h.01"/></svg>${label}</button>`;
+export const sayThis=(to,line,label=tr`Discuss`)=>find(to)?`<button type="button" class="soft say-this" data-to="${esc(to)}" data-say="${esc(line)}" title="${tr`Puts it into the mini chat’s draft, so you can go on from there`}"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 5.5h13A2.5 2.5 0 0 1 21 8v6.5a2.5 2.5 0 0 1-2.5 2.5H12l-4.5 3.5V17h-2A2.5 2.5 0 0 1 3 14.5V8a2.5 2.5 0 0 1 2.5-2.5zM8 11.2h.01M12 11.2h.01M16 11.2h.01"/></svg>${label}</button>`:"";
 // A draft that only names what it is about, with nothing said yet. The page puts such a line in, see sayThis.
 export const onlyNames=text=>text.split("\n").every(line=>phrases.named.test(line.trim()));
 
@@ -226,6 +226,7 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
   }
 
   function open(target,small=false){
+    if(!find(target))return;
     Object.assign(spot,{target,space});
     Object.assign(live,{open:true,line:small});
     keep();place();
@@ -237,6 +238,7 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
   }
   // Put the cursor behind the draft. Words that are being spoken stay with the chat that hears them.
   function talk(target){
+    if(!find(target))return;
     if(target!==showing){
       if(talking()&&held!==target){toast(tr`Recording for ${name(held)}. The reference is in your draft to ${name(target)}. Switch once you finish recording.`);return;}
       open(target,live.line&&talking());
@@ -296,7 +298,9 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
   box.addEventListener("scroll",e=>{if(e.target===root?.querySelector(".dialogue"))reading=e.target.scrollTop;},true);
   document.addEventListener("click",e=>{
     const button=e.target.closest("[data-say]");
-    if(button&&!quote(button.dataset.to,button.dataset.say,true))toast(tr`The draft is too long or being sent. Send or shorten the one in the mini chat first.`);
+    if(!button)return;
+    if(!find(button.dataset.to))return toast(tr`There is no such workspace, or it was closed.`);
+    if(!quote(button.dataset.to,button.dataset.say,true))toast(tr`The draft is too long or being sent. Send or shorten the one in the mini chat first.`);
   });
   document.querySelector("#recording a").addEventListener("click",e=>{
     if(showing)return;

@@ -69,12 +69,13 @@ const HELPERS=document.documentElement.dataset.hub+"-helpers",folds=new Set((()=
 const help=seat=>summary&&seconds()-summary.at<OLD?summary.helpers?.[seat]:null;
 const helpHead=h=>h.running?[tr`Agents helping now`,h.running]:[tr`Agents that helped today`,h.total];
 const helpState=r=>r.ended?["done",tr`Ended`]:r.sign&&seconds()-r.sign<OLD?["working",tr`Busy`]:["quiet",tr`Quiet`];
+const spaceOf=seat=>targets.find(t=>t.id===seat)?.parent||seat;
 // First what the helper works on, then who it is. One with several tasks opens the list.
 function helper(seat,r,time){
-  const [state,word]=helpState(r),[first,...others]=r.tasks,name=r.title?toRead(r.title,seat):tr`Unnamed agent`;
+  const [state,word]=helpState(r),[first,...others]=r.tasks,name=r.title?toRead(r.title,seat):tr`Unnamed agent`,space=spaceOf(seat);
   const facts=[first&&name,time(r.since,"begin"),r.ended?time(r.ended,"end"):r.sign?time(r.sign,"sign"):tr`no recorded activity`,!r.ended&&r.model&&esc(r.model),!r.ended&&r.effort&&effort(r)].filter(Boolean);
   const html=`<span class="ov-what"><b>${first?toRead(first.title,seat)+(others.length?tr`, ${others.length+1} tasks in all`:""):name}</b><small>${facts.map(f=>`<span>${f}</span>`).join("")}</small></span><i class="ov-state" data-state="${state}">${word}</i>`;
-  return first?go(others.length?"tasks/"+seat:`task/${seat}/${first.id}`,html,"ov-helper"):`<div class="ov-helper">${html}</div>`;
+  return first?go(others.length?"tasks/"+space:`task/${space}/${first.id}`,html,"ov-helper"):`<div class="ov-helper">${html}</div>`;
 }
 function helperRows(seat,h,time,all){
   const old=h.rows.filter(r=>r.ended&&seconds()-r.ended>SETTLED),now=h.rows.filter(r=>!old.includes(r));
@@ -84,13 +85,13 @@ function helperRows(seat,h,time,all){
 // Whoever has gone quiet stands first. The finished ones lie behind one line.
 const span=at=>past(at).replace(/\u524d$| ago$/,"");
 function aide(seat,r){
-  const [state]=helpState(r),{tasks}=r,name=r.title||tr`Unnamed agent`,fresh=seconds()-r.since<60;
+  const [state]=helpState(r),{tasks}=r,name=r.title||tr`Unnamed agent`,fresh=seconds()-r.since<60,space=spaceOf(seat);
   const word=r.ended?past(r.ended):state==="working"?fresh?tr`just started`:tr`Busy ${span(r.since)}`:r.sign?tr`quiet ${span(r.sign)}`:tr`Quiet`;
   const plain=text=>inChinese(text,seat)||text,more=[plain(name)+" · "+helpState(r)[1],...tasks.map(t=>plain(t.title)),[r.model,r.effort&&tr`Effort:`+" "+efforts[r.effort]].filter(Boolean).join(" · "),[after.begin(past(r.since)),r.ended?after.end(past(r.ended)):r.sign?after.sign(past(r.sign)):tr`no recorded activity`].join(tr`, `)].filter(Boolean).join("\n");
   const html=`<span class="aide-who"><i class="live" data-live="${state}"></i><b class="fade">${toRead(name,seat)}</b><span class="aide-state">${esc(word)}</span></span>${
     tasks.length?`<small><span class="fade">${toRead(tasks[0].title,seat)}</span>${tasks.length>1?`<span>${tr`${tasks.length} ${many(tasks.length,"task","tasks")}`}</span>`:""}</small>`:""}`;
   const start=`class="aide" data-state="${state}" title="${esc(more)}"`;
-  return tasks.length?`<button type="button" ${start} data-go="${esc(tasks.length>1?"tasks/"+seat:`task/${seat}/${tasks[0].id}`)}">${html}</button>`:`<div ${start}>${html}</div>`;
+  return tasks.length?`<button type="button" ${start} data-go="${esc(tasks.length>1?"tasks/"+space:`task/${space}/${tasks[0].id}`)}">${html}</button>`:`<div ${start}>${html}</div>`;
 }
 export const helping=seat=>help(seat)?.running||0;
 export const showHelpers=seat=>folds.delete(seat);
@@ -205,7 +206,7 @@ export function tasksPage(asked,icon){
   const task=(s,t,part,tag="")=>"note" in t?`<div class="ov-line">${line(s,t,part,tag)}${t.ask?go(`briefing/decide/${s}/${t.ask}`,tr`Decide`,"ov-decide"):""}${sayThis(s,tr`Task “${[t.id,t.title].filter(Boolean).join(" · ")}”: `)}</div>`:line(s,t,part,tag);
   // One line: what the owner should do, or why there is nothing to do yet.
   const reason=(s,t)=>{
-    const note=toRead(t.note||"",s);
+    const note=toRead(t.note||"",t.asker||s);
     return t.ask?tr`Needs your decision: ${note}`:t.waits==="answered"?tr`Answered. The controller goes on with it`:t.waits==="later"?tr`You put this off`+(note&&tr`: ${note}`):
       t.waits==="unclear"?tr`The controller has not said clearly what you should do`+(note&&tr`. The task says: ${note}`):note&&tr`Next step: `+note;
   };
@@ -277,7 +278,7 @@ export function tasksPage(asked,icon){
       part(tr`Waiting for you`,s.yours,s.calls,tr`Nothing for you to do.`)}${part(tr`Blocked`,s.stuck,s.stops,tr`None.`)}${part(tr`Finished in 24 hours`,s.today,s.finished,tr`None.`,"wide")}</div>${helpers(s.space)}`;
   }
 
-  const hit=(s,t)=>!query||[t.id,t.title,t.owner,who(t.owner),named(s,t.group),titles[s],t.note,alsoCalled(t.title,s,query),alsoCalled(t.note,s)].join(" ").toLowerCase().includes(query.toLowerCase());
+  const hit=(s,t)=>!query||[t.id,t.title,t.owner,who(t.owner),named(s,t.group),titles[s],t.note,alsoCalled(t.title,s,query),alsoCalled(t.note,t.asker||s)].join(" ").toLowerCase().includes(query.toLowerCase());
   function section(key,name,rows,extra=""){
     const id=(space||"all")+"/"+key,all=opened.has(id),shown=all?rows:rows.slice(0,FEW);
     return {key:id,cls:"ov-group",html:`<h2 data-group="${key}">${name}<i>${rows.length}</i></h2>${extra}<div class="ov-rows">${shown.map(r=>r[1]).join("")}</div>${

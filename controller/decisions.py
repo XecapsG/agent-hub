@@ -65,7 +65,7 @@ def command_purpose(command):
     script = str(BUILT_IN["host"].folder/"bin/codex-window")
     match = re.fullmatch(r"(?:" + re.escape(script) + r"|" + re.escape(told(BUILT_IN["host"].folder/"bin/codex-window")) + r") "
                          r"(" + "|".join(TARGETS) + r") (manager|worker|reviewer)"
-                         r"((?: --workspace-only)?(?: --standby)?| --standby --workspace-only| --flags)", command)
+                         r"((?: --workspace-only --folder [\w./~-]+)?(?: --standby)?| --standby --workspace-only --folder [\w./~-]+| --flags)", command)
     if not match:
         return "Allow this?"
     project, role, option = match.groups()
@@ -75,7 +75,9 @@ def command_purpose(command):
     if restricted and (project == "host" or role == "manager"):
         return "Allow this?"
     if "--standby" in option:
-        access = ("It can only write in the workspace, and Codex reviews that automatically." if restricted or project == "host"
+        access = ("It can read the project, but not its keys or anything else on this computer. It can only write in its own task folder, and Codex "
+                  "reviews that automatically." if restricted
+                  else "It can only write in the workspace, and Codex reviews that automatically." if project == "host"
                   else "It can reach the files and networks of the normal account, and Codex reviews that automatically.")
         return (f"Open a standby chat for the {seat} of {studio} to check how much it can read at once. {access} It uses quota for one AI chat and "
                 "assigns no work yet. Allow it?")

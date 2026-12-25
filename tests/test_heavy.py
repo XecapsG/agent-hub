@@ -19,7 +19,8 @@ def threads_of(part):
 
 class HeavyTests(unittest.TestCase):
     def setUp(self):
-        folder = self.enterContext(tempfile.TemporaryDirectory())
+        # The last note of a job may still be written while the folder goes away.
+        folder = self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))
         self.env = {**os.environ, "HEAVY_DIR": folder+"/slots", "HEAVY_SLOTS": "2", "HEAVY_MOST": "4", "HEAVY_BUSY": "0",
                     "HEAVY_PAUSE": "50", "HEAVY_SHM": folder, "HEAVY_SPARE": "0"}
         self.memory = Path(folder)
@@ -73,11 +74,30 @@ class HeavyTests(unittest.TestCase):
             return self.memory
         return made
 
+    def hold(self, env, count, script='while [ ! -e "$1" ]; do sleep .05; done', *extra):
+        """Start `count` jobs that wait for a gate file, and always release and reap them."""
+        gate = Path(env["HEAVY_DIR"]+f".gate-{time.monotonic_ns()}")
+        jobs = [subprocess.Popen([TOOL, "sh", "-c", script, "_", str(gate), *extra], env=env, stderr=subprocess.DEVNULL) for _ in range(count)]
+
+        def clean():
+            gate.touch()
+            for job in jobs:
+                if job.poll() is None:
+                    job.kill()
+                job.wait()
+        self.addCleanup(clean)
+        return gate, jobs
+
     def test_only_two_run_at_once_and_exit_codes_pass_through(self):
         log = Path(self.env["HEAVY_DIR"]+".log")
-        job = f"echo + >> {log}; sleep .4; echo - >> {log}"
-        jobs = [subprocess.Popen([TOOL, "sh", "-c", job], env=self.env, stderr=subprocess.DEVNULL) for _ in range(5)]
+        gate, jobs = self.hold(self.env, 5, 'echo + >> "$2"; while [ ! -e "$1" ]; do sleep .05; done; echo - >> "$2"', str(log))
         self.running(2, self.env)
+        end = time.monotonic()+20
+        while (not log.exists() or len(log.read_text().split()) < 2) and time.monotonic() < end:
+            time.sleep(.02)
+        time.sleep(.5)
+        self.assertIn("jobs running: 2,", subprocess.run([TOOL, "--status"], env=self.env, capture_output=True, text=True).stdout)
+        gate.touch()
         self.assertEqual([j.wait(20) for j in jobs], [0]*5)
         running = most = 0
         for line in log.read_text().split():
@@ -88,10 +108,11 @@ class HeavyTests(unittest.TestCase):
 
     def test_more_jobs_start_while_the_machine_has_room(self):
         env = {**self.env, "HEAVY_BUSY": "100000"}
-        jobs = [subprocess.Popen([TOOL, "sleep", "2"], env=env, stderr=subprocess.DEVNULL) for _ in range(6)]
+        gate, jobs = self.hold(env, 6)
         self.running(4, env)
-        time.sleep(.3)
-        self.running(4, env)
+        time.sleep(.4)
+        self.assertIn("jobs running: 4,", subprocess.run([TOOL, "--status"], env=env, capture_output=True, text=True).stdout)
+        gate.touch()
         self.assertEqual([j.wait(30) for j in jobs], [0]*6)
 
     def machine(self, busy=0, low=0, disk=0, free=90):
@@ -116,27 +137,39 @@ class HeavyTests(unittest.TestCase):
             time.sleep(.005)
         return {**self.env, "HEAVY_PROC": str(proc), "HEAVY_BUSY": str(threads*3//4), "HEAVY_SPARE": "24"}, threads
 
-    def most(self, env):
+    def most(self, env, want):
         """How many of six jobs run at once."""
-        jobs = [subprocess.Popen([TOOL, "sleep", "1.5"], env=env, stderr=subprocess.DEVNULL) for _ in range(6)]
-        time.sleep(1.2)
+        gate, jobs = self.hold(env, 6)
+        if want > 2:
+            self.running(want, env)
+        else:
+            end = time.monotonic()+20
+            while time.monotonic() < end:
+                said = subprocess.run([TOOL, "--status"], env=env, capture_output=True, text=True).stdout
+                seen = re.search(r"jobs running: (\d+),.*waiting:\s*(\d+)", said)
+                if seen and int(seen[1]) >= want and int(seen[1])+int(seen[2]) >= 6:
+                    break
+                time.sleep(.02)
+            # Wait past two 0.3 s checks so a broken limit would start an extra job.
+            time.sleep(1)
         said = subprocess.run([TOOL, "--status"], env=env, capture_output=True, text=True).stdout
+        gate.touch()
         self.assertEqual([j.wait(30) for j in jobs], [0]*6)
         return int(re.search(r"jobs running: (\d+)", said)[1]), said
 
     def test_a_busy_disk_does_not_count_as_a_busy_machine(self):
         env, threads = self.machine(busy=threads_of(4), disk=threads_of(2))
-        found, said = self.most(env)
+        found, said = self.most(env, 4)
         self.assertEqual(found, 4)
         self.assertIn(f"busy cores: {threads_of(4)}.0, free memory: 90 GB, threads: {threads}", said)
 
     def test_work_at_low_priority_counts(self):
         env, _ = self.machine(busy=threads_of(4), low=threads_of(2))
-        self.assertEqual(self.most(env)[0], 2)
+        self.assertEqual(self.most(env, 2)[0], 2)
 
     def test_no_extra_job_without_enough_memory(self):
         env, _ = self.machine(free=23)
-        self.assertEqual(self.most(env)[0], 2)
+        self.assertEqual(self.most(env, 2)[0], 2)
 
     def test_the_fixed_slots_need_no_reading(self):
         env = {**self.env, "HEAVY_PROC": str(self.memory/"nowhere")}

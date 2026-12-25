@@ -386,6 +386,11 @@ class OwnerHandler(Handler):
         except (OSError, sqlite3.Error):
             self.reply(503, {"error": "The file was not saved. Please try again."})
 
+    def who(self):
+        if getattr(self.connection, "family", None) != socket.AF_UNIX:
+            raise Problem(403, "No access")
+        return super().who()
+
     def trust(self):
         if (self.connection.family != socket.AF_UNIX or
                 struct.unpack("3i", self.connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
@@ -412,7 +417,7 @@ class OwnerHandler(Handler):
             # The Codex seat keeps no numbers.
             del body["request"]
             return None
-        answer = seat.Log(self.server.store, target).repeated(request, body["text"])
+        answer = seat.Log(self.server.store, target).repeated(request, body["text"], body.get("images", ()), body.get("files", ()))
         return answer and json.dumps(answer, ensure_ascii=False).encode()+b"\n"
 
     def lines(self):
@@ -549,8 +554,7 @@ class OwnerHandler(Handler):
                     return self.reply(200, gateway.status(self.actor,bool(body)))
                 except Problem as exc:
                     # The owner can change who is on duty also when no controller answers.
-                    duty = {"duty": shifts.view(self.server.store, target)} if shifts.offered(target) else {}
-                    return self.reply(exc.status, {"error": str(exc), **duty})
+                    return self.reply(exc.status, {"error": str(exc), "duty": shifts.view(self.server.store, target)})
             action = self.path.rsplit("/", 1)[1]
             # Only whether it should be small. Which file it is comes from the key, as for the large one.
             small = action == "asset" and "small" in body

@@ -190,6 +190,7 @@ export function other(item){
   label(button);
   return button.outerHTML;
 }
+// Capture: #floating stops clicks from reaching a viewer dialog behind it.
 if(chineseView)document.addEventListener("click",e=>{
   const button=e.target.closest?.("[data-turn]");
   if(!button)return;
@@ -199,7 +200,7 @@ if(chineseView)document.addEventListener("click",e=>{
   turned.has(item)?turned.delete(item):turned.add(item);
   for(const p of mine)if(wants(p)){if(!p.one.asked)p.one.fails=p.one.later=0;ask(p.one);}
   paint(placed().filter(el=>places[el.dataset.sn].item===item));
-});
+},true);
 
 // ---- the owner's own words
 

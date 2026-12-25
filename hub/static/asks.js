@@ -52,15 +52,15 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
       const past=data.decided.find(i=>key.length===64?i.board===key:i.id===Number(key)),words=draft.words.trim();
       // Only a click, or the answer has arrived after all and the page did not hear of it.
       if(!words||past?.words.trim()===words||past?.said===words)drop(key);
-      else if(!space||!draft.about||draft.about.space===space)found.push({key,words,said:ownOf(draft),...draft.about,past:past&&[inChinese(past.choice,past.space)||past.choice,ownFirst(past.words,past.said)].filter(Boolean).join(tr`. `)});
+      else if(!space||!draft.about||draft.about.space===space)found.push({key,words,said:ownOf(draft),...draft.about,past:past&&[inChinese(past.choice,past.seat||past.space)||past.choice,ownFirst(past.words,past.said)].filter(Boolean).join(tr`. `)});
     }
     return found;
   }
   const left=item=>`<article class="rp-card dc-card dc-gone" data-gone="${esc(item.key)}" data-space="${esc(item.space||"")}">
-      <div class="rp-where"><b>${esc(item.space?name(item.space)+agent(item.seat):"")}</b></div><h3>${item.question?toRead(item.question,item.space):esc(tr`A question that is no longer here`)}</h3>
+      <div class="rp-where"><b>${esc(item.space?name(item.space)+agent(item.seat):"")}</b></div><h3>${item.question?toRead(item.question,item.seat||item.space):esc(tr`A question that is no longer here`)}</h3>
       <p class="dc-until">${item.past?tr`This was answered in another place: ${esc(item.past)}`:tr`This question was already answered, or the controller took it back.`}</p>
       <p><span class="ta-how">${tr`What you wrote, not sent yet`}</span><span class="dc-own">${esc(ownFirst(item.words,item.said))}</span></p>${asTold(item.words,item.said)}
-      <div class="rp-links"><span class="dc-acts"><button type="button" data-drop>${tr`Discard`}</button><button type="button" data-copy>${tr`Copy`}</button>${item.seat?`<button type="button" data-tell>${tr`Put it into the chat`}</button>`:""}</span></div></article>`;
+      <div class="rp-links"><span class="dc-acts"><button type="button" data-drop>${tr`Discard`}</button><button type="button" data-copy>${tr`Copy`}</button>${item.seat&&(Object.hasOwn(projects,item.seat)||agent(item.seat))?`<button type="button" data-tell>${tr`Put it into the chat`}</button>`:""}</span></div></article>`;
   const nodes=()=>body.querySelectorAll("[data-key]");
 
   const option=(draft,value,text,note="")=>`<button type="button" class="dc-option" data-choice="${value}" aria-pressed="${draft?.choice===value}"><span>${text}</span>${note?`<i>${note}</i>`:""}</button>`;
@@ -68,8 +68,8 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
   const waited=item=>{const at=item.key?item.asked:item.at;return at?Math.floor((Date.now()/1000-at)/86400):0;},late=item=>!!item.until&&item.until<Date.now()/1000;
   const aged=item=>{const days=waited(item);return days>=3?`<i class="dc-aged">${tr`open for ${days} days`}</i>`:"";};
   function card(item){
-    const draft=drafts.get(keyOf(item)),own="ask/"+keyOf(item),t=text=>toRead(text,item.space,{item:own}),question=t(item.question);
-    return `<article class="rp-card dc-card${keyOf(item)===entry?" dc-wanted":""}" data-space="${item.space}" data-key="${esc(keyOf(item))}">
+    const draft=drafts.get(keyOf(item)),own="ask/"+keyOf(item),about=item.seat||item.space,t=text=>toRead(text,about,{item:own}),question=t(item.question);
+    return `<article class="rp-card dc-card${keyOf(item)===entry?" dc-wanted":""}" data-space="${item.space}" data-seat="${esc(about)}" data-key="${esc(keyOf(item))}">
       <div class="rp-where"><b>${esc(name(item.space)+agent(item.seat))}</b><small>${item.key?
         item.asked?tr`asked ${ago(item.asked)}`:tr`this card changed ${ago(item.changed)}`:tr`asked ${ago(item.at)}`}</small>${other(own)}</div>
       ${item.key?aged(item)&&`<div class="dc-tags">${aged(item)}</div>`:`<div class="dc-tags">${item.waits?`<i class="dc-now">${tr`Work is waiting`}</i>`:("<i>"+tr`No rush`+"</i>")}${item.costs?`<i class="dc-money">${tr`Costs money`} · ${t(item.costs)}</i>`:""}${item.public?('<i class="dc-money">'+tr`Goes public on the internet`+"</i>"):""}${item.notes.at(-1)?.owner===false?('<i class="dc-told">'+tr`New note`+"</i>"):""}${aged(item)}</div>`}
@@ -120,14 +120,14 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
       later.lastElementChild.innerHTML=put.map(card).join("");
       for(const item of [...asked,...put])if(item.pictures?.length)
         body.querySelector(`[data-key="${item.id}"] [data-gallery]`).replaceWith(gallery("/asks/"+item.id,item.question,item.space,item.pictures));
-      for(const place of body.querySelectorAll(".dc-tongue"))place.replaceWith(...prompts.promptSwitch(place.closest("[data-space]").dataset.space));
+      for(const place of body.querySelectorAll(".dc-tongue"))place.replaceWith(...prompts.promptSwitch(place.closest("[data-seat]").dataset.seat));
       for(const node of nodes()){
         // The question may be gone when the owner writes the first word, so the card itself knows whose it is.
         const key=node.dataset.key,draft=drafts.get(key);
         node.about=aboutOf(itemOf(key));
         if(draft&&!draft.about)keep(key,{...draft,about:node.about});
         prompts.tongue({text:node.querySelector("textarea"),swap:node.querySelector(".dc-swap"),kept:drafts.get(node.dataset.key)?.tongue,
-        changed:()=>change(node,{}),hint:words=>{node.querySelector(".dc-hint").textContent=words;},...prompts.gate(node.dataset.space)});
+        changed:()=>change(node,{}),hint:words=>{node.querySelector(".dc-hint").textContent=words;},...prompts.gate(node.dataset.seat)});
       }
     }
     marks();
@@ -136,8 +136,8 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
     if(held.length)done.open=true;
     done.querySelector("summary").textContent=(tr`Decided`+" · "+settled.length+(held.length?tr`, ${held.length} can still be undone`:""));
     const place=i=>({chat:tr`You said it in the chat and the controller noted it here`,held:Date.now()/1000-i.decided<data.hold+6?tr`Sending now`:tr`The chat is not running. It goes out once it is back`,queued:tr`In the chat, waiting to be picked up`,delivered:tr`Delivered`})[i.state];
-    done.lastElementChild.innerHTML=settled.map(i=>{const own={item:"ask/"+i.id},question=toRead(i.question,i.space,own);return `<div class="dc-settled" data-space="${i.space}"><div><small>${esc(name(i.space)+agent(i.seat))} · ${esc(when(i.decided))} · ${place(i)}</small>${other(own.item)}
-      <p>${question}</p><p class="dc-answer">${[toRead(i.choice,i.space,own),esc(ownFirst(i.words,i.said))].filter(Boolean).join(tr`. `)}</p>${asTold(i.words,i.said)}</div>${["held","chat"].includes(i.state)?`<button type="button" class="soft" data-undo="${i.id}">${i.state==="held"?tr`Undo`:tr`That is not what I said`}</button>`:""}</div>`;}).join("");
+    done.lastElementChild.innerHTML=settled.map(i=>{const own={item:"ask/"+i.id},about=i.seat||i.space,question=toRead(i.question,about,own);return `<div class="dc-settled" data-space="${i.space}"><div><small>${esc(name(i.space)+agent(i.seat))} · ${esc(when(i.decided))} · ${place(i)}</small>${other(own.item)}
+      <p>${question}</p><p class="dc-answer">${[toRead(i.choice,about,own),esc(ownFirst(i.words,i.said))].filter(Boolean).join(tr`. `)}</p>${asTold(i.words,i.said)}</div>${["held","chat"].includes(i.state)?`<button type="button" class="soft" data-undo="${i.id}">${i.state==="held"?tr`Undo`:tr`That is not what I said`}</button>`:""}</div>`;}).join("");
   }
   // After an undo the answer stands in its card again: the choice, and the words with the owner's own words behind them.
   function reopen(old){
@@ -222,6 +222,7 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
       // Nobody may guess the chat: the answer can be one that only Claude may read.
       if(e.target.closest("[data-tell]")){
         if(!seat)return;
+        if(!Object.hasOwn(projects,seat)&&!agent(seat))return toast(tr`There is no such workspace, or it was closed.`);
         if(!tellChat(seat,(question?tr`About “${question}”: `:"")+draft.words,ownOf(draft)&&draft.tongue.pairs))return toast(tr`The draft of that chat has no room now. Send what is there first.`);
         return drop(key);
       }
@@ -230,7 +231,7 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
     }
     const node=e.target.closest("[data-key]"),pick=e.target.closest("[data-choice]");
     const mic=e.target.closest(".dc-mic");
-    if(mic)speak(node.querySelector("textarea"),mic,words=>{node.querySelector(".dc-hint").textContent=words;},node.dataset.space);
+    if(mic)speak(node.querySelector("textarea"),mic,words=>{node.querySelector(".dc-hint").textContent=words;},node.dataset.seat);
     else if(pick)change(node,{choice:pick.getAttribute("aria-pressed")==="true"?null:Number(pick.dataset.choice)});
     else if(e.target.closest(".dc-send"))send([node.dataset.key]);
     else if(e.target.closest(".dc-back"))tell(node.dataset.key,{question:""},tr`Sent to the controller. This stays open, and the explanation will be added here.`);

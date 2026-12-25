@@ -1,11 +1,14 @@
 import contextlib
 import io
 import json
+import os
 import shutil
+import stat
 import subprocess
 import socket
 import struct
 import tempfile
+import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -14,6 +17,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from controller import seat, workspaces
+from controller.gateway import OwnerHandler
 from hub.__main__ import main
 from hub import system
 from hub.config import ROOT, load_config
@@ -38,6 +43,15 @@ class MemorySocket:
 
     def sendall(self, value):
         self.response.extend(value)
+
+
+class PeerSocket(socket.socket):
+    peer_uid = None
+
+    def getsockopt(self, level, optname, *args):
+        if level == socket.SOL_SOCKET and optname == socket.SO_PEERCRED and self.peer_uid is not None:
+            return struct.pack("i2I", os.getpid(), self.peer_uid, os.getgid())
+        return super().getsockopt(level, optname, *args)
 
 
 class DashboardTests(unittest.TestCase):
@@ -130,6 +144,80 @@ class DashboardTests(unittest.TestCase):
                 client = stack.enter_context(socket.socket(socket.AF_UNIX))
                 client.setblocking(False)
                 client.connect(folder+"/hub.sock")
+
+    def test_socket_and_lock_folders_are_private(self):
+        old = os.umask(0o022)
+        self.addCleanup(os.umask, old)
+        seen = []
+        run_dir = self.root/"run"
+        run_dir.mkdir(mode=0o711)
+        run_dir.chmod(0o711)
+        def inspect(web):
+            seen.append((stat.S_IMODE(run_dir.stat().st_mode), stat.S_IMODE((run_dir/"hub.sock").stat().st_mode)))
+        sampler = lambda store, cfg: SimpleNamespace(start=lambda: None, stop=threading.Event())
+        with patch.object(server, "Sampler", sampler), patch.object(server.UnixServer, "serve_forever", inspect):
+            server.serve(self.store, self.cfg, directory=run_dir, unix_handler=OwnerHandler)
+        self.assertEqual(seen, [(0o700, 0o600)])
+        for name, hold in (("seat", lambda: seat.exclusive("host")), ("workspaces", workspaces.alone)):
+            locks = self.root/name
+            with patch.object(seat, "LOCKS", locks), hold():
+                self.assertEqual(stat.S_IMODE(locks.stat().st_mode), 0o700, name)
+
+    def test_unix_peer_uid_is_checked_on_all_routes(self):
+        def request(handler_cls, method, path, data=None, peer_uid=None, tcp=False):
+            payload = json.dumps(data).encode() if data is not None else b""
+            lines = [f"{method} {path} HTTP/1.1", "Host: localhost", "Tailscale-User-Login: "+self.login]
+            if method != "GET":
+                lines.append("X-Hub: 1")
+            if data is not None:
+                lines += ["Content-Type: application/json", f"Content-Length: {len(payload)}"]
+            raw = ("\r\n".join(lines)+"\r\n\r\n").encode()+payload
+            if tcp:
+                with socket.create_server(("127.0.0.1", 0)) as listener, socket.create_connection(listener.getsockname()) as client:
+                    accepted, addr = listener.accept()
+                    with accepted:
+                        client.sendall(raw)
+                        client.shutdown(socket.SHUT_WR)
+                        handler_cls(accepted, addr, SimpleNamespace(cfg=self.cfg, store=self.store))
+                        accepted.shutdown(socket.SHUT_WR)
+                        reply = b"".join(iter(lambda: client.recv(65536), b""))
+            else:
+                left, right = socket.socketpair(socket.AF_UNIX)
+                with right:
+                    server_sock = PeerSocket(left.family, left.type, left.proto, fileno=left.detach())
+                    server_sock.peer_uid = peer_uid
+                    with server_sock:
+                        right.sendall(raw)
+                        right.shutdown(socket.SHUT_WR)
+                        handler_cls(server_sock, ("", 0), SimpleNamespace(cfg=self.cfg, store=self.store))
+                        server_sock.shutdown(socket.SHUT_WR)
+                        reply = b"".join(iter(lambda: right.recv(65536), b""))
+            head, body = reply.split(b"\r\n\r\n", 1)
+            return int(head.split()[1]), body
+
+        plan = {"key": "peer-test", "fields": {"title": "Owner plan"}}
+        for uid in (None, 0):
+            self.assertEqual(request(OwnerHandler, "GET", "/api/dashboard", peer_uid=uid)[0], 200, uid)
+        code, raw = request(OwnerHandler, "POST", "/api/plans", plan, peer_uid=0)
+        self.assertEqual(code, 200)
+        number = json.loads(raw)["id"]
+
+        foreign = os.getuid() + 1
+        for handler_cls in (OwnerHandler, Handler):
+            for method, path, data in (
+                ("GET", "/api/dashboard", None),
+                ("GET", "/api/files", None),
+                ("GET", "/targets.js", None),
+                ("GET", "/ultra", None),
+                ("POST", "/api/plans", {"key": "spoofed", "fields": {"title": "Spoofed"}}),
+                ("PATCH", f"/api/plans/{number}", {"version": 1, "fields": {"status": "Planned"}}),
+                ("DELETE", f"/api/plans/{number}", {"version": 1}),
+            ):
+                self.assertEqual(request(handler_cls, method, path, data, peer_uid=foreign)[0], 403, (handler_cls.__name__, method, path))
+        self.assertEqual(request(OwnerHandler, "GET", "/api/dashboard", tcp=True)[0], 403)
+        self.assertEqual(request(OwnerHandler, "POST", "/api/plans", {"key": "tcp", "fields": {"title": "TCP"}}, tcp=True)[0], 403)
+        self.assertEqual(len(self.store.plans()), 1)
+        self.assertEqual(self.store.detail(number)["version"], 1)
 
     def test_images_and_refusal_page(self):
         host = "Host: localhost:8190"

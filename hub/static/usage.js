@@ -190,33 +190,57 @@ function measure(root){
 // One box for all pictures. It repeats what the rows and the table say, next to the pointer.
 function hints(root,p){
   const tip=root.querySelector(".use-tip");
-  let on=null;
-  const show=(at,title,lines,end)=>{
+  let on=null,owner=null,open=null,anchor=null;
+  const hide=()=>{
+    open?.abort();open=null;owner=null;anchor=null;
+    if(tip.matches(":popover-open"))tip.hidePopover();
+    on?.classList.remove("on");on=null;
+  };
+  const show=(by,at,title,lines,end)=>{
+    owner=by;
     tip.innerHTML=`<b>${esc(title)}</b>${lines.map(([space,n,name])=>`<span>${dot(space)}<b>${brief(n)}</b>${esc(name)}</span>`).join("")}${end.map(t=>`<small>${esc(t)}</small>`).join("")}`;
     measure(tip);
     if(!tip.matches(":popover-open"))tip.showPopover();
     const box=at.getBoundingClientRect(),own=tip.getBoundingClientRect();
+    anchor={at,top:box.top,left:box.left};
+    if(!open){
+      // Touch lifts fire pointerleave and leave focus behind, so keep the box until scroll or a tap outside.
+      // Ignore unrelated scroll containers and the queued scroll event from focusing an element into view.
+      open=new AbortController();
+      const {signal}=open;
+      addEventListener("scroll",e=>{
+        if(e.target!==window&&e.target!==document&&!e.target?.contains?.(root))return;
+        const now=anchor.at.getBoundingClientRect();
+        if(Math.abs(now.top-anchor.top)>1||Math.abs(now.left-anchor.left)>1)hide();
+      },{capture:true,passive:true,signal});
+      addEventListener("resize",hide,{passive:true,signal});
+      document.addEventListener("pointerdown",e=>{if(!e.target?.closest?.(".use-row,.use-plot"))hide();},{capture:true,signal});
+      document.addEventListener("keydown",e=>{if(e.key==="Escape")hide();},{signal});
+    }
     tip.style.left=Math.max(8,Math.min(innerWidth-own.width-8,box.left+box.width/2-own.width/2))+"px";
     tip.style.top=(box.top-own.height-8>70?box.top-own.height-8:Math.min(innerHeight-own.height-8,box.bottom+8))+"px";
   };
-  const hide=()=>{tip.hidePopover();on?.classList.remove("on");on=null;};
+  const leave=by=>e=>{if(e.pointerType==="mouse"&&owner===by)hide();};
+  const blur=by=>()=>{if(owner===by)hide();};
   for(const c of p.channels){
     const area=root.querySelector(`[data-channel="${c.maker}"]`),plot=area.querySelector(".use-plot"),list=layers(c),last=p.marks.length-2;
     for(const row of area.querySelectorAll(".use-row")){
       const x=c.projects.find(v=>v.name===row.dataset.name);
-      row.onpointerenter=row.onfocus=()=>show(row.querySelector(".use-bar"),x.title,[],[...about(c,x),exact(x.value)+" Token"]);
-      row.onpointerleave=row.onblur=hide;
+      row.onpointerenter=row.onpointerdown=row.onfocus=()=>{on?.classList.remove("on");on=null;show(row,row.querySelector(".use-bar"),x.title,[],[...about(c,x),exact(x.value)+" Token"]);};
+      row.onpointerleave=leave(row);
+      row.onblur=blur(row);
     }
     if(!plot)continue;
     const pick=i=>{
-      hide();on=plot.querySelector(`[data-i="${i}"]`);on.classList.add("on");
+      on?.classList.remove("on");on=plot.querySelector(`[data-i="${i}"]`);on.classList.add("on");
       const lines=list.filter(x=>x.columns[i]).map(x=>[x.space,x.columns[i],x.title]).reverse();
-      show(on.firstElementChild,slot(p,i),lines,lines.length?lines.length>1?[tr`${brief(lines.reduce((n,x)=>n+x[1],0))} in all`]:[]:[tr`no usage`]);
+      show(plot,on.firstElementChild,slot(p,i),lines,lines.length?lines.length>1?[tr`${brief(lines.reduce((n,x)=>n+x[1],0))} in all`]:[]:[tr`no usage`]);
       area.querySelector(".use-spoken").textContent=tr`${slot(p,i)}: ${lines.map(x=>x[2]+" "+brief(x[1])).join(tr`, `)||tr`no usage`}`;
     };
-    plot.onpointermove=plot.onpointerdown=e=>{const s=e.target.closest(".use-slot");if(s&&s!==on)pick(Number(s.dataset.i));};
-    plot.onpointerleave=plot.onblur=hide;
-    plot.onfocus=()=>{if(!on&&plot.matches(":focus-visible"))pick(last);};
+    plot.onpointermove=plot.onpointerdown=e=>{const s=e.target.closest(".use-slot");if(s&&(s!==on||!tip.matches(":popover-open")))pick(Number(s.dataset.i));};
+    plot.onpointerleave=leave(plot);
+    plot.onblur=blur(plot);
+    plot.onfocus=()=>{if(owner===plot&&on)pick(Number(on.dataset.i));else if(!on&&plot.matches(":focus-visible"))pick(last);};
     plot.onkeydown=e=>{
       const move={ArrowLeft:-1,ArrowRight:1}[e.key];
       if(e.key==="Escape")hide();
@@ -224,6 +248,7 @@ function hints(root,p){
       e.preventDefault();pick(on?Math.max(0,Math.min(last,Number(on.dataset.i)+move)):last);
     };
   }
+  return hide;
 }
 
 // ---- exact numbers and where they come from
@@ -266,14 +291,16 @@ export function usagePage(data,refresh){
   // What the owner opens this page for comes first: how much of each account is left, then who used it.
   root.innerHTML=(prompts(data.prompts)+readings(data)+'<section><div class="section-head"><h2>'+tr`Which project uses the most`+'</h2>\n    <div class="usage-toolbar" role="group" aria-label="'+tr`Time range`+'">'+Object.entries(ranges).map(([k,s])=>`<button type="button" data-period="${k}">${s}</button>`).join("")+'</div></div>\n    <div class="use-body"></div></section>'+context);
   const body=root.querySelector(".use-body");
+  let clear;
   function draw(){
+    clear?.();
     const p=period(data,state.period);
     root.querySelectorAll("[data-period]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.period===state.period)));
     const fold=(name,title,html)=>`<details class="panel" data-fold="${name}"${state.open.has(name)?" open":""}><summary>${title}</summary>${html}</details>`;
     body.innerHTML=`<p class="use-lead">${esc(lead(p))}</p>${p.channels.map(c=>card(data,p,c)).join("")}
       ${p.unknown.length?`<p class="use-idle">${tr`No records per project yet: ${p.unknown.map(k=>short[k]).join(tr`, `)}`}</p>`:""}
       ${p.channels.length?fold("table",tr`Exact numbers`,tables(data,p)):""}${fold("origin",tr`Where these numbers come from`,origin(data))}<div class="use-tip" popover="manual"></div>`;
-    measure(body);hints(body,p);
+    measure(body);clear=hints(body,p);
     for(const d of body.querySelectorAll("[data-fold]"))d.ontoggle=()=>state.open[d.open?"add":"delete"](d.dataset.fold);
     const record=body.querySelector(".record");
     if(record)record.onclick=()=>manualForm(data,refresh);

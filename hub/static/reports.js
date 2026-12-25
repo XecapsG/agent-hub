@@ -14,10 +14,8 @@ const date=at=>formats.date.format(at*1000);
 const short=Object.fromEntries(targets.filter(t=>t.short).map(t=>[t.id,t.short]));
 const total=counts=>Object.values(counts).reduce((a,b)=>a+b,0);
 function day(at){
-  const start=new Date();
-  start.setHours(0,0,0,0);
-  const past=Math.ceil((start/1000-at)/86400);
-  return past<=0?tr`Today`:past===1?tr`Yesterday`:date(at);
+  const d=new Date(at*1000).toDateString(),now=new Date(),y=new Date(now.getFullYear(),now.getMonth(),now.getDate()-1,12);
+  return d===now.toDateString()?tr`Today`:d===y.toDateString()?tr`Yesterday`:date(at);
 }
 const go=(path,html,cls="soft")=>`<button type="button" class="${cls}" data-go="${esc(path)}">${html}</button>`;
 // The host has plan pages instead of a board, and a named piece of work has no page at all.
@@ -72,7 +70,7 @@ function morningBody(box,report,seek){
   box.innerHTML=html+(list?"</ul>":"")+"</section>";
   for(const spot of box.querySelectorAll("[data-words]")){
     const r=report.morning.rows[spot.dataset.words];
-    whenShown(spot,r.words,r.space,text=>richText(spot,text,[],()=>{},false),{item:"report/"+report.id});
+    whenShown(spot,r.words,r.seat||r.space,text=>richText(spot,text,[],()=>{},false),{item:"report/"+report.id});
   }
 }
 
