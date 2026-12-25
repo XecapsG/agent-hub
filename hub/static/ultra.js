@@ -3,7 +3,7 @@ import {ago,ahead,answer,api,esc,age,isOld,patience,reach,when,source,tick,opt,e
 import {agentFor,controllerStatus,linkFor,newSession,sessionNote} from "./rules.js";
 import {providers,targets} from "./targets.js";
 import {richText} from "./media.js";
-import {chat,noteOf,startChats} from "./chat.js";
+import {chat,noteOf,panelOf,startChats} from "./chat.js";
 import {crewLine,helpersBox,helping,showHelpers,startOverview,tasksPage,who} from "./overview.js";
 import {decisionCounts} from "./attention.js";
 import {hostView} from "./ultra-host.js";
@@ -961,7 +961,7 @@ function decorateComposer(root,s){
 }
 // Reload like the browser's own button, which a full screen or an installed window does not have.
 let loaded="",files="",tried="",touched=Date.now();
-const talks=[...scopes,...agents.keys()],unsent=()=>talks.map(s=>chat(s));
+const talks=[...scopes,...agents.keys()],unsent=()=>talks.map(panelOf).filter(Boolean);
 function blocked(word=tr`Refresh`){
   if(view.querySelector(".dc-mic[aria-pressed=true]")||unsent().some(root=>root.querySelector("#mic")?.getAttribute("aria-pressed")==="true"))return tr`Recording. Click the microphone to stop first.`;
   if(unsent().some(root=>root.querySelector(".composer textarea")?.readOnly))return tr`A message is being sent. Wait a moment, then ${lower(word)}.`;
@@ -998,14 +998,18 @@ async function follow({build,code}){
   button.title=old?tr`New version available, click to update`:tr`Refresh`;
   if(old&&Date.now()-touched>45000&&!READING.test(current)&&nothingLost())reload();
 }
-for(const kind of ["keydown","pointerdown","wheel"])addEventListener(kind,()=>{touched=Date.now();},{passive:true,capture:true});
+for(const kind of ["keydown","pointerdown","wheel","touchmove"])addEventListener(kind,()=>{touched=Date.now();},{passive:true,capture:true});
+// A keyboard on the screen, or one that listens, tells the page only about finished words. Whoever left the page has stopped writing.
+let wrote=0;
+for(const kind of ["input","compositionupdate"])addEventListener(kind,()=>{touched=wrote=Date.now();},{passive:true,capture:true});
+document.addEventListener("visibilitychange",()=>{if(document.hidden)wrote=0;});
 // A chat got a new session while this page was open, on a phone often for hours in a pocket. Its old page stays empty, so the page loads
 // itself again: at once for whoever looks at that chat, elsewhere as for a new version. Once a minute at most, whatever the server says.
 const replaced=new Set(),RENEWED=HUB+"-renewed";
 let renewing=0;
 function renewPage(){
   const here=replaced.has(current.replace(/^chat\//,""))&&current.startsWith("chat/");
-  if(document.hidden||Date.now()-touched<(here?1500:45000)||READING.test(current)||!nothingLost()||!kept())return;
+  if(document.hidden||Date.now()-touched<(here?1500:45000)||Date.now()-wrote<20000||READING.test(current)||!nothingLost()||!kept())return;
   try{
     if(Date.now()-Number(sessionStorage.getItem(RENEWED))<60000)return;
     sessionStorage.setItem(RENEWED,Date.now());

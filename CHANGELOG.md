@@ -6,6 +6,16 @@ The newest comes first, dates in UTC. To update, run `git pull` in the folder of
 `systemctl --user restart agents-hub` and, when a chat is not busy, the chat too, for example `systemctl --user restart agents-seat@host`
 ("agents" is `slug` in your settings). Your chats, questions, pictures and settings stay: Git does not touch `data/` and `config/hub.json`.
 
+## 25 December 2026: chats in a bad network
+
+**Repaired**
+
+- When the live connection for all chats failed, for example on a phone in a bad network, the open chats could take every connection of the
+  browser: some chats stayed empty and messages hung until a reload. Now only the chat on the screen keeps a connection of its own, the others
+  take turns, and after a minute the page goes back to the common one.
+- A page that wants to load itself again waits while you write or dictate, and no longer scrolls the chat you are reading.
+- On the page Tasks a ticket belongs to one worker only, and a helper is no longer joined to the task of another one that has just ended.
+
 ## 24 December 2026, later: chats on an iPhone
 
 **Repaired**

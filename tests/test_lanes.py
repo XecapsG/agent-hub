@@ -184,6 +184,14 @@ class LaneTests(unittest.TestCase):
                 line = file.readline()
             self.assertEqual((json.loads(line), len(line)), ({}, 2049))
             plain.close()
+            # The same for a chat on a connection of its own.
+            own = post("/controller/watch", {"ticket": "good", "target": CHATS[1]}, "User-Agent: "+agent)
+            head(own)
+            with own.makefile("rb") as file:
+                line = next(row for row in file if row.startswith(b"{"))
+            self.assertIn("turns", json.loads(line))
+            self.assertGreaterEqual(len(line), 2049)
+            own.close()
 
     def test_a_refused_or_silent_lane_does_not_take_the_chat_away(self):
         # As on an iPhone, whose requests the Hub refused: each chat then asks on a connection of its own.
@@ -193,18 +201,56 @@ class LaneTests(unittest.TestCase):
           globalThis.fetch=(route,o)=>{seen.push([route,!!o.headers['X-Lane']]);
             if(route!=='/controller/lane')return Promise.resolve(new Response('{"state":"idle"}\\n'));
             if(kind==='refused')return Promise.resolve(new Response('{}',{status:403}));
+            if(kind==='closed')return Promise.resolve(new Response(''));
             return new Promise((_,fail)=>{const end=()=>fail(new DOMException('x','AbortError'));o.signal.addEventListener('abort',end);
               if(kind==='empty'){o.signal.removeEventListener('abort',end);_(new Response(new ReadableStream({start(c){o.signal.addEventListener('abort',()=>c.error(new Error('x')));}})));}});};
           const {stream}=await import('data:text/javascript,'+encodeURIComponent((await import('node:fs')).readFileSync(file,'utf8')));
           const ask=()=>stream('/controller/watch',{method:'POST',headers:{},body:'{}'}).then(r=>r.text());
           const said=[...await Promise.all([ask(),ask()]),await ask()];
           console.log(JSON.stringify([said,seen]));process.exit(0);"""
-        for kind in ("refused", "silent", "empty"):
+        for kind in ("refused", "closed", "silent", "empty"):
             with self.subTest(kind):
                 run = subprocess.run([shutil.which("node"), "--input-type=module", "-e", script, str(HERE.parent/"hub/static/lane.js"), kind], capture_output=True, text=True, timeout=20)
                 self.assertEqual(run.stderr, "")
                 said, seen = json.loads(run.stdout)
                 self.assertEqual((said, seen), (['{"state":"idle"}\n']*3, [["/controller/lane", False]]+[["/controller/watch", False]]*3))
+
+    def test_without_a_lane_the_chats_leave_room_for_everything_else(self):
+        # A browser opens six connections at most. One chat is on the screen, first 4, then 5 and 6. Everybody talks without a pause, no answer
+        # ever ends by itself, and the one to chat 8 never even begins.
+        script = """
+          const later=globalThis.setTimeout,clock=Date.now,zero=clock(),FAST=50;
+          globalThis.setTimeout=(fn,ms,...more)=>later(fn,ms/FAST,...more);
+          Date.now=()=>zero+(clock()-zero)*FAST;
+          let open=0,most=0,lanes=0,shown=4;const heard=Array(9).fill(0),begun=Array(9).fill(0);
+          globalThis.fetch=(route,o)=>{
+            if(route==='/controller/lane'){lanes++;return Promise.resolve(new Response('{}',{status:403}));}
+            most=Math.max(most,++open);
+            const n=JSON.parse(o.body);begun[n]++;
+            if(n===8)return new Promise((_,fail)=>o.signal.addEventListener('abort',()=>{open--;fail(new DOMException('x','AbortError'));}));
+            return Promise.resolve(new Response(new ReadableStream({start(c){
+              const say=()=>c.enqueue(new TextEncoder().encode('{}\\n')),talk=setInterval(say,10);say();
+              o.signal.addEventListener('abort',()=>{open--;clearInterval(talk);c.error(new DOMException('x','AbortError'));});}})));};
+          const {stream}=await import('data:text/javascript,'+encodeURIComponent((await import('node:fs')).readFileSync(process.argv[1],'utf8')));
+          const ending=new AbortController();
+          for(let n=0;n<9;n++)(async()=>{while(!ending.signal.aborted){
+            try{const answer=await stream('/controller/watch',{method:'POST',headers:{},body:String(n),signal:ending.signal,near:()=>n===shown});
+              let some=0;for await(const _ of answer.body)some||=++heard[n];}catch{}
+            await new Promise(go=>setTimeout(go,500));}})();
+          later(()=>{shown=5;},100);later(()=>{shown=6;},180);
+          await new Promise(go=>later(go,1900));
+          const seen=[most,lanes,heard,begun[6]];
+          ending.abort();await new Promise(go=>later(go,60));
+          console.log(JSON.stringify([...seen,open]));process.exit(0);"""
+        run = subprocess.run([shutil.which("node"), "--input-type=module", "-e", script, str(HERE.parent/"hub/static/lane.js")], capture_output=True, text=True, timeout=20)
+        self.assertEqual(run.stderr, "")
+        most, tries, heard, near, still = json.loads(run.stdout)
+        self.assertEqual(still, 0)
+        self.assertLessEqual(most, 5)  # The one that has just left the screen may still be there.
+        self.assertGreaterEqual(min(heard[:8]), 2, heard)  # In 95 seconds.
+        self.assertEqual(heard[8], 0)
+        self.assertIn(tries, (2, 3))  # Asked again after a minute.
+        self.assertLessEqual(near, 6)  # The one on the screen keeps its connection.
 
     def talk(self, agent):
         truth, stop = Truth(), threading.Event()
