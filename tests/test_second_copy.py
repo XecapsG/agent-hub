@@ -99,6 +99,76 @@ class Disk(unittest.TestCase):
             self.run_day(1)
         self.copy.verify(first, self.copy.manifest(first)["files"])
 
+    def test_disk_limits_and_paths(self):
+        for total, floor in ((10**11, 20*10**9), (10**12, 50*10**9)):
+            with patch.object(shutil, "disk_usage", return_value=(total, 0, floor)):
+                self.copy.room(self.disk)
+                with self.assertRaises(self.copy.Stop):
+                    self.copy.room(self.disk, 1)
+        alias = self.disk.parent/"alias"
+        alias.symlink_to(self.disk)
+        self.root.chmod(0o700)
+        nested = self.root/"nested"
+        nested.mkdir(mode=0o700)
+        for path in (alias, nested):
+            with self.assertRaises(self.copy.Stop):
+                self.copy.destination(self.root, path, lambda *_: True)
+        self.disk.chmod(0o702)
+        self.assertFalse(self.copy.private_parent(self.disk))
+
+    def test_foreign_owner_and_missing_space(self):
+        with patch.object(os, "getuid", return_value=os.getuid()+1):
+            other = SimpleNamespace(stat=lambda: SimpleNamespace(st_uid=os.getuid()+1, st_mode=0o700))
+            self.assertFalse(self.copy.private_parent(other))
+            with patch.object(self.copy, "private_parent", return_value=True), self.assertRaisesRegex(self.copy.Stop, "private"):
+                self.copy.destination(self.root, self.disk, lambda *_: True)
+        with patch.object(self.copy, "room", side_effect=self.copy.Stop("space")), self.assertRaises(self.copy.Stop):
+            self.copy.destination(self.root, self.disk, lambda *_: True)
+
+    def test_prune_keeps_a_day_with_a_missing_file(self):
+        day = self.run_day()
+        (day/"second_copy.py").unlink()
+        with patch.object(self.copy, "keep", return_value=set()):
+            self.copy.prune(self.disk, self.today+timedelta(days=1))
+        self.assertTrue(day.is_dir())
+
+    def test_stacked_disk_and_virtual_device(self):
+        stack = self.disk/"stack"
+        (stack/"slaves").mkdir(parents=True)
+        self.assertEqual(self.copy.drives(stack), set())
+        drive = self.disk/"drive"
+        (drive/"slaves").mkdir(parents=True)
+        (drive/"device").mkdir()
+        (stack/"slaves"/"part").symlink_to(drive)
+        self.assertEqual(self.copy.drives(stack), {drive})
+
+    def test_file_and_directory_sync(self):
+        dest = self.disk/"file"
+        def check(fd):
+            self.assertEqual(os.fstat(fd).st_size, self.upload.stat().st_size)
+            raise OSError("full")
+        with patch.object(os, "fsync", check), self.assertRaises(OSError):
+            self.copy.transfer(self.upload, dest)
+        with patch.object(os, "fsync", side_effect=[None, OSError("full")]), self.assertRaises(OSError):
+            self.copy.save(self.disk/"status", {})
+
+    def test_room_for_files_and_bundle_but_not_on_rescue(self):
+        with patch.object(self.copy, "room", side_effect=self.copy.Stop("space")):
+            self.copy.transfer(self.upload, self.disk/"rescued", reserve=False)
+            with self.assertRaises(self.copy.Stop):
+                self.copy.transfer(self.upload, self.disk/"new")
+            with self.assertRaises(self.copy.Stop):
+                self.copy.bundle(self.root, self.disk/"bundle")
+
+    def test_changed_private_name_stays_private(self):
+        for path in (self.root/"private/uploads/note", self.root/"data/other/note"):
+            with self.assertRaisesRegex(self.copy.Stop, r"^Changed twice: private file [0-9a-f]{12}$"):
+                self.copy.transfer(path, self.disk/"new")
+        pipe = self.disk/"pipe"
+        os.mkfifo(pipe)
+        with self.assertRaises(self.copy.Stop), self.copy.reader(pipe):
+            pass
+
     def test_same_drive(self):
         drive = self.disk/"drive"
         (drive/"slaves").mkdir(parents=True)
@@ -127,6 +197,11 @@ class Disk(unittest.TestCase):
         with self.assertRaisesRegex(self.copy.Stop, "private"):
             self.copy.destination(self.root, folder, lambda *_: True)
 
+    def test_folder_with_trailing_slash_matches_the_timer(self):
+        settings = {"copy_folder": str(self.disk)+"/"}
+        self.assertEqual(self.copy.configured(self.root, settings), str(self.disk))
+        self.assertIs(self.copy.configured(self.root, {"copy_folder": False}), False)
+
     def test_old_install_reads_the_destination_from_the_copy_command(self):
         unit = self.root/"config/systemd/studio-copy.service"
         unit.parent.mkdir()
@@ -152,6 +227,26 @@ class Disk(unittest.TestCase):
             self.assertIsNone(setup.candidate("studio"))
             space.return_value = (10**11, 0, 30*10**9)
             self.assertEqual(setup.candidate("studio"), self.disk/"studio-copy")
+
+    def test_setup_keeps_existing_units_and_reports_timer_failure(self):
+        from controller import setup, workspaces
+        from hub import names
+        data = {"copy_folder": str(self.disk)}
+        with (patch.multiple(setup, ROOT=self.root, UNITS=self.units), patch.object(setup, "given", return_value=data),
+              patch.object(names, "SLUG", "studio"), patch.object(self.copy, "mounted", return_value=True),
+              patch.object(workspaces, "systemctl", return_value=1) as run, patch.object(setup, "write") as write):
+            with patch.dict(data, copy_folder="relative"), self.assertRaises(setup.Stop):
+                setup.copy_setup()
+            unit = self.units/"studio-copy.service"
+            unit.write_text("keep")
+            with self.assertRaises(setup.Stop):
+                setup.copy_setup()
+            run.assert_not_called()
+            write.assert_not_called()
+            unit.unlink()
+            with self.assertRaises(setup.Stop):
+                setup.copy_setup()
+            run.assert_called_once_with("daemon-reload")
 
     def test_offer(self):
         from controller import setup, workspaces
@@ -308,6 +403,40 @@ class Disk(unittest.TestCase):
         for name in expected:
             self.assertEqual((into/"units"/name).read_bytes(), (installed/name).read_bytes())
 
+    def test_journal_appears_during_copy(self):
+        items = self.copy.sources(self.root, self.units)
+        self.assertEqual(next(items)[1], self.db)
+        Path(str(self.db)+"-journal").touch()
+        with self.assertRaises(self.copy.Stop):
+            list(items)
+
+    def test_no_read_of_a_database_with_a_journal(self):
+        Path(str(self.db)+"-wal").touch()
+        with self.assertRaises(self.copy.Stop):
+            next(self.copy.sources(self.root, self.units))
+
+    def test_timer_respects_the_current_destination(self):
+        folder = self.root/"config/hub.json"
+        folder.write_text('{"copy_folder":false}')
+        with (patch("sys.argv", ["copy", str(self.disk)]), patch.object(self.copy, "__file__", self.root/"ops/second_copy.py"),
+              patch("os.umask"), patch("os.nice"), patch("os.sched_setaffinity"), patch("subprocess.run"),
+              patch.object(self.copy, "backup") as backup, patch.dict(os.environ, XDG_CONFIG_HOME="relative")):
+            self.copy.main()
+            backup.assert_not_called()
+            folder.write_text(json.dumps({"copy_folder": str(self.disk)}))
+            with self.assertRaises(self.copy.Stop):
+                self.copy.main()
+
+    def test_bad_unit_prefix_and_linked_units(self):
+        settings = self.root/"config/hub.json"
+        settings.write_text('{"slug":"bad name"}')
+        with self.assertRaises(self.copy.Stop):
+            list(self.copy.sources(self.root, self.units))
+        settings.write_text("{}")
+        (self.root/"config/systemd").symlink_to(self.units)
+        with self.assertRaises(self.copy.Stop):
+            list(self.copy.sources(self.root, self.units))
+
     def test_daily_with_journal_cannot_publish(self):
         # The recovery guide refuses this file. A WAL can contain the last committed rows.
         with sqlite3.connect(self.db) as db:
@@ -382,6 +511,102 @@ class Disk(unittest.TestCase):
         self.assertFalse((self.disk/"2026-01-06").exists())
         self.assertEqual(c.read_text(), "other")
         self.assertTrue(json.loads((self.root/"data/second-copy.json").read_text())["good"])
+
+    def test_future_day_does_not_push_out_a_recent_day(self):
+        future = self.run_day(16)
+        recent = [self.run_day(n) for n in range(2, 16)]
+        self.assertTrue(future.is_dir())
+        self.assertEqual(sum(path.is_dir() for path in recent), 14)
+
+    def test_publish_syncs_tree_before_pruning(self):
+        synced = []
+        def sync(path):
+            p = Path(path)
+            if p.is_dir() and p.is_relative_to(self.disk):
+                synced.append(p)
+        with patch.object(self.copy, "sync", sync), patch.object(self.copy, "prune"):
+            day = self.run_day()
+        self.assertEqual(synced[-1], self.disk)
+        self.assertEqual(synced[-2].name, day.name)
+        self.assertIn(synced[-2]/"data/uploads", synced[:-2])
+        (day/"data/uploads/file").write_text("wrong")
+        with self.assertRaises(self.copy.Stop):
+            self.run_day()
+
+    def test_unfinished_day_stays_in_place(self):
+        day = self.disk/self.today.isoformat()
+        day.mkdir()
+        with self.assertRaises(self.copy.Stop):
+            self.run_day()
+        self.assertEqual(list(day.iterdir()), [])
+
+    def test_bad_index_cannot_pass_verification(self):
+        with sqlite3.connect(self.db) as db:
+            db.execute("create unique index ids on seat_messages(id)")
+            db.execute("insert into seat_messages values('fixtureKey')")
+        self.db.write_bytes(self.db.read_bytes().replace(b"fixtureKey", b"fixtureBad", 1))
+        with self.assertRaisesRegex(self.copy.Stop, "Bad daily database"):
+            self.run_day()
+
+    def test_restore_outside_disk_only(self):
+        day = self.run_day()
+        with self.assertRaises(self.copy.Stop):
+            self.copy.restore(self.disk, day.name, self.disk/"other")
+        into = self.disk.parent/"rescued"
+        with patch.object(self.copy, "verify", side_effect=self.copy.Stop("bad")), self.assertRaises(self.copy.Stop):
+            self.copy.restore(self.disk, day.name, into)
+        self.assertFalse(into.exists())
+        with patch.object(self.copy, "sync", wraps=self.copy.sync) as sync:
+            self.copy.restore(self.disk, day.name, into)
+        self.assertEqual(sync.call_args.args, (into.parent,))
+        self.assertEqual(self.copy.manifest(into, day.name), self.copy.manifest(day))
+
+    def test_manifest_and_required_files(self):
+        day = self.run_day()
+        data = self.copy.manifest(day)
+        for change in (dict(day="2001-01-01"), dict(format="other"), dict(files=[])):
+            self.copy.save(day/"manifest.json", data | change)
+            with self.assertRaises(self.copy.Stop):
+                self.copy.manifest(day)
+        files = data["files"]
+        with self.assertRaises(self.copy.Stop):
+            self.copy.verify(day, files | {"missing": [1, "digest"]})
+        other = self.db.with_name("hub-2000-01-01.sqlite3").name
+        extra = day/"data/backups"/other
+        shutil.copyfile(self.db, extra)
+        with self.assertRaises(self.copy.Stop):
+            self.copy.verify(day, files | {"data/backups/"+other: self.copy.measure(extra)})
+        extra.unlink()
+        (day/"second_copy.py").unlink()
+        del files["second_copy.py"]
+        with self.assertRaises(self.copy.Stop):
+            self.copy.verify(day, files)
+
+    def test_prune_keeps_changed_days(self):
+        day = self.run_day()
+        path = day/"data/uploads/file"
+        with patch.object(self.copy, "keep", return_value=set()):
+            path.write_text("other")
+            self.copy.prune(self.disk, self.today+timedelta(days=1))
+            self.assertEqual(path.read_text(), "other")
+            path.write_text("first")
+            extra = day/"empty"
+            extra.mkdir()
+            self.copy.prune(self.disk, self.today+timedelta(days=1))
+            self.assertTrue(extra.is_dir())
+            extra.rmdir()
+            self.copy.prune(self.disk, self.today)
+            self.assertTrue(day.is_dir())
+            expired = self.disk/(".expired-"+day.name)
+            expired.mkdir()
+            self.copy.prune(self.disk, self.today+timedelta(days=1))
+            self.assertTrue(day.is_dir())
+
+    def test_bad_git_exit_and_last_allowed_day(self):
+        self.db.rename(self.db.with_name("hub-2026-01-01.sqlite3"))
+        self.assertTrue(list(self.copy.sources(self.root, self.units)))
+        with patch.object(self.copy, "GIT", ["/usr/bin/false"]), self.assertRaises(self.copy.Stop):
+            self.copy.bundle(self.root, self.disk/"bundle")
 
     def test_retention(self):
         dates = [self.today-timedelta(days=n) for n in range(500)]
@@ -507,6 +732,8 @@ class Disk(unittest.TestCase):
             self.assertEqual(timer["Timer"]["OnCalendar"], f"*-*-* {hour}:00 UTC")
             self.assertEqual(timer["Install"]["WantedBy"], "timers.target")
             job, command = service(name)
+            self.assertEqual(split(job["ExecStartPre"]), ["/usr/bin/python3", "-I", "-B", "-c",
+                                                          "import time; time.sleep(max(0, 75 - time.monotonic()))"])
             self.assertEqual(job["Type"], "oneshot")
             self.assertEqual(job["ProtectSystem"], "strict")
             self.assertEqual(job["CPUQuota"], "100%")

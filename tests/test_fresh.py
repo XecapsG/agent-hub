@@ -179,7 +179,7 @@ class PublicGuides(unittest.TestCase):
     def test_export_destination(self):
         for text in self.pair("README"):
             self.assertIn("index.html", text.split("--export")[1][:200])
-        result = subprocess.run([sys.executable, "-B", "-m", "demo", "--help"], cwd=ROOT,
+        result = subprocess.run([sys.executable, "-X", "utf8", "-B", "-m", "demo", "--help"], cwd=ROOT,
                                 capture_output=True, text=True, check=True)
         self.assertIn("new or empty folder", " ".join(result.stdout.split()))
 
@@ -241,6 +241,7 @@ class PublicGuides(unittest.TestCase):
         self.assertNotIn("with files, dictation", text)
         self.assertIn("100 characters", text)
 
+    @unittest.skipUnless(Path("/bin/sh").exists(), "needs a Unix shell")
     def test_session_example_preserves_replies(self):
         script = (ROOT/"docs/session-bridge.md").read_text().split("```sh")[1].split("```")[0]
         self.assertIn("set -C", script)

@@ -332,6 +332,13 @@ if(kind==="mixed_review"){
   const done=s.voice.stop();await advance(250);
   s.audio.at(-1).resolve("read");await flush();
   out=[await done,s.report.reason,s.hints.at(-1)];
+}else if(kind==="full_translation"){
+  const s=session("",{english:true,translate:()=>"Send it."}),node=await start(s);
+  s.text.maxLength="Send it only if I".length;
+  feed(node,3,.2);
+  const done=s.voice.stop();await advance(250);
+  s.audio[0].resolve("Send it only if I confirm.");
+  out=[await done,s.text.value,s.translated,s.report.reason];
 }else if(kind==="trim_overflow"){
   const s=session(),node=await start(s);
   s.text.maxLength=5;
@@ -812,6 +819,9 @@ class DictationTests(unittest.TestCase):
         sent, reason, hint = self.run_case("mixed_review")
         self.assertEqual([sent, reason], [False, 4])
         self.assertIn("Only part", hint)
+
+    def test_clipped_final_is_not_rewritten(self):
+        self.assertEqual(self.run_case("full_translation"), [False, "Send it only if I", [], 5])
 
     def test_editing_a_clipped_preview_still_needs_review(self):
         sent, text, hint = self.run_case("trim_overflow")

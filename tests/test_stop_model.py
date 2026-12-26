@@ -237,7 +237,46 @@ class Model(unittest.TestCase):
         d.step(0)
         self.assertEqual(d.log.state()["activeTurn"], f"m{number}")
 
-    def test_new_send_during_interrupt(self):
+    def test_restart_after_crossed_answer(self):
+        self.restart()
+        d = self.d
+        number = d.log.add("owner", "Next")
+        d.log.add("agent", "Previous answer")
+        d.step(0)
+        d.log.arrived(number)
+        self.restart()
+        self.restart()
+        self.assertEqual(self.db.execute("SELECT count(*) FROM seat_messages WHERE author='hub'").fetchone()[0], 1)
+
+    def test_restart_after_clock_correction(self):
+        self.restart()
+        with patch.object(time, "time", return_value=time.time()+3600):
+            number = self.d.log.add("owner", "Check")
+            self.d.step(0)
+            self.d.log.arrived(number)
+        self.d.log.add("agent", "Done")
+        self.restart()
+        self.assertFalse(self.d.log.rows("m.author='hub'", (), "DESC", 1))
+
+    def test_restart_after_daily_note(self):
+        self.restart()
+        number = self.d.log.add("owner", "Daily check")
+        self.db.execute("UPDATE seat_messages SET author='hub' WHERE id=?", (number,))
+        self.d.step(0)
+        self.d.log.arrived(number)
+        self.restart()
+        self.assertFalse(self.d.log.rows("m.role='agent'", (), "DESC", 1))
+
+    def test_forced_exit_ends_local_helpers(self):
+        d, second = self.pending_interrupt()
+        d.help([hook.helper("abc123", title="Review")])
+        d.eof = True
+        with patch.object(d, "close"):
+            d.leave()
+        self.assertEqual(self.db.execute("SELECT count(*) FROM helpers WHERE ended IS NULL").fetchone()[0], 0)
+        self.assertEqual(d.log.waiting(), second)
+
+    def pending_interrupt(self):
         self.restart()
         d = self.d
         self.store.cache_put(seat.STOPS+"host", time.time(), True)
@@ -250,6 +289,36 @@ class Model(unittest.TestCase):
         d.step(0)
         second = d.log.add("owner", "Next")
         d.step(0)
+        self.assertTrue(d.halted)
+        self.assertEqual(d.log.waiting(), second)
+        return d, second
+
+    def test_silent_interrupt_leaves_for_service_restart(self):
+        d, second = self.pending_interrupt()
+        with patch.object(time, "monotonic", return_value=time.monotonic()+desk.SILENT+1):
+            with self.assertRaises(ConnectionError):
+                d.step(0)
+        self.restart()
+        self.d.step(0)
+        self.assertEqual(list(self.d.waiting.values()), [second])
+
+    def test_child_exit_records_stop_before_restart(self):
+        d, second = self.pending_interrupt()
+        d.eof = True
+        with patch.object(d, "close"):
+            d.leave()
+        self.assertTrue(d.log.rows("m.author='hub' AND m.text=?", (desk.STOPPED,), "DESC", 1))
+        self.assertEqual(d.log.waiting(), second)
+
+    def test_finished_during_interrupt(self):
+        d, second = self.pending_interrupt()
+        d.handle({"type": "result", "terminal_reason": "completed"})
+        d.step(0)
+        self.assertEqual(list(d.waiting.values()), [second])
+        self.assertFalse(d.log.rows("m.author='hub' AND m.text=?", (desk.STOPPED,), "DESC", 1))
+
+    def test_new_send_during_interrupt(self):
+        d, second = self.pending_interrupt()
         d.handle({"type": "result", "terminal_reason": "aborted", "message_undelivered": True})
         d.step(0)
         self.assertEqual(list(d.waiting.values()), [second])

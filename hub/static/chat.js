@@ -87,9 +87,10 @@ if(target!=="host"){
   $(".welcome p").textContent=tr`Syncing ${name}…`;
 }
 const decisionsForChat=decisions(target,name,{post,ticket:()=>ticket,renew,about:target},value=>{
-  if(text.readOnly || text.value.length+value.length+1>text.maxLength)return false;
-  text.value+=(text.value?"\n":"")+value;
-  controls();
+  const append=(text.value?"\n":"")+value;
+  if(text.readOnly || voice.current() || text.value.length+append.length>text.maxLength)return false;
+  text.value+=append;
+  text.dispatchEvent(new Event("input"));
   location.hash=route;
   return true;
 });
@@ -445,7 +446,7 @@ async function status(){
     syncClock(res,started);
     if(stale)return;
     refused=res.status===401 || res.status===403;
-    if(refused){disconnect();resetFeed();}
+    if(refused){forgo();disconnect();resetFeed();}
     const data=await res.json();
     if(stale)return;
     duty(data.duty);
@@ -565,6 +566,11 @@ async function* deliver(body){
       }
       // The ticket was used by the try before, whose answer did not come.
       if(res.status===409&&tried){yield {uncertain:true};return;}
+      if(res.status===401||res.status===403){
+        // A refusal can have an empty or interrupted body. Never retry it.
+        yield {error:(await res.json().catch(()=>null))?.error||tr`Not confirmed as sent`};
+        return;
+      }
       if(!res.ok){
         const error=say((await res.json()).error);
         yield error?{error}:{uncertain:true};

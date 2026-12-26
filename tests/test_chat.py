@@ -428,6 +428,32 @@ await env.flush();
 if(!panel.querySelector(".chat-back").hidden)throw Error("Stale queue blocks reload");
 """), [[], "first"])
 
+    def test_access_refusal_cancels_automatic_send(self):
+        self.assertEqual(self.send_case("""
+env.fireWin("offline");
+check=()=>new Response("{}",{status:403});
+await form.onsubmit();await env.flush();
+check=()=>env.json(status);
+env.fireWin("online");
+"""), [[], "first"])
+
+    def test_suggested_answer_waits_for_dictation_and_fits_exactly(self):
+        with patch.dict(STUBS, {"attention.js": """
+export const decisions=(_,name,way,fill)=>{
+  globalThis.fill=fill;
+  return {reset(){},update(){}};
+};"""}):
+            self.assertEqual(self.send_case("""
+__voice.current=()=>true;
+if(fill("Yes"))throw Error("changed a recording");
+__voice.current=()=>false;
+text.maxLength=9;
+if(fill("Long")||!fill("Yes"))throw Error("wrong limit");
+edit("");
+text.maxLength=3;
+if(!fill("Yes"))throw Error("no separator needed");
+"""), [[], "Yes"])
+
     def test_reconnect_leaves_unsubmitted_draft_alone(self):
         self.assertEqual(self.send_case("""
 env.fireWin("online");
@@ -563,6 +589,93 @@ await form.onsubmit();
         self.assertEqual(self.send_case("""
 globalThis.__ownReady=async()=>{document.hidden=true;};
 await form.onsubmit();
+"""), [[], "first"])
+
+    def test_send_refusal_without_a_json_error_never_retries(self):
+        self.assertEqual(self.send_case("""
+env.autoMs.add(500);env.autoMs.add(2000);
+reply=()=>sends.length===1?new Response("Denied",{status:403}):env.ndjson({accepted:true});
+await form.onsubmit();
+"""), [["first"], "first"])
+
+    def test_cancel_offline_send_before_reconnect(self):
+        self.assertEqual(self.send_case("""
+env.fireWin("offline");
+let finish;
+check=()=>new Promise(done=>finish=done);
+await form.onsubmit();
+const cancel=panel.querySelector(".chat-back"),wait=panel.querySelector(".chat-wait");
+if(cancel.hidden||!wait.textContent)throw Error("no way to cancel");
+cancel.onclick();
+if(!cancel.hidden||wait.textContent)throw Error("still queued");
+finish(env.json(status));
+"""), [[], "first"])
+
+    def test_shortcut_binds_files_and_text_to_current_turn_once(self):
+        self.assertEqual(self.send_case("""
+env.watches[0].push({state:"active",activeTurn:"m5"});
+await env.flush();
+const tray=__pickers.host;
+Object.assign(tray,{has:true,values:["image"],files:["file"]});tray.controls();
+const key=(key,ctrlKey)=>text.onkeydown({key,ctrlKey,preventDefault(){}});
+key("Enter",false);key("Tab",true);
+if(text.readOnly)throw Error("unintended send");
+key("Enter",true);key("Enter",true);
+await env.flush();
+const [s]=sends;
+if(s.target!=="host"||s.ticket!=="t"||!s.request||s.expectedTurn!=="m5"||
+   s.images?.[0]!=="image"||s.files?.[0]!=="file"||s.model||s.effort||tray.has)throw Error("wrong envelope");
+"""), [["first"], ""])
+
+    def test_selected_model_and_effort_go_only_with_a_new_task(self):
+        self.assertEqual(self.send_case("""
+status.models={m:{label:"Model",levels:["low","high"]}};
+env.fireWin("online");await env.flush();
+const model=panel.querySelector("#model"),effort=panel.querySelector("#effort");
+model.value="m";model.onchange();effort.value="high";effort.onchange();
+await form.onsubmit();await env.flush();
+if(sends[0].model!=="m"||sends[0].effort!=="high")throw Error("lost setting");
+edit("next");await form.onsubmit();
+if(sends[1].model||sends[1].effort)throw Error("old setting");
+"""), [["first", "next"], ""])
+
+    def test_microphone_and_recording_bar_share_one_recording(self):
+        self.assertEqual(self.send_case("""
+const mic=panel.querySelector("#mic"),bar=document.querySelector("#recording");
+let active=false,starts=0,stops=0;
+globalThis.__voice={current:()=>active,listening:()=>active,
+  start(){active=true;starts++;text.oninput();},stop(){active=false;stops++;text.oninput();}};
+mic.onclick();
+if(bar.hidden||bar.querySelector("a").href!=="#chat"||!bar.querySelector("span").textContent.includes("0:00"))throw Error("missing recording");
+bar.querySelector("button").onclick();
+if(!bar.hidden)throw Error("still recording");
+mic.onclick();mic.onclick();
+env.fireWin("offline");mic.onclick();
+if(starts!==2||stops!==2)throw Error("wrong recording");
+"""), [[], "first"])
+
+    def test_history_ignores_a_late_page_after_cursor_change(self):
+        with patch.dict(STUBS, {"timeline.js": STUBS["timeline.js"].replace(
+                "page(){}", "page(data,older){globalThis.pages.push([data.cursor,older]);}")}):
+            self.assertEqual(self.send_case("""
+const button=panel.querySelector("#earlier");
+globalThis.pages=[];
+let finish;
+globalThis.fetch=async(path,o)=>{
+  const body=JSON.parse(o.body);
+  if(!path.endsWith("/history")||body.cursor!=="a"||body.ticket!=="t")throw Error("wrong request");
+  return new Promise(done=>finish=done);
+};
+button.dataset.cursor="a";
+for(const late of [false,true]){
+  const request=button.onclick();
+  if(!button.disabled)throw Error("not locked");
+  if(late)button.dataset.cursor="b";
+  finish(env.ndjson({cursor:"prior",turns:[]}));
+  await request;
+  if(button.disabled)throw Error("still locked");
+}
+if(JSON.stringify(pages)!=='[["prior",true]]')throw Error("wrong history");
 """), [[], "first"])
 
     def test_explicit_refusal_keeps_draft(self):

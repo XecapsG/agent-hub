@@ -854,7 +854,7 @@ class StandIn(Desk):
                 if not self.stopping:
                     self.give_back(reason)
             elif self.final is None:
-                text = "\n\n".join(filter(None, (text, f"{hook.BROKEN}{reason}. You can press “Bring Claude back”, or write again later.")))
+                text = hook.failed(text, f"{hook.BROKEN}{reason}. You can press “Bring Claude back”, or write again later.")
         # A handover can interrupt a tool call after its progress note has already reached the page.
         partial = self.commentary and turn.get("status") == "interrupted"
         self.commentary = False

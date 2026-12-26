@@ -103,6 +103,50 @@ class StandInTests(unittest.TestCase):
             desk.events = ClockQueue(clock, step=step)
         return desk
 
+    def test_only_the_acting_model_is_offered(self):
+        store = self.seated_codex()
+        log = seat.Log(store)
+        self.assertEqual(seat.choices(seat.engine(log)), {"codex": {"label": "codex", "levels": []}})
+        store.note(model="example", effort="high")
+        self.assertEqual(seat.choices(seat.engine(log)), {"example": {"label": "example", "levels": ["high"]}})
+
+    def test_a_failed_start_returns_the_reason_once(self):
+        store = self.seated_codex(state="asked", began=None)
+        stand = self.make_stand_in(store)
+        with self.assertRaises(shifts.Relieved):
+            stand.give_back("No space")
+        row = store.take()
+        self.assertEqual((row["holder"], row["why"]), ("claude", "No space"))
+        notes = seat.Log(store).rows("m.author='hub'", (), "ASC", 2)
+        self.assertEqual([r["text"] for r in notes], [stand_in.FAILED.format("No space")])
+
+    def test_questions_keep_their_choices_and_report_a_failed_save(self):
+        stand = self.make_stand_in(self.seated_codex())
+        facts = {"questions": [{"id": "one", "question": "Which page?", "options": ["Home", "News"]}]}
+        with patch.object(stand, "post") as post, patch.object(stand, "tool") as tool:
+            for saved in (True, False):
+                tool.return_value = {"success": saved}
+                stand.request(10, "item/tool/requestUserInput", facts)
+                tool.assert_called_with("ask_owner", {"question": "Which page?", "options": ["Home", "News"]})
+                answer = post.call_args.kwargs["result"]["answers"]["one"]["answers"][0]
+                self.assertEqual("in the owner's list" in answer, saved)
+
+    def test_foreign_turn_and_late_receipt_leave_this_message_waiting(self):
+        stand = self.make_stand_in(self.seated_codex())
+        number = stand.log.add("owner", "Check the page")
+        stand.log.claim()
+        cid = f"message-{number}"
+        stand.waiting[cid], stand.into[cid] = number, "current"
+        event = {"method": "item/completed", "params": {"threadId": "other", "item": {"type": "userMessage", "clientId": cid}}}
+        stand.handle(event)
+        stand.completed({"id": "previous", "status": "completed"})
+        self.assertEqual(stand.log.handed(), [number])
+        self.assertEqual(stand.waiting, {cid: number})
+        event["params"]["threadId"] = stand.thread
+        stand.handle(event)
+        self.assertEqual(stand.log.reached()[number]["step"], "seen")
+        self.assertEqual((stand.waiting, stand.into), ({}, {}))
+
     def test_return_keeps_a_receipt_delayed_by_a_busy_database(self):
         store = self.seated_codex(state="ending")
         stand = self.make_stand_in(store)
@@ -734,6 +778,18 @@ class StandInTests(unittest.TestCase):
         opened = handover.opening(store, "host", row1, place)
         self.assertNotIn("Cancelled before shift", opened)
         self.assertIn("> Keep going", opened)
+        self.assertIn("Take care of them first", opened)
+        self.assertIn("no commit so far", opened)
+        self.assertIn("There is no AGENTS.md or CLAUDE.md", opened)
+        (self.folder/"AGENTS.md").touch()
+        (self.folder/"docs").mkdir()
+        (self.folder/"docs/open-work.md").touch()
+        with patch.object(handover, "NOTES", {"host": ("docs/open-work.md", "docs/progress.md")}):  # A public copy names none.
+            rules = handover.rules("host", place)
+        self.assertIn(str(self.folder/"AGENTS.md"), rules)
+        self.assertNotIn("CLAUDE.md", rules)
+        self.assertIn("docs/open-work.md", rules)
+        self.assertNotIn("docs/progress.md", rules)
         self.assertIn(", not delivered yet: it will be sent to you by itself:\n> Still waiting", opened)
 
         with store.db(True) as db:
@@ -1247,6 +1303,11 @@ class StandInTests(unittest.TestCase):
         self.assertEqual(len(msgs3), 1)
         self.assertIn(hook.BROKEN, msgs3[0])
         self.assertIn("Bring Claude back", msgs3[0])
+        stand3.heed("x"*hook.LIMIT)
+        stand3.completed({"status": "failed"})
+        text = stand3.log.rows("m.author='codex'", (), "DESC", 1)[0]["text"]
+        self.assertLessEqual(len(text), hook.LIMIT)
+        self.assertTrue(hook.BROKEN in text)
 
     def test_stop_with_queued_message_keeps_next_turn_stoppable(self):
         boot, mono = [100.0], [1000.0]

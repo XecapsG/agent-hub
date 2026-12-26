@@ -58,8 +58,8 @@ class LanguageTests(unittest.TestCase):
         project.language = "Simplified Chinese"
         with patch.object(extras, "CODED", ("work",)), patch.object(extras, "private", return_value=project), \
              patch.object(plugins, "spoken", return_value="English"), patch.dict(morning.SETTINGS, morning={"zone": "UTC"}):
-            self.assertIn("plain Simplified Chinese", morning.request(self.store, "work", 100))
-            self.assertIn("plain English", morning.request(self.store, "host", 100))
+            self.assertIn("plain Simplified Chinese", morning.request(self.store, "work", time.time()))
+            self.assertIn("plain English", morning.request(self.store, "host", time.time()))
 
     def test_chinese_workspace_limits(self):
         from hub import extras, names, reports
@@ -626,6 +626,39 @@ process.exit(0);
 
 @unittest.skipUnless(shutil.which("node"), "needs node")
 class FailureWords(unittest.TestCase):
+    def test_prompt_switch_and_spoken_retry_keep_the_right_seat(self):
+        self.check_page(r"""
+            document.documentElement.dataset={hub:"test",prompts:"en"};
+            document.addEventListener=globalThis.addEventListener=()=>{};
+            globalThis.IntersectionObserver=class {};
+            const saved=new Map();
+            globalThis.localStorage={getItem:k=>saved.get(k),setItem:(k,v)=>saved.set(k,String(v))};
+            const p=await import("./prompts.js"),[button]=p.promptSwitch("host");
+            const before=[button.title,button.textContent],line="\u7b49";
+            button.onclick();
+            assert.equal(p.state(),"off");
+            assert.equal(p.off(line,"host"),true);
+            assert.equal(p.off("Wait","host"),false);
+            assert.equal(saved.get("test-english"),"as-said");
+            assert.notEqual(button.title,before[0]);
+            assert.notEqual(button.textContent,before[1]);
+            button.onclick();
+            assert.equal(saved.get("test-english"),"en");
+            assert.deepEqual([button.title,button.textContent],before);
+            const calls=[];
+            let ticket="";
+            const way={about:"map",ticket:()=>ticket,renew:async()=>{ticket+="t";},post:async(a,d)=>{
+              calls.push([a,d.ticket,d.about,d.text,d.spoken]);
+              return {ok:calls.length===2,status:409,json:async()=>({text:"Wait"})};
+            }};
+            assert.equal(await p.english(line,way,undefined,true),"Wait");
+            assert.deepEqual(calls,["t","tt"].map(t=>["voice",t,"map",line,"yes"]));
+            const field=p.tongue({text:{value:"",addEventListener(){}},swap:{},...way});
+            assert.equal(field.wanted("one two three four",true),false);
+            assert.equal(field.wanted("one two three four five",true),true);
+            assert.equal(field.wanted("one two three four five",false),false);
+        """)
+
     def test_project_keeps_chinese_on_both_pages(self):
         self.check_page(r"""
             document.documentElement.dataset={hub:"test",prompts:"en",shown:"zh",asIs:"work"};

@@ -1138,6 +1138,13 @@ const floating = {talk() {}};
 ''' + quote_src + r'''
 const quoteClosed = quote("closed-proj", "About X: note");
 const quoteOpen = quote("host", "About X: note");
+const kept=text.value;
+text.maxLength=kept.length+1;
+if(quote("host","X"))throw Error("separator over limit");
+text.value=kept+"\n";text.maxLength++;
+if(!quote("host","X")||text.value!==kept+"\nX")throw Error("line fits");
+text.value="";text.maxLength=kept.length;
+if(!quote("host",kept))throw Error("empty draft");
 console.log(JSON.stringify({buttons, toldCount: told.length, quoteClosed, quoteOpen, prepared, textValue: text.value}));
 process.exit(0);
 ''')
@@ -1145,7 +1152,7 @@ process.exit(0);
         self.assertEqual(out["toldCount"], 0)
         self.assertFalse(out["quoteClosed"])
         self.assertTrue(out["quoteOpen"])
-        self.assertEqual(out["prepared"], ["host"])
+        self.assertEqual(out["prepared"], ["host"] * 4)
         self.assertEqual(out["textValue"], "About X: note")
 
     def test_safari_undo_and_discard_redraw_while_textarea_has_focus(self):
@@ -1280,6 +1287,32 @@ console.log(JSON.stringify({sent,notices}));
                                ["Undo confirmed for some answers only. Check the rest in “Decisions”.", False],
                                ["Sent · 2", False]])
 
+    def test_recent_answers_show_delivery_and_only_offer_available_actions(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc,now,advance,tick6}=setup();
+const decided=["held","chat","queued","stopped","delivered"].map((state,i)=>({
+  id:i+1,state,space:"host",question:"When?",words:"Later",choice:"",decided:now()}));
+globalThis.__API=async()=>({asked:[],boards:[],unread:[],decided,hold:20});
+const {asksPage}=await import("./asks.js");
+const body=doc.createElement("div");doc.body.append(body);
+let permits=2,opened=0;
+await asksPage(body,{projects:{host:"Hub"},name:s=>s,agent:()=>"",native:()=>permits,
+  openNative:()=>opened++,count(){},toast(){}});
+const native=body.querySelector(".dc-native");
+if(native.hidden||!native.textContent.includes("2"))throw Error("missing requests");
+native.click();permits=0;
+const states=()=>body.querySelectorAll("[data-settled] small").map(x=>x.textContent.split(" · ").at(-1));
+const first=states();
+advance(27000);await tick6();
+console.log(JSON.stringify([first,states()[0],body.querySelectorAll("[data-undo]").map(b=>b.textContent),
+  body.querySelector(".dc-done summary").textContent,native.hidden,opened]));
+''', copy=("asks.js","lang.js"))
+        self.assertEqual(out, [["Sending now", "You said it in the chat and the controller noted it here",
+                                "In the chat, waiting to be picked up", "Stopped by you.", "Delivered"],
+                               "The chat is not running. It goes out once it is back", ["Undo", "That is not what I said"],
+                               "Decided · 5, 1 can still be undone", True, 1])
+
     def test_mixed_batch_undo(self):
         out = self.run_node(r'''
 import {setup} from "./dom.js";
@@ -1346,6 +1379,26 @@ console.log(JSON.stringify([read("decide/1")?.words,read("decide/1")?.choice,sec
 ''')
         self.assertEqual(out, ["Morning", 1, False])
 
+    def test_ask_back_drops_the_choice_even_when_refresh_fails(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc,flush,now}=setup();
+const ask={id:1,space:"host",question:"When?",options:["Today"],notes:[],tasks:[],at:now()};
+globalThis.__API=async()=>({asked:[ask],boards:[],unread:[],decided:[],hold:20});
+const {asksPage}=await import("./asks.js"),{read}=await import("./drafts.js");
+const body=doc.createElement("div");doc.body.append(body);
+const sent=[];
+await asksPage(body,{projects:{host:"Hub"},name:s=>s,agent:()=>"",native:()=>0,count(){},toast(){},
+  post:async (_,data)=>{sent.push(data);globalThis.__API=async()=>{throw Error("offline");};}});
+const edit=v=>{const t=body.querySelector("textarea");t.value=v;t.dispatchEvent(new Event("input"));};
+body.querySelector("[data-choice]").click();edit("What time?");
+body.querySelector(".dc-back").click();await flush();
+const before=body.querySelector("textarea").value;
+edit("Tomorrow");
+console.log(JSON.stringify([sent,before,read("decide/1").choice]));
+''')
+        self.assertEqual(out, [[{"entry": 1, "question": "What time?"}], "", None])
+
     def test_return_to_open_card_before_undo_reply(self):
         out = self.run_node(r'''
 import {setup} from "./dom.js";
@@ -1365,7 +1418,12 @@ async function visit(){
 const first=await visit();
 first.querySelector("[data-undo]").click();first.remove();
 const second=await visit();
+const field=second.querySelector("textarea");
+field.focus();
 finish({undone:1});await flush();await tick6();
+if(!field.value&&(!second.querySelector(".dc-send").disabled||!second.querySelector(".dc-bar").hidden))
+  throw Error("blank field offers an unseen answer");
+field.blur();await tick6();
 console.log(JSON.stringify(second.querySelector("textarea").value));
 ''')
         self.assertEqual(out, "Morning")

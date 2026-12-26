@@ -105,6 +105,18 @@ class HeavyTests(unittest.TestCase):
                 self.assertTrue((self.memory/".local/run/studio-hub-heavy/slot-2").exists())
                 self.assertFalse((self.memory/".local/run/agents-hub-heavy").exists())
 
+    def test_queue_after_power_loss(self):
+        line = Path(self.env["HEAVY_DIR"])/"line"
+        line.mkdir(parents=True)
+        (line/"1000000000000000-11").touch()
+        with (line/"1000000000000001-12").open("w") as live:
+            fcntl.flock(live, fcntl.LOCK_EX)
+            for expected in (1, 0):
+                status = subprocess.check_output([TOOL, "--status"], env=self.env, text=True, timeout=10)
+                self.assertTrue(status.strip().endswith(f"waiting: {expected}"), status)
+                fcntl.flock(live, fcntl.LOCK_UN)
+        self.assertEqual(len(list(line.iterdir())), 2)
+
     def test_zero_maximum_refuses_work_instead_of_waiting_forever(self):
         env = {**self.env, "HEAVY_MOST": "0"}
         check = subprocess.run([TOOL, "--status"], env=env, capture_output=True, text=True, timeout=5)

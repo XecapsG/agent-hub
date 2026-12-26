@@ -276,7 +276,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
       if(err.name!=="AbortError")finish(s,err.message,"recognizer");
     }
     if(s.stopping==="ended" && !s.queue.length && active===s){
-      if(!s.review.size){
+      if(!s.review.size && !s.full){
         await again(s).catch(()=>{});
         await turn(s).catch(()=>{if(active===s)s.translation="failed";});
       }
@@ -286,7 +286,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
   }
   // Whole stretches read better than single phrases. Never replace words the owner has edited.
   async function again(s){
-    if(s.heardAll.length<2 || s.touched || s.full)return;
+    if(s.heardAll.length<2 || s.touched)return;
     hint(tr`Checking the whole passage once more…`);
     const stretches=[];
     for(const {blocks,words} of s.heardAll){

@@ -652,7 +652,7 @@ def quota(store, now=None):
         if ("grok" if key == "grok-xai" else key) in PAID["hide"]:
             continue
         rows = [w for w in account["windows"] if key != "gemini" or window_key(w)[0] == "gemini"]
-        week = next((w for w in rows if window_key(w)[1] == 10080), rows[0] if rows else None)
+        week = max(rows, key=lambda w: minutes if isinstance(minutes := window_key(w)[1], int) else 0, default=None)
         if week:
             until = lasts(key, account, week)
             result["grok" if key == "grok-xai" else key] = {"left": remaining(week["used"]), "reset": week["reset"], "at": week.get("observedAt", account["at"]), "old": until <= now, "until": until,

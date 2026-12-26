@@ -66,8 +66,9 @@ def unanswered(log, before, brief=None):
         last = last[1:]
     # What was written during an answer and handed over only after it belongs to the next turn. That answer is not about it.
     # Typed into a running turn it counts as arrived at the end of that turn, so there the time says nothing.
-    rows = log.rows("m.role='owner' AND coalesce(m.author,'')!='hub' AND (m.id>? OR m.delivered>? AND NOT coalesce(m.steered,0)) AND m.delivered IS NOT NULL AND m.at<?",
-                    (last[0]["id"], last[0]["at"], before) if last else (0, 0, before), "ASC", 51)
+    rows = log.rows("m.role='owner' AND coalesce(m.author,'')!='hub' AND (m.id>? OR m.delivered>? AND NOT coalesce(m.steered,0)) AND m.delivered IS NOT NULL AND m.at<? "
+                    "AND NOT EXISTS (SELECT 1 FROM seat_messages a WHERE a.seat=m.seat AND a.ref='answered/'||m.id AND a.at<?)",
+                    (last[0]["id"], last[0]["at"], before, before) if last else (0, 0, before, before), "ASC", 51)
     # Keep the same text budget across many short orders in one turn.
     texts = [words(row) for row in rows[:50]]
     width = WORDS if sum(min(len(t), WORDS) for t in texts) <= 5*WORDS else 5*WORDS//len(texts)

@@ -37,7 +37,7 @@ LINKS, NAME, WHO, ADDRESS = 5, 60, room(20), 1000
 KEYED = re.compile(r"(?i)(?:^|[?&#;/._-])(?:[a-z0-9_.-]*(?:key|token|secret|passw(?:or)?d|passphrase|credential|signature)(?:s|_?id)?"
                    r"|(?:[a-z0-9]+[_.-])?(?:sig|auth|pwd|pass|jwt))\s*[=:]")
 MIXED = re.compile(r"(?=[A-Za-z0-9_+/-]*[a-z])(?=[A-Za-z0-9_+/-]*[A-Z])(?=[A-Za-z0-9_+/-]*[0-9])[A-Za-z0-9_+/-]{20,}|(?=[a-z]*[0-9])[a-z0-9]{24,}|[A-Za-z]{32,}")
-HINT = "No link was given. Is there an address the owner can open? Add it: bin/hub report --add {} --link \"NAME=ADDRESS\""
+HINT = "No link was given. Is there an address the owner can open? Add it: bin/hub report --add {} --link \"NAME=ADDRESS|who can open it\""
 ROUTE = re.compile(r"(?:(chat|task|tool|pictures)/([a-z0-9-]{1,24})|(?:%s))(?:/[A-Za-z0-9_.-]{1,64}){0,2}" % "|".join(PAGES))
 
 

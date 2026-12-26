@@ -107,8 +107,6 @@ def write(store, actor, space, given):
 
 def questions(store, cfg, space):
     rows = [i for i in asks.outstanding(store, cfg) if i["space"] == space]
-    # Work that stands still goes first.
-    rows.sort(key=lambda i: not i.get("waits"))
     return {"total": len(rows), "items": [{"id": i.get("id"), "seat": i.get("seat") or space, "question": i["question"], "waits": i.get("waits", ""),
                                            "at": i.get("at") or i.get("asked") or i.get("changed")} for i in rows[:SHOWN]]}
 

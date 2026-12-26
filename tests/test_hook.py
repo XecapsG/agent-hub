@@ -29,6 +29,12 @@ class HookTests(unittest.TestCase):
                 hook.store(self.store.path, "host", {"hook_event_name": "Said"})
         self.assertEqual(list(folder.iterdir()), [prior])
 
+    def test_shortening_a_long_reply_leaves_room_for_the_failure(self):
+        long = "x"*(hook.LIMIT+1)
+        self.assertEqual(hook.fitting(long[:-1]), long[:-1])
+        self.assertLessEqual(len(hook.fitting(long)), hook.LIMIT)
+        self.assertTrue(hook.fitting(hook.failed(long, hook.BROKEN)).endswith(hook.BROKEN))
+
     def test_bad_stream_position_cannot_block_the_next_piece(self):
         event = {"hook_event_name": "MessageDisplay", "message_id": "m", "delta": "ok", "index": 0, "final": True}
         with self.store.db(True) as db:
@@ -36,6 +42,29 @@ class HookTests(unittest.TestCase):
             hook.handle(db, "host", event, 2)
             self.assertEqual(db.execute("SELECT text FROM seat_messages").fetchall()[0][0], "ok")
             self.assertEqual(db.execute("SELECT count(*) FROM seat_parts").fetchone()[0], 0)
+
+    def test_stream_gap_and_cut_keep_only_the_known_prefix(self):
+        event = {"hook_event_name": "MessageDisplay", "message_id": "one", "prompt_id": "a"}
+        with self.store.db(True) as db:
+            hook.handle(db, "host", dict(event, index="2", delta="end", final=True), 1)
+            hook.handle(db, "host", dict(event, index="0", delta="start "), 2)
+            self.assertFalse(db.execute("SELECT 1 FROM seat_messages").fetchone())
+            hook.handle(db, "host", dict(event, index="1", delta="and "), 3)
+            hook.handle(db, "host", {"hook_event_name": "Stop", "prompt_id": "a", "last_assistant_message": "start and end"}, 4)
+            for i in (0, 2):
+                hook.handle(db, "host", dict(event, message_id="two", index=i, delta=str(i)), 5)
+            hook.cut(db, "host", 6)
+            rows = db.execute("SELECT text,final FROM seat_messages ORDER BY id")
+            self.assertEqual(list(map(tuple, rows)), [("start and end", 1), ("0", 0)])
+
+    def test_reset_rejects_old_events_on_either_clock(self):
+        key = "context/live/host"
+        for up, wall, expected in ((9, 101, False), (11, 99, True), (None, 99, False), (None, 101, True)):
+            with self.subTest(up=up, wall=wall):
+                self.store.cache_put(key, 100, {"busy": False, "reset": 100, "reset_up": 10})
+                with self.store.db(True) as db:
+                    hook.busy(db, "host", True, wall, up, live=False)
+                self.assertIs(self.store.cache(key)[1]["busy"], expected)
 
     def test_changed_tool_input_keeps_only_the_helper_id(self):
         event = {"hook_event_name": "PostToolUse", "tool_input": "private", "tool_response": {"agentId": "a"}}
@@ -63,6 +92,14 @@ class HookTests(unittest.TestCase):
         snapshot(20, "Previous")
         with self.store.db() as db:
             self.assertEqual(db.execute("SELECT title FROM helpers").fetchone()[0], "Current")
+
+    def test_late_list_can_fill_a_missing_title(self):
+        with self.store.db(True) as db:
+            hook.helpers(db, "host", 10, live=[hook.helper("a")])
+            hook.helpers(db, "host", 30, live=[hook.helper("a")])
+            hook.helpers(db, "host", 20, live=[hook.helper("a", title="Read files"), hook.helper("b")])
+            rows = db.execute("SELECT ident,title,ended FROM helpers")
+            self.assertEqual([tuple(row) for row in rows], [("a", "Read files", None)])
 
     def test_late_helper_events_respect_the_last_full_list(self):
         with self.store.db(True) as db:
@@ -110,6 +147,14 @@ class HookTests(unittest.TestCase):
             self.assertIsNone(shifts.current(db, "host")["told"])
             hook.told(db, "host", 22, True, up=7)
             self.assertEqual(shifts.current(db, "host")["told"], 22)
+            shift = shifts.begin(db, "host", "claude", "owner", "owner", now=23)
+            db.execute("INSERT OR REPLACE INTO cache VALUES(?, ?, ?)",
+                       ("context/live/host", 25, json.dumps({"busy": False, "turned": 25, "turned_up": 9})))
+            with patch.object(hook, "uptime", return_value=10):
+                hook.expect(db, "host", shift, 24)
+            self.assertIsNone(shifts.current(db, "host")["told"])
+            hook.expect(db, "host", shift, 24, up=8)
+            self.assertEqual(shifts.current(db, "host")["told"], 25)
 
     def test_manual_seat_can_spool_without_a_runtime_directory(self):
         users, memory = self.root/"users", self.root/"shared"

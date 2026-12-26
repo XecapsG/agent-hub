@@ -48,8 +48,15 @@ def reference(event, text):
     return hashlib.sha256((str(event.get("prompt_id"))+"\0"+words).encode()).hexdigest()[:32]
 
 
-def fitting(text):
-    return text if len(text) <= LIMIT else f"{text[:LIMIT-20]}\n(cut here, the text was too long)"
+def fitting(text, limit=LIMIT):
+    mark = "\n(cut here, the text was too long)"
+    # Keep the old cut point for matching stored replies unless the translation needs more room.
+    return text if len(text) <= limit else text[:limit-max(20, len(mark))]+mark
+
+
+def failed(text, note):
+    """Keep the failure even when the progress report fills the whole message."""
+    return fitting(text, LIMIT-len(note)-2)+"\n\n"+note if text else note
 
 
 def add(db, target, role, text, now, final, ref=None, author="claude"):
@@ -223,7 +230,7 @@ def helpers(db, target, now, changed=(), named=None, live=None):
         # Events older than the last full list can fill a blank title but cannot change who runs.
         key = "helpers/live/"+target
         if db.execute("SELECT 1 FROM cache WHERE name=? AND at>?", (key, now)).fetchone():
-            named = (*changed, *(named or ()))
+            named = (*changed, *(named or ()), *(live or ()))
             live, changed = None, ()
         elif live is not None:
             db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,'null')", (key, now))

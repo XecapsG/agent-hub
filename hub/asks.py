@@ -78,12 +78,9 @@ def written(value):
 
 
 def line(value, limit, name, required=False, breaks=False):
-    value = string(value, 20000)
-    if breaks:
-        value = value.replace("\r\n", "\n").replace("\r", "\n")
-    value = value.strip()
+    value = string(value, 20000).replace("\r\n", "\n").replace("\r", "\n").strip()
     require(value or not required, f"Please write {name}.")
-    require(len(value) <= limit and (breaks or "\n" not in value and "\r" not in value),
+    require(len(value) <= limit and (breaks or "\n" not in value),
             f"{name[0].upper()+name[1:]}: at most {limit} characters"+("." if breaks else ", in one line."))
     require(all(c.isprintable() or breaks and c in "\n\t" for c in value))
     return value
@@ -509,7 +506,7 @@ def ask_back(store, cfg, actor, name, text, said="", now=None):
     found = on_board(store, cfg, name)
     with store.db(True) as db:
         seat, about = asked(db, name, found)
-        if db.execute("SELECT 1 FROM ask_notes WHERE entry=? AND owner=1 AND text=? AND message IS NULL", (str(name), text)).fetchone():
+        if db.execute("SELECT 1 FROM ask_notes WHERE entry=? AND owner=1 AND text=? AND said=? AND message IS NULL", (str(name), text, said)).fetchone():
             raise Problem(409, "This is already being sent.")
         # A lost reply can be retried just after release. A new note or an explanation ends the retry window.
         last = db.execute("SELECT owner,text,said,actor,at FROM ask_notes WHERE entry=? ORDER BY id DESC LIMIT 1", (str(name),)).fetchone()

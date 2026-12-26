@@ -47,7 +47,7 @@ def numbers(idents):
 
 
 def said(db, message):
-    require(db.execute("SELECT 1 FROM seat_messages WHERE id=? AND seat='host' AND role='owner'", (message,)).fetchone(),
+    require(db.execute("SELECT 1 FROM seat_messages WHERE id=? AND seat='host' AND role='owner' AND author IS NULL", (message,)).fetchone(),
             f"The chat of {BUILT_IN['host'].title} has no message {message} from the owner.")
 
 

@@ -1141,8 +1141,9 @@ function blocked(word=tr`Refresh`){
 }
 // Unsent words are stored while they are written, see drafts.js. Not where the browser has no room for them.
 function keepDrafts(){
-  if(!kept())toast(tr`This window cannot keep unsent text. Please send it before you refresh.`);
-  return kept();
+  const safe=kept();
+  if(!safe)toast(tr`This window cannot keep unsent text. Please send it before you refresh.`);
+  return safe;
 }
 function reload(){if(keepDrafts())location.reload();}
 // Before a refresh by hand, and before the Windows program restarts into its new version.
@@ -1202,10 +1203,11 @@ const floating=startFloating({prepare,quote,go,toast,
 function quote(s,line,now){
   if(!panelOf(s))return false;
   const text=prepare(s).querySelector(".composer textarea");
-  if(text.readOnly||text.value.length+line.length+1>text.maxLength)return false;
+  const append=(text.value&&!text.value.endsWith("\n")?"\n":"")+line;
+  if(text.readOnly||text.value.length+append.length>text.maxLength)return false;
   // A running dictation puts the line between the words before and after it.
   if(text.dispatchEvent(new CustomEvent("quote",{detail:line,cancelable:true}))){
-    text.value+=(text.value&&!text.value.endsWith("\n")?"\n":"")+line;
+    text.value+=append;
     text.dispatchEvent(new Event("input"));
   }
   if(now)floating.talk(s);

@@ -482,6 +482,27 @@ def _choose_block():
 
 class DraftTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_form_key_follows_exact_fields_and_survives_reload(self):
+        script = "const DRAFTS = " + json.dumps(_drafts_source()) + ";\n" + HARNESS + r"""
+const {mod}=await loadDrafts("a",makeStorage());
+await mod.ready;
+put("FormData",class{constructor(form){return [["title",form.elements.title.value]];}});
+const form=()=>({elements:{title:{value:""}},querySelectorAll:()=>[],addEventListener(k,fn){this.edit=fn;}});
+const a=form(),b=form(),one=mod.formDraft(a,"new-plan");
+a.elements.title.value="Check";a.edit();
+const before=one.snapshot(),key=one.creationKey(),two=mod.formDraft(b,"new-plan");
+if(!key||two.creationKey()!==key||!two.found||one.found)throw Error("lost retry");
+const title=b.elements.title.value;
+b.elements.title.value="Next";b.edit();
+const changed=two.creationKey();
+if(!changed||changed===key)throw Error("stale key");
+two.sent();
+mod.write("decide/1",{words:"Later"});
+console.log(JSON.stringify([JSON.parse(before),title,two.snapshot(),mod.all("new-plan")]));
+"""
+        self.assertEqual(self._run_node(script), [{"title": "Check"}, "Check", "null", []])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_closed_tabs_after_wall_clock_rollback(self):
         script = "const DRAFTS = " + json.dumps(_drafts_source()) + ";\n" + HARNESS + r"""
 const first=makeStorage(),second=makeStorage(),place="chat/host";

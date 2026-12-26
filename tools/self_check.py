@@ -986,7 +986,7 @@ def chats(a, pet, context, db, targets, running, system, unit):
                 a.recent(label+" heartbeat", at, 90)
             live = (context or {}).get("live", {}).get(seat)
             if context:
-                moved = live and at and a.now-5 <= at <= time.time() and live.get("at") and 0 <= at-live["at"] <= 5
+                moved = live and at and a.now-5 <= at <= time.time() and live.get("at") and 0 <= at-live["at"] <= 5+time.time()-a.now  # The page was read at a.now.
                 if not moved:
                     a.compare(label+" context time", live and live["at"], at, live and live["at"], at)
                 if live:
