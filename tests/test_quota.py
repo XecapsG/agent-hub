@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -13,6 +14,63 @@ from hub.store import Problem, Store
 
 
 class QuotaTests(unittest.TestCase):
+    def test_remaining_matches_the_usage_card_at_exact_ties(self):
+        self.assertEqual(usage.remaining(87.75), 12.3)
+        self.assertEqual(usage.remaining(99.75), 0.3)
+
+    def test_stale_warning_does_not_hide_a_current_window(self):
+        now = 1800000000
+        usage.observe_claude(self.store, {"seven_day": (95, now+86400)}, now)
+        usage.observe_claude(self.store, {"seven_day": (94, now+86400), "five_hour": (70, now+9000)}, now+1200)
+        self.assertEqual(shifts.quota(self.store, "claude", now+1801)["left"], 30)
+
+    def test_partial_line_keeps_early_renewal(self):
+        now = 1800000000
+        for i, advance in enumerate((0, 86400)):
+            at = now+i*604800
+            end = at+86400
+            with self.subTest(advance=advance):
+                usage.observe_claude(self.store, {"seven_day": (95, end)}, at)
+                usage.observe_claude(self.store, {"seven_day": (2, end+advance)}, at+30)
+                usage.observe_claude(self.store, {"five_hour": (20, at+9000)}, at+60)
+                usage.save_sample(self.store, {}, {"claude": None}, [], at+70)
+                usage.observe_claude(self.store, {"seven_day": (100 if advance else 95, end)}, at+90)
+                week = usage.quota(self.store, at+90)["claude"]
+                self.assertEqual((week["left"], week["at"]), (98, at+30))
+                self.assertNotIn("claude", usage.spent(self.store, at+90))
+                self.assertIsNone(shifts.suggestion(self.store, at+90))
+
+    def test_a_limit_raised_in_the_middle_of_the_week_lifts_the_stop(self):
+        """An idle session can lift it wrongly like this, and the next refusal sets it again. The other way round Claude would stand still for days."""
+        now = 1800000000
+        usage.observe_claude(self.store, {"seven_day": (100, now+86400)}, now)
+        usage.observe_claude(self.store, {"seven_day": (50, now+86400)}, now+1801)
+        self.assertNotIn("claude", usage.spent(self.store, now+1801))
+
+    def test_missing_reset_after_half_an_hour_keeps_the_stop(self):
+        now = 1800000000
+        usage.observe_claude(self.store, {"seven_day": (100, now+86400)}, now)
+        usage.observe_claude(self.store, {"seven_day": (85, None)}, now+1801)
+        self.assertEqual(usage.spent(self.store, now+1801).get("claude"), now+86400)
+        self.assertEqual(usage.quota(self.store, now+1801)["claude"]["at"], now)
+        self.assertNotIn("claude", usage.spent(self.store, now+86400))
+
+    def test_missing_reset_cannot_lift_a_known_stop(self):
+        now = 1800000000
+        usage.observe_claude(self.store, {"five_hour": (100, now+900)}, now)
+        usage.observe_claude(self.store, {"five_hour": (100, None)}, now+10)
+        usage.observe_claude(self.store, {"five_hour": (80, None), "seven_day": (40, now+86400)}, now+30)
+        self.assertEqual(usage.spent(self.store, now+30).get("claude"), now+900)
+        self.assertEqual(usage.quota(self.store, now+30)["claude"]["left"], 60)
+        self.assertNotIn("claude", usage.spent(self.store, now+900))
+
+    def test_warning_keeps_window_time(self):
+        now = 1800000000
+        usage.observe_claude(self.store, {"seven_day": (95, now+86400)}, now)
+        usage.observe_claude(self.store, {"seven_day": (94, now+86400), "five_hour": (20, now+9000)}, now+600)
+        self.assertEqual(shifts.suggestion(self.store, now+600)["at"], now)
+        self.assertIsNone(shifts.suggestion(self.store, now+1800))
+
     def test_idle_claude_session_repeats_pre_reset_percentage(self):
         now = 1800000000
         for offset, used in ((0, 95), (30, 2), (60, 3), (90, 95)):
@@ -82,6 +140,23 @@ class QuotaTests(unittest.TestCase):
         self.assertEqual(usage.quota(self.store, now+40)["codex"]["left"], 98)
         self.assertNotIn("codex", usage.spent(self.store, now+40))
 
+    def test_balance_uses_the_sample_time_and_the_hub_folder(self):
+        from controller import deepseek
+        with patch.dict(usage.PAID, balance=None), patch.object(deepseek, "put") as put:
+            deepseek.note(3, "USD", now=1800000000)
+            self.assertEqual(json.loads(put.call_args.args[1])["at"], 1800000000)
+        with patch.object(deepseek.subprocess, "run") as run:
+            deepseek.look(run)
+            self.assertEqual(run.call_args.kwargs["cwd"], Path(__file__).resolve().parents[1])
+
+    def test_balance_distinguishes_rejected_from_unavailable(self):
+        from controller import deepseek
+        for status, error in ((401, deepseek.Refused), (503, OSError)):
+            with patch.object(deepseek.request, "build_opener") as opener:
+                opener.return_value.open.side_effect = deepseek.error.HTTPError("https://example.com", status, "", {}, None)
+                with self.assertRaises(error):
+                    deepseek.ask("fixture", "https://example.com")
+
     def test_bad_component_does_not_make_a_partial_context_total(self):
         for value in ("5", -1, 10**30):
             usage = {"input_tokens": 1, "cache_read_input_tokens": value}
@@ -133,6 +208,9 @@ class QuotaTests(unittest.TestCase):
             "total_input_tokens": 900000,
             "current_usage": {"input_tokens": 1200, "cache_creation_input_tokens": 3000, "cache_read_input_tokens": 45000, "output_tokens": 800}}})
         self.assertEqual(statusline.reading(text), 50000)
+        line = subprocess.run([sys.executable, "-B", statusline.__file__, "500000", "host", self.store.path],
+                              input=text, capture_output=True, text=True, check=True, timeout=5)
+        self.assertEqual(line.stdout.strip(), "Context 50K / 500K")
         for empty in ("{}", '{"context_window":{"total_input_tokens":900000,"current_usage":null}}',
                       '{"context_window":{"current_usage":{"input_tokens":true,"output_tokens":-1}}}',
                       '{"context_window":{"current_usage":{}}}', '{"context_window":null}'):
@@ -219,6 +297,12 @@ class QuotaTests(unittest.TestCase):
                 usage.observe_claude(self.store, {"seven_day": (100, now+86400)}, now)
                 usage.observe_claude(self.store, {"seven_day": (80, now+86400+shift)}, now+60)
                 self.assertEqual(usage.spent(self.store, now+60).get("claude"), now+86400)
+
+    def test_new_week_just_outside_rounding_tolerance(self):
+        now = 1800000000
+        usage.observe_claude(self.store, {"seven_day": (100, now+86400)}, now)
+        usage.observe_claude(self.store, {"seven_day": (80, now+86400+121)}, now+60)
+        self.assertNotIn("claude", usage.spent(self.store, now+60))
 
     def test_new_week_with_a_lagging_five_hour_reading(self):
         now = 1800000000

@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from datetime import date, timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from hub import dashboard, health
@@ -78,6 +79,138 @@ class Disk(unittest.TestCase):
         return self.copy.backup(self.root, self.disk, self.units, self.today+timedelta(days=n),
                                 mounted=lambda root, disk: disk == self.disk and disk != root)
 
+    def test_unsupported_disk_preserves_day(self):
+        first = self.run_day()
+        sync = self.copy.sync
+        def folder_sync(path):
+            if Path(path).is_dir() and self.disk in Path(path).parents:
+                raise OSError
+            sync(path)
+        for fault, word in ((patch.object(os, "link", side_effect=OSError), "hard links"),
+                            (patch.object(self.copy, "sync", side_effect=folder_sync), "sync")):
+            with fault, self.assertRaisesRegex(self.copy.Stop, word):
+                self.run_day(1)
+            self.assertEqual(list(self.disk.iterdir()), [first])
+        self.disk.chmod(0o755)
+        with self.assertRaisesRegex(self.copy.Stop, "private"):
+            self.run_day(1)
+        self.disk.chmod(0o700)
+        with patch.object(shutil, "disk_usage", return_value=(100, 99, 1)), self.assertRaisesRegex(self.copy.Stop, "space"):
+            self.run_day(1)
+        self.copy.verify(first, self.copy.manifest(first)["files"])
+
+    def test_same_drive(self):
+        drive = self.disk/"drive"
+        (drive/"slaves").mkdir(parents=True)
+        (drive/"device").mkdir()
+        for name in ("p1", "p2"):
+            (drive/name).mkdir()
+            (drive/name/"partition").touch()
+        parts = [self.copy.drives(drive/name) for name in ("p1", "p2")]
+        self.assertEqual(parts, [{drive}, {drive}])
+        with patch.object(Path, "is_mount", return_value=True), patch.object(self.copy, "drives", side_effect=parts):
+            self.assertFalse(self.copy.mounted(self.root, self.disk))
+
+    def test_shared_parent(self):
+        mount = self.disk/"shared"
+        mount.mkdir()
+        mount.chmod(0o777)
+        folder = mount/"copy"
+        folder.mkdir(mode=0o700)
+        with self.assertRaisesRegex(self.copy.Stop, "private"):
+            self.copy.destination(self.root, folder, lambda *_: True)
+
+    def test_off_despite_old_status(self):
+        from hub import config
+        self.run_day()
+        (self.root/"config/hub.json").write_text("{}")
+        with patch.object(config, "ROOT", self.root):
+            store = SimpleNamespace(path=self.root/"data/hub.sqlite3")
+            self.assertIsNone(health.second_copy(store, 0))
+            (self.root/"data/second-copy.json").write_text("{")
+            self.assertIsNone(health.second_copy(store, 0))
+
+    def test_candidate(self):
+        from controller import setup
+        line = f"4 3 8:1 / {self.disk} rw - ext4 /dev/sample rw"
+        with (patch.object(setup, "ROOT", self.root), patch.object(Path, "read_text", return_value=line),
+              patch.object(self.copy, "mounted", return_value=True),
+              patch.object(shutil, "disk_usage", return_value=(10**11, 0, 20*10**9)) as space):
+            self.assertIsNone(setup.candidate("studio"))
+            space.return_value = (10**11, 0, 30*10**9)
+            self.assertEqual(setup.candidate("studio"), self.disk/"studio-copy")
+
+    def test_offer(self):
+        from controller import setup, workspaces
+        from hub import names
+        (self.root/"ops").mkdir()
+        (self.root/"ops/second_copy.py").touch()
+        folder = self.disk/"studio-copy"
+        path = self.root/"config/hub.json"
+        path.write_text('{"slug":"studio"}')
+        with (patch.object(setup.config, "spoken", "en"), patch.object(setup, "ROOT", self.root),
+              patch.object(setup, "SETTINGS", path),
+              patch.object(setup, "UNITS", self.units), patch.object(names, "SLUG", "studio"),
+              patch.object(setup, "candidate", return_value=folder),
+              patch.object(self.copy, "mounted", return_value=True),
+              patch.object(workspaces, "systemctl", return_value=0) as run,
+              patch.object(setup, "yes", return_value=False) as ask, patch.object(setup, "say") as say):
+            setup.copy_setup()
+            setup.copy_setup()
+            ask.assert_called_once()
+            run.assert_not_called()
+            self.assertFalse(folder.exists())
+            path.write_text('{"slug":"studio"}')
+            ask.return_value = True
+            # The settings fit, but the first unit does not. A rerun must still work.
+            sync = os.fsync
+            def full(fd):
+                if Path(f"/proc/self/fd/{fd}").resolve().parent == self.units:
+                    raise OSError("disk full")
+                sync(fd)
+            with patch.object(os, "fsync", full), self.assertRaises(OSError):
+                setup.copy_setup()
+            self.assertFalse((self.units/"studio-copy.service").exists())
+            run.assert_not_called()
+            setup.copy_setup()
+            self.assertEqual(setup.given()["copy_folder"], str(folder))
+            self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
+            with self.assertRaises(FileExistsError):
+                setup.write(self.units/"studio-copy.service", "another setup", exclusive=True)
+            self.assertIn(str(folder), (self.units/"studio-copy.service").read_text())
+            self.assertIn("Persistent=true", (self.units/"studio-copy.timer").read_text())
+            run.assert_any_call("enable", "--now", "studio-copy.timer")
+            self.run_day()
+            with patch("time.time", return_value=int((self.disk/self.today.isoformat()/"manifest.json").stat().st_mtime)+7200):
+                setup.copy_check(setup.given())
+            self.assertIn("2 h", str(say.call_args_list))
+            with patch.object(setup.config, "spoken", "zh"):
+                setup.copy_check(setup.given())
+                self.assertTrue(any(ord(c) > 127 for c in say.call_args.args[0]))
+
+            run.reset_mock()
+            say.reset_mock()
+            with patch.object(self.copy, "mounted", return_value=False):
+                setup.copy_setup()
+                run.assert_not_called()
+                self.assertIn("mount", str(say.call_args_list))
+
+    def test_guide(self):
+        commands = []
+        for name in ("README.md", "README.zh.md"):
+            guide = ((ROOT/"docs/public" if (ROOT/"tools/public_copy.py").exists() else ROOT)/name).read_text()
+            commands.append(guide.split("<!-- disk restore -->\n```bash\n")[1].split("```")[0])
+        self.assertEqual(*commands)
+        day = self.run_day()
+        home = self.disk.parent/"home"
+        home.mkdir()
+        subprocess.run(["bash", "-c", commands[0]], cwd=home, env=dict(os.environ, HOME=str(home)),
+                       input=f"{self.disk}\n{day.name}\n", text=True, check=True)
+        clone = home/"agent-hub"
+        self.assertEqual((clone/"data/hub.sqlite3").read_bytes(), self.db.read_bytes())
+        self.assertEqual((clone/"data/uploads/file").read_text(), "first")
+        self.assertTrue((clone/".work/keys/file").is_file())
+
     def test_restore_daily_files(self):
         import io
         from controller import seat, uploads
@@ -132,7 +265,7 @@ class Disk(unittest.TestCase):
         from controller import setup, workspaces
         from hub import names
         settings = self.root/"config/hub.json"
-        settings.write_text(json.dumps({"slug": "studio"}))
+        settings.write_text(json.dumps({"slug": "studio", "copy_folder": str(self.disk)}))
         installed = self.units/"systemd/user"
         with patch.multiple(setup, ROOT=self.root, UNITS=installed), patch.object(setup, "yes", return_value=True), \
                 patch.object(names, "SLUG", "studio"), patch.object(names, "SEAT", "studio-seat"), \
@@ -146,7 +279,7 @@ class Disk(unittest.TestCase):
         (installed/"other-hub.service").touch()
         # Run the same argument and directory selection as the scheduled job.
         with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.units)}), patch("sys.argv", ["copy", str(self.disk)]), \
-                patch.object(self.copy, "backup") as backup, patch("os.umask"), patch("os.nice"), \
+                patch.object(self.copy, "__file__", self.root/"ops/second_copy.py"), patch.object(self.copy, "backup") as backup, patch("os.umask"), patch("os.nice"), \
                 patch("os.sched_setaffinity"), patch("subprocess.run"):
             self.copy.main()
         self.units = backup.call_args.args[2]
@@ -388,6 +521,10 @@ class Disk(unittest.TestCase):
         self.assertEqual(speech["Restart"], "on-failure")
         self.assertEqual(command, [speech["WorkingDirectory"]+"/.work/speech/venv/bin/python", "-I", "-B", "controller/speech_engine.py"])
         self.assertTrue((ROOT/command[-1]).is_file())
+        # The recognizer must bind the same installation socket as its client.
+        engine = (ROOT/command[-1]).read_text()
+        self.assertIn("from controller.speech import PROMPT, SOCKET", engine)
+        self.assertNotRegex(engine, r"(?m)^SOCKET *=")
 
     def test_damaged_previous_file(self):
         prior = self.run_day()/"data/uploads/file"

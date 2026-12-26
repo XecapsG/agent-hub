@@ -11,8 +11,8 @@ import time
 from .closed import closed
 from .names import SETTINGS
 from .store import Problem, Store, require
-from .targets import BUILT_IN, TARGETS, whose
-from .usage import cached, lasts, remaining
+from .targets import BUILT_IN, TARGETS, private
+from .usage import cached, exhausted, lasts, remaining
 
 NAMES = {"claude": "Claude", "codex": "Codex"}
 # Nobody has changed the duty in this chat yet.
@@ -39,7 +39,7 @@ class Relieved(Exception):
 def kept(target):
     """Claude-only rules apply to every name of this folder, including closed projects."""
     folder = target.folder.name
-    return target.id in KEPT or folder in KEPT or bool(KEPT and not whose(folder).isdisjoint(KEPT))
+    return target.id in KEPT or private(folder, KEPT)
 
 
 def offered(seat):
@@ -101,7 +101,7 @@ def begin(db, seat, holder, why, actor, now=None, brief=None):
                       (seat, holder, why, now or time.time(), actor, brief)).lastrowid
 
 
-def ask(store, actor, seat, holder, seen):
+def ask(store, actor, seat, holder, seen, *, skip_brief=None):
     """The owner's tap. `seen` is the number the page showed, so a second tap or an old page changes nothing."""
     require(isinstance(seat, str) and seat in TARGETS and isinstance(holder, str) and holder in NAMES and type(seen) is int)
     if holder == "codex":
@@ -110,7 +110,9 @@ def ask(store, actor, seat, holder, seen):
                                    f"tell {BUILT_IN['host'].called}.")
     with store.db(True) as db:
         row = current(db, seat)
-        if row["id"] != seen:
+        # Both return buttons see the same shift number. Only the one shown during the brief may skip it.
+        changed = holder == "claude" and skip_brief is not None and skip_brief != (row["state"] == "ending")
+        if row["id"] != seen or changed:
             raise Problem(409, "The shift has just changed. See who is on duty now, then decide.")
         if holder == row["holder"]:
             raise Problem(409, f"{NAMES[holder]} is already on duty.")
@@ -161,7 +163,7 @@ def suggestion(store, now=None):
     if not low:
         return None
     window = max(low, key=lambda w: w["used"])
-    return {"kind": "low", "left": remaining(window["used"]), "window": window["label"], "reset": window.get("reset"), "at": account["at"]}
+    return {"kind": "low", "left": remaining(window["used"]), "window": window["label"], "reset": window.get("reset"), "at": window.get("observedAt", account["at"])}
 
 
 def view(store, seat, now=None):
@@ -186,7 +188,8 @@ def quota(store, provider, now):
     if not account or not account["windows"]:
         return None
     active = [w for w in account["windows"] if not w.get("reset") or w["reset"] > now]
-    window = max(active or account["windows"], key=lambda w: w["used"])
+    current = [w for w in active if lasts(provider, account, w) > now or exhausted(w, account, now)]
+    window = max(current or active or account["windows"], key=lambda w: w["used"])
     until = lasts(provider, account, window)
     return {"left": remaining(window["used"]), "window": window["label"], "reset": window.get("reset"), "at": window.get("observedAt", account["at"]),
             "old": until <= now, "until": until}

@@ -67,6 +67,12 @@ export const starter=text=>["The workspace is new and has no tasks yet","The con
 // A picture without a name of its own gets one from the server. Any other name was given by a person or an AI.
 export const called=name=>["Picture","Generated picture"].includes(name)?say(name):name;
 
+// Project files can have names Windows cannot save. Keep the original path for the request.
+export function downloadName(name){
+  const clean=name.replace(/[\\/:*?"<>|\x00-\x1f]/g,"_");
+  return /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9\u00b9\u00b2\u00b3]) *(?:\.|$)/i.test(clean)?"_"+clean:clean;
+}
+
 export function seatName(t){if(t.name===t.title+" controller")t.name=tr`${t.title} controller`;}
 
 if(!english){
@@ -88,7 +94,37 @@ globalThis.document?.documentElement.classList.remove("translating");
 
 // ---- dates, the same in every part of the page
 
-const lang=(chinese,other)=>new Intl.DateTimeFormat(locale,english?{hourCycle:"h23",...other}:{hour12:false,...chinese});
+// A sleeping phone can wake up in another zone. Intl keeps the zone it was created in.
+let zone=new Intl.DateTimeFormat().resolvedOptions().timeZone;
+globalThis.document?.addEventListener?.("visibilitychange",()=>{
+  if(!document.hidden)zone=new Intl.DateTimeFormat().resolvedOptions().timeZone;
+});
+export function deviceFormat(language,options){
+  let saved,formatter;
+  function current(){
+    if(!formatter||saved!==zone){
+      formatter=new Intl.DateTimeFormat(language,options);
+      saved=zone;
+    }
+    return formatter;
+  }
+  return {get format(){return current().format;},formatToParts:at=>current().formatToParts(at),resolvedOptions:()=>current().resolvedOptions()};
+}
+// Does this wall time come twice, because summer time ends?
+const twice=at=>{
+  const d=new Date(at??Date.now()),offset=d.getTimezoneOffset();
+  // Try the offset on either side of the change. Some clocks move by half an hour.
+  return [-1,1].some(day=>{
+    const other=new Date(+d+day*86400000).getTimezoneOffset();
+    return other!==offset&&new Date(+d+(other-offset)*60000).getTimezoneOffset()===other;
+  });
+};
+const lang=(chinese,other)=>{
+  const options=english?{hourCycle:"h23",...other}:{hour12:false,...chinese},plain=deviceFormat(locale,options);
+  if(!other.hour)return plain;
+  const zoned=deviceFormat(locale,{...options,timeZoneName:"shortOffset"});  // Only there, or every line of a chat would name the zone.
+  return {format:at=>(twice(at)?zoned:plain).format(at),formatToParts:plain.formatToParts,resolvedOptions:plain.resolvedOptions};
+};
 const short={hour:"2-digit",minute:"2-digit"},day={month:"short",day:"numeric"};
 export const formats={
   time:lang(short,short),

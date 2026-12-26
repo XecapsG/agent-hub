@@ -17,7 +17,8 @@ export async function accountsPage(){
   root.className="accounts-page";
   root.innerHTML=`<section class="card stack welcome" hidden><h2>${tr`Connect your AI first`}</h2>
       <p>${tr`The Hub uses your AI accounts on this server. Only Claude can be the controller today. Connect it first so your chats get replies. The others can wait.`}</p>
-      <ol><li>${tr`Open the install page on the card below and install the program on this server.`}</li><li>${tr`Copy the sign-in command from the card, run it in a terminal on the server and follow what it says.`}</li><li>${tr`Come back and press “Check again”.`}</li><li>${tr`Start the services of your chats:`}<div class="starts"></div></li></ol></section>
+      <ol><li>${tr`Open the install page on the card below and install the program on this server.`}</li><li>${tr`Copy the sign-in command from the card, run it in a terminal on the server and follow what it says.`}</li><li>${tr`Come back and press “Check again”.`}</li></ol></section>
+    <section class="card stack" hidden><b>${tr`Start the services of your chats:`}</b><div class="starts"></div></section>
     <section>
     <div class="section-head"><h2>${tr`Providers`}</h2><button class="primary verify">${tr`Check again`}</button></div>
     <p>${tr`Pick a provider, then finish the official sign-in in a terminal on the server. Signing in on a website only covers that website, not the server.`}</p>
@@ -29,7 +30,10 @@ export async function accountsPage(){
       <p>${tr`A new account does not move existing Codex chats to another provider. To set which role uses which model, effort and context, go to`} <a href="#rules">${tr`Rules → Assignment settings`}</a>${tr`. `}</p>
     </section>`;
   const verify=root.querySelector(".verify"),status=root.querySelector("[role=status]");
+  const starts=root.querySelector(".starts");
+  let settingUp=false;
   async function load(check){
+    starts.parentElement.hidden=true;
     verify.disabled=true;
     status.textContent=check?tr`Asking the clients…`:tr`Checking the clients…`;
     try{
@@ -67,7 +71,11 @@ export async function accountsPage(){
         grid.append(card);
       }
       root.querySelector(".welcome").hidden=!data.alone;
-      root.querySelector(".starts").innerHTML=data.start.map(line=>`<code>${esc(line)}</code>`).join("");
+      const lead=data.providers.find(p=>p.role==="controller");
+      root.querySelector(".welcome li").hidden=!!lead?.installed;
+      if(data.alone)settingUp=true;
+      starts.parentElement.hidden=!(settingUp&&data.start.length&&lead?.phase==="ready");
+      starts.innerHTML=data.start.map(line=>`<code>${esc(line)}</code>`).join("");
       status.textContent=(check?tr`Checked every sign-in that can be checked`:tr`Only checked which clients are installed`)+" · "+when(data.at);
     }catch(e){if(e.away&&!check)throw e;status.textContent=e.name==="Error"?e.message:tr`Cannot check right now. Please try again later.`;}
     finally{verify.disabled=false;}

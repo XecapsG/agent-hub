@@ -3,6 +3,7 @@ import {english,formats,say,tr} from "./lang.js";
 import {ago,answer,esc,reading} from "./ui.js";
 
 const names={claude:"Claude",codex:"Codex"};
+const stages={asked:0,on:1,ending:2};
 // The name belongs to the seat. Where the duty can change, the AI that wrote a message stands beside it.
 export const writer=(by,seat,offered)=>by==="hub"?tr`System note`:by==="codex"?seat+" · "+tr`Codex standing in`:offered&&names[by]?seat+" · "+names[by]:seat;
 
@@ -18,14 +19,16 @@ function why(s){
   return tr`Claude has only ${s.left}% of its quota left (${say(s.window)}${until(s.reset)})`;
 }
 // What is shown, and what one tap does, for each step of a change.
-function words({holder,state,suggest}){
+function words({holder,state,suggest,since}){
+  const start=since?" · "+tr`since ${clock.format(since*1000)}`:"";
   if(holder==="codex"){
     if(state==="asked")return [tr`Handing over to Codex…`,tr`Stay with Claude`,"claude"];
-    if(state==="ending")return [tr`Codex is writing its handover note…`,tr`Switch now, do not wait`,"claude"];
-    return [tr`Codex is standing in`+" · "+tr`only prepares changes, never merges or deploys`,tr`Bring Claude back`,"claude"];
+    if(state==="ending")return [tr`Codex is writing its handover note…`+start,tr`Switch now, do not wait`,"claude"];
+    return [tr`Codex is standing in`+start+" · "+tr`only prepares changes, never merges or deploys`,tr`Bring Claude back`,"claude"];
   }
   // With little left Claude still works, so that is only said. Being turned away is what stands out.
-  const now=suggest?.kind==="low"?`${tr`Claude is on duty`} · ${tr`${suggest.left}% of quota left. Codex can stand in when it runs out`}`:suggest?tr`${why(suggest)}. Codex can stand in`:tr`Claude is on duty`;
+  const claude=tr`Claude is on duty`+start;
+  const now=suggest?.kind==="low"?`${claude} · ${tr`${suggest.left}% of quota left. Codex can stand in when it runs out`}`:suggest?tr`${why(suggest)}. Codex can stand in`:claude;
   return [state==="asked"?tr`Handing back to Claude…`:now,tr`Ask Codex to stand in`,"codex"];
 }
 
@@ -40,6 +43,8 @@ export function dutyLine(target,before,report,changed,named){
   const [,label,button]=el.children;
   function show(duty){
     if(!duty)return;
+    // A status poll started before a tap can arrive after its reply.
+    if(shown&&(duty.number<shown.number||duty.number===shown.number&&stages[duty.state]<stages[shown.state]))return;
     const moved=shown&&shown.holder!==duty.holder,first=duty.offered&&!shown?.offered;
     shown=duty;
     el.hidden=!duty.offered;
@@ -57,7 +62,7 @@ export function dutyLine(target,before,report,changed,named){
       return;
     }
     button.disabled=true;
-    try{show(await ask(target,"claude",shown.number));}
+    try{show(await ask(target,shown.state==="ending"?"finish":"claude",shown.number));}
     catch(err){report(err.message);}
     finally{button.disabled=false;}
   };
@@ -77,6 +82,11 @@ export async function shiftDialog({target,done},{modal,sheet,panel,toast,guarded
     throw error;
   });
   if(!current())return;
+  if(info.holder==="codex"||info.offered===false){
+    sheet.close();
+    done(info);
+    return;
+  }
   const ready=info.login==="ready";
   modal(tr`Ask Codex to stand in`,`<div class="stack shift-form">
     ${info.suggest?`<p>${tr`${esc(why(info.suggest))}.`}</p>`:""}

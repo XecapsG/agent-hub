@@ -1,6 +1,6 @@
 // The page Files: one button for each project, its files as folders that open, and one file beside them. hub/files.py
 import {many,tr} from "./lang.js";
-import {api,esc,empty,ago,bytes,scrollStrip,when} from "./ui.js";
+import {searchFor,api,esc,empty,ago,bytes,scrollStrip,when} from "./ui.js";
 
 const MOST=200;
 // Stays while the page is open, so that coming back shows the same place.
@@ -28,7 +28,7 @@ const inside=node=>[...node.folders].sort((a,b)=>byName(a[0],b[0])).map(([name,f
   node.files.sort((a,b)=>byName(a.name,b.name)).map(file=>fileRow(file,file.name)).join("");
 const why={
   private:tr`Only Claude may read this project, so its files are not shown here.`,
-  broken:tr`The stand-in settings of this project cannot be read. Please tell the server’s controller. No files are shown until they are repaired.`,
+  broken:tr`The stand-in settings of this project cannot be read. Please tell the host controller. No files are shown until they are repaired.`,
   none:tr`Not a Git repository yet`,
   foreign:tr`Its Git folder lies in another project or elsewhere, so it is not shown here.`,
   error:tr`This repository cannot be read`,
@@ -83,11 +83,14 @@ export async function filesPage(focus,toast){
     for(const b of list.querySelectorAll("[data-id]"))b.setAttribute("aria-current",b.dataset.id===chosen);
   }
   function drawList(){
-    const words=kept.query.toLowerCase().split(/\s+/).filter(Boolean);
-    if(data.state!=="open"){list.innerHTML=empty(why[data.state]||why.error);search.hidden=true;return;}
+    const query=kept.query.trim();
+    if(data.state!=="open"){
+      list.innerHTML=data.state==="broken"?`<button type="button" class="soft" data-go="chat/host">${esc(why.broken)}</button>`:empty(why[data.state]||why.error);
+      search.hidden=true;return;
+    }
     search.hidden=false;
-    if(words.length){
-      const found=data.files.filter(f=>{const path=f.path.toLowerCase();return words.every(word=>path.includes(word));});
+    if(query){
+      const matches=searchFor(query),found=data.files.filter(f=>matches([f.path]));
       list.innerHTML=(found.slice(0,MOST).map(f=>fileRow(f,f.path)).join("")||empty(tr`No file matches`))+(found.length>MOST?`<p class="meta">${tr`${found.length-MOST} more`}</p>`:"");
     }else{
       const left=[data.more?tr`${data.more} more`:"",data.hidden?tr`${data.hidden} hidden`+" · "+tr`keys, databases, records of chats and private folders`:""].filter(Boolean).join(" · ");

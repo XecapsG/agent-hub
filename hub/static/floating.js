@@ -228,7 +228,7 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
         line.textContent=text;last.classList.toggle("tail",!!tail);
       }
     }
-    if(root){
+    if(root&&controllerStatus(held).answerId===undefined){
       // Answers carry the time they were written, so reading them again after a reconnect is not news.
       const at=Math.max(0,...[...root.querySelectorAll(".bubble.agent")].slice(-6).map(b=>Number(b.dataset.stamp)||0));
       if(at>newest&&newest&&!seen(held))fresh.add(held);
@@ -289,7 +289,7 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
   }
   select.onchange=()=>choose(select.value);
   // The end of a drag is not a click.
-  last.onclick=()=>{if(!slid)open(held);};
+  last.onclick=e=>{if(!slid||!e.detail)open(held);};
   box.addEventListener("click",e=>{
     const what=e.target.closest("[data-act]")?.dataset.act;
     if(what==="shut")shut();
@@ -322,14 +322,16 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
   });
   document.addEventListener("workstatus",()=>{
     for(const {id} of targets){
-      const {state:now}=controllerStatus(id);
+      const {state:now,answerId}=controllerStatus(id);
       if(!["idle","active"].includes(now))continue;
-      // Silence is no answer.
-      if(was[id]==="active"&&now==="idle"&&linkFor(id)?.there!==false){
+      // Only older streams need the change from busy to idle as a signal.
+      const answered=answerId===undefined?was[id]==="active"&&now==="idle"&&linkFor(id)?.there!==false:
+        typeof was[id]==="number"&&answerId>was[id];
+      if(answered){
         helper.done(id);
         if(!seen(id))fresh.add(id);
       }
-      was[id]=now;
+      was[id]=answerId??now;
     }
     later();
   });

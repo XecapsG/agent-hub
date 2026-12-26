@@ -50,11 +50,21 @@ export const ready=Promise.race([counted,new Promise(done=>{timer=setTimeout(()=
 const full=new Map(),saved=new Map();  // Places whose words this browser did not take, and the last line it took.
 export function kept(){for(const [place,value] of [...full])write(place,value);return !full.size;}
 // Form values go straight to their controls. Keep cleanup history outside those values.
-const OPENED=Date.now(),formCopies=new Map();
+// Closed tabs share an order even if the device clock was set back between edits.
+const ORDER=HUB+"-draft-order";
+function nextStamp(){
+  try{return Math.max(Date.now(),(Number(localStorage.getItem(ORDER))||0)+1);}
+  catch{return Date.now();}
+}
+const OPENED=nextStamp(),formCopies=new Map();
 export function write(place,value){
   try{
     if(value==null)localStorage.removeItem(ROOT+me+"/"+place);
-    else localStorage.setItem(ROOT+me+"/"+place,JSON.stringify({at:Date.now(),value,older:formCopies.get(place)}));
+    else{
+      const at=nextStamp();
+      localStorage.setItem(ROOT+me+"/"+place,JSON.stringify({at,value,older:formCopies.get(place)}));
+      try{localStorage.setItem(ORDER,at);}catch{/* The draft itself fit. */}
+    }
     full.delete(place);
     if(value==null&&!place.startsWith("chat/"))saved.delete(place);
     else saved.set(place,value==null?"null":JSON.stringify(value));
@@ -129,9 +139,16 @@ function migrate(){
     prior.set(place,done);
     write(place,value);
   }
+  // A project name can end in -own too. Only the old translation record has a list of pairs.
+  const translation=key=>{
+    const data=parsed(old(key));
+    return Array.isArray(data?.pairs)?data:null;
+  };
   for(const key of Object.keys(sessionStorage)){
-    const chat=key.startsWith(HUB+"-draft-")&&!key.endsWith("-own")&&key.slice(HUB.length+7);
-    if(chat)move("chat/"+chat,{own:parsed(old(key+"-own")),text:old(key),files:[]},()=>{drop(key);drop(key+"-own");});
+    const chat=key.startsWith(HUB+"-draft-")&&key.slice(HUB.length+7);
+    if(!chat||old(key)==null||key.endsWith("-own")&&translation(key))continue;
+    const own=translation(key+"-own");
+    move("chat/"+chat,{own,text:old(key),files:[]},()=>{drop(key);if(own)drop(key+"-own");});
   }
   const project=HUB+"-new-project",draft=parsed(old(project));
   if(draft)move("new-project",draft,()=>drop(project));

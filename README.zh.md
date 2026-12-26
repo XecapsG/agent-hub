@@ -2,11 +2,15 @@
 
 [English](README.md) · [更新了什么](CHANGELOG.zh.md)
 
-把自己服务器上干活的所有 AI Agent 放进同一个页面。
+Agent Hub 让一个人在同一页管理多个项目的 AI 对话、任务和待决定的事。
+运行需要 Linux、Git 和 Python 3.12 或更新版本，演示不用账号。
+实际对话需要你自己的 Claude Code 账号，消息会发给 Claude，Hub 把对话记录和文件保存在本机的 `data/` 目录。
 
 **[看 B 站视频：一页之间，五个 AI 都成了我的打工人](https://www.bilibili.com/video/BV1mRUSzbEbd)**
 
 ![和一个项目的总控对话。左边是它的帮手和各自忙了多久，上面是各个账号和所有项目](docs/pictures/chat.webp)
+
+截图来自英文演示。这个版本不含语音识别，图中的麦克风按钮已隐藏。
 
 每个项目有一个和你对话的 AI，叫**总控**。它把活分给帮手，维护任务板，遇到该你定的事就来问你。几个项目同时在做，你也能看清：
 
@@ -18,7 +22,7 @@
 
 ## 一分钟先看看
 
-需要 Linux、Git 和 Python 3.12 或更新的版本，[Windows 可以用 WSL 2](#在-windows-上)，不支持在 macOS 上运行服务端。Ubuntu 24.04、Debian 13、Fedora 40 和更新的系统自带这样的 Python，运行 `/usr/bin/python3 --version` 就能看到版本。Hub 本身不用装别的包，也不需要任何账号。
+[Windows 可以用 WSL 2](#在-windows-上)，不支持在 macOS 上运行服务端。Ubuntu 24.04、Debian 13、Fedora 40 和更新的系统自带这样的 Python，运行 `/usr/bin/python3 --version` 就能看到版本。演示不用装别的包。
 
 ```
 git clone https://github.com/XecapsG/agent-hub.git
@@ -37,7 +41,7 @@ Its projects, chats and numbers are invented. It connects to no AI, account or n
 
 接着自己在浏览器里打开这个地址。换端口加 `--port 8191`。如果演示开在远处的服务器上，先在自己电脑上运行 `ssh -L 8190:127.0.0.1:8190 you@server`，再在自己电脑上打开同一个地址。
 
-这是完整的页面，但项目、对话、数字、设备，连时钟都是编的，回答来自事先写好的脚本。内容用哪种语言，在启动时就定了：写 `--lang zh` 是中文，不写是英文。设置里的语言开关只换页面本身的文字。这一页的图都来自英文的演示。
+项目、对话、数字、设备，连时钟都是编的，回答来自事先写好的脚本。演示不支持上传壁纸、AI 翻译或设备登录。内容用哪种语言，在启动时就定了：写 `--lang zh` 是中文，不写是英文。设置里的语言开关只换页面本身的文字。
 
 **头五分钟可以这样看：**
 
@@ -46,7 +50,7 @@ Its projects, chats and numbers are invented. It connects to no AI, account or n
 3. **打开上面的“任务”**，看谁在做什么。点一个任务能看到它的经过。
 4. **打开左下角的“设置”**（手机上先点菜单按钮）：语言、壁纸、AI 账号都在里面。
 
-`bin/hub demo --export 文件夹` 把同一个演示写成普通文件，中英文都在里面。放到任何能放网页的地方就能打开，比如 GitHub Pages，不用服务器。
+`bin/hub demo --export 文件夹` 把演示写成普通文件，中英文都在里面，默认用简笔小人。请选择新目录或空目录来存放 `index.html` 和配套文件。用 HTTPS 或 localhost 提供这些静态文件，比如放在 GitHub Pages 上，不用启动 Hub。静态演示不接受文件上传。
 
 ## 在 Windows 上
 
@@ -100,13 +104,13 @@ AI 的问题不会淹没在对话里。每一条都写明为什么要定、花�
 
 ### 插件“中英互译”：你说中文，AI 用英文干活
 
-**有什么用。** 同样的内容，写成英文用的 Token 通常少一些，翻译本身也要用一点。你照样说中文、读中文：你打的中文会写成英文提示词再发出去，原话跟着消息一起保留；AI 用英文写的回答、问题和任务在页面上显示成中文，点一下可以看原文。两半各有一个开关，可以只用一半。
+**有什么用。** 同样的内容，写成英文用的 Token 通常少一些，翻译本身也要用一点。你照样写中文、读中文：你打的中文会写成英文提示词再发出去，原话跟着消息一起保留；AI 用英文写的回答、问题和任务在页面上显示成中文，点一下可以看原文。两半各有一个开关，可以只用一半。
 
-**怎么打开。** 在 Hub 自己的对话里打开“设置 → 插件”，点一下开关，页面马上就变。也可以在终端运行 `bin/hub plugin language on`。第一次运行 `bin/hub setup` 选了中文的话，它会问你一次。打开“AI 写英文，我读中文”以后，每个对话从下次启动起用英文写。
+**怎么打开。** 在 Hub 自己的对话里打开“设置 → 插件”，点一下开关，页面马上就变。也可以在终端运行 `bin/hub plugin language on`。用命令开关后要刷新已打开的页面。第一次运行 `bin/hub setup` 选了中文的话，它会问你一次。打开“AI 写英文，我读中文”以后，每个对话从下次启动起用英文写。
 
 **谁会看到这些文字。** 填了 DeepSeek 的密钥（`bin/hub setup deepseek`），就由它的 API 翻译，文字会发给 DeepSeek。没有密钥就都由 Claude 翻译，文字会发给 Claude，算在它的额度里。有密钥时，如果 DeepSeek 没有回答，你写的话也会交给 Claude。标明是代码的内容两家都不发。写进 `config/hub.json` 里 `claude_only` 的项目只交给 Claude。
 
-**花多少钱。** DeepSeek 按量收费，卡片上写着近 24 小时用了多少。把 AI 写的变成中文，24 小时最多花 3 美元，到了就先显示英文。Claude 翻译的算在你的订阅额度里。
+**花多少钱。** DeepSeek 按量收费，卡片上写着近 24 小时用了多少。把 AI 写的内容译成中文时，近 24 小时的估算费用达到 $3 就暂停新的 DeepSeek 翻译。已经开始的翻译仍会计费，总额可能超过 $3。你发出的提示词另计。Claude 翻译的算在你的订阅额度里。
 
 **怎么关掉。** 还是那个开关，或者 `bin/hub plugin language off`。如果是在 `bin/hub setup` 里打开的，AI 的语言也设成了英文，想让它们用中文写，就把 `config/hub.json` 里的 `language` 写成 `"Simplified Chinese"`，再重启 Hub 和对话。
 
@@ -127,7 +131,7 @@ AI 的问题不会淹没在对话里。每一条都写明为什么要定、花�
 
 ### 每个账号还剩多少
 
-每个账号的额度、恢复时间，以及用得是不是比日子过得快。下面是各项目最近一小时、一天或一周用的 Token。数字来自这些 AI 程序在本机留下的记录，只取数量、时间、模型名和文件夹，从不取文字。Grok 的读数要自己填。
+页面会显示能查到的额度和恢复时间，每周的用量可以对照剩余时间看。DeepSeek 显示余额，没有恢复时间。下面是各项目最近一小时、一天或一周用的 Token。数字来自这些 AI 程序在本机留下的记录，只取数量、时间、模型名和文件夹，从不取文字。Grok 的读数要自己填。
 
 ![Claude、Codex、Gemini、Grok 和 DeepSeek 的额度卡片](docs/pictures/usage.webp)
 
@@ -149,7 +153,9 @@ AI 的问题不会淹没在对话里。每一条都写明为什么要定、花�
 
 ### 手机上
 
-同一个页面，功能都在。先设好[私人入口](docs/security.md#ways-to-reach-the-hub)：在手机上，`127.0.0.1` 指的是手机自己。在服务器上运行 `bin/hub login`，用手机浏览器打开链接、扫二维码或输入短码。每个浏览器各登录一次。400 天没有打开，或者清除了浏览器数据，就要重新登录。没有网络时页面会说明，网络回来后，没发出去的消息会自己发出。菜单里有一个“强光下看”的开关。
+先设好[私人入口](docs/security.md#ways-to-reach-the-hub)：在手机上，`127.0.0.1` 指的是手机自己。在服务器上运行 `bin/hub login`，用手机浏览器打开链接、扫二维码或输入短码。每个浏览器各登录一次。400 天没有打开，或者清除了浏览器数据，就要重新登录。设备丢失时，在另一台已登录的设备上打开“设置 → 设备”，点“移除”，四秒内点“再点一次”。确认设备已从列表消失，再按[设备丢失指南](docs/security.md#a-computer-is-lost)处理。
+
+断网时请保持对话打开，不要改动消息。恢复连接后最多自动重试 3 次。再次发送前先查看对话。菜单里有一个“强光下看”的开关。
 
 <p align="center">
   <img src="docs/pictures/phone-chat.webp" width="300" alt="手机上的对话，有前后对比图和一张表">
@@ -180,7 +186,7 @@ Hub 自己不带 AI，也不卖 AI，用的是你在服务器上登录的账号�
 | Claude | **对话由它来答**，所以先接它 | `claude auth login` |
 | Codex | 当助手，也能替 Claude 代班 | `codex login --device-auth` |
 | Gemini | 当助手 | `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy login --no-browser` |
-| Grok | 当助手 | `grok login --device-auth` |
+| Grok | 当助手 | `grok-xai login --device-auth` 或 `grok login --device-auth` |
 | DeepSeek | 当助手，按量付费 | `bin/hub setup deepseek` |
 
 每家的程序要你自己从官方页面安装，也由你自己在终端或浏览器里登录。`bin/hub setup` 会替你打开这些登录，`bin/hub setup claude` 只接一家。页面的“设置 → AI 账号”里能看到每个账号的状态。Hub 从不接触这些程序的密码、验证码或令牌。只有 DeepSeek 的密钥要在 setup 里输入，存在只有你能读的文件里。官方安装页和怎样再加一家，见 [docs/providers.md](docs/providers.md)（英文）。
@@ -189,7 +195,7 @@ Hub 自己不带 AI，也不卖 AI，用的是你在服务器上登录的账号�
 
 - 总控用 Claude Code 的 `auto` 权限模式：执行命令之前不会问任何人。一律拒绝的有 `sudo`、`su`、`pkexec` 和 `doas`。
 - 它用的是你 Claude 账号的额度，默认是 Opus 5.6、强度 `xhigh`，两样都能在页面上改。setup 建好的对话会等你的第一条消息，在那之前不花额度。
-- 想让 Codex 代班才需要 Codex。Hub 自己的工具给已配置的项目打开的 Codex 会话，能读写你所有的文件，不只是项目的文件夹。需要代班的话，写一份 `config/stand-in.json`，按项目列出 Codex 不能看的文件，例子在 `demo/config/stand-in.json`。没写进去的项目不能代班。
+- Codex 可选。对于带自定义 `code` 模块的项目，`bin/codex-window` 加上 `--standby` 可能让 Codex 读写你所有的文件。要限制助手或审查员的权限，请同时使用 `--workspace-only` 和 `--folder`。需要代班的话，写一份 `config/stand-in.json`，按项目列出 Codex 不能看的文件，例子在 `demo/config/stand-in.json`。没写进去的项目不能代班。
 
 AI 给你写字用的语言由 `config/hub.json` 里的 `language` 决定，和页面的语言是分开的。
 
@@ -213,7 +219,7 @@ AI 给你写字用的语言由 `config/hub.json` 里的 `language` 决定，和�
  one process per chat                 in the folder of the project
 ```
 
-- 服务器只用 Python 标准库。除了附件和你自己的壁纸，所有内容都在一个 SQLite 文件 `data/hub.sqlite3` 里。附件和壁纸放在它旁边，数据库每天的备份在 `data/backups`。
+- 服务器只用 Python 标准库。对话、计划和汇报存在 SQLite 文件 `data/hub.sqlite3` 里。请备份整个 `data/` 目录，包括附件、壁纸和每日数据库副本（`data/backups`）。另存 `config/hub.json` 和各项目目录，任务板在项目里。
 - 页面是普通的 HTML、CSS 和 JavaScript，不用编译，也不从别处加载东西。
 - 页面和对话是分开的进程。重启页面时，AI 照样干活。
 - 每个项目自己维护任务板，就是它文件夹里的 `agents/board.json`（`agents` 是设置里的 `slug`）。页面只读，不写。
@@ -228,7 +234,6 @@ AI 给你写字用的语言由 `config/hub.json` 里的 `language` 决定，和�
 
 ## 还缺什么
 
-- **语音输入。** 页面能录音，也有按钮，但配套的语音识别不在这个版本里。
 - **iPhone。** 手机页面是在 Chrome 和 Safari 的内核里按手机大小检查的，没有在真的 iPhone 上试过。
 - **多人使用。** 一台服务器只给一个人用。
 - **会动的小人。** 每家 AI 的小人现在是几张不动的图，按状态换。
@@ -241,3 +246,60 @@ AI 给你写字用的语言由 `config/hub.json` 里的 `language` 决定，和�
 ## 许可证
 
 代码用 [MIT](LICENSE)。壁纸、头像和小人用 [CC BY-NC-SA 4.0](LICENSE-PICTURES.md)，人物照 [ZipZipPipe](https://space.bilibili.com/4168597) 的设计再创作，其中鲸鱼娘来自 [@上善无形](https://space.bilibili.com/4456176) 的原创角色。Claude、Codex、Gemini、Grok、DeepSeek 是各家公司的名字，这个项目和它们没有关系。
+
+## 每天备份到另一块磁盘
+
+请自己挂载可信的 Linux 磁盘并安排写入权限。用 ext4 或 XFS，挂载路径不要有空格。
+在用 Git 克隆的目录里运行 `bin/hub setup`。需要用户服务、`ionice` 和足够的空间。请留给向导创建 `agents-copy`（或 `SLUG-copy`）目录。找到合适的磁盘时向导会问一次。
+文件和签名密钥都是明文，能保管好磁盘才选是。记下显示的目录，它保存在
+`config/hub.json` 的 `copy_folder`。选否会记为 `false`，去掉这一项才会再问。
+每天世界时 11:30 备份，关机错过会补做。用 `bin/hub setup --check` 看上次成功是多久前。
+
+保留最近有备份的 14 天，以及最近有备份的 8 周和 12 个月里每周和每月的最后一份。其余旧备份会自动清理。需要长期保留的日期请另存。
+
+每份包含最近完成的每日数据库、附件、壁纸、影片、安装包、设置、私有规则、暂停状态、
+交接、签名密钥、用户服务和已提交的 Git 历史。数据库之后的改动可能丢失。项目和没提交的代码
+请另存。AI 和设备都要重新登录。不同日期可能共用文件，不要改备份。
+
+磁盘没挂载、同一块盘的另一个分区、空间不足或别人能读都会停下。复制后至少留出 20 GB 或
+全盘的 5%，取较大值。目录应属于你，权限为 700，上级目录不能让别人写。有些 U 盘不支持权限、硬链接或目录同步，
+请换盘。保留旧备份，接回原盘或从别处腾空间。用 `systemctl --user status agents-copy.service`
+看原因，把 agents 换成你的 slug。
+
+### 在新电脑上恢复
+
+用全新的 Linux 主目录和 Bash，先备好 Git、Python 3.12 和 ionice。不要启动 AI。
+尽量只读挂载可信的原盘。能改脚本的人也能改校验值。依次输入备份目录的完整路径和
+出事前的日期（年-月-日）。任何一步报错就停下。
+
+<!-- disk restore -->
+```bash
+(
+set -eu
+umask 077
+cd "$HOME"
+read -r -p 'Copy folder  ' disk
+read -r -p 'Day YYYY-MM-DD  ' day
+[[ $disk = /* && $day =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || exit 1
+test ! -e agent-hub && test ! -L agent-hub || exit 1
+mkdir hub-rescue
+/usr/bin/python3 -I -B "$disk/$day/second_copy.py" "$disk" --restore "$day" "$HOME/hub-rescue"
+git clone hub-rescue/hub.bundle agent-hub
+git -C agent-hub fsck --full
+for name in config private data .work; do
+    if test -d "hub-rescue/$name"; then cp -a "hub-rescue/$name" agent-hub/; fi
+done
+cd agent-hub
+set -- data/backups/hub-????-??-??.sqlite3
+test "$#" = 1 && test -s "$1" || exit 1
+for file in data/hub.sqlite3{,-wal,-journal,-shm}; do
+    test ! -e "$file" && test ! -L "$file" || exit 1
+done
+install -m 600 "$1" data/hub.sqlite3
+)
+```
+
+保留 `~/hub-rescue`，核对里面的服务文件。把项目放回原处，检查
+`~/agent-hub/config/hub.json` (`address`)、登录方式和暂停状态。磁盘就绪前不要开定时器 (`"copy_folder": false`)。
+核对未完成的任务和待发送的消息后，运行 `cd ~/agent-hub`，再运行 `bin/hub setup`
+重新登录并设置服务。检查最近的对话和附件。拿不准就不要重发。

@@ -63,7 +63,7 @@ POLISH = ASK.replace("It is mostly Chinese, often written down by speech recogni
                      "It is spoken English of somebody whose first language is Chinese, written down by speech recognition, with filler words, restarts, "
                      "small mistakes and wrongly heard words. Change only what is needed to make it clear and correct.")
 # A number, and what it is counted in: 2.5 \u4e07 is 25,000.
-FIGURE = re.compile(r"(\d+(?:\.\d+)*)(?:[ -]?(\u5343\u4e07|\u767e\u4e07|\u5343|\u4e07|\u4ebf|thousand|million|billion|[kKM]\b))?")
+FIGURE = re.compile(r"(\d+(?:\.\d+)*)(?:[ -]?(\u5343\u4e07|\u767e\u4e07|\u5343|\u4e07|\u4ebf|(?i:thousand|million|billion)|[kKM]\b))?")
 UNITS = {"\u5343\u4e07": 1e7, "\u767e\u4e07": 1e6, "\u5343": 1e3, "\u4e07": 1e4, "\u4ebf": 1e8, "thousand": 1e3, "million": 1e6, "billion": 1e9, "k": 1e3, "K": 1e3, "M": 1e6}
 SPELT = {1: "one|once|first|single", 2: "two|twice|second|double|both|pair|couple", 3: "three|third|triple", 4: "four|fourth|quarter", 5: "five|fifth", 6: "six|sixth",
          7: "seven|seventh", 8: "eight|eighth", 9: "nine|ninth", 10: "ten|tenth", 11: "eleven|eleventh", 12: "twelve|twelfth", 15: "fifteen|quarter", 20: "twenty", 30: "thirty|half",
@@ -83,6 +83,12 @@ CAME = re.compile(r"\u4e0d[\u8981\u4f1a\u80fd\u53ef\u8bb8]|\u6ca1\u6709|\u52ff|\
 DENIED = {"zh": (re.compile(r"(?<![\u5dee\u8981])\u4e0d(?![\u8fc7\u540c\u65ad\u5c11\u4e45\u4ec5\u4f46\u7ba1\u7136\u9519\u6b62\u5bf9\u8d85\u591a]|[\u8981\u80fd\u53ef]\u8d85\u8fc7)|\u6ca1(?!\u95ee\u9898|\u4e8b)|(?<![\u7279\u5206\u7ea7\u533a\u4e2a\u7c7b])\u522b(?![\u7684\u4eba\u5904\u540d\u5885])|\u52ff|\u7981\u6b62|\u672a(?!\u6765)"), re.compile(r"[\u4e0d\u6ca1\u522b\u52ff\u672a\u65e0\u975e\u514d\u505c\u5426]|\u7981\u6b62|\u62d2\u7edd|\u53d6\u6d88|\u53ea|\u5931\u8d25|\u7b97\u4e86")),
           "en": (re.compile(r"\b(?:not|never|cannot|nothing|nobody|none)\b|\bno (?=[a-z]+ (?:was|were|is|are)\b)|n['’]t\b", re.I),
                  re.compile(r"\b(?:no|not|never|none|nothing|nobody|neither|nor|without|cannot|unable|fail\w*|avoid|stop|skip|leave|alone|hold|instead|rather|only|hard|wrong|un(?!der|it|ion|ique|til\b)\w+|in(?:correct|valid|complete|active)\w*|before|yet|cancel|forget|other than|dis(?:able|connect|agree)\w*|miss\w*|rid|too \w+ to)\b|n['’]t\b", re.I))}
+# "Do not stop" is one denial, even though "stop" alone can mean no.
+STOPS = {"en": re.compile(r"(\b(?:not|never|cannot)|n['’]t) +(?:stop|skip|avoid|cancel|disable|leave|hold)\b", re.I),
+         "zh": re.compile(r"(\u4e0d\u8981?|\u522b|\u52ff|\u7981\u6b62)(?:\u505c|\u53d6\u6d88)")}
+ORDERS = re.compile(r"(?:^|[\u3002\uff01\uff1f\uff1b\uff0c.!?;,\n])\s*\u8bf7?"
+                    r"(?:\u4e0d\u8981(?!\u8d85\u8fc7)|\u7981\u6b62|\u52ff|\u522b(?![\u7684\u4eba\u5904\u540d\u5885]))")
+REFUSAL = re.compile(r"\b(?:no|not|never|cannot|avoid|without|leave|keep|hold|wait|refrain|forbid\w*|prohibit\w*|instead|alone|at most|up to)\b|n['\u2019]t\b", re.I)
 ASKED = re.compile(r"(.)[\u4e0d\u6ca1]\1|\u6709\u6ca1\u6709|\u6ca1\u6709?(?=[\u554a\u5462]?[\uff1f?\uff0c,\u3002]|$)|\u662f\u5426")  # "Is it ready?" holds no denial.
 IFS = {pair: [(re.compile(a, re.I), re.compile(b, re.I)) for a, b in rows] for pair, rows in {
     ("zh", "en"): ((r"\u9664\u975e", r"\b(?:unless|except|if|until|without|only)\b"), (r"\u53ea\u6709(?=[^\uff0c\u3002]*\u624d)", r"\b(?:only|unless|until|if|must|once)\b"), (r"\u5982\u679c|\u8981\u662f|\u4e07\u4e00", r"\b(?:if|when|should|in case|once|unless|whether|otherwise|as for|assuming|any)\b")),
@@ -208,8 +214,7 @@ def changed(zh, en, to_english):
         if not re.search(r"[?\uff1f]|\u5417|\u5462|\u662f\u5426|\u80fd\u4e0d\u80fd|\u4e3a\u4f55|\u4e3a\u4ec0\u4e48|\u600e\u4e48|\u54ea\u91cc|\u54ea\u513f|\u4f55\u65f6|\u4ec0\u4e48", zh):
             return True
     # "Stop", "skip" and "only" alone cannot carry "do not stop/skip/only".
-    if re.search(r"(?<!\u8981)\u4e0d\u8981(?!\u8d85\u8fc7)|\u7981\u6b62|\u8bf7\u52ff|(?:^|[\uff0c\u3002\u8bf7])\u522b(?![\u7684\u4eba\u5904\u540d])", zh) and not re.search(
-            r"\b(?:no|not|never|cannot|avoid|without|leave|keep|hold|wait|refrain|forbid\w*|prohibit\w*|instead|alone|at most|up to)\b|n['\u2019]t\b", en, re.I):
+    if re.search(r"(?<!\u8981)\u4e0d\u8981(?!\u8d85\u8fc7)|\u7981\u6b62|\u8bf7\u52ff|(?:^|[\uff0c\u3002\u8bf7])\u522b(?![\u7684\u4eba\u5904\u540d])", zh) and not REFUSAL.search(en):
         return True
     if not to_english and not re.search(r"[\u4e0d\u6ca1\u522b\u52ff\u7981\u65e0\u672a]|\u4fdd\u6301|\u7ee7\u7eed", zh):
         if any(DENIED["en"][1].match(en, m.end()) for m in re.finditer(r"(?:\b(?:not|never|cannot)|n['\u2019]t) +", en, re.I)):
@@ -248,7 +253,8 @@ def whole(said, kept, answer):
 
 
 def amount(m):
-    return round(float(m[1])*UNITS.get(m[2], 1), 6) if m[1].count(".") < 2 else None
+    unit = m[2] or ""
+    return round(float(m[1])*UNITS.get(unit.lower() if len(unit) > 1 else unit, 1), 6) if m[1].count(".") < 2 else None
 
 
 def figures(text):
@@ -301,11 +307,19 @@ def turned_round(said, answer, chinese=True, polish=False):
     if src == "zh":  # "Is it done?" is asked with a denial, and "at most" is written with one.
         said = ASKED.sub(" ", said)
     (sure, may), (new, other) = DENIED[src], DENIED[dst]
-    least = (len(sure.findall(said))+1)//2
+    least = len(sure.findall(said))  # One denial must not hide the loss of another.
     if polish:  # "Do not stop it" holds "stop" as well, so a word that was there before makes up for no lost "not".
         before, after = (Counter(w.lower() for w in other.findall(text)) for text in (said, answer))
         lost = len(sure.findall(answer)) < least and not after-before
     else:
+        if least > 1:
+            answer = STOPS[dst].sub(r"\1", answer)
+        if src == "zh" and least > 1:
+            orders = len(ORDERS.findall(said))
+            if orders > 1 and len(REFUSAL.findall(answer)) < orders:
+                return True  # "Stop" or "only" cannot stand for another explicit "do not".
+            if least > 2:  # Long texts also say no in other words.
+                least = max(orders, (least+1)//2)
         lost = len(other.findall(answer)) < least
     return lost or not may.search(said) and bool((CAME if dst == "zh" else new).search(answer)) or any(a.search(said) and not b.search(answer) for a, b in IFS[src, dst])
 

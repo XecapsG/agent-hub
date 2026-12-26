@@ -167,7 +167,7 @@ def given():
     raise Stop("config/hub.json is not valid JSON. It was not changed. Please repair it first.")
 
 
-def write(path, text, mode=0o644):
+def write(path, text, mode=0o644, *, exclusive=False):
     """The whole new file or nothing."""
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
@@ -179,7 +179,11 @@ def write(path, text, mode=0o644):
             out.flush()
             os.fsync(out.fileno())
         os.chmod(draft, mode)
-        os.replace(draft, path)
+        if exclusive:
+            os.link(draft, path)
+            os.unlink(draft)
+        else:
+            os.replace(draft, path)
     except BaseException:
         Path(draft).unlink(missing_ok=True)
         raise
@@ -211,16 +215,18 @@ def known_language(text):
 def a_name(text):
     if text and len(text) <= 80 and text.isprintable():
         return text
-    raise ValueError("Please write a name on one line.")
+    raise ValueError("Write your name on one line, up to 80 characters.")
 
 
 def a_folder(text):
+    if len(text) >= 2 and text[0] in ("'", '"') and text[-1] == text[0]:
+        text = text[1:-1]
     try:
         path = Path(text).expanduser()
     except RuntimeError:
         raise ValueError("Unknown home folder. Use a full path or ~/projects.") from None
     if not path.is_absolute() or not path.is_dir():
-        raise ValueError("There is no such folder. Write the whole path, such as ~/projects.")
+        raise ValueError("Enter the full path of an existing folder, such as ~/projects.")
     path = path.resolve()
     if path.is_relative_to(ROOT):
         raise ValueError("This is the folder of the Hub itself. Choose the one that holds your projects.")
@@ -285,7 +291,7 @@ def settings():
 # ---- 3. the AIs
 
 def role(row):
-    return {providers.CONTROLLER: "can run your chats", providers.STAND_IN: "helper, can also stand in",
+    return {providers.CONTROLLER: "can be a controller", providers.STAND_IN: "helper, can also stand in",
             providers.HELPER: "helper only"}[row.role]
 
 
@@ -398,9 +404,9 @@ def connect(row, services=False, asked=False):
     elif stand == "unknown":
         from . import accounts
         say("     "+"To sign in, run: "+accounts.command(row, program))
-    if program and program.parent not in providers.folders(row):
+    if services and program and program.parent not in providers.folders(row):
         say("     "+f"It is {program}, where the services do not look. Please link it into ~/.local/bin.")
-        if services and stand in ("ready", "unknown"):
+        if stand in ("ready", "unknown"):
             return "outside"
     return stand
 
@@ -455,7 +461,13 @@ def new_project(store, cfg):
             except Problem as exc:
                 say("   "+translated(str(exc)))
                 continue
-        title = ask("Its name on the page", re.sub(r"[\W_]+", " ", folder).strip().title()[:16].strip())
+        while True:
+            title = ask("Its name on the page", re.sub(r"[\W_]+", " ", folder).strip().title()[:16].strip())
+            try:
+                workspaces.check_title(title)
+                break
+            except Problem as exc:
+                say("   "+translated(str(exc)))
         purpose = ask("What is it for? One sentence (Enter: you say so in the first message)")
         base = workspaces.at(cfg, folder)
         say("   "+f"This {'uses' if folder in there else 'creates'} the folder {base} and puts {collaboration.BOARD} and a guide to it inside. Files that are there stay as they are. "
@@ -502,6 +514,100 @@ def quoted(text):
     return str(text).replace("%", "%%")
 
 
+def candidate(slug):
+    from ops import second_copy as copy
+    if not (ROOT/".git").is_dir() or not shutil.which("ionice"):
+        return None
+    size = None
+    for line in Path("/proc/self/mountinfo").read_text(errors="replace").splitlines():
+        mount = Path(line.split()[4])
+        if not re.fullmatch(r"/[\w./-]+", str(mount)) or mount.is_relative_to(ROOT):
+            continue
+        try:
+            disk = mount/(slug+"-copy")
+            if not (line.split(" - ")[1].startswith(("ext4 ", "xfs ", "ext3 "))
+                    and os.access(mount, os.W_OK) and copy.private_parent(mount) and not os.path.lexists(disk)
+                    and copy.mounted(ROOT, mount)):
+                continue
+            if size is None:
+                size = sum(p.stat().st_size for name in (*copy.SOURCES, ".git/objects", "data/hub.sqlite3")
+                           if (ROOT/name).exists() for p in
+                           (copy.walk(ROOT/name) if (ROOT/name).is_dir() else [ROOT/name]))
+            copy.room(mount, size)
+            return disk
+        except (OSError, copy.Stop):
+            continue
+
+
+def copy_text(text, **values):
+    # Keep both languages in the public terminal too.
+    if config.tongue() == "zh":
+        text = json.loads(Path(__file__).with_name("copy.zh.json").read_text())[text]
+    return text.format(**values)
+
+
+def copy_setup():
+    from hub.names import SLUG
+    from ops import second_copy as copy
+    from . import workspaces
+    data = given()
+    if "copy_folder" not in data and copy.configured(ROOT, data):
+        return  # Private units are managed separately.
+    offered = "copy_folder" not in data
+    if offered:
+        disk = candidate(SLUG)
+        if not disk:
+            return
+        if not yes(copy_text("Copy records, files and keys daily to {disk} without encryption? Use only a trusted private disk. See README.", disk=disk), False):
+            write(SETTINGS, printed(given() | {"copy_folder": False}))
+            return
+        data["copy_folder"] = str(disk)
+    if not data["copy_folder"]:
+        return
+    if not all(isinstance(p, str) and re.fullmatch(r"/[\w./-]+", p) for p in (str(ROOT), data["copy_folder"])):
+        raise Stop(copy_text("Use full paths without spaces or special characters for the Hub and copy."))
+    disk = Path(data["copy_folder"])
+    timer = SLUG+"-copy.timer"
+    files = {}
+    for kind in ("copy.service", "copy.timer"):
+        path = UNITS/(SLUG+"-"+kind)
+        text = (TEMPLATES/kind).read_text().replace("@ROOT@", str(ROOT)).replace("@DISK@", str(disk))
+        if not os.path.lexists(path):
+            files[path] = text
+        elif path.is_symlink() or path.read_text() != text:
+            raise Stop(copy_text("Kept a different unit at ")+str(path))
+    try:
+        if (not disk.exists() and disk.resolve() == disk and not disk.is_relative_to(ROOT)
+                and copy.mounted(ROOT, disk.parent) and copy.private_parent(disk.parent)):
+            disk.mkdir(mode=0o700)
+        copy.destination(ROOT, disk, copy.mounted)
+    except (OSError, copy.Stop):
+        say(copy_text("Skipped the copy. Check the second disk mount, space, permissions (700), hard links and folder sync. See README."))
+        return
+    if offered:
+        write(SETTINGS, printed(given() | {"copy_folder": str(disk)}))
+    for path, text in files.items():
+        write(path, text, exclusive=True)
+    if workspaces.systemctl("daemon-reload") or workspaces.systemctl("enable", "--now", timer):
+        raise Stop(copy_text("Could not start the daily timer. Check ")+timer)
+    say(copy_text("Daily copy in ")+str(disk))
+
+
+def copy_check(data):
+    if not (ROOT/"ops/second_copy.py").is_file():
+        return
+    from ops.second_copy import configured
+    if disk := configured(ROOT, data):
+        from hub.health import copy_status
+        status = copy_status(ROOT/"data/second-copy.json", time.time()) or {}
+        good = status.get("good", 0)
+        age = int(time.time()-good)//3600
+        note = copy_text("last good copy {age} h ago", age=age) if good and age >= 0 else copy_text("no good copy yet")
+        if status.get("error") or not isinstance(disk, str) or not Path(disk).is_dir():
+            note += copy_text(". Check the disk and service. See README.")
+        say(f"   {disk} · {note}")
+
+
 def units():
     """The two user services from config/units. One that is there stays as it is. Returns the name of the page's, or None after a no."""
     from hub.names import SEAT, SLUG
@@ -524,7 +630,7 @@ def units():
         if not yes("Write them?"):
             return None
         for path, text in new.items():
-            write(path, text)
+            write(path, text, exclusive=True)
         if workspaces.systemctl("daemon-reload"):
             raise Stop("Service files written. Run systemctl --user daemon-reload. Once it succeeds, run bin/hub setup again.")
         say("   ✓ "+"written")
@@ -535,7 +641,7 @@ def rules(store, chats, unfinished):
     """What somebody should know before an AI of theirs begins to work by itself."""
     from hub import engines
     from hub.targets import TARGETS
-    say("   "+"Each chat has a service of its own. The chat of the Hub itself sets up the projects that you ask for on the page later. Before your first message they only wait. From then on they use the quota of your Claude account:")
+    say("   "+"The chat of the Hub itself sets up the projects that you ask for on the page later. Before your first message they only wait. From then on they use the quota of your Claude account:")
     for title, (model, effort) in [*((TARGETS[ident].title, engines.chosen(store, ident)) for ident in chats), *((row["title"], (row["model"], row["effort"])) for row in unfinished)]:
         say(f"     {title} · {engines.MODELS[model]} · {effort}")
     say("   "+"They run in the permission mode `auto` of Claude Code: they change files and run commands by themselves, Claude Code checks each step, and nobody asks you or approves for you. "
@@ -624,6 +730,8 @@ def begin(store, cfg, services, ready, outside=False):
     if not page:
         say("   – "+"Not written, so nothing was started.")
         return False
+    if (ROOT/"ops/second_copy.py").is_file():
+        copy_setup()
     down = workspaces.systemctl("is-active", "--quiet", page) != 0
     names = ([page] if down else [])+[workspaces.unit(ident) for ident in [*chats, *(row["id"] for row in unfinished)]]
     if not names:
@@ -690,6 +798,7 @@ def check():
     if data.get("page") in ("en", "zh"):
         config.spoken = data["page"]
     services = computer()
+    copy_check(data)
     missing = [name for name in ("language", "owners", "sign_in", "address") if not data.get(name)]
     head(2, "Settings (config/hub.json)")
     say("   "+("– "+"missing: "+", ".join(missing) if missing else "✓ "+"complete"))

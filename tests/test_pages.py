@@ -433,6 +433,7 @@ class PageBehaviourTests(unittest.TestCase):
     def run_js(self, copy_files, stubs, script):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
+            shutil.copy(STATIC/"clock.js", root)
             (root/"package.json").write_text('{"type":"module"}')
             (root/"dom.js").write_text(DOM_JS)
             for name in copy_files:
@@ -507,6 +508,84 @@ add("five",{...card,kind:"owner"});
 console.log(JSON.stringify([count(),buttons().length,document.querySelectorAll("pre").map(p=>p.textContent)]));
 '''), [4, 8, ["/srv/a\ncheck", "/srv/b\ncheck", "/srv/a\nlist", "/srv/a\ncheck"]])
 
+    def test_decision_notices_and_group_labels(self):
+        self.assertEqual(self.decisions('''
+add("one",{group:"same"});
+const tag=document.querySelector("#attention"),dialog=document.querySelector("#decisions");
+tag.onclick();
+const single=document.querySelector("summary").hidden;
+add("two",{group:"same"});
+add("admin",{kind:"owner",impact:"Offline"});
+const notice=document.querySelectorAll(".decision-notices").at(-1);
+console.log(JSON.stringify([dialog.open,single,document.querySelectorAll("summary").map(s=>s.hidden),
+  notice.hidden,notice.textContent.includes("administrator"),notice.textContent.includes("paused")]));
+'''), [True, True, [False, False], False, True, False])
+
+    def test_detached_request_cannot_submit(self):
+        self.assertEqual(self.decisions('''
+add("one");
+const button=buttons()[0];
+document.querySelector("#requests").replaceChildren();
+button.onclick();
+console.log(JSON.stringify(posts));
+'''), [])
+
+    def test_account_check_can_retry_after_failure(self):
+        out = self.run_js(("accounts.js", "lang.js", "ui.js"), {}, '''
+import {setup} from "./dom.js";
+const env=setup(),calls=[];
+env.setFetch(async (_,opts)=>{
+  calls.push(JSON.parse(opts.body).verify);
+  return calls.length===2?env.json({},503):env.json({providers:[],start:[]});
+});
+const {accountsPage}=await import("./accounts.js");
+const box=await accountsPage(),check=box.querySelector(".verify");
+await env.flush();
+const ready=!check.disabled;
+await check.onclick();
+console.log(JSON.stringify([ready,calls,check.disabled]));
+''')
+        self.assertEqual(out, [True, [False, True, True], False])
+
+    def test_plugin_switch_locks_all_choices_until_cancel(self):
+        out = self.run_js(("plugins.js", "lang.js", "ui.js"), {}, '''
+import {setup} from "./dom.js";
+const env=setup(),gate=env.defer();
+env.setFetch(async()=>env.json({plugins:[{id:"one",name:"One",about:"Test",parts:{},day:{tokens:0,dollars:0},
+  limit:1,claude_only:[],as_is:[]}]}));
+const {pluginsPanel}=await import("./plugins.js");
+const panel=pluginsPanel(()=>gate.promise,()=>{throw Error("unexpected reload")});
+await env.flush();
+const fields=()=>panel.querySelectorAll("input");
+const pending=fields()[0].onchange(),locked=fields().filter(x=>x.disabled).length;
+gate.resolve(false);await pending;
+console.log(JSON.stringify([locked,fields().some(x=>x.disabled)]));
+''')
+        self.assertEqual(out, [3, False])
+
+    def test_mcp_refresh_replaces_cached_projects(self):
+        out = self.run_js(("mcp.js", "lang.js", "ui.js"), {}, '''
+import {setup} from "./dom.js";
+const env=setup();
+let n=0;
+env.setFetch(async()=>env.json({reading:n++===0,projects:[{private:true,title:"Project "+n}]}));
+const {mcpPage}=await import("./mcp.js");
+const pending=mcpPage().then(root=>{document.body.append(root);return root;});
+await env.flush();env.runTimers();
+const root=await pending;
+await env.flush();
+const title=()=>root.querySelector("h3").textContent;
+const first=title();
+const slow=env.defer(),refresh=()=>root.onclick({target:root.querySelector("[data-again]")});
+env.setFetch(()=>slow.promise);
+await refresh();
+env.setFetch(async()=>env.json({projects:[{private:true,title:"Project 3"}]}));
+await refresh();await env.flush();
+slow.reject(Error("offline"));await env.flush();
+console.log(JSON.stringify([first,title()]));
+''')
+        self.assertEqual(out, ["Project 2", "Project 3"])
+
     def test_blocked_request_shows_status_without_action(self):
         self.assertEqual(self.decisions('''
 add("one",{kind:"blocked"});
@@ -578,6 +657,7 @@ console.log(JSON.stringify(location.replaced));
         self.assertEqual(self.devices('''
 const leave=box.querySelector("[data-do=leave]");
 await leave.onclick();
+if(!env.pendingTimers(t=>t.ms===4000).length)throw Error("wrong confirmation window");
 const second=leave.onclick();
 if(!leave.disabled)leave.onclick();
 pending.reject(Error("offline"));await second;
@@ -593,7 +673,7 @@ document.documentElement.dataset.cloud="1";
 document.getElementById=()=>document.body;
 env.setFetch(async (url,opts)=>{
   const {action}=JSON.parse(opts.body);
-  calls.push(action);
+  calls.push([action,JSON.parse(opts.body).last,JSON.parse(opts.body).again]);
   return action==="confirm"?gate.promise:env.json(action==="show"?{key:"example"}:{});
 });
 const {cloudRow}=await import("./cloud.js");
@@ -610,23 +690,34 @@ const visible=!!panel.querySelector("code");
 gate.resolve(env.json({fault:"key"}));await env.flush();
 console.log(JSON.stringify([visible,box.querySelector("[role=status]").textContent,calls]));
 ''')
-        self.assertEqual(out, [False, "", ["status", "show", "confirm", "status"]])
+        self.assertEqual(out, [False, "", [["status", None, None], ["show", None, False], ["confirm", "example", None], ["status", None, None]]])
 
     def appearance(self, script):
         return self.run_js(("look.js", "ui.js", "lang.js"), {"targets.js": "export const targets=[];"}, '''
 import {setup} from "./dom.js";
 const env=setup(), pending=env.defer(), posts=[];
-let read=()=>env.json({choice:{shine:90}});
+let index={},read=()=>env.json({choice:{shine:90}});
 env.setFetch(async (url,opts)=>{
-  if(!opts)return env.json({});
+  if(!opts)return env.json(index);
   if(!opts.body)return read();
   posts.push(JSON.parse(opts.body));
   return posts.length===1?pending.promise:env.json({choice:posts.at(-1)});
 });
-const {startLook,save,look}=await import("./look.js");
+const {startLook,save,look,onLook}=await import("./look.js");
 await startLook();
 const refresh=()=>document.dispatchEvent(new Event("visibilitychange"));
 ''' + script)
+
+    def test_refresh_only_announces_new_choices(self):
+        self.assertEqual(self.appearance("""
+const changes=[];
+onLook(()=>changes.push(look.shine));
+refresh();await env.flush();
+index={pictures:[{id:"new"}]};refresh();await env.flush();
+read=()=>env.json({choice:{shine:65}});
+refresh();await env.flush();
+console.log(JSON.stringify(changes));
+"""), [90, 65])
 
     def test_changes_during_save_reach_server_in_order(self):
         self.assertEqual(self.appearance('''
@@ -683,6 +774,16 @@ console.log(JSON.stringify(sent));
 tray.add(Array.from({length:11},(_,i)=>({name:String(i),size:1})));
 console.log(JSON.stringify(sent));
 '''), list(map(str, range(10))))
+
+    def test_removing_a_pending_file_aborts_its_upload(self):
+        self.assertEqual(self.attachments("""
+let signal;
+const queue=uploads((file,s)=>{signal=s;return pending.promise;},()=>{});
+queue.add([{name:"one",size:10}]);
+queue.rows(false)[0].querySelector("button").onclick();
+pending.resolve({id:"late",name:"one"});await env.flush();
+console.log(JSON.stringify([signal.aborted,queue.ids()]));
+"""), [True, []])
 
     def test_upload_null_reply_ends_wait(self):
         self.assertEqual(self.attachments('''
@@ -747,6 +848,21 @@ const env=setup();
 const {observeSession,controllerStatus,linkFor,agentFor}=await import("./rules.js");
 const now=env.now()/1000;
 ''' + script)
+
+    def test_rule_search_by_model_and_title(self):
+        out = self.sessions("""
+const {rulesPage}=await import("./rules.js");
+const item={id:7,title:"Release check",body:"Tests",category:"Review",source:"Owner",
+  profile:{model:"Model-2",effort:"high"},updated:now};
+const root=rulesPage({items:[item],studios:[]},()=>{});
+const search=root.querySelector("input");
+console.log(JSON.stringify(["model-2","\uff2d\uff2f\uff24\uff25\uff2c-2 release","release absent"].map(q=>{
+  search.value=q;
+  search.oninput();
+  return root.querySelectorAll(".rule-entry").length;
+})));
+""")
+        self.assertEqual(out, [1,1,0])
 
     def test_agent_link_tolerates_only_small_clock_skew(self):
         self.assertEqual(self.sessions('''
@@ -1503,6 +1619,16 @@ env.setFetch(async (url,opts)=>{
 edit("First");
 ''' + script)
 
+    def test_plan_search_across_title_and_tag(self):
+        out = self.plan("""
+data.plans.push({...p,status:(await import("./ui.js")).statuses[0],tags:["Blue-green"]});
+const search=$("#plan-search");
+search.value="green \uff2f\uff2e\uff25";
+search.oninput({target:search});
+console.log(JSON.stringify($("#plan-results").textContent.includes("One")));
+""", create=True)
+        self.assertTrue(out)
+
     def test_plan_create_clears_restored_copy_after_return(self):
         out = self.plan('''
 const sent=submit();
@@ -1518,7 +1644,11 @@ console.log(JSON.stringify([before,restored.value,read("new-plan"),location.hash
 
     def test_plan_create_preserves_new_title_during_post(self):
         out = self.plan('''
+const list=$('[data-mode="list"]');
+list.onclick();
+if(list.getAttribute("aria-pressed")!=="true")throw Error("list not selected");
 const sent=submit();
+if(!form.querySelector("button").disabled)throw Error("can create twice");
 edit("Next");
 gate.resolve(env.json({id:7}));
 await sent;
@@ -1607,6 +1737,7 @@ console.log(JSON.stringify([ok,calls.map(x=>x.version),page.pending()]));
 
     def test_plan_edits_share_flight_and_advance_version(self):
         out = self.plan('''
+if(!env.pendingTimers(t=>t.ms>0&&t.ms<1000).length)throw Error("no pause for typing");
 const first=page.flush();
 edit("Second");
 const second=page.flush();
@@ -1643,8 +1774,17 @@ const $=s=>root.querySelector(s), open=id=>root.onclick({target:$(`[data-id="${i
 const pane=$(".fl-view");
 ''' + script)
 
+    def test_broken_settings_lead_to_host(self):
+        out = self.files('''
+env.setFetch(async()=>env.json({key:"beta",state:"broken",files:[]}));
+await root.onclick({target:$("[data-again]")});
+await env.flush();
+console.log(JSON.stringify([$(".fl-list [data-go]")?.dataset.go,!!$(".fl-file")]));
+''')
+        self.assertEqual(out, ["chat/host", False])
+
     def test_files_route_selects_requested_project(self):
-        self.assertEqual(self.files('console.log(JSON.stringify(calls));'), ["/api/files", "/api/files/beta"])
+        self.assertEqual(self.files('env.runTimers();await env.flush();console.log(JSON.stringify(calls));'), ["/api/files", "/api/files/beta"])
 
     def test_back_while_file_is_loading(self):
         out = self.files('''
@@ -1680,11 +1820,72 @@ console.log(JSON.stringify(pane.querySelector(".empty")?.textContent ?? null));
     def test_files_search_requires_every_word(self):
         out = self.files('''
 const search=$("input");
-search.value="TXT a";
-search.oninput();
-console.log(JSON.stringify($(".fl-list").textContent));
+const results=["TXT a","\uff34\uff38\uff34 \uff41"].map(q=>{search.value=q;search.oninput();return $(".fl-list").textContent;});
+console.log(JSON.stringify(results));
 ''')
-        self.assertEqual(out, "a.txt")
+        self.assertEqual(out, ["a.txt","a.txt"])
+
+    def test_copy_list_code(self):
+        out = self.run_js(("media.js", "uploads.js", "lang.js"), {}, r"""
+import {setup} from "./dom.js";
+setup();
+document.createDocumentFragment=()=>document.createElement("div");
+const {richText}=await import("./media.js");
+richText(document.body,"1. Run\n  ```python\n  if ok:\n      print('**yes**')\n  ```\n2. Check",[]);
+console.log(JSON.stringify(["code","li"].map(tag=>document.querySelectorAll(tag).map(n=>n.textContent))));
+""")
+        self.assertEqual(out, [["if ok:\n    print('**yes**')"], ["Run", "Check"]])
+
+    def test_list_item_starts_with_code(self):
+        out = self.run_js(("media.js", "uploads.js", "lang.js"), {}, r"""
+import {setup} from "./dom.js";
+setup();
+document.createDocumentFragment=()=>document.createElement("div");
+const {richText}=await import("./media.js");
+richText(document.body,"1. Run\n2. ```python\n   print('**yes**')\n   ```\n3. Check",[]);
+console.log(JSON.stringify(["code","li"].map(tag=>document.querySelectorAll(tag).map(n=>n.textContent))));
+""")
+        self.assertEqual(out, [["print('**yes**')"], ["Run", "print('**yes**')", "Check"]])
+
+    def test_copy_formula(self):
+        out = self.run_js(("media.js", "uploads.js", "lang.js"), {}, r"""
+import {setup} from "./dom.js";
+setup();
+document.createDocumentFragment=()=>document.createElement("div");
+const {richText}=await import("./media.js");
+richText(document.body,"**Distance** = (x**2 + y**2)**0.5, x**-2 + y**-2",[]);
+console.log(JSON.stringify([document.body.textContent,document.querySelector("strong").textContent]));
+""")
+        self.assertEqual(out, ["Distance = (x**2 + y**2)**0.5, x**-2 + y**-2", "Distance"])
+
+    def test_copy_linked_names(self):
+        out = self.run_js(("thumbs.js", "lang.js"), {}, r"""
+import {setup} from "./dom.js";
+setup();
+const {thumbs}=await import("./thumbs.js"),view=thumbs(document.body);
+const names=["CON.mp4","cut|2.mp4","final mix.mp4"];
+console.log(JSON.stringify(names.map((name,id)=>view.player({id,name,play:"video",src:"/plays/host/1/"+id},"").querySelector("a").download)));
+""")
+        self.assertEqual(out, ["_CON.mp4", "cut_2.mp4", "final mix.mp4"])
+
+    def test_copy_unplayable(self):
+        out = self.run_js(("thumbs.js", "lang.js"), {}, r"""
+import {setup} from "./dom.js";
+setup();
+const {thumbs}=await import("./thumbs.js"),view=thumbs(document.body);
+const saves=[];
+for(const status of [206,404]){
+  globalThis.fetch=async()=>({ok:status===206,status,json:async()=>({})});
+  const file={id:String(status),play:"video",src:"/plays/host/1/0/"+status,name:"clip.mp4"};
+  document.body.replaceChildren(view.player(file,""));
+  const video=document.querySelector("video");
+  for(let i=0;i<3&&video.isConnected;i++)await video.onerror();
+  const link=view.player(file,"").querySelector("a");
+  saves.push(link?[link.download,link.href]:null);
+}
+console.log(JSON.stringify(saves));
+""")
+        self.assertEqual(out, [["clip.mp4", "/plays/host/1/0/206"], None])
 
     def test_chat_keeps_extra_cells_and_code_around_fences(self):
         out = self.run_js(("media.js", "uploads.js", "lang.js"), {}, r"""
@@ -1737,6 +1938,8 @@ import {setup} from "./dom.js";
 setup();
 document.createDocumentFragment=()=>document.createElement("div");
 const {richText}=await import("./media.js");
+richText(document.body,"Left | right\nKeep this line",[]);
+if(!document.body.textContent.includes("Keep this line")||document.querySelector("table"))throw Error("plain text became a table");
 richText(document.body,"[open](https://example.com) [local](file:///srv/doc) [named](https://user@example.com)",[]);
 console.log(JSON.stringify([...document.querySelectorAll("a")].map(a=>[a.href,a.rel])));
 ''')
@@ -1762,6 +1965,7 @@ URL.createObjectURL=()=>"blob:sample";
 viewer({history,title:"Check",delivery:history[1]},"old",post,()=>{});
 const available=()=>!!dialog.querySelector("#nominate");
 const before=available();
+if(!dialog.querySelector("#against")||!dialog.querySelector('[data-mode="model"]').disabled||dialog.querySelector("#divider"))throw Error("wrong comparison controls");
 dialog.querySelector("#version").onchange({target:{value:"1"}});
 console.log(JSON.stringify([before,available()]));
 ''')

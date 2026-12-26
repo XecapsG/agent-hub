@@ -1,5 +1,5 @@
 import {tr} from "./lang.js";
-import {aged,ago,api,esc,reading} from "./ui.js";
+import {aged,ago,api,contextPercent,esc,reading} from "./ui.js";
 import {targets as table} from "./targets.js";
 
 // A session that a project connects itself has its size there.
@@ -18,7 +18,7 @@ function choices(row){
 }
 function usage(live,target){
   if(!live)return target.kind==="agent"?tr`Usage shows after the next start`:tr`Usage shows after the controller’s next start`;
-  if(!live.used)return tr`No reading yet`+" · "+ago(live.at);
+  if(contextPercent(live)==null)return tr`No reading yet`+" · "+ago(live.at);
   const line=`<meter min="0" max="${live.size}" value="${Math.min(live.used,live.size)}"></meter>${tr`${kilo(live.used)} / ${kilo(live.size)} used`}`;
   // A chat that rests keeps its size. Only while it works does a number that stands still say too little.
   return live.busy?reading(live,line+" · "+ago(live.at)):`<span ${aged(live.at)}>${line}</span>`;

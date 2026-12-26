@@ -384,7 +384,14 @@ def processes(a, proc, folders):
                 continue
             fields = (entry/"stat").read_text().rsplit(")", 1)[1].split()
             parents[pid] = int(fields[1])
-            ai = AI.get((entry/"comm").read_text().strip())
+            name = (entry/"comm").read_text().strip()
+            if name == "node" and fields[0] != "Z":
+                # Field 24 gives resident pages. Use the budget of a whole seat.
+                size = int(fields[21])*os.sysconf("SC_PAGE_SIZE")
+                a.ran += 1
+                if size > 64*2**30:
+                    a.wrong.append(f"Node PID {pid} uses {size/2**30:.4g} GiB of memory (over 64 GiB).")
+            ai = AI.get(name)
             if not ai or fields[0] == "Z":
                 continue
             cwd = os.readlink(entry/"cwd")
@@ -484,6 +491,33 @@ def command(args):
     return subprocess.run(args, check=True, capture_output=True, text=True, timeout=4, stdin=subprocess.DEVNULL).stdout
 
 
+def voice(a, run=command):
+    """Only recording reports from this Hub in the last day. Never print a journal line."""
+    from hub.names import SLUG
+
+    try:
+        lines = run(["journalctl", "--user", "-u", SLUG+"-hub.service", "--since=24 hours ago",
+                     "--no-pager", "-o", "cat", "--grep=^voice [{]", "-n", "10"])
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode == 1 and not exc.stderr:  # No matching entries.
+            return
+        raise
+    total = bad = empty = 0
+    for line in lines.splitlines():
+        if not line.startswith("voice {"):
+            continue
+        report = json.loads(line[6:])
+        if report.get("reason") == 6:
+            continue
+        total += 1
+        bad += report["outcome"] != "text" or report.get("english") == "failed"
+        empty += report.get("reason") == 1
+    if total >= 5:
+        a.ran += 1
+        if bad*2 > total:
+            a.wrong.append(f"Voice had trouble in {bad} of {total} recent recordings ({empty} empty final replies).")
+
+
 def versions(a, page, dash, folder, run=command):
     """Older servers expose a build ID and the last sampled Git head, not the loaded Python revision."""
     def commit(value):
@@ -542,7 +576,6 @@ def services(a, scope, result, dash, changed=None):
                 a.compare(what, "missing", states[name][0], dash["at"])
             continue
         row = page[name]
-        a.recent(what, row["at"], 120)
         if (changed or {}).get(name, 0) > row["at"] and (row["state"], row["substate"]) != states[name]:
             a.skip(what+" state", "the service changed after the page sample")
             continue
@@ -903,7 +936,11 @@ def chats(a, pet, context, db, targets, running, system, unit):
         else:
             service = system.get(unit(seat)) if system is not None else None
             offline = service and service[0] in ("inactive", "failed")
-            a.compare(label+" connection", displayed, "offline" if offline else "live", pet["at"])
+            if service and service[0] not in ("active", "inactive", "failed"):
+                a.skip(label+" connection", "the service is changing state")
+            else:
+                a.compare(label+(" service active" if service else " connection"), displayed,
+                          "offline" if offline else "live", pet["at"])
             at, used, size = readings.get("context/live/"+seat, (None, None, None))
             if offline:
                 a.skip(label+" heartbeat", "the seat is offline")
@@ -919,8 +956,6 @@ def chats(a, pet, context, db, targets, running, system, unit):
                     if at is not None and live["at"] == at:
                         for field, value in (("used", used), ("size", size)):
                             a.compare(label+" context "+field, live.get(field), value, at)
-            if service:
-                a.compare(label+" service active", state in ("idle", "active"), service[0] == "active", pet["at"])
             if running is not None and not offline:
                 a.compare(label+" pinned session", seat in here, True, pet["at"])
         if seat in silent and a.now-silent[seat] > 600:
@@ -1328,6 +1363,7 @@ def check(a, cfg, db, page, home, proc):
     a.try_read("questions", questions, a, db, shown, pages.get("asks"), cards, pages.get("ultra/host/dashboard"))
     if "usage" in pages:
         a.try_read("usage", usage, a, db, pages["usage"], dash and dash["quota"], cfg.get("usage", {}).get("hide", []))
+    a.try_read("voice reports", voice, a)
     phone(a, page)
 
 

@@ -45,9 +45,62 @@ def require(ok, reason):
         raise Stop(reason)
 
 
+def configured(root, settings):
+    if "copy_folder" in settings:
+        return settings["copy_folder"]
+    # The original installation has its own unit and no setting.
+    slug = settings.get("slug", "agents")
+    unit = root/"config/systemd"/(slug+"-copy.service")
+    if unit.is_file():
+        for line in unit.read_text().splitlines():
+            if line.startswith("ExecStart="):
+                return line.split()[-1]
+
+
+def drives(node):
+    """Follow partitions and stacked Linux block devices to their disks."""
+    node = node.resolve(strict=True)
+    if (node/"partition").exists():
+        node = node.parent
+    children = list((node/"slaves").iterdir())
+    if children:
+        return set().union(*(drives(child) for child in children))
+    return {node} if (node/"device").exists() else set()
+
+
 def mounted(root, disk):
-    return (disk.stat().st_dev not in {root.stat().st_dev, (root/"data").stat().st_dev} and
-            any(p.is_mount() for p in (disk, *disk.parents) if p != Path("/")))
+    try:
+        def physical(path):
+            dev = path.stat().st_dev
+            return drives(Path(f"/sys/dev/block/{os.major(dev)}:{os.minor(dev)}"))
+        target = physical(disk)
+        return bool(target and any(p.is_mount() for p in (disk, *disk.parents) if p != Path("/"))
+                    and all((source := physical(p)) and target.isdisjoint(source) for p in (root, root/"data")))
+    except OSError:
+        return False
+
+
+def private_parent(folder):
+    info = folder.stat()
+    return info.st_uid in (0, os.getuid()) and not info.st_mode & 0o022
+
+
+def destination(root, disk, check_mount):
+    require(disk.is_absolute() and disk.resolve() == disk and root not in disk.parents
+            and disk.is_dir() and check_mount(root, disk), "Need another mounted disk")
+    info = disk.stat()
+    require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700
+            and private_parent(disk.parent), "Need own private folder and safe parent")
+    room(disk)
+    try:
+        with tempfile.TemporaryDirectory(dir=disk) as tmp:
+            path = Path(tmp)/"probe"
+            path.touch(mode=0o600)
+            require(stat.S_IMODE(path.stat().st_mode) == 0o600, "Need private file permissions")
+            os.link(path, path.with_name("link"))
+            sync(Path(tmp))
+    except OSError:
+        raise Stop("Need a writable disk with private files, hard links and folder sync") from None
 
 
 def room(path, extra=0):
@@ -393,12 +446,9 @@ def backup(root, disk, units, day, mounted=mounted):
     except (OSError, ValueError, TypeError, KeyError, OverflowError):
         result = dict(good=0, bytes=0, days=0)
     try:
-        require(disk.resolve() == disk and root not in disk.parents and mounted(root, disk), "Need another mounted disk")
-        info = disk.stat()
-        require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700, "Need own private folder")
+        destination(root, disk, mounted)
         with directory_lock(disk) as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            room(disk)
             known = days(disk)
             if day in known:
                 final = known[day]
@@ -456,9 +506,12 @@ def main():
     if args.restore:
         day, into = args.restore
         restore(disk, day, Path(into).absolute())
-        print("Checked. Follow docs/recover.md to clone hub.bundle and install the daily database. Keep workers off.")
+        print("Checked. Follow the recovery guide in the README or docs/recover.md to clone hub.bundle and install the daily database. Keep workers off.")
     else:
         root = Path(__file__).resolve().parents[1]
+        with reader(root/"config/hub.json") as f:
+            if configured(root, json.load(f)) != str(disk):
+                return
         config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home()/".config")
         require(config.is_absolute(), "Expected an absolute settings folder")
         backup(root, disk, config/"systemd/user", datetime.now(timezone.utc).date())

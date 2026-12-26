@@ -31,14 +31,24 @@ export function enlarge(set,space,r,c,say){
   pair.textContent=tr`Side by side with ${set.columns[0].label}`;
   function show(figure,y,x){
     const img=figure.querySelector("img"),at=y+"-"+x;
-    figure.querySelector("figcaption").textContent=set.columns[x].label;
     if(figure.dataset.at===at)return;
     figure.dataset.at=at;
+    const caption=figure.querySelector("figcaption");
+    caption.textContent=set.columns[x].label;
+    delete caption.dataset.failed;
     // The preview shows at once while the original loads.
-    if(cells[y][x].original){img.src=from(y,x);return;}
-    img.src=from(y,x,true);
-    const full=new Image();
-    full.onload=()=>{if(figure.dataset.at===at)img.src=full.src;};
+    const full=cells[y][x].original?img:new Image();
+    figure.pending=full;
+    if(full!==img){
+      img.onerror=null;
+      img.src=from(y,x,true);
+      full.onload=()=>{if(figure.pending===full)img.src=full.src;};
+    }
+    full.onerror=()=>{
+      if(figure.pending!==full)return;
+      caption.dataset.failed="";
+      caption.textContent=set.columns[x].label+" · "+tr`Original unavailable`;
+    };
     full.src=from(y,x);
   }
   // Skip views a version does not have.

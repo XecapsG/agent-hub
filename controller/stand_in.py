@@ -33,7 +33,7 @@ from hub.names import BRAND, LANGUAGE, SLUG
 from hub.store import Problem
 from hub.targets import TARGETS
 from . import decisions, handover, hook, media, seat
-from .desk import TIED, Desk, STOPPED, put
+from .desk import PAUSE, TIED, Desk, STOPPED, put
 
 CODEX = providers.place("codex")
 ACTING = seat.ROOT/".work/acting"
@@ -43,7 +43,7 @@ LARGEST, NAMED, ALL = 10**6, 10**7, 10**9  # Bytes of one file, of one that conf
 BULKY = ("node_modules", ".venv", "__pycache__")
 READY, BRIEF, TRIES = 60, 180, 3  # Seconds to begin and to write the return brief, and starts of the seat before giving up.
 ROLE = """You are Codex, the acting controller of {name}. The owner put you on duty because Claude, the regular controller,
-cannot go on, mostly for lack of quota. This session is the only holder of that seat until the owner takes Claude back.
+cannot go on, mostly for lack of quota. This session is the only holder of that role until the owner takes Claude back.
 Your messages come from the owner's private {brand} workspace, where the Hub checked the owner's login. A message that starts with
 [HUB] comes from the Hub's own program. The owner reads every text you write, in a chat window: write {language}, plain
 words, short, and end each turn with what was done and what is next. Never use a word of jargon without explaining it.
@@ -128,12 +128,22 @@ def prepare(target, number):
     """A repository of its own with one commit: the project's files as they are now, without what is closed (hub/closed.py) and
     without large ones. No history comes along, because it may hold what was closed or removed later. The project is only read."""
     # A seat can restart with a copy made before the project became Claude-only.
-    if shifts.kept(TARGETS[target]):
+    if not (project := TARGETS.get(target)) or shifts.kept(project):
         raise Refused("Codex cannot stand in for this chat yet.")
+    rule = listed(target)
     place = workplace(target, number)
-    home, folder, repo, done = place["home"], TARGETS[target].folder.resolve(), place["repo"], place["home"]/"ready"
+    home, folder, repo, done = place["home"], project.folder, place["repo"], place["home"]/"ready"
     if not done.exists():
-        rule = listed(target)
+        def identity():
+            try:
+                info = folder.lstat()
+                if stat.S_ISDIR(info.st_mode):
+                    return info.st_dev, info.st_ino
+            except OSError:
+                pass
+            raise Refused("no copy of the project could be made for Codex")
+
+        original = identity()
         if home.exists():
             shutil.rmtree(home)  # Cut off half way. Nobody has worked in it yet.
         home.mkdir(mode=0o700, parents=True)
@@ -143,6 +153,8 @@ def prepare(target, number):
                 "GIT_DIR": str(repo), "GIT_WORK_TREE": str(folder)}
 
         def step(*args, **more):
+            if identity() != original:
+                raise Refused("no copy of the project could be made for Codex")
             done = git("-C", folder, *args, **{**ours, **more})
             if done.returncode:
                 print("copy for Codex: git", args[0], "ended with", done.returncode, file=sys.stderr)
@@ -153,6 +165,8 @@ def prepare(target, number):
         for name, value in (("user.name", "Codex (acting)"), ("user.email", "codex-acting@localhost")):
             step("config", name, value)
         source, names = lying(folder, repo)
+        if identity() != original:
+            raise Refused("no copy of the project could be made for Codex")
         words = private_words() if rule.names else []
         taken, large, size = [], [], 0
         for name in sorted({*names, *rule.more(folder)}):
@@ -645,8 +659,11 @@ class StandIn(Desk):
                     and not rows[0]["final"] and rows[0]["ref"]
                     and replies[-1].get("phase") == "final_answer"):
                 self.put({"ref": rows[0]["ref"], "final": True})
-            if any(text == said[-1] or text.startswith(said[-1]+"\n\n"+hook.BROKEN) if said else
-                   turn.get("status") == "failed" and text.startswith(hook.BROKEN) for text in after):
+            # A failure may have arrived after its progress was already on the page.
+            if turn.get("status") == "failed":
+                if any(hook.BROKEN in text for text in after):
+                    break
+            elif said and said[-1] in after:
                 break
             commentary = bool(replies and replies[-1].get("phase") == "commentary")
             missing.append((turn, items, [text for text in said if text not in after], commentary))
@@ -675,7 +692,11 @@ class StandIn(Desk):
         for cid, number in self.recover(turns, stopped).items():
             if cid in arrived:
                 self.log.arrived(number)
-        if self.row["state"] != "ending":
+        if self.row["state"] == "ending":
+            saved = self.log.rows("m.ref=?", (f"shift/{self.row['id']}/brief",), "DESC", 1)
+            if saved:
+                self.final = saved[0]["text"]
+        else:
             if opening not in arrived:
                 self.say_to(handover.opening(self.store, self.target, self.row, place), opening)
             elif cut or self.row["state"] == "asked":
@@ -813,7 +834,10 @@ class StandIn(Desk):
         # A handover can interrupt a tool call after its progress note has already reached the page.
         partial = self.commentary and turn.get("status") == "interrupted"
         self.commentary = False
-        if text:
+        if text and self.final is not None:
+            # A return brief answers nobody, even if we die before give_back().
+            self.put({"ref": f"shift/{self.row['id']}/brief", "text": text, "final": True, "author": self.AUTHOR})
+        elif text:
             self.say(text, not partial)
         elif self.shown and not partial:
             self.put({"ref": self.shown, "final": True})
@@ -950,6 +974,9 @@ class StandIn(Desk):
             if not self.stopping:
                 self.briefed = True
         if not self.stopping:
+            if not self.log.settle():
+                time.sleep(PAUSE)  # Keep receipts until the database takes them.
+                return
             self.give_back(brief=self.final or None)
 
     def listen(self, patience, done):

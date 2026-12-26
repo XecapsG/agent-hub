@@ -311,7 +311,13 @@ def bundle(kind, texts, words, kept, read, private, count, best=False, put=None)
             with calls:
                 answer, used = way(kind, words)
             count(name, used)
+            # A repeated label may belong to either row. Ask for that text on its own.
+            seen = set()
             for n, marked, chinese in read(answer):
+                if n in seen:
+                    found.pop(n, None)
+                    continue
+                seen.add(n)
                 good, clean = judged("titles", marked, chinese) or (None, False)
                 if clean:
                     found[n] = back(good, kept)
@@ -537,10 +543,10 @@ def ahead(store, now=None):
         for r in db.execute("SELECT * FROM asks INDEXED BY asks_at WHERE at>? ORDER BY id DESC LIMIT 20", (now-3600,)):
             wanted.setdefault((r["seat"], "text"), []).extend((r["question"], *json.loads(r["options"]), r["why"], r["meanwhile"], r["waits"], r["costs"]))
         from hub.morning import rows
-        for r in db.execute("SELECT id,space,title,summary,EXISTS(SELECT 1 FROM morning_days WHERE report=reports.id) AS morning "
+        for r in db.execute("SELECT id,space,title,summary,at,EXISTS(SELECT 1 FROM morning_days WHERE report=reports.id) AS morning "
                             "FROM reports INDEXED BY reports_at WHERE at>? ORDER BY id DESC LIMIT 20", (now-3600,)):
             if r["morning"]:  # Line by line, each for the project whose AI wrote it.
-                for row in rows(r["summary"], db):
+                for row in rows(r["summary"], db, r["at"]):
                     if row.get("space") and row["kind"] != "name":
                         wanted.setdefault((row.get("seat") or row["space"], "text"), []).append(row["words"])
                 continue

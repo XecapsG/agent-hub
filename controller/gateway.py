@@ -445,7 +445,8 @@ class OwnerHandler(Handler):
             require(shifts.offered(target), "Codex cannot stand in for this chat yet.")
             state, login = accounts.probe("codex", None)
             return {**shifts.form(self.server.store, target, seat.alive(target), state), "login": login}
-        return shifts.ask(self.server.store, self.actor, target, op, body["number"])
+        skip = op == "finish"
+        return shifts.ask(self.server.store, self.actor, target, "claude" if skip else op, body["number"], skip_brief=skip)
 
     def stored(self, target, body):
         """The answer for a message that an earlier try with the same number has stored."""
@@ -630,7 +631,9 @@ class OwnerHandler(Handler):
                 line = json.dumps(event,ensure_ascii=False,separators=(",",":")).encode("utf-8","replace")
                 if not started:
                     started, (write, end) = True, self.lines()
-                    line = line if packs(self.headers) else line.ljust(FIRST)
+                    # The lane already padded its own first line.
+                    if not (action == "watch" and "X-Lane" in self.headers) and not packs(self.headers):
+                        line = line.ljust(FIRST)
                 write(line + b"\n")
                 self.wfile.flush()
             if started:

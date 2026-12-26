@@ -78,6 +78,21 @@ class MediaTests(unittest.TestCase):
             png.write_text("not a png")
             with self.assertRaises(ValueError):media.local_file(root,ok)
 
+    def test_local_file_refuses_a_rewrite_during_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, path = Path(tmp), Path("note.txt")
+            (root/path).write_bytes(b"first")
+            with (root/path).open("rb", buffering=0) as file:
+                def read(limit):
+                    head = file.read(2)
+                    (root/path).write_bytes(b"second")
+                    return head + file.read(limit-2)
+
+                with patch.object(media, "opened") as opened:
+                    opened.return_value.__enter__.return_value = Mock(fileno=file.fileno, read=read)
+                    with self.assertRaises(ValueError):
+                        media.local_file(root, path)
+
     def test_uploads_refuse_links_tampering_and_oversized_files(self):
         raw = base64.b64decode(PNG)
         with tempfile.TemporaryDirectory() as tmp:
@@ -311,6 +326,7 @@ class MediaTests(unittest.TestCase):
     @unittest.skipUnless(Path("/usr/bin/gdk-pixbuf-thumbnailer").is_file(), "needs gdk-pixbuf-thumbnailer")
     def test_host_preview_handles_small_and_large_uncompressed_pngs(self):
         _, small, big = self._sample_pngs()
+        self.assertEqual(struct.unpack(">II", thumbnails.host_preview(big)[16:24]), (512, 512))
         for name, data, expected in (*((n, d, 8) for n, d in small), ("webp2048", big, 512)):
             with self.subTest(name):
                 out = thumbnails.png_preview(data)
@@ -352,10 +368,25 @@ class MediaTests(unittest.TestCase):
         scale.value="512";input.files=[];
         const form={...elem("form"),querySelector:s=>({".choose-image":choose,"input[type=file]":input,".attachment-tray":tray,".original input":original,".review-scale":scale,".review-mode":mode})[s]};
         const p=picker(form,elem("div"),()=>{},()=>{},async file=>{uploaded.push(file.name);return {id:"u"+uploaded.length,name:file.name};});
+        p.update(false,false);
+        if(!original.disabled||!choose.disabled)throw Error("offline picker enabled");
+        p.update(true,true);
+        if(!choose.disabled)throw Error("can add while sending");
+        input.files=[{name:"waiting.txt",size:1}];
+        await input.onchange();
+        if(!p.pending()||uploaded.length)throw Error("did not wait for send");
+        tray.children.at(-1).children.at(-1).onclick();
+        if(p.pending())throw Error("could not remove waiting file");
         p.update(true,false);
+        let opened=false;
+        input.click=()=>{opened=true;};
+        choose.onclick();
+        if(!opened||original.disabled||choose.disabled)throw Error("picker unavailable");
         const photo=(name,type,byte)=>({name,type,size:4_000_000,lastModified:byte,async arrayBuffer(){return new Uint8Array([byte]).buffer;}});
         input.files=[photo("a.jpg","image/jpeg",1)];
-        await input.onchange();
+        const pending=input.onchange();
+        if(!p.pending())throw Error("unfinished photo ready to send");
+        await pending;
         const at512=p.values();
         scale.value="2048";
         await scale.onchange();
@@ -510,8 +541,19 @@ class MediaTests(unittest.TestCase):
         const next=dialog.children[1].children.find(el=>el.dataset?.step===1);
         const downloads=[save.download];
         for(let i=0;i<6;i++){await next.onclick();downloads.push(save.download);}
-        dialog.close();
-        console.log(JSON.stringify({downloads,asked:asked.length,revoked:revoked.length}));
+        dialog.onclick({target:save});
+        if(!dialog.open)throw Error("download closed preview");
+        find(dialog,"mp-close").onclick();
+        const totals={downloads,asked:asked.length,revoked:revoked.length};
+        let finish;
+        const first=showPictures(items.slice(0,2).map(([entry])=>entry),0,file=>file===items[0][0].file?
+          new Promise(resolve=>{finish=resolve;}):blobs.get(file),()=>"");
+        await dialog.children[1].children.find(el=>el.dataset?.step===1).onclick();
+        finish(items[0][1]);
+        await first;
+        if(find(dialog,"mp-save").download!=="Picture.jpeg")throw Error("late picture replaced next download");
+        find(dialog,"mp-close").onclick();
+        console.log(JSON.stringify(totals));
         """
         with tempfile.TemporaryDirectory() as folder:
             for name in ("lang.js", "thumbs.js"):

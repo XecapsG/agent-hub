@@ -1,7 +1,7 @@
 # Connect a session of your project to the page
 
 A project can show a session that it runs itself, such as a reviewer, in the left list below its own controller. The
-owner gets the full chat with files, dictation and the small window. You run the loop. The Hub reads the answer file and pictures you name. The loop fetches the owner's messages and brings the answers, on this machine and as this user.
+owner can use files and the small window in chat. This release lacks speech recognition. You run the loop. The Hub reads the answer file and pictures you name. The loop fetches the owner's messages and brings the answers, on this machine and as this user.
 
 `bin/hub session …` normally prints JSON and returns 0. An empty queue is the exception (see next below). On an error it returns 1 with one line on stderr, for a wrong option 2.
 
@@ -20,12 +20,12 @@ owner gets the full chat with files, dictation and the small window. You run the
   answer each id once. A `say` without `--to` answers nothing, for example a finished review that nobody asked for.
 - **`say` returns 0 only when the text is in the database.** Otherwise it returns non-zero with the reason on stderr.
   If you did not hear the result, repeat it with the same `--key`: the same key and text are stored once
-  (`"already": true`). The same key with another text is an error.
+  (`"already": true`). Use a fresh key for each reply, one line of at most 100 characters. The same key with another text is an error.
 - For progress, use --note without --to. Naming the message with --to marks it delivered even on a note. The page keeps showing that the session works until a `say` without it.
 
 ## Rules
 
-- Without a sign for ten minutes the page says that the state is unknown. `next` (also while it waits), `say` and
+- After more than ten minutes without a sign, idle or busy becomes unknown. An offline session stays offline until it sends a sign. `next` (also while it waits), `say` and
   `state` are signs. During long work repeat `state ID busy` every few minutes. Messages to a session that is offline or
   unknown are kept, and the page tells the owner that they arrive once it is back.
 - Say `idle` when the work is over: `next` does not change `busy`. It only brings back a session that was `offline`.
@@ -39,22 +39,24 @@ owner gets the full chat with files, dictation and the small window. You run the
 
 ## Example
 
-It needs `jq`. `ask-the-session` stands for your own program.
+Run this as a script in a private folder with `jq` and your own `ask-the-session` program.
+Replace `first` with your workspace ID. If the script stops, check the saved reply and the chat before resuming.
+For a failed send, use the same file, message ID and key. Check any previous work before handling a repeated message.
 
 ```sh
-hub=$HOME/agent-hub/bin/hub  # Where the Hub lies
-$hub session open first neon --title "Critic · Gemini" --ai gemini --about "Looks at pictures and gives an opinion. Changes no files."
+umask 077
+set -C  # Never overwrite an earlier reply.
+hub=$HOME/agent-hub/bin/hub
+"$hub" session open first neon --title "Critic · Gemini" --ai gemini --about "Reviews pictures." || exit 1
 while :; do
-  message=$($hub session next neon --wait 300); code=$?
-  [ $code = 3 ] && continue
-  [ $code = 0 ] || { sleep 30; continue; }
-  id=$(printf %s "$message" | jq .id)
-  $hub session state neon busy
-  if printf %s "$message" | jq -r .text | ./ask-the-session > answer.md; then
-    $hub session say neon --file "$PWD/answer.md" --to "$id" --key "answer-$id"
-  else
-    sleep 30   # Not answered, so `next` gives it again.
-  fi
-  $hub session state neon idle
+  message=$("$hub" session next neon --wait 300); code=$?
+  [ "$code" = 3 ] && continue
+  [ "$code" = 0 ] || exit 1
+  id=$(printf %s "$message" | jq -er 'select(.again == false) | .id') || exit 1
+  "$hub" session state neon busy || exit 1
+  file="$PWD/answer-$id.md"
+  printf %s "$message" | jq -r .text | ./ask-the-session > "$file" || exit 1
+  "$hub" session say neon --file "$file" --to "$id" --key "answer-$id" || exit 1
+  "$hub" session state neon idle || exit 1
 done
 ```

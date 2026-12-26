@@ -1,5 +1,6 @@
 // Decisions: open questions and choices from `bin/hub ask`, and open decisions on the boards.
 // Several can be answered first and sent together. Permission requests stay in their own dialog.
+import {serverNow} from "./clock.js";
 import {english,many,say,tr} from "./lang.js";
 import {ago,api,esc,when} from "./ui.js";
 import {dictation} from "./dictation.js";
@@ -9,7 +10,7 @@ import {all,forget,ready as others,write} from "./drafts.js";
 import {inChinese,other,ownFirst,ownFold as asTold,toRead} from "./shown.js";
 
 // Unsent answers survive another page, a refresh and a new version of this page. See drafts.js.
-const drafts=new Map();
+const drafts=new Map(),reopening=new Map();
 // A poll and the Undo reply can finish on different visits to the same list.
 let requested=0,undone=0,visits=0;
 function keep(key,draft){
@@ -43,7 +44,7 @@ const keyOf=item=>item.key||String(item.id),aboutOf=({space,seat,question})=>({s
 
 export async function asksPage(body,{space,entry="",projects,name,agent,link,post,toast,count,native,openNative,say:tellChat}){
   const visit=++visits;
-  body.innerHTML=`<button type="button" class="dc-native soft" hidden></button><div class="dc-open"></div>
+  body.innerHTML=`<button type="button" class="dc-native soft" hidden></button><div class="dc-refresh" role="status"></div><div class="dc-open"></div>
     <details class="rp-old dc-later" hidden><summary></summary><div></div></details>
     <details class="rp-old dc-done" hidden><summary></summary><div></div></details>
     <div class="dc-bar" hidden><span></span><button type="button" class="primary">${tr`Send all`}</button></div>`;
@@ -79,8 +80,15 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
 
   const option=(draft,value,text,note="")=>`<button type="button" class="dc-option" data-choice="${value}" aria-pressed="${draft?.choice===value}"><span>${text}</span>${note?`<i>${note}</i>`:""}</button>`;
   // Quiet, and only a fact: nothing is closed by itself, and no answer is never a yes.
-  const waited=item=>{const at=item.key?item.asked:item.at;return at?Math.floor((Date.now()/1000-at)/86400):0;},late=item=>!!item.until&&item.until<Date.now()/1000;
+  const waited=item=>{const at=item.key?item.asked:item.at;return at?Math.floor((serverNow()/1000-at)/86400):0;},late=item=>!!item.until&&item.until<serverNow()/1000;
   const aged=item=>{const days=waited(item);return days>=3?`<i class="dc-aged">${tr`open for ${days} days`}</i>`:"";};
+  // An address in the words is no link by itself, because the words may be a translation. So each stands below as one.
+  const ways=item=>{
+    const said=[item.question,item.why,item.waits,item.meanwhile,...(item.options||[]),...item.notes.filter(n=>!n.owner).map(n=>n.text)].join("\n");
+    const all=new Set((said.match(/https:\/\/[^\s<>()\[\]"'`\u3000-\u9fff\uff00-\uffef]+/g)||[]).map(to=>to.replace(/[.,;:!?*]+$/,"")));
+    for(const [,path] of said.matchAll(/(?:^|[\s(`\u3000-\u9fff\uff00-\uffef])(#settings(?:\/cloud)?)(?=$|[\s)`.,;:!?\u3000-\u9fff\uff00-\uffef])/g))all.add(path);
+    return all.size?`<div class="rp-ways">${[...all].map(to=>`<a class="rp-way" href="${esc(to)}"${to.startsWith("#")||to.startsWith(location.origin+location.pathname+"#")?"":' target="_blank" rel="noopener noreferrer"'}>${esc(to.replace(/^https:\/\//,""))}<i aria-hidden="true">↗</i></a>`).join("")}</div>`:"";
+  };
   function card(item){
     const draft=drafts.get(keyOf(item)),own="ask/"+keyOf(item),about=item.seat||item.space,t=text=>toRead(text,about,{item:own}),question=t(item.question);
     return `<article class="rp-card dc-card${keyOf(item)===entry?" dc-wanted":""}" data-space="${item.space}" data-seat="${esc(about)}" data-key="${esc(keyOf(item))}">
@@ -92,13 +100,14 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
       ${item.until?`<p class="dc-until" data-late="${late(item)}">${late(item)?tr`Wanted by ${esc(when(item.until))}, which has passed. Nothing was decided for you. It is still waiting.`:tr`Best answered by ${esc(when(item.until))}`}</p>`:""}
       ${item.why?`<p><span class="ta-how">${tr`Why you need to decide`}</span>${t(item.why)}</p>`:""}
       ${item.runs?.length?`<div class="dc-runs"><span class="ta-how">${tr`Paste into a terminal`}</span>${item.runs.map(run=>`<div><code>${esc(run)}</code><button type="button" class="soft" data-copy>${tr`Copy`}</button></div>`).join("")}</div>`:""}
+      ${ways(item)}
       ${item.meanwhile?`<p><span class="ta-how">${tr`Until you answer`}</span>${t(item.meanwhile)}</p>`:""}
       ${item.notes.map(n=>`<p class="dc-note"><span class="ta-how">${n.owner?tr`You asked`:tr`Note from the controller`} · ${ago(n.at)}</span>${n.owner?esc(ownFirst(n.text,n.said)):t(n.text)}</p>${asTold(n.text,n.said)}`).join("")}
       ${item.notes.at(-1)?.owner?`<p class="dc-until">${tr`Your words go to the chat. This stays open until the explanation arrives.`}</p>`:""}
       ${item.pictures?.length?"<div data-gallery></div>":""}
       ${item.key||item.options.length?`<div class="dc-options" role="group" aria-label="${tr`Pick one`}">${item.key?option(draft,0,tr`Never mind`):
         item.options.map((text,n)=>option(draft,n+1,t(text),item.recommend===n+1?tr`Controller’s pick`:"")).join("")}</div>`:""}
-      <div class="dc-words"><textarea rows="${item.options?.length?2:4}" maxlength="16000" aria-label="${tr`Write an answer or add something`}" placeholder="${item.options?.length?tr`Add a few words, or pick nothing and write your own answer`:tr`Write or say your answer`}">${esc(draft?.words||"")}</textarea>
+      <div class="dc-words"><textarea rows="${item.options?.length?2:4}" maxlength="16000" aria-label="${tr`Write an answer or add something`}" placeholder="${item.options?.length?tr`Add a few words, or pick nothing and write your own answer`:tr`Write your answer`}">${esc(draft?.words||"")}</textarea>
         <span class="dc-tongue"></span><button type="button" class="dc-mic" aria-pressed="false" aria-label="${tr`Voice input`}" title="${tr`Click to start speaking, click again to stop`}">${microphone}<span hidden></span></button></div>
       <div class="dc-under"><small class="dc-hint" role="status"></small><button type="button" class="soft dc-swap" hidden></button></div>
       <div class="rp-links">${item.tasks.map(t=>link(item.space,t)).join("")}<span class="dc-acts"><button type="button" class="dc-put">${item.later?tr`Move back up`:tr`Later`}</button><button type="button" class="dc-back" title="${tr`Send your words to the controller. This does not count as an answer`}">${tr`Ask first`}</button><button type="button" class="primary dc-send">${tr`Send answer`}</button></span></div></article>`;
@@ -117,8 +126,8 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
     }
     const n=ready().length;
     bar.hidden=!n;
-    bar.firstElementChild.textContent=tr`${n} chosen, not sent yet`;
-    bar.lastElementChild.disabled=sending;
+    bar.firstElementChild.textContent=n>40?tr`${n} ready. Send some individually first. The limit is 40 per batch.`:tr`${n} chosen, not sent yet`;
+    bar.lastElementChild.disabled=sending||n>40;
   }
   function saveFocus(box){
     const el=document.activeElement;
@@ -180,7 +189,7 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
     if(held.length)done.open=true;
     const sum=(tr`Decided`+" · "+settled.length+(held.length?tr`, ${held.length} can still be undone`:""));
     if(done.querySelector("summary").textContent!==sum)done.querySelector("summary").textContent=sum;
-    const place=i=>({chat:tr`You said it in the chat and the controller noted it here`,held:Date.now()/1000-i.decided<data.hold+6?tr`Sending now`:tr`The chat is not running. It goes out once it is back`,stopped:tr`Stopped by you.`,queued:tr`In the chat, waiting to be picked up`,delivered:tr`Delivered`})[i.state];
+    const place=i=>({chat:tr`You said it in the chat and the controller noted it here`,held:serverNow()/1000-i.decided<data.hold+6?tr`Sending now`:tr`The chat is not running. It goes out once it is back`,stopped:tr`Stopped by you.`,queued:tr`In the chat, waiting to be picked up`,delivered:tr`Delivered`})[i.state];
     const list=settled.map(i=>{const own={item:"ask/"+i.id},about=i.seat||i.space,question=toRead(i.question,about,own);return `<div class="dc-settled" data-space="${i.space}" data-settled="${i.id}"><div><small>${esc(name(i.space)+agent(i.seat))} · ${esc(when(i.decided))} · ${place(i)}</small>${other(own.item)}
       <p>${question}</p><p class="dc-answer">${[toRead(i.choice,about,own),esc(ownFirst(i.words,i.said))].filter(Boolean).join(tr`. `)}</p>${asTold(i.words,i.said)}</div>${["held","chat"].includes(i.state)?`<button type="button" class="soft" data-undo="${i.id}">${i.state==="held"?tr`Undo`:tr`That is not what I said`}</button>`:""}</div>`;}).join("");
     if(list!==doneDrawn){
@@ -190,23 +199,53 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
       back?.();
     }
   }
-  // A confirmed undo removes the answer on the server. Save it here before the next request.
-  function reopen(old){
-    undone=++requested;
+  // The server can remove the only copy even if its reply never reaches this tab.
+  function takeOne(old){
     const key=old.board||String(old.id);
-    if(drafts.has(key))return;
+    if(reopening.has(key))return reopening.get(key);
+    // Keep it out of Send All until we hear back. A new edit always wins.
+    const copy=old.state!=="chat"&&!drafts.has(key)?answerDraft(old):null;
+    if(copy)write("decide/"+key,copy);
+    const pending=post("host",{undo:old.id,revision:old.revision},"decide").catch(err=>{
+      if(copy&&err.status>=400&&err.status<500&&!drafts.has(key))write("decide/"+key,null);
+      throw err;
+    }).finally(()=>{
+      reopening.delete(key);
+      undone=++requested;
+      if(copy&&!drafts.has(key)){
+        const saved=all("decide/"+key).find(([name])=>name==="decide/"+key);
+        if(saved)drafts.set(key,saved[1]);
+      }
+    });
+    reopening.set(key,pending);
+    return pending;
+  }
+  function answerDraft(old){
     // Chinese that went out as it was does so again.
     const raw=!old.said&&prompts.state()==="on"&&prompts.chinese(old.words)?old.words.trim():"";
-    keep(key,{choice:old.selected??null,undo:old.choice||"",words:ownFirst(old.words,old.said),about:aboutOf(old),
-      tongue:{pairs:old.said?[[old.said,old.words]]:[],own:0,failed:raw,failedAt:raw?Date.now():0}});
+    return {choice:old.selected??null,undo:old.choice||"",words:ownFirst(old.words,old.said),about:aboutOf(old),
+      tongue:{pairs:old.said?[[old.said,old.words]]:[],own:0,failed:raw,failedAt:raw?prompts.afterSwitch():0}};
   }
   // A slow poll must not erase choices for questions added by a newer one.
-  let shown=0;
+  const warning=body.querySelector(".dc-refresh");
+  let shown=0,failed=0;
+  // A failed refresh must not replace the result of a decision or its Undo button.
+  async function refresh(){
+    const pending=load(),turn=requested;
+    try{await pending;}
+    catch{
+      failed=Math.max(failed,turn);
+      if(visit===visits&&turn>shown&&turn>undone&&!warning.textContent)
+        warning.textContent=tr`The list could not refresh. It will try again. Check your answers once it updates.`;
+      draw();
+    }
+  }
   async function load(){
     const turn=++requested,next=await api("asks");
     if(visit!==visits||turn<=shown)return;
     if(turn<undone)return data?undefined:load();
     shown=turn;data=next;
+    if(turn>failed&&warning?.textContent)warning.textContent="";
     // History names the choice. Only the open card knows its number.
     for(const [key,draft] of drafts)if("undo" in draft){
       const {undo,...saved}=draft,item=itemOf(key);
@@ -222,7 +261,7 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
     sending=false;marks();
     if(!body.isConnected)return;
     if(body.contains(document.activeElement))document.activeElement.blur?.();
-    await load().catch(err=>toast(err.message));
+    await refresh();
   }
   async function send(cards){
     if(sending||!cards.length)return;
@@ -237,11 +276,11 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
         const {choice,words}=draft,of=entryOf(key),field=fields[n];
         return {[of===key?"key":"id"]:of,revision,choice,words:field?.words()??words,said:field?.said()};
       });
-      const begun=Date.now(),{saved,refused}=await post("host",{answers},"decide");
+      const begun=performance.now(),{saved,refused}=await post("host",{answers},"decide");
       const not=new Set(refused.map(r=>String(r.key??r.id)));
       const accepted=cards.filter(node=>!not.has(node.dataset.key));
       for(const node of accepted)dropSent(node);
-      const left=data.hold-Math.ceil((Date.now()-begun)/1000);
+      const left=data.hold-Math.ceil((performance.now()-begun)/1000);
       const warning=refused.length?tr`${refused.length} ${many(refused.length,"was","were")} not sent: ${say(refused[0].reason)}`+(refused.some(r=>drafts.get(String(r.key??r.id))?.words.trim())?" "+tr`What you wrote is still here, at the top.`:""):"";
       const notice=sent=>[sent,warning].filter(Boolean).join(" · ");
       if(saved.length&&left>0){
@@ -254,15 +293,15 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
   async function takeBack(ids,sent,about){
     const old=[];
     let lost="";
-    // Undo can cover 40 answers. Only 30 are on the recent list, which another device can also fill.
+    // Undo can cover 40 answers. Another device can fill the recent list once these enter the queue.
     // The server returns the saved ids in submission order.
     for(const [n,id] of ids.entries()){
       const {key,words,said,choice,revision}=sent[n];
-      try{await post("host",{undo:id,revision},"decide");reopen({...about[n],id,board:key,words,said,selected:choice});old.push(id);}catch(err){lost=err.message;}
+      try{await takeOne({...about[n],id,revision,board:key,words,said,selected:choice});old.push(id);}catch(err){lost=err.message;}
     }
     toast(!lost?old.length>1?tr`${old.length} undone. They are back at the top.`:tr`Undone. It is back at the top.`:old.length?tr`Undo confirmed for some answers only. Check the rest in “Decisions”.`:lost);
     body.querySelector("textarea:focus")?.blur();
-    await load().catch(err=>toast(err.message));
+    await refresh();
   }
   const change=(node,fields)=>{
     const key=node.dataset.key;
@@ -333,10 +372,10 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
     if(!button)return;
     button.disabled=true;
     const item=data.decided.find(i=>i.id===Number(button.dataset.undo));
-    try{await post("host",{undo:item.id,revision:item.revision},"decide");if(item.state==="held")reopen(item);toast(item.state==="chat"?tr`Moved back up. The controller will be told.`:tr`Undone. It is back at the top.`);}
+    try{await takeOne(item);toast(item.state==="chat"?tr`Moved back up. The controller will be told.`:tr`Undone. It is back at the top.`);}
     catch(err){button.disabled=false;toast(err.message);}
     body.querySelector("textarea:focus")?.blur();
-    await load().catch(err=>toast(err.message));
+    await refresh();
   });
   const requests=()=>{
     const n=native();
@@ -346,7 +385,7 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
   permits.onclick=openNative;
   requests();
   await others;
-  for(const [place,draft] of all("decide/"))drafts.set(place.slice(7),draft);
+  for(const [place,draft] of all("decide/"))if(!reopening.has(place.slice(7)))drafts.set(place.slice(7),draft);
   await load();
   if(visit!==visits)return;
   // Decide on a task leads to one question. The page is on screen by the next frame.
@@ -362,6 +401,6 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
     }
     if(++beat%6)return;
     requests();
-    if(!document.hidden&&!sending)load().catch(()=>draw());  // What is shown stays, with its age.
+    if(!document.hidden&&!sending)refresh();
   },1000);
 }

@@ -29,7 +29,12 @@ def command(args, timeout=8, moving=False):
     return None
 
 
-def timestamp(value):
+def project_time(value):
+    """Project boards write server time when they omit the offset."""
+    return timestamp(value, local=True)
+
+
+def timestamp(value, *, local=False):
     try:
         n = float(value)
         if not math.isfinite(n) or n <= 0:
@@ -42,7 +47,12 @@ def timestamp(value):
     except (ValueError, TypeError, OverflowError):
         try:
             dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-            return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).timestamp()
+            if dt.tzinfo is None:
+                if not local:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                elif dt.timestamp() != dt.replace(fold=1).timestamp():
+                    return None  # No unique moment in a skipped or repeated hour.
+            return dt.timestamp()
         except (ValueError, OSError, OverflowError):
             return None
 
@@ -196,8 +206,11 @@ def disks(cfg, now, run=command):
         lines = (df or "").splitlines()
         values = lines[-1].split(None, 4) if len(lines) > 1 else []
         row = {"path": path, "at": now}
-        if len(values) == 5 and values[4] == path and all(v.rstrip("%").isdigit() for v in values[:4]):
+        if len(values) == 5 and values[4] == path and all(v.isdigit() for v in values[:2]) \
+                and re.fullmatch(r"-?\d+", values[2]) and values[3].removesuffix("%").isdigit():
             row.update(zip(("total", "used", "free", "pct"), (int(v.rstrip("%")) for v in values[:4])))
+            # Reserved blocks can leave a negative balance for an ordinary user.
+            row["free"] = max(0, row["free"])
             row["mount"] = values[4]
         result.append(row)
     try:

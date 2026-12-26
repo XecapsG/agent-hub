@@ -16,7 +16,7 @@ from test_demo import Demo
 
 ROOT = Path(__file__).resolve().parents[1]
 HAN = re.compile(r"[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]")
-PLACES = ("hub/static/chinese.js", "hub/static/login-chinese.js", "demo/chinese.py", "demo/config/zh/hub.json", "README.zh.md", "CHANGELOG.zh.md", "tests/test_chinese.py")
+PLACES = ("controller/copy.zh.json", "hub/static/chinese.js", "hub/static/login-chinese.js", "demo/chinese.py", "demo/config/zh/hub.json", "README.zh.md", "CHANGELOG.zh.md", "tests/test_chinese.py")
 # The switch and the links in the README and the list of what is new name the language in its own word.
 SWITCH = ("hub/static/ultra.js", "hub/static/login.html", "README.md", "CHANGELOG.md")
 TEXT = (".py", ".js", ".mjs", ".css", ".html", ".md", ".json", ".webmanifest", ".service")
@@ -159,7 +159,7 @@ class ChineseTests(unittest.TestCase):
         # targets.js is made by the server.
         source = (STATIC/"lang.js").read_text().replace('"./targets.js"', module("export const targets=[]")).replace('"./chinese.js"', module((STATIC/"chinese.js").read_text()))
         for language in ("en", "zh-CN"):
-            run = subprocess.run([shutil.which("node"), "--input-type=module", "-"], input=code.replace("PAGE", json.dumps(language)).replace("LANG", module(source)),
+            run = subprocess.run([shutil.which("node"), "--input-type=module", "-"], env={"TZ":"Asia/Kathmandu"}, input=code.replace("PAGE", json.dumps(language)).replace("LANG", module(source)),
                                  capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stderr[-600:])
             out[language] = json.loads(run.stdout)

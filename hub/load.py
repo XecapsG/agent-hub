@@ -6,6 +6,7 @@ runs for long but works is called busy.
 """
 from pathlib import Path
 import re
+import stat
 import time
 
 from . import resources, system, targets
@@ -32,12 +33,19 @@ def written(home, cwd, ident):
     """When a session or one of its helpers last wrote its own file. The files are not opened."""
     folder, times = home/".claude/projects"/re.sub(r"[^A-Za-z0-9]", "-", cwd), []
     try:
-        paths = [folder/(ident+".jsonl"), *(folder/ident/"subagents").glob("agent-*.jsonl")]
+        if any(part.is_symlink() for part in (folder.parent.parent, folder.parent, folder)):
+            return None
+        paths = [folder/(ident+".jsonl")]
+        helpers = folder/ident/"subagents"
+        if not helpers.parent.is_symlink() and not helpers.is_symlink():
+            paths.extend(helpers.glob("agent-*.jsonl"))
     except OSError:
         return None
     for path in paths:
         try:
-            times.append(path.stat().st_mtime)
+            info = path.lstat()
+            if stat.S_ISREG(info.st_mode):
+                times.append(info.st_mtime)
         except OSError:
             continue
     return max(times, default=None)
@@ -271,7 +279,7 @@ def view(store, now=None):
         else:
             if mine["count"]:
                 small.append(mine["title"])
-            for k in ("cpu", "memory", "video", "graphics"):
+            for k in ("cpu", "memory", "video", "graphics", "count"):
                 rest[k] += mine[k]
             rest["folders"] += mine["folders"]
     # What no process shows: the kernel, shared memory, the driver.

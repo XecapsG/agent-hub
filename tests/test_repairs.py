@@ -56,6 +56,28 @@ class RepairTests(unittest.TestCase):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.store = Store(self.folder/"hub.sqlite3")
 
+    def test_project_alignment_seeks_only_its_own_chat(self):
+        from hub import alignment
+        tasks = [{"id": "first", "created": 10}, {"id": "second", "created": 12}]
+        with self.store.db(True) as db:
+            db.executemany("INSERT INTO seat_messages(seat,role,text,at,final) VALUES(?,'owner','Hi',?,1)",
+                           [("maps", 11), ("maps", 11), ("host", 12)])
+        with patch.object(alignment, "listed", return_value=tasks):
+            rows, queries = trace_queries(self.store, lambda: alignment.linked(self.store, {}, "maps", 20))
+        self.assertEqual(rows, {None: tasks[:1], 2: tasks[1:]})
+        lookups = [q for q in queries if "FROM seat_messages" in q]
+        self.assertTrue(lookups)
+        for query in lookups:
+            self.assertIn("seat_origin", " ".join(plan(self.store, query)))
+
+    def test_pet_poll_reuses_a_connection_across_chats(self):
+        from hub.server import api
+        chats = [SimpleNamespace(id=f"room{i}", title="Room", ai="") for i in range(10)]
+        with (patch("hub.client.shown", return_value=chats), patch.object(seat, "seated", return_value=False),
+              patch.object(sqlite3, "connect", wraps=sqlite3.connect) as connections):
+            self.assertEqual(len(api(self.store, {}, "owner", "GET", "/api/pet", {})["targets"]), 10)
+            self.assertEqual(connections.call_count, 1)
+
     def test_seat_messages_queries_use_indexes(self):
         now = 2_000_000.0
         with self.store.db(True) as db:

@@ -12,6 +12,7 @@ import sqlite3
 import stat
 import struct
 import sys
+import threading
 import traceback
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler
@@ -21,13 +22,13 @@ from urllib.parse import parse_qsl, urlsplit
 from . import alignment, asks, client, collaboration, contexts, engines, files, health, look, pictures, plugins, reports, rules, targets, usage, wallpapers
 from .dashboard import Sampler, mark_boot, web_dashboard
 from .extras import coded
-from .names import BRAND, HOSTNAME, RUN, SETTINGS, SLUG
+from .names import BRAND, HOSTNAME, ORIGIN, RUN, SETTINGS, SLUG
 from .store import Problem, require
 
 # Addresses of pages that /ultra has replaced. The browser keeps the part after the #.
 MOVED = ("/", "/collaboration")
 ASSETS = {"/app.css": ("app.css", "text/css")}
-for module in ("ui.js", "views.js", "plan.js", "chat.js", "lane.js", "dictation.js", "hearing.js", "prompts.js", "recorder.js", "uploads.js", "timeline.js", "attention.js", "shown.js", "media.js", "rules.js", "accounts.js", "usage.js", "usage-sums.js", "contexts.js", "pictures.js", "newproject.js", "shift.js", "plugins.js"):
+for module in ("ui.js", "clock.js", "views.js", "plan.js", "chat.js", "lane.js", "dictation.js", "hearing.js", "prompts.js", "recorder.js", "uploads.js", "timeline.js", "attention.js", "shown.js", "media.js", "rules.js", "accounts.js", "usage.js", "usage-sums.js", "contexts.js", "pictures.js", "newproject.js", "shift.js", "plugins.js"):
     ASSETS["/"+module] = (module, "text/javascript")
 ASSETS["/ultra"] = ("ultra.html", "text/html")
 for module in ("boot.js", "putaway.js", "ultra.js", "ultra-host.js", "ultra-viewer.js", "look.js", "motion.js", "scenes.js", "backgrounds.js", "faces.js", "load.js", "repos.js", "files.js", "mcp.js", "ultra.css", "load.css", "repos.css", "files.css"):
@@ -164,7 +165,10 @@ def api(store, cfg, actor, method, path, body):
         from . import cloud
         require(method == "POST" and cloud.installed(store) and actor in cfg["owners"])
         try:
-            return cloud.action(body)
+            answer = cloud.action(body, ORIGIN+"/ultra")
+            if body.get("action") == "connect" and "id" in answer and not answer.pop("reused", False):
+                threading.Thread(target=cloud.finish, args=(answer["id"],), daemon=True).start()
+            return answer | dict(back=ORIGIN+"/ultra")
         except cloud.Stop as exc:
             return {"fault": str(exc) if str(exc) in cloud.ERRORS else "settings"}
         except Exception:
@@ -174,7 +178,7 @@ def api(store, cfg, actor, method, path, body):
         return ultra.route(store, cfg, actor, method, path, body)
     if path == "/api/usage":
         if method == "GET":
-            return usage.report(store)
+            return usage.report(store, quarters=not body.get("short"))
         if method == "POST":
             return usage.limit_by_hand(store,body) if "account" in body else usage.manual(store,body)
     if path == "/api/engine":
@@ -188,7 +192,7 @@ def api(store, cfg, actor, method, path, body):
     if path.startswith("/api/pictures/"):
         return pictures.route(store, cfg, actor, method, path, body)
     if path.startswith("/api/reports"):
-        return reports.route(store, cfg, method, path, body)
+        return reports.route(store, method, path, body)
     if path == "/api/asks" and method == "GET":
         return asks.overview(store, cfg)
     if path.startswith("/api/alignment/"):
@@ -197,7 +201,8 @@ def api(store, cfg, actor, method, path, body):
         from . import overview
         return overview.route(store, cfg, method, path, body.get("have"))
     if path == "/api/pet" and method == "GET":
-        return client.status(store)
+        with store.db():
+            return client.status(store)
     if path == "/api/client" and method == "GET":
         return client.installer(store)
     if path.startswith("/api/brief/"):
@@ -344,7 +349,10 @@ class Handler(BaseHTTPRequestHandler):
         if isinstance(content, bytes) and (mime == "application/json" or mime.startswith("text/")):
             self.send_header("Vary", "Accept-Encoding")
             # Pictures are compressed already. Streams and parts of a file have their own way out.
-            if len(content) > 1400 and accepts_gzip(self.headers.get("Accept-Encoding", "")):
+            # Even a short board or dashboard comes hundreds of times a day.
+            poll = mime == "application/json" and self.path.startswith("/api/ultra/") and self.path.endswith(("/index", "/dashboard"))
+            limit = 384 if poll else 1400
+            if len(content) > limit and accepts_gzip(self.headers.get("Accept-Encoding", "")):
                 content = gzip.compress(content, 5, mtime=0)
                 self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Type", mime if mime.startswith("image/") else mime+"; charset=utf-8")
@@ -583,6 +591,12 @@ def serve(store, cfg, tcp=None, directory=None, unix_handler=Handler, local=None
     def run(server):
         with server:
             server.store, server.cfg = store, cfg
+            from . import cloud
+            try:
+                if cloud.installed(store) and (ident := cloud.read("pending").get("id")):
+                    threading.Thread(target=cloud.finish, args=(ident,), daemon=True).start()
+            except (cloud.Stop, OSError, ValueError, AttributeError):
+                pass  # A broken optional backup must not block the Hub.
             sampler.start()
             try:
                 server.serve_forever()

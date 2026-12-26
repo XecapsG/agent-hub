@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -11,12 +11,142 @@ from ops import cloud_copy as job
 
 
 class Cloud(unittest.TestCase):
+    def test_disabled_api_on_scheduled_copy(self):
+        with patch.object(job.Drive, "send", return_value=(403, {}, b'{"error":{"details":[{"reason":"SERVICE_DISABLED"}]}}')):
+            with self.assertRaisesRegex(cloud.Stop, "^api$"):
+                job.Drive("one", 5).quota()
+
+    def test_incomplete_device_reply_keeps_web_app(self):
+        cloud.action(dict(action="app", file=self.web()), self.back)
+        with patch.object(cloud, "oauth", return_value=dict(device_code="device", expires_in=60)):
+            with self.assertRaisesRegex(cloud.Stop, "google"):
+                cloud.action(dict(action="connect", client_id="other", client_secret="test"))
+        self.assertTrue(cloud.status()["web"])
+        self.assertEqual(cloud.read("client")["client_id"], "id")
+
+    def test_disk_full_when_replacing_app(self):
+        cloud.action(dict(action="app", file=self.web()), self.back)
+        cloud.action(dict(action="connect"), self.back)
+        save = cloud.save
+        def write(name, value):
+            if name == "pending":
+                raise OSError("full")
+            save(name, value)
+        with patch.object(cloud, "save", write), self.assertRaises(OSError):
+            cloud.action(dict(action="app", file=self.web(client_id="new")), self.back)
+        self.assertEqual(cloud.read("client")["client_id"], "id")
+
+    def test_old_install(self):
+        epoch = self.sign_in()
+        (self.private/"client").unlink()  # Older installs kept the app only in auth.
+        with patch.object(cloud, "oauth", return_value=dict(error="invalid_grant")), self.assertRaisesRegex(cloud.Stop, "login"):
+            cloud.refresh(epoch)
+        self.assertTrue(cloud.status()["client"])
+        with patch.object(cloud, "oauth", return_value=dict(device_code="device", user_code="AB", expires_in=60)):
+            self.assertEqual(cloud.action(dict(action="connect"))["code"], "AB")
+
+    def test_full_disk_keeps_reason_for_replacing_app(self):
+        epoch = self.sign_in()
+        save = cloud.save
+
+        def write(name, value):
+            if name == "status":
+                raise OSError("full")
+            save(name, value)
+
+        with patch.object(cloud, "oauth", return_value=dict(error="invalid_client")):
+            with patch.object(cloud, "save", write), self.assertRaises(OSError):
+                cloud.refresh(epoch)
+            # The next scheduled run can now write again.
+            with self.assertRaisesRegex(cloud.Stop, "login"):
+                cloud.refresh(epoch)
+        self.assertFalse(cloud.status()["connected"])
+        self.assertFalse(cloud.status()["client"])
+        self.assertFalse(cloud.read("auth"))
+
+    def test_changed_secret(self):
+        epoch = self.sign_in()
+        cloud.update(good=int(cloud.time.time()))
+        with patch.object(cloud, "oauth", return_value=dict(error="invalid_client")), self.assertRaises(cloud.Stop):
+            cloud.refresh(epoch)
+        with patch.object(cloud, "installed", return_value=True):
+            self.assertEqual(cloud.warning(None), {"cloud_late": True})
+        self.assertFalse(cloud.status()["connected"])
+        self.assertFalse(cloud.status()["client"])
+        self.assertTrue(cloud.action(dict(action="app", file=self.web()), self.back)["web"])
+
+    back = "https://hub.example.com/ultra"
+
+    def web(self, **fields):
+        return json.dumps({"web": dict(client_id="id", client_secret="test", redirect_uris=[self.back]) | fields})
+
+    def test_app_fields(self):
+        for fields in (dict(redirect_uris=self.back), dict(redirect_uris=None), dict(client_secret="  ")):
+            with self.subTest(fields=fields), self.assertRaisesRegex(cloud.Stop, "file"):
+                cloud.action(dict(action="app", file=self.web(**fields)), self.back)
+
+    def test_incomplete_exchange(self):
+        cloud.action(dict(action="app", file=self.web()), self.back)
+        for reply in (dict(refresh_token="r"), dict(access_token="a"), dict(access_token="a", refresh_token="r", scope=None)):
+            with self.subTest(reply=reply), patch.object(cloud, "oauth", return_value=reply), patch.object(cloud, "request") as drive:
+                cloud.action(dict(action="connect"), self.back)
+                answer = cloud.action(dict(action="return", state=cloud.read("pending")["state"], code="code"), self.back)
+                self.assertEqual((answer["connected"], answer["error"]), (False, "google"))
+                drive.assert_not_called()
+                self.assertFalse(cloud.read("pending"))
+
+    def test_form_address(self):
+        from hub import server
+        with patch.object(cloud, "installed", return_value=True):
+            result = server.api(None, {"owners": ["owner"]}, "owner", "POST", "/api/cloud", dict(action="disconnect"))
+        self.assertEqual(result.get("back"), server.ORIGIN+"/ultra")
+
+    def test_restart_picks_up_wait_without_a_page(self):
+        from hub import server
+        from unittest.mock import MagicMock
+        with (patch.object(cloud, "installed", return_value=True),
+              patch.object(cloud, "oauth", return_value=dict(user_code="AB", device_code="device", expires_in=300)),
+              patch.object(server, "Sampler"), patch.object(server.threading, "Thread") as worker):
+            request = dict(action="connect", client_id="id", client_secret="test")
+            reply = cloud.action(request)
+            server.serve(None, {}, tcp="127.0.0.1:8080", local=MagicMock())
+            worker.assert_called_once_with(target=cloud.finish, args=(reply["id"],), daemon=True)
+            worker.return_value.start.assert_called_once()
+            worker.reset_mock()
+            cloud.action(dict(action="disconnect"))
+            server.serve(None, {}, tcp="127.0.0.1:8080", local=MagicMock())
+            worker.assert_not_called()
+
+    def test_two_forms_keep_one_live_code(self):
+        from hub import server
+        def connect(client="id"):
+            return server.api(None, {"owners":["owner"]}, "owner", "POST", "/api/cloud",
+                              dict(action="connect", client_id=client, client_secret="test"))
+        with (patch.object(cloud, "installed", return_value=True),
+              patch.object(cloud, "oauth", return_value=dict(user_code="AB", device_code="device", expires_in=300)) as provider,
+              patch.object(server.threading, "Thread") as worker, patch.object(cloud.time, "time", return_value=100) as now):
+            first = connect()
+            self.assertEqual(connect()["id"], first["id"])
+            self.assertEqual(connect("other"), {"fault":"settings"})
+            self.assertEqual(provider.call_count, 1)
+            worker.return_value.start.assert_called_once()
+            now.return_value += 301
+            self.assertNotEqual(connect()["id"], first["id"])
+            self.assertEqual(provider.call_count, 2)
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
         self.private = self.root/"private"
         self.enterContext(patch.object(cloud, "HOME", self.private))
+
+    def test_setup_address(self):
+        back = "https://hub.example.com/ultra"
+        key = cloud.action({"action": "show"}, back)["key"]
+        reply = cloud.action({"action": "confirm", "last": key.split("-")[-1]}, back)
+        self.assertEqual(reply.get("back"), back)
+        self.assertEqual(cloud.action({"action": "disconnect"}, back).get("back"), back)
 
     def test_key(self):
         self.assertFalse(cloud.status()["confirmed"])
@@ -25,11 +155,21 @@ class Cloud(unittest.TestCase):
         self.assertEqual(self.private.stat().st_mode & 0o777, 0o700)
         self.assertEqual((self.private/"key").stat().st_mode & 0o777, 0o600)
         self.assertNotIn(key, json.dumps(cloud.status()))
+        status = dict(enabled=True, paused=False, connected=True, confirmed=False)
+        with patch.object(cloud, "status", return_value=status), patch.object(cloud, "recovery_key") as read, patch.object(job.os, "umask"):
+            self.assertEqual(job.run(), 1)
+            read.assert_not_called()
         with self.assertRaises(cloud.Stop):
             cloud.action({"action":"show"})
         with self.assertRaises(cloud.Stop):
             cloud.action({"action":"confirm","last":"oops"})
         self.assertTrue(cloud.action({"action":"confirm","last":key.split("-")[-1]})["confirmed"])
+
+    def test_confirmation_with_full_width_digits(self):
+        cloud.action({"action": "show"})
+        with self.assertRaisesRegex(cloud.Stop, "key"):
+            cloud.action({"action": "confirm", "last": "\uff11"*8})
+        self.assertFalse(cloud.status()["confirmed"])
 
     def test_sources(self):
         import sqlite3
@@ -102,7 +242,36 @@ class Cloud(unittest.TestCase):
         with self.assertRaisesRegex(cloud.Stop, "delete"):
             job.removals(mirror, remote, local)
 
+    def test_empty_install(self):
+        from types import SimpleNamespace
+        with patch.object(cloud, "ROOT", self.root):
+            self.assertFalse(cloud.installed(SimpleNamespace(path=self.root/"data/hub.sqlite3")))
+
+    def test_drive_needs_all_parts(self):
+        disk, repo = self.root/"disk", self.root/"repo"
+        for path in (disk, repo):
+            path.mkdir(mode=0o700)
+        units = self.root/"systemd/user"
+        with (patch.object(cloud, "ROOT", self.root), patch.dict(os.environ, XDG_CONFIG_HOME=str(self.root)),
+              patch.multiple(job, DISK=disk, REPO=repo), patch.object(job.second, "mounted", return_value=True)):
+            for path, text in [(self.root/"config/cloud.json", '{"sources":[]}'),
+                               (self.root/"ops/cloud_copy.py", ""), (self.root/"data/second-copy.json", '{"good":1}'),
+                               (units/(cloud.SLUG+"-cloud.service"), ""), (units/(cloud.SLUG+"-cloud.timer"), ""),
+                               (units/"timers.target.wants"/(cloud.SLUG+"-cloud.timer"), ""),
+                               (self.root/".work/cloud/bin/restic", "")]:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+                self.assertFalse(cloud.ready())
+            path.chmod(0o700)
+            self.assertFalse(cloud.ready())
+            hub = self.root/"config/hub.json"
+            hub.write_text(json.dumps({"copy_folder": str(disk)}))
+            self.assertTrue(cloud.ready())
+            repo.chmod(0o755)
+            self.assertFalse(cloud.ready())
+
     def test_owner(self):
+        self.enterContext(patch.object(cloud, "ready", return_value=True))
         from hub import server
         from types import SimpleNamespace
         from hub.store import Problem
@@ -131,6 +300,28 @@ class Cloud(unittest.TestCase):
             self.assertTrue(cloud.action(poll)["connected"])
         return cloud.read("status")["epoch"]
 
+    def test_lost_poll_reply_keeps_other_form_waiting(self):
+        reply = dict(user_code="AB", device_code="device", expires_in=300, interval=10)
+        with (patch.object(cloud, "oauth", side_effect=[reply, cloud.Stop("google"),
+                                                       dict(error="authorization_pending")]) as provider,
+              patch.object(cloud.time, "time", return_value=100) as clock):
+            first = cloud.action(dict(action="connect", client_id="id", client_secret="test"))
+            poll = dict(action="poll", id=first["id"])
+            clock.return_value = 110
+            with self.assertRaisesRegex(cloud.Stop, "google"):
+                cloud.action(poll)
+            self.assertTrue(cloud.action(poll)["wait"])
+            self.assertEqual(provider.call_count, 2)
+            clock.return_value = 120
+            self.assertTrue(cloud.action(poll)["wait"])
+            self.assertEqual(provider.call_count, 3)
+
+    def test_short_poll_interval(self):
+        reply = dict(user_code="ABCD", device_code="sample", expires_in=300, interval=1)
+        with patch.object(cloud, "oauth", return_value=reply), patch.object(cloud.time, "time", return_value=100):
+            cloud.action(dict(action="connect", client_id="demo", client_secret="sample"))
+            self.assertEqual(cloud.read("pending")["poll"], 101)
+
     def test_login(self):
         epoch = self.sign_in()
         self.assertTrue(cloud.status()["late"])
@@ -146,13 +337,12 @@ class Cloud(unittest.TestCase):
         self.assertFalse(cloud.action(dict(action="disconnect"))["late"])
 
     def test_limits(self):
-        from datetime import datetime
         self.sign_in()
         drive = job.Drive(cloud.read("status")["epoch"], 5)
         with patch.object(drive, "api", return_value=dict(storageQuota=dict(limit=20_000_000_000,usage=1))):
             with self.assertRaisesRegex(cloud.Stop,"free"):
                 drive.quota()
-        drive.budget(job.DAY+1)
+        drive.budget(job.DAY+1)  # The first copy goes up in one run.
         cloud.update(good=1)
         self.enterContext(patch.object(job, "utc", return_value=datetime(2026, 1, 1)))
         drive.budget(job.DAY,True)
@@ -176,7 +366,7 @@ class Cloud(unittest.TestCase):
         import io
         self.sign_in()
         buf = io.StringIO()
-        with patch.object(cloud,"read",wraps=cloud.read) as read, contextlib.redirect_stdout(buf):
+        with patch.object(cloud,"ready",return_value=True), patch.object(cloud,"read",wraps=cloud.read) as read, contextlib.redirect_stdout(buf):
             main(["cloud"])
         self.assertEqual([call.args for call in read.call_args_list],[("status",)])
         self.assertNotIn("private",buf.getvalue())
@@ -217,6 +407,112 @@ class Cloud(unittest.TestCase):
                 self.assertEqual(state["error"],label)
                 self.assertFalse(state["connected"])
                 self.assertFalse(cloud.read("pending"))
+                self.assertTrue(state["client"])
+
+    def test_a_personal_app_brings_the_owner_back(self):
+        from urllib.parse import parse_qs, urlsplit
+        back = "https://hub.example.ts.net:8443/ultra"
+        def file(kind="web", **more):
+            return json.dumps({kind: dict(client_id="id", client_secret="hidden", project_id="personal-mode-app-1", redirect_uris=[back]) | more})
+        act = lambda **body: cloud.action(body, back)
+        for bad, error in [("", "file"), ("[]", "file"), ('{"web":{}}', "file"), (None, "file"), (file(client_secret=5), "file"),
+                           (file(project_id="a b"), "file"), (file("installed", redirect_uris=["http://localhost"]), "kind"), (file(redirect_uris=["https://hub.example.ts.net/ultra"]), "address")]:
+            with self.assertRaisesRegex(cloud.Stop, "^"+error):
+                act(action="app", file=bad)
+        self.assertFalse(cloud.status()["client"])
+        state = act(action="app", file=file())
+        self.assertEqual((state["web"], state["project"], state["connected"]), (True, "personal-mode-app-1", False))
+
+        def way():
+            went = act(action="connect")
+            asked = {k: v[0] for k, v in parse_qs(urlsplit(went["go"]).query).items()}
+            self.assertNotIn("hidden", json.dumps(went))
+            self.assertEqual((asked["client_id"], asked["redirect_uri"], asked["scope"], asked["access_type"]), ("id", back, cloud.SCOPE, "offline"))
+            self.assertTrue(act(action="status")["away"])
+            return asked
+        with patch.object(cloud, "oauth") as token:
+            for wrong in ("", "x", None):
+                way()
+                with self.assertRaisesRegex(cloud.Stop, "expired"):
+                    act(action="return", code="code", state=wrong)
+            token.assert_not_called()
+            asked = way()  # Refused at Google: no code comes back.
+            self.assertEqual(act(action="return", state=asked["state"])["error"], "denied")
+            asked = way()
+            with patch.object(cloud.time, "time", return_value=cloud.time.time()+1801), self.assertRaisesRegex(cloud.Stop, "expired"):
+                act(action="return", code="code", state=asked["state"])
+            token.assert_not_called()
+            asked = way()
+            token.return_value = dict(refresh_token="refresh", access_token="access", scope=cloud.SCOPE)
+            with patch.object(cloud, "request", return_value=(403, {}, b'{"error":{"errors":[{"reason":"accessNotConfigured"}]}}')):
+                state = act(action="return", code="code", state=asked["state"])
+            self.assertEqual((state["connected"], state["error"]), (True, "api"))
+            sent = token.call_args.kwargs
+            self.assertEqual((sent["redirect_uri"], sent["client_secret"], sent["grant_type"]), (back, "hidden", "authorization_code"))
+            import base64, hashlib
+            self.assertEqual(base64.urlsafe_b64encode(hashlib.sha256(sent["code_verifier"].encode()).digest()).decode().rstrip("="), asked["code_challenge"])
+            token.reset_mock()
+            self.assertTrue(act(action="return", code="code", state=asked["state"])["connected"])  # The same address opened again.
+            token.assert_not_called()
+        self.assertEqual(cloud.read("auth"), dict(client_id="id", client_secret="hidden", refresh_token="refresh"))
+        act(action="disconnect")
+        self.assertEqual((cloud.status()["client"], cloud.status()["web"], cloud.read("auth")), (False, False, {}))
+
+    def test_a_restart_leaves_a_way_through_google_alone(self):
+        back = "https://hub.example/ultra"
+        cloud.action(dict(action="app", file=json.dumps({"web": dict(client_id="id", client_secret="hidden", redirect_uris=[back])})), back)
+        cloud.action(dict(action="connect"), back)
+        self.assertIsNone(cloud.read("pending").get("id"))
+        self.assertFalse(cloud.action(dict(action="poll", id="old"), back)["connected"])
+        with patch.object(cloud, "oauth") as asked:
+            cloud.finish("old")
+            asked.assert_not_called()
+
+    def test_a_code_that_ran_out_needs_no_new_secret(self):
+        with self.assertRaisesRegex(cloud.Stop, "settings"):
+            cloud.action(dict(action="connect", client_id="", client_secret=""))
+        code = dict(user_code="AB", device_code="device", expires_in=20)
+        with patch.object(cloud, "oauth", side_effect=[code, dict(error="expired_token"), code, code, dict(refresh_token="refresh")]) as asked:
+            with patch.object(cloud.time, "time") as clock:
+                clock.return_value = 1
+                reply = cloud.action(dict(action="connect", client_id="id", client_secret="test"))
+                clock.return_value = 9
+                cloud.action(dict(action="poll", id=reply["id"]))
+                cloud.action(dict(action="connect", client_id="", client_secret=""))
+                self.assertEqual(asked.call_args.kwargs["client_id"], "id")
+                cloud.action(dict(action="disconnect"))  # The button beside the code.
+                self.assertTrue(cloud.status()["client"])
+                reply = cloud.action(dict(action="connect"))
+                clock.return_value = 18
+                cloud.action(dict(action="poll", id=reply["id"]))
+        self.assertTrue(cloud.status()["connected"])
+        self.assertNotIn("test", json.dumps(cloud.status()))
+        cloud.action(dict(action="disconnect"))
+        self.assertFalse(cloud.status()["client"])
+
+    def test_full_disk_stops_polling_at_expiry(self):
+        with cloud.lock():
+            cloud.save("pending", dict(id="old", poll=5, until=10))
+        with (patch.object(cloud.time, "time", return_value=11),
+              patch.object(cloud.time, "sleep", side_effect=[None, AssertionError("retried after expiry")]),
+              patch.object(cloud, "save", side_effect=OSError("disk full")),
+              patch.object(cloud, "oauth") as ask):
+            cloud.finish("old")
+            ask.assert_not_called()
+
+    def test_the_sign_in_ends_well_with_the_form_closed(self):
+        with (patch.object(cloud, "oauth", side_effect=[dict(user_code="AB-CD", device_code="device", expires_in=1800), dict(error="authorization_pending"),
+                                                        cloud.Stop("google"), dict(refresh_token="refresh")]) as asked,
+              patch.object(cloud.time, "time") as clock, patch.object(cloud.time, "sleep", side_effect=lambda s: setattr(clock, "return_value", clock.return_value+s))):
+            clock.return_value = 100
+            reply = cloud.action(dict(action="connect", client_id="id", client_secret="test"))
+            again = cloud.action(dict(action="status"))
+            self.assertEqual((again["code"], again["id"]), ("AB-CD", reply["id"]))
+            cloud.finish("another")
+            self.assertEqual(asked.call_count, 1)
+            cloud.finish(reply["id"])
+        self.assertTrue(cloud.status()["connected"])
+        self.assertNotIn("code", cloud.action(dict(action="status")))
 
     def test_key_file_loss(self):
         self.test_key()
@@ -276,7 +572,6 @@ class Cloud(unittest.TestCase):
     def test_restore(self):
         """Run a fake executable and a fake paged Drive. Restore only from downloaded objects."""
         import subprocess
-        from datetime import datetime
         from test_second_copy import Disk
         fixture = Disk("test_day")
         self.addCleanup(fixture.doCleanups)
@@ -285,15 +580,20 @@ class Cloud(unittest.TestCase):
         self.enterContext(patch.object(job, "utc", return_value=datetime.fromisoformat(day.name)))
         self.sign_in()
         self.test_key()
+        saved_key = cloud.recovery_key().encode()
         repo, disk, project = self.root/"repo", fixture.disk, self.root/"project"
         project.write_text("mine")
         binary = self.root/"restic"
         binary.write_text("""#!/usr/bin/python3 -B
-import sys, json
+import sys, json, hashlib
 from pathlib import Path
 repo = Path(sys.argv[2])
+# A key check for the fake only. It does not model encryption.
+key_record = repo/"keys"/("0"*64)
 data = repo/"data"/"aa"/("a"*64)
 if sys.argv[3]=="restore":
+    if hashlib.sha256(sys.stdin.buffer.read()).hexdigest() != key_record.read_text():
+        sys.exit(1)
     dest = Path(sys.argv[-1])
     for name,value in json.loads(data.read_text()).items():
         (dest/name).parent.mkdir(exist_ok=True,parents=True)
@@ -307,13 +607,14 @@ if op=="init":
     for i,kind in enumerate(["keys","snapshots","index"]):
         (repo/kind).mkdir()
         (repo/kind/(str(i)*64)).write_text(kind)
+    key_record.write_text(hashlib.sha256(Path(sys.argv[4]).read_bytes()).hexdigest())
 elif op=="backup":
     data.parent.mkdir(parents=True,exist_ok=True)
     data.write_text(json.dumps({str(p):p.read_bytes().hex() for p in Path(".").rglob("*") if p.is_file()}))
 elif op=="forget":
     assert sys.argv[-6:]==["--keep-daily","14","--keep-weekly","8","--keep-monthly","12"]
 else:
-    assert op=="check"
+    assert op=="check" and "--read-data" in sys.argv
     (repo.parent/"checked").touch()
 """)
         binary.chmod(0o700)
@@ -333,10 +634,10 @@ else:
             local = job.inventory()
             drive = job.Drive(cloud.read("status")["epoch"],5)
             self.assertEqual(server.uploads[-2:],["2"*64,"1"*64])
-            self.assertEqual(server.downloads,1)
+            self.assertEqual(server.downloads,5)
             drive.sync(local)
             self.assertEqual(len(server.uploads),5)
-            self.assertEqual(server.downloads,1)
+            self.assertEqual(server.downloads,5)
             # Add one owned object, then remove it through a successful prune.
             old = repo/"snapshots"/("9"*64)
             old.write_text("older")
@@ -355,7 +656,10 @@ else:
             path = downloaded/server.relative(uid)
             path.parent.mkdir(parents=True,exist_ok=True)
             path.write_bytes(content)
-        subprocess.run([binary,"-r",downloaded,"restore","latest","--target",out],check=True)
+        command = [binary,"-r",downloaded,"restore","latest","--target",out]
+        self.assertNotEqual(subprocess.run(command, input=b"wrong").returncode, 0)
+        self.assertFalse(out.exists())
+        subprocess.run(command, input=saved_key, check=True)
         (out/"second").rename(out/day.name)
         fixture.copy.restore(out, day.name, self.root/"recovered")
         self.assertEqual((self.root/"recovered/data/uploads/file").read_bytes(), fixture.upload.read_bytes())
@@ -368,6 +672,191 @@ class CloudChecks(unittest.TestCase):
         self.private = self.root/"private"
         self.enterContext(patch.object(cloud, "HOME", self.private))
         self.enterContext(patch("os.fsync"))
+
+    def world(self, names):
+        import hashlib
+        cloud.update(epoch="one", connected=True, confirmed=True)
+        self.enterContext(patch.object(job, "REPO", self.root))
+        self.enterContext(patch.object(job.time, "sleep"))
+        self.enterContext(patch.object(cloud, "refresh", return_value="access"))
+        server = FakeDrive()
+        self.enterContext(patch.object(cloud, "request", server))
+        local = {}
+        for name in names:
+            path = self.root/name
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_bytes(b"abcd")
+            local[name] = [4, hashlib.md5(b"abcd").hexdigest()]
+        return server, local
+
+    def test_backlog_over_four_days(self):
+        server, local = self.world(["config","data/aa/a","index/b","snapshots/c"])
+        cloud.update(good=1)
+        with patch.object(job, "DAY", 5), patch.object(job, "utc") as clock:
+            for day in range(1, 5):
+                clock.return_value = datetime(2026, 1, day)
+                drive = job.Drive("one", 5)
+                drive.quota()
+                if day < 4:
+                    with self.assertRaisesRegex(cloud.Stop, "daily"):
+                        drive.sync(local)
+                    self.assertEqual(cloud.status()["good"], 1)
+                else:
+                    drive.sync(local)
+                self.assertEqual(cloud.read("sent")["bytes"], 4)
+        self.assertEqual(server.uploads, ["config","a","b","c"])
+        self.assertGreater(cloud.status()["good"], 1)
+
+    def test_retained_space(self):
+        server, local = self.world(["config","keys/a"])
+        job.Drive("one", 5).sync({"config":local["config"]})
+        with patch.object(job, "MAX", 7), self.assertRaisesRegex(cloud.Stop, "large"):
+            job.Drive("one", 5).sync({"keys/a":local["keys/a"]})
+        self.assertEqual(server.uploads, ["config"])
+
+    def test_old_and_new_fit_separately(self):
+        server, local = self.world(["config", "keys/a", "snapshots/b", "snapshots/c"])
+        new = local.pop("snapshots/c")
+        job.Drive("one", 5).sync(local)
+        mirror = cloud.read("mirror")
+        old = "snapshots/b"
+        mirror["dropped"] = {old:[mirror["owned"][old], *local.pop(old)]}
+        cloud.save("mirror", mirror)
+        local["snapshots/c"] = new
+        for _ in range(2):
+            with patch.object(job, "MAX", 12), self.assertRaisesRegex(cloud.Stop, "large_history"):
+                job.Drive("one", 5).sync(local)
+        self.assertFalse(server.removed)
+        self.assertEqual(len(server.uploads), 3)
+
+    def test_free_space_changes(self):
+        server, local = self.world(["config","keys/a"])
+        drive = job.Drive("one", 5)
+        drive.quota()
+        server.usage = 9_999_999_996
+        with self.assertRaisesRegex(cloud.Stop, "free"):
+            drive.sync(local)
+        self.assertEqual(list(server.content.values()), [b"abcd"])
+
+    def test_bad_download_after_success(self):
+        server, local = self.world(["config","keys/a"])
+        job.Drive("one", 5).sync(local)
+        cloud.update(good=123)
+        server.content[next(iter(server.content))] = b"oops"
+        later = job.utc()+timedelta(days=30)
+        with patch.object(job, "utc", return_value=later), self.assertRaisesRegex(cloud.Stop, "verify"):
+            job.Drive("one", 5).sync(local)
+        self.assertEqual(cloud.status()["good"], 123)
+
+    def test_every_file_is_read_back_once_a_month(self):
+        server, local = self.world([f"data/aa/{n:02}" for n in range(60)])
+        start, reads = job.utc(), []
+        for day in [0, 0, *range(1, 11), *range(15, 31)]:  # Twice on one day, and four days without a run.
+            with patch.object(job, "utc", return_value=start+timedelta(days=day)):
+                before = server.downloads
+                job.Drive("one", 5).sync(local)
+            reads.append(server.downloads-before)
+        self.assertEqual(reads[:2], [60, 0])
+        self.assertEqual(sum(reads[2:]), 60)
+        self.assertLess(max(reads[2:]), 30)
+
+    def test_failed_first_status_write_does_not_skip_new_files(self):
+        server, local = self.world(["config", "snapshots/a"])
+        update = cloud.update
+
+        def full(**changes):
+            if "good" in changes:
+                raise OSError("disk full")
+            update(**changes)
+
+        with patch.object(cloud, "update", full), self.assertRaises(OSError):
+            job.Drive("one", 5).sync({"config":local["config"]})
+        self.assertFalse(cloud.status()["good"])
+        job.Drive("one", 5).sync(local)
+        self.assertEqual(server.downloads, 3)
+
+    def test_trash_during_download(self):
+        server, local = self.world(["config"])
+        def move(*args):
+            result = server(*args)
+            if server.downloads:
+                server.files["1"]["trashed"] = True
+            return result
+        with patch.object(cloud, "request", move), self.assertRaisesRegex(cloud.Stop, "verify"):
+            job.Drive("one", 5).sync(local)
+        self.assertFalse(cloud.status()["good"])
+
+    def test_missing_root(self):
+        server, local = self.world(["config"])
+        job.Drive("one", 5).sync(local)
+        server.files["1"].update(name="renamed", parents=["elsewhere"])
+        job.Drive("one", 5).sync(local)
+        with patch.object(cloud, "request", return_value=(404, {}, b"")), self.assertRaisesRegex(cloud.Stop, "verify"):
+            job.Drive("one", 5).sync(local)
+        self.assertEqual(server.uploads, ["config"])
+
+    def test_prune_order(self):
+        # If a DELETE loses its reply, remaining snapshots still need their packs.
+        names = ["data/aa/a", "index/b", "snapshots/c"]
+        dropped = {n:[str(i),1,"md"] for i,n in enumerate(names)}
+        mirror = dict(owned={n:r[0] for n,r in dropped.items()}, dropped=dropped)
+        remote = dropped | {str(i):["id",1,"md"] for i in range(6)}
+        self.assertEqual(job.removals(mirror, remote, {}), names[::-1])
+
+    def test_leftover_snapshot(self):
+        server, local = self.world(["config","snapshots/a","data/aa/b","index/c"])
+        job.Drive("one", 5).sync(local)
+        # Power loss after local prune, before its deletion list was saved.
+        del local["snapshots/a"]
+        cloud.update(good=123)
+        with self.assertRaisesRegex(cloud.Stop, "verify"):
+            job.Drive("one", 5).sync(local)
+        self.assertEqual(cloud.status()["good"], 123)
+        self.assertFalse(server.removed)
+
+    def test_power_cut_during_the_prune(self):
+        from contextlib import nullcontext
+        server, local = self.world(["config","snapshots/a","snapshots/b","data/aa/b","index/c","index/d","keys/e"])
+        job.Drive("one", 5).sync(local)
+        cut = True
+        def restic(op, *args, **kwargs):
+            if op == "forget" and cut:
+                local.pop("snapshots/a")
+                raise KeyboardInterrupt
+        with (patch.object(job, "staged", return_value=nullcontext(self.root)), patch.object(job, "restic", restic),
+              patch.object(job, "inventory", lambda: dict(local)), patch.object(cloud, "private")):
+            drive = job.Drive("one", 5)
+            with self.assertRaises(KeyboardInterrupt):
+                job.backup({})
+            cut = False
+            drive = job.Drive("one", 5)
+            drive.sync(job.backup({}))
+        self.assertEqual(server.removed, ["a"])
+        self.assertNotIn("before", cloud.read("mirror"))
+
+    def test_lost_final_reply(self):
+        server, local = self.world(["config"])
+        def lost(method, *args):
+            if method == "PUT":
+                if not server.content:
+                    server(method, *args)
+                raise cloud.Stop("google")
+            return server(method, *args)
+        with patch.object(cloud, "request", lost), self.assertRaisesRegex(cloud.Stop, "google"):
+            job.Drive("one", 5).sync(local)
+        self.assertFalse(cloud.status()["good"])
+        job.Drive("one", 5).sync(local)
+        self.assertTrue(cloud.status()["good"])
+        self.assertEqual(server.uploads, ["config"])
+        self.assertEqual(server.downloads, 1)
+
+    def test_second_job(self):
+        cloud.update(enabled=True, connected=True, confirmed=True, epoch="one")
+        cloud.save("auth", {"ok":True})
+        with cloud.lock("job"), patch.object(job.os, "umask"), patch.object(job, "backup") as backup:
+            self.assertEqual(job.run(), 1)
+            backup.assert_not_called()
+        self.assertFalse(cloud.status()["error"])
 
     def test_key_suffix(self):
         key = cloud.action(dict(action="show"))["key"]
@@ -437,12 +926,13 @@ class CloudChecks(unittest.TestCase):
     def test_expired_upload(self):
         self.private.mkdir()
         (self.root/"config").write_bytes(b"test")
-        cloud.save("sessions", {"config":dict(key=["root",4,"md"], url=job.API)})
-        drive = job.Drive("one", 5)
-        with patch.object(job, "REPO", self.root), patch.object(drive, "send", return_value=(410, {}, b"")):
-            with self.assertRaisesRegex(cloud.Stop, "google"):
-                drive.upload("config", "root", [4,"md"])
-        self.assertFalse(cloud.read("sessions"))
+        for status in (404, 410):
+            cloud.save("sessions", {"config":dict(key=["root",4,"md"], url=job.API)})
+            drive = job.Drive("one", 5)
+            with patch.object(job, "REPO", self.root), patch.object(drive, "send", return_value=(status, {}, b"")):
+                with self.assertRaisesRegex(cloud.Stop, "google"):
+                    drive.upload("config", "root", [4,"md"])
+            self.assertFalse(cloud.read("sessions"))
 
     def test_impossible_upload_offset(self):
         self.private.mkdir()
@@ -479,7 +969,6 @@ class CloudChecks(unittest.TestCase):
             job.database(db, self.root/"out", 1024)
 
     def test_future_copy_is_late(self):
-        from datetime import datetime, timezone
         self.private.mkdir()
         cloud.save("auth", {"ok":True})
         now = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -528,7 +1017,6 @@ class CloudChecks(unittest.TestCase):
         self.assertFalse(cloud.read("sessions"))
 
     def test_daily_limit_after_clock_rollback(self):
-        from datetime import datetime
         cloud.update(good=1)
         drive = job.Drive("one", 5)
         with patch.object(job, "utc") as clock:
@@ -587,26 +1075,32 @@ class CloudChecks(unittest.TestCase):
         drive = job.Drive("one", 5)
         # The local backup records this prune between the two quota checks.
         cloud.save("mirror", cloud.read("mirror") | dict(dropped={"old":["id",1,"md"]}))
-        remote = {"old":["id",1,"md"], "a":["a",1,"x"], "b":["b",1,"y"]}
+        import hashlib
+        digest = hashlib.md5(b"x").hexdigest()
+        remote = {"old":["id",1,"md"], "a":["a",1,digest], "b":["b",1,digest]}
         root = dict(mimeType=job.FOLDER, appProperties=dict(cloudCopy=drive.tag))
         old = drive.metadata("old", "root") | dict(size=1, md5Checksum="md")
-        with patch.object(drive, "api", side_effect=[root, old]), patch.object(job, "utc") as clock, \
-                patch.object(drive, "scan", return_value=remote), patch.object(drive, "send", return_value=(204,{},b"")) as send:
-            clock.return_value.strftime.return_value = "2026-01"
-            drive.sync({"a":[1,"x"], "b":[1,"y"]})
-        send.assert_called_once_with("DELETE", job.API+"files/id")
+        with patch.object(drive, "api", side_effect=[root, root, old]), patch.object(job, "utc") as clock, \
+                patch.object(drive, "scan", return_value=remote), patch.object(drive, "send", side_effect=[(200,{},b"x")]*2+[(204,{},b"")]) as send:
+            clock.return_value = datetime(2026, 1, 1)
+            drive.sync({"a":[1,digest], "b":[1,digest]})
+        send.assert_called_with("DELETE", job.API+"files/id")
+        self.assertEqual(send.call_count, 3)
         self.assertEqual(cloud.read("mirror")["owned"], {})
 
     def test_restart_after_completed_put_and_delete(self):
+        import hashlib
+        digest = hashlib.md5(b"x").hexdigest()
         cloud.update(epoch="one", connected=True, confirmed=True, sample="2026-01")
-        cloud.save("sessions", {"config":dict(key=["root",1,"md"], url="unused")})
+        cloud.save("sessions", {"config":dict(key=["root",1,digest], url="unused")})
         cloud.save("mirror", dict(root="root", owned={"old":"id"}, dropped={"old":["id",1,"md"]}))
         drive = job.Drive("one", 5)
         root = dict(mimeType=job.FOLDER, appProperties=dict(cloudCopy=drive.tag))
         with patch.object(drive, "api", return_value=root), patch.object(job, "utc") as clock, \
-                patch.object(drive, "scan", return_value={"config":["new",1,"md"]}):
-            clock.return_value.strftime.return_value = "2026-01"
-            drive.sync({"config":[1,"md"]})
+                patch.object(drive, "send", return_value=(200,{},b"x")), \
+                patch.object(drive, "scan", return_value={"config":["new",1,digest]}):
+            clock.return_value = datetime(2026, 1, 1)
+            drive.sync({"config":[1,digest]})
         self.assertEqual(cloud.read("mirror")["dropped"], {})
         self.assertEqual(cloud.read("mirror")["owned"], {})
         self.assertEqual(cloud.read("sessions"), {})
@@ -657,7 +1151,7 @@ class CloudChecks(unittest.TestCase):
             cloud.action({"action":"disconnect"})
         with patch.object(drive, "api", return_value=root), patch.object(drive, "scan", return_value={}), \
                 patch.object(drive, "guard", disconnect), patch.object(job, "utc") as clock:
-            clock.return_value.strftime.return_value = "2026-01"
+            clock.return_value = datetime(2026, 1, 1)
             with self.assertRaisesRegex(cloud.Stop, "paused"):
                 drive.sync({})
         self.assertEqual(cloud.status()["good"], 0)
@@ -670,6 +1164,7 @@ class FakeDrive:
         self.content = {}
         self.uploads = []
         self.downloads = 0
+        self.usage = 0
 
     def relative(self, uid):
         item = self.files[uid]
@@ -692,6 +1187,7 @@ class FakeDrive:
                 return 200,{"Location":job.API+"session/"+uid},b""
             result = self.files[uid]
         elif method=="PUT":
+            self.usage += len(body)
             self.content[uid] = body
             self.files[uid].update(size=len(body),md5Checksum=hashlib.md5(body).hexdigest(),mimeType="application/octet-stream")
             result = self.files[uid]
@@ -700,7 +1196,7 @@ class FakeDrive:
             del self.content[uid]
             return 204,{},b""
         elif uid=="about":
-            result = dict(storageQuota=dict(limit=30_000_000_000, usage=0))
+            result = dict(storageQuota=dict(limit=30_000_000_000, usage=self.usage))
         elif uid=="files":
             parent = query["q"][0].split("'")[1]
             items = [item for item in self.files.values() if item["parents"]==[parent]]
@@ -884,7 +1380,7 @@ class Sources(unittest.TestCase):
             import io
             from hub.__main__ import main
             output = io.StringIO()
-            with contextlib.redirect_stdout(output):
+            with patch.object(cloud, "ready", return_value=True), contextlib.redirect_stdout(output):
                 main(["cloud"])
             self.assertEqual(json.loads(output.getvalue()),state)
             self.assertNotIn("busy",output.getvalue())
@@ -1008,7 +1504,7 @@ const code={}, panel={dataset:{},querySelector:()=>code,replaceChildren(){code.t
 const box={isConnected:true,open:true,querySelector:name=>name==="div"?panel:{}};
 globalThis.document={documentElement:{dataset:{cloud:"1"}},createElement:()=>box,
   getElementById:()=>({addEventListener(){}})};
-const states=[{connected:true,skipped:37,skipped_since:123},{key:"sample"}];
+const states=[{connected:true,error:"large_history",skipped:37,skipped_since:123},{key:"sample"}];
 globalThis.fetch=async()=>{
   if(!states.length)throw Error();
   return {ok:true,json:()=>states.shift()};
@@ -1027,6 +1523,7 @@ console.log(JSON.stringify([facts,shown,code.textContent]));
 """
         result = subprocess.check_output(["node", "--input-type=module"], input=script, text=True)
         facts, shown, hidden = json.loads(result)
+        self.assertIn("25 GB", facts)
         self.assertIn("37", facts)
         self.assertIn("time123", facts)
         self.assertEqual(shown, "sample")
@@ -1058,8 +1555,22 @@ console.log(JSON.stringify([facts,shown,code.textContent]));
         self.assertFalse((self.out/"data/a/file").exists())
         self.assertTrue((self.out/"data/b/file").is_file())
 
+    def test_other_sources_share_the_daily_copy_size_limit(self):
+        (self.source/"note").write_bytes(b"123")
+        extra = self.root/"file"
+        extra.write_bytes(b"456")
+        config = {"sources":[dict(name="extra", path=str(extra))]}
+        with patch.object(job, "MAX", 5), self.assertRaisesRegex(cloud.Stop, "large"), job.staged(config):
+            pass
+
+    def test_second_copy_can_start_while_restic_reads(self):
+        import fcntl
+        (self.source/"note").write_text("saved")
+        with job.staged({"sources":[]}) as out, job.second.directory_lock(job.DISK) as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual((out/"second/note").read_text(), "saved")
+
     def test_clock_rollback_uses_today_over_a_future_copy(self):
-        from datetime import datetime
         future = self.root/"future"
         future.mkdir()
         (future/"note").write_text("old")

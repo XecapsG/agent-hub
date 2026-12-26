@@ -58,7 +58,7 @@ def add(store, actor, titles, message=None, who="", note=""):
     who, note, now = line(who, WHO, "The name"), string(note, NOTE).strip(), time.time()
     with store.db(True) as db:
         for title in titles:
-            old = db.execute("SELECT id FROM todos WHERE title=? AND state NOT IN ('done','dropped')", (title,)).fetchone()
+            old = db.execute("SELECT id FROM todos WHERE title=? AND state IN ('doing','waiting','todo')", (title,)).fetchone()
             require(not old, f"This is already on the list: {name(old['id']) if old else ''} {title}")
         made = []
         for title in titles:
@@ -127,7 +127,7 @@ def nothing(store, actor, spans):
 
 
 def clock(at):
-    return time.strftime("%m-%d %H:%M", time.localtime(at)) if at else None
+    return time.strftime("%Y-%m-%d %H:%M%z", time.localtime(at)) if at else None
 
 
 @contextmanager
@@ -148,11 +148,14 @@ def listing(store, everything=False):
     """For the controller. First the messages that are neither a task nor marked as nothing to do: number and time only."""
     with snapshot(store) as db:
         unsorted = db.execute(UNSORTED).fetchall()
-        rows = db.execute("SELECT * FROM todos ORDER BY id").fetchall()
-        source = {r["task"]: r["message"] for r in db.execute("SELECT task,message FROM task_origins WHERE space='host'")}
+        where = "" if everything else "WHERE state IN ('doing','waiting','todo')"
+        rows = db.execute(f"""SELECT * FROM todos LEFT JOIN (SELECT task,message FROM task_origins WHERE space='host')
+                              ON task='T'||todos.id {where} ORDER BY todos.id""").fetchall()
+        closed = (sum(r["state"] in CLOSED for r in rows) if everything else
+                  db.execute("SELECT count(*) FROM todos").fetchone()[0] - len(rows))
         running = db.execute("SELECT * FROM helpers WHERE seat='host' AND ended IS NULL ORDER BY started").fetchall()
         from . import asks
-        known = asks.naming(db, "host")
+        known = asks.naming(db, "host") if any(r["state"] == "waiting" for r in rows) else {}
     # What the page tells the owner about a task that waits for them. Without a question it tells them nothing to do.
     asking = {"open": "Question #{}", "later": "Question #{}, put off by the owner", "answered": "Question #{}, answered by the owner. Wait for the answer in the chat before acting",
               None: "No question mentions it. Ask with bin/hub ask host --task, or decide it yourself, or close it"}
@@ -163,12 +166,12 @@ def listing(store, everything=False):
             return f"Question #{found['id']}, the owner stopped delivery. Do not act on this answer."
         return asking[found["state"]].format(found["id"]) if row["state"] == "waiting" else ""
     order = OPEN+CLOSED
-    shown = sorted((r for r in rows if everything or r["state"] not in CLOSED), key=lambda r: (order.index(r["state"]), r["id"]))
+    shown = sorted(rows, key=lambda r: (order.index(r["state"]), r["id"]))
     return {"unsorted": [{"id": r["id"], "at": clock(r["at"])} for r in unsorted],
             "tasks": [{k: v for k, v in {"id": name(r["id"]), "title": r["title"], "state": SAID[r["state"]], "who": r["who"],
-                                          "since": clock(r["changed"]), "from": source.get(name(r["id"])), "note": r["note"], "ask": ask(r)}.items() if v}
+                                          "since": clock(r["changed"]), "from": r["message"], "note": r["note"], "ask": ask(r)}.items() if v}
                       for r in shown],
-            "closed": sum(r["state"] in CLOSED for r in rows),
+            "closed": closed,
             "agents": [{"id": r["ident"], "name": r["name"], "title": r["title"], "since": clock(r["started"])} for r in running]}
 
 

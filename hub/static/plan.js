@@ -1,5 +1,5 @@
 import {english,formats,say,tr} from "./lang.js";
-import {esc,empty,chibi,source,section,card,pill,opt,table,api,notice,statuses,priorities} from "./ui.js";
+import {searchFor,esc,empty,chibi,source,section,card,pill,opt,table,api,notice,statuses,priorities} from "./ui.js";
 import {formDraft,read as readDraft} from "./drafts.js";
 import {alsoCalled,toRead} from "./shown.js";
 
@@ -10,13 +10,13 @@ function context(p){
   return '<p class="meta">'+[p.project,say(p.priority),p.target&&(tr`Target ${p.target}`),p.tags.join(" · ")].filter(Boolean).map(esc).join(" / ")+'</p>'+
     (p.checklist[1]?"<p>"+tr`Checklist ${p.checklist.join(" / ")}`+"</p>":'')+source(p.updated);
 }
-function matches(p){
-  const text=[p.title,alsoCalled(p.title,"host"),p.project,...p.tags].join(" ").toLowerCase();
+function matches(p,found){
+  const text=[p.title,alsoCalled(p.title,"host"),p.project,...p.tags];
   return Boolean(p.archived)===prefs.archived && (!prefs.status||p.status===prefs.status) &&
-    (!prefs.priority||p.priority===prefs.priority) && (!prefs.project||p.project===prefs.project) && text.includes(prefs.query.trim().toLowerCase());
+    (!prefs.priority||p.priority===prefs.priority) && (!prefs.project||p.project===prefs.project) && found(text);
 }
 function planRows(data){
-  const items=data.plans.filter(matches);
+  const found=searchFor(prefs.query),items=data.plans.filter(p=>matches(p,found));
   if(!data.plans.length&&!prefs.archived)return empty(tr`No plans yet. Write down the first thing you want to do`,"empty_plan");
   if(prefs.layout==="list"||prefs.archived){
     return table([tr`Plan`,tr`Status`,tr`Priority`,tr`Project`,tr`Target date`,tr`Checklist`,tr`Updated`],items.map(p=>[link(p),pill(p.status),esc(say(p.priority)),

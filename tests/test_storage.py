@@ -52,6 +52,13 @@ class Storage(unittest.TestCase):
         (self.extra/"other").symlink_to(self.home/"other")
         self.cfg = dict(project_root=str(self.home), projects={}, exclude=[], disks=["/", str(self.extra)])
 
+    def test_size_attempts_skip_unrelated_history(self):
+        self.store.cache_put("du/lab", NOW, "done")
+        with self.store.db(True) as db:
+            db.executemany("INSERT INTO cache VALUES(?,1,'1')", [(f"ask-after/{i}",) for i in range(3000)])
+            db.set_progress_handler(lambda: 1, 3000)
+            self.assertEqual(self.store.size_attempts(), {"lab": {"attempt_at": NOW, "state": "done"}})
+
     def sample(self, day, used):
         now = NOW+day*DAY
         disk = dict(path="/", mount="/", at=now, total=1000, used=used, free=1000-used, pct=used/10)
@@ -78,6 +85,47 @@ class Storage(unittest.TestCase):
         card, = page["projects"]
         self.assertEqual(card["size_attempt"], dict(attempt_at=now, state="Collected"))
         self.assertEqual(card["size"], dict(at=now, bytes=19, growth=7, base_at=NOW, folders=folders[:1]))
+
+    def test_move_during_size(self):
+        folder = self.home/"lab"
+        self.store.size_put("lab", "2020-01-01", 1577836800, 12, [])
+
+        def measure(path):
+            if Path(path) == folder:
+                folder.rename(self.home/"moved")
+                folder.symlink_to("moved")
+            return 28, []
+
+        Sampler(self.store, self.cfg, size_fn=measure).size_pass()
+        self.assertEqual(self.store.sizes()["lab"]["bytes"], 12)
+
+    def test_move_part_during_size(self):
+        part = self.home/"lab/big"
+        part.mkdir()
+        (part/"sample").write_bytes(b"x"*65536)
+        moved = self.extra/"lab/big"
+
+        def measure(path):
+            reading = system.size_project(path)
+            if Path(path) == part.parent:
+                part.rename(moved)
+                part.symlink_to(moved)
+            return reading
+
+        with patch("os.path.ismount", return_value=True):
+            Sampler(self.store, self.cfg, size_fn=measure).size_pass()
+        self.assertNotIn("lab", self.store.sizes())
+        with self.store.db() as db:
+            self.assertGreaterEqual(storage.history(db, str(moved.parent))[-1]["bytes"], 65536)
+
+    def test_size_after_clock_moves_back_a_day(self):
+        for at, size in [(NOW+DAY, 19), (NOW, 12)]:
+            with patch("time.time", return_value=at):
+                Sampler(self.store, self.cfg, size_fn=lambda path: (size, [])).size_pass()
+        disk = self.sample(0, 100)
+        self.assertEqual(self.store.size_attempts()["lab"]["attempt_at"], NOW)
+        self.assertEqual(self.store.sizes(NOW)["lab"]["bytes"], 12)
+        self.assertEqual(next(p["bytes"] for p in disk["parts"] if p["name"] == "lab"), 12)
 
     def test_mounts(self):
         calls = []
@@ -118,6 +166,14 @@ class Storage(unittest.TestCase):
         for offset, expected in ((119, 1), (120, 0), (-31, 0)):
             issues = dashboard.blockers(data, dict(thresholds=dict(disk_warn=85)), NOW+offset)
             self.assertEqual(sum(i["key"] == "disk//" for i in issues), expected)
+
+    def test_future_days_do_not_crowd_out_disk_history(self):
+        self.sample(-0.75, 100)
+        self.assertEqual(self.sample(-1, 100)["rate_at"], NOW-DAY)
+        for day in range(12):
+            self.sample(day, 100+day*50)
+        disk = self.sample(3, 250)
+        self.assertEqual((disk["daily"], disk["rate_at"]), (50, NOW+3*DAY))
 
     def test_clock_rollback_dates_growth_by_the_last_pair(self):
         for day in (0, 1, 2, 4):

@@ -22,6 +22,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class SetupTests(unittest.TestCase):
+    def test_declining_settings_shows_only_the_change_and_writes_nothing(self):
+        saved = dict(owners=["Ada"], language="English", address="https://example.com", project_root="/srv/projects")
+        with (patch.object(setup, "checked_settings", return_value=saved), patch.object(setup, "shown") as show,
+              patch("builtins.input", side_effect=["n"]), patch.object(setup, "write") as write):
+            with self.assertRaises(setup.Stop):
+                setup.settings()
+            self.assertEqual(json.loads(show.call_args.args[0]), {"sign_in": "device"})
+            write.assert_not_called()
+
     def test_setup_disk_full(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory()))/"settings"
         path.write_text("old")
@@ -95,8 +104,10 @@ class SetupTests(unittest.TestCase):
         buf = io.StringIO()
         with patch.object(setup, "stands", return_value=("ready", outside)), redirect_stdout(buf):
             self.assertEqual(setup.connect(providers.BY_ID["claude"], services=True), "outside")
-            self.assertEqual(setup.connect(providers.BY_ID["claude"], services=False), "ready")
         self.assertIn("link it into ~/.local/bin", buf.getvalue())
+        with patch.object(setup, "stands", return_value=("ready", outside)), redirect_stdout(io.StringIO()) as manual:
+            self.assertEqual(setup.connect(providers.BY_ID["claude"], services=False), "ready")
+        self.assertNotIn("link it into ~/.local/bin", manual.getvalue())
 
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         store, cfg = Store(tmp/"hub.sqlite3"), {"address": "https://box.example.ts.net:8443", "sign_in": "device", "project_root": str(tmp)}
@@ -231,8 +242,10 @@ class SetupTests(unittest.TestCase):
         spaced = Path("/srv/My Projects/agent-hub")
         store, buf = Store(tmp/"hub.sqlite3"), io.StringIO()
         with (patch.object(setup, "ROOT", spaced), patch.object(setup, "answers", return_value=False),
-              patch.object(workspaces, "waits"), patch.object(setup, "rules"), redirect_stdout(buf)):
+              patch.object(workspaces, "waits"), redirect_stdout(buf)):
             setup.by_hand(store, {"address": "http://127.0.0.1:8190"}, ["host"], [])
+        self.assertNotIn("Each chat has a service", buf.getvalue())
+        self.assertIn("Claude account", buf.getvalue())
         lines = [line.strip() for line in buf.getvalue().splitlines() if line.strip().startswith("cd ")]
         self.assertEqual(len(lines), 2)
         for line in lines:
@@ -313,7 +326,7 @@ class SetupTests(unittest.TestCase):
             buf_manual = io.StringIO()
             with patch.object(setup, "computer", return_value=False), redirect_stdout(buf_manual):
                 setup.check()
-            self.assertIn("✓ Claude · can run your chats · ready", buf_manual.getvalue())
+            self.assertIn("✓ Claude · can be a controller · ready", buf_manual.getvalue())
             self.assertNotIn("link it into ~/.local/bin", buf_manual.getvalue())
 
         linked = home/".local/bin/claude"
@@ -442,7 +455,7 @@ class SetupTests(unittest.TestCase):
             buf_no = io.StringIO()
             with patch.object(setup, "managed", return_value=False), redirect_stdout(buf_no):
                 self.assertEqual(setup.main(["claude"]), 0)
-            self.assertIn("✓ Claude · can run your chats · ready", buf_no.getvalue())
+            self.assertIn("✓ Claude · can be a controller · ready", buf_no.getvalue())
 
 
 if __name__ == "__main__":
@@ -450,6 +463,18 @@ if __name__ == "__main__":
 
 
 class FirstHour(unittest.TestCase):
+    def test_setup_explains_the_name_limit_and_relative_paths(self):
+        for language in ("en", "zh"):
+            with patch.object(setup.config, "spoken", language):
+                self.assertEqual(setup.a_name("a"*80), "a"*80)
+                with self.assertRaisesRegex(ValueError, "80"):
+                    setup.a_name("a"*81)
+                with self.assertRaises(ValueError) as problem:
+                    setup.a_folder(".")
+                self.assertIn("~/projects", str(problem.exception))
+                self.assertNotIn("no such folder", str(problem.exception))
+                self.assertNotIn("\u6ca1\u6709\u8fd9\u4e2a", str(problem.exception))
+
     def test_https_port_must_fit_in_a_browser(self):
         address = "https://hub.example.com:65535"
         self.assertEqual(setup.an_address(address), address)
@@ -494,6 +519,21 @@ class FirstHour(unittest.TestCase):
             self.assertEqual(setup.main([]), 0)
             entrance.assert_not_called()
 
+    def test_title_before_purpose(self):
+        with (patch.object(workspaces, "folders", return_value=["Lab"]),
+              patch("builtins.input", side_effect=["Lab", "a"*17, "Study", "Work"]) as ask,
+              patch.object(setup, "yes", side_effect=[False, False]), redirect_stdout(io.StringIO()) as output):
+            setup.new_project(None, {"project_root": "/srv/projects"})
+            self.assertEqual(ask.call_args_list[1], ask.call_args_list[2])
+            self.assertIn("16", output.getvalue())
+
+    def test_quoted_root(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))/"My projects"
+        root.mkdir()
+        with patch.object(setup, "ROOT", root/"hub"):
+            for quote in ("'", '"'):
+                self.assertEqual(setup.a_folder(quote+str(root)+quote), str(root.resolve()))
+
     def test_invalid_new_folder_before_questions(self):
         with (patch.object(workspaces, "folders", return_value=["München Lab"]),
               patch.object(setup, "ask", side_effect=["Bad Name", "München Lab", "Lab", "Study"]) as ask,
@@ -526,6 +566,13 @@ class FirstHour(unittest.TestCase):
         for step in ("git pull --ff-only", "systemctl --user disable --now", "list-unit-files", "data/", "restart"):
             with self.subTest(step=step):
                 self.assertIn(step, text)
+
+    def test_manual_setup_stops_on_existing_services(self):
+        text = (ROOT/"docs/setup.md").read_text()
+        block = text.split("3. **The services.**")[1].split("\n\n")[1]
+        self.assertLess(block.index("set -eC"), block.index("cat config/units/hub.service >"))
+        self.assertLess(block.index("cat config/units/seat@.service >"), block.index("systemctl"))
+        self.assertNotIn("cp config/units/", block)
 
     def test_busy_demo_retry_chooses_a_free_port(self):
         from contextlib import redirect_stderr
@@ -583,6 +630,22 @@ class FirstDay(unittest.TestCase):
             with self.assertRaisesRegex(setup.Stop, "8190.*--tcp"):
                 setup.begin(Store(tmp/"test.db"), {"address": "https://hub.example.com"}, services=True, ready=False)
             self.assertFalse(any(call.args[0] == "enable" for call in run.call_args_list))
+
+    def test_another_setup_finished_while_the_question_was_open(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        page = tmp/(names.SLUG+"-hub.service")
+
+        def accepted(question):
+            page.write_text("WorkingDirectory=/srv/other\n")
+            return True
+
+        with (patch.object(setup, "UNITS", tmp), patch.object(setup, "yes", accepted),
+              patch.object(workspaces, "systemctl") as run, redirect_stdout(io.StringIO())):
+            run.return_value = 0
+            with self.assertRaises(FileExistsError):
+                setup.units()
+            self.assertEqual(page.read_text(), "WorkingDirectory=/srv/other\n")
+            run.assert_not_called()
 
     def test_reload_failure_stops_before_start(self):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))

@@ -75,6 +75,14 @@ class ShiftTests(unittest.TestCase):
             db.execute("UPDATE shifts SET state='on',began=1001,told=1001 WHERE id=?", (number,))
         return number
 
+    def test_two_return_buttons_do_not_skip_the_brief(self):
+        number = self.codex_on()
+        body = {"target": "host", "op": "claude", "number": number}
+        self.assertEqual(self.post("/controller/shift", body)[1]["state"], "ending")
+        self.assertEqual(self.post("/controller/shift", body)[0], 409)
+        self.assertEqual(shifts.mark(self.store, "host"), (number, "ending"))
+        self.assertEqual(self.post("/controller/shift", dict(body, op="finish"))[1]["holder"], "claude")
+
     def test_returning_to_claude_works_when_stand_in_config_breaks_or_forbids_it(self):
         good = json.dumps({"host": {"folders": [], "files": []}})
         cases = (("removed", "{}", frozenset()),
@@ -237,6 +245,17 @@ class ShiftTests(unittest.TestCase):
             for kept in (frozenset({"secret-diary"}), frozenset({"Secret_Diary"}), frozenset({"kept-group"}), frozenset({"alpha-notes"})):
                 with self.subTest(kept=kept), patch.object(shifts, "KEPT", kept):
                     self.assertFalse(shifts.offered("alpha-notes"))
+
+    def test_moved_private_folder(self):
+        home = self.root/"home"
+        home.mkdir()
+        (home/"Archive").mkdir()
+        (home/"Secret_Diary").symlink_to("Archive")
+        with targets.TARGETS.attached(self.store, home), patch.object(shifts, "KEPT", {"secret-diary"}):
+            with self.store.db(True) as db:
+                db.execute("INSERT INTO projects(id,title,folder,fresh,purpose,model,effort,colour,state,at,actor,changed) "
+                           "VALUES('notes','Notes','Secret_Diary',1,'','','',0,'closed',1,'owner',1)")
+            self.assertTrue(shifts.kept(targets.Target("new", "controller", "New", "New", home/"Archive")))
 
     def test_quota_and_suggestion_use_live_claude_readings_and_true_time(self):
         t0 = 1797923000

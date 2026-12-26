@@ -175,6 +175,7 @@ class ServerCases(unittest.TestCase):
         with self.subTest(source="process"):
             (proc/"12").mkdir(parents=True)
             (proc/"12/cmdline").write_bytes(b"codex\0")
+            (proc/"12/stat").write_text("12 (codex) S 1 "+"0 "*20)
             (proc/"12/cwd").symlink_to(good/odd)
             groups, _, _ = projects.processes([{"path": str(good), "name": good.name}], 1000, proc)
             store.cache_put("overview", 1000, groups)

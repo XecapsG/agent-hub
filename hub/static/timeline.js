@@ -1,14 +1,15 @@
 // Keep only the current page's in-memory view. History, live input and
 // missed-item recovery all address the same (turn ID, item ID) pair.
+import {serverNow} from "./clock.js";
 import {english,formats,say,tr} from "./lang.js";
 import {explainTerms} from "./ui.js";
 import {richText,words} from "./media.js";
 import {pieces} from "./pieces.js";
 import {other,ownFirst,ownRest,whenShown} from "./shown.js";
 // The minute is enough. The day appears once it is over, and the second is in the tooltip.
-const today=()=>new Date(Date.now()).toDateString();
+const today=()=>{const d=new Date(serverNow());return d.toDateString()+d.getTimezoneOffset();};
 function clock(date){
-  const now=new Date(Date.now());
+  const now=new Date(serverNow());
   if(date.getFullYear()!==now.getFullYear())return formats.exact.format(date);
   return (date.toDateString()===now.toDateString()?formats.time:formats.day).format(date);
 }
@@ -23,9 +24,9 @@ function sweep(){
     for(const refresh of calendars)refresh(now);
   }
   if(!calendars.size)return;
-  const next=new Date(Date.now());
+  const next=new Date(serverNow());
   next.setHours(24,0,1,0);
-  dayTimer=setTimeout(sweep,Math.min(60000,Math.max(1000,next.getTime()-Date.now())));
+  dayTimer=setTimeout(sweep,Math.min(60000,Math.max(1000,next.getTime()-serverNow())));
 }
 document.addEventListener?.("visibilitychange",sweep);
 if(typeof window!=="undefined")for(const kind of ["focus","online"])window.addEventListener?.(kind,sweep);
@@ -43,9 +44,11 @@ export function timeline(log, older, open, speaker, thumbs, about="", translated
   function refreshStamps(now=today()){
     if(day===now || !log.isConnected)return;
     day=now;
-    for(const {rows} of turns.values())for(const {stamp} of rows.values()){
+    for(const {rows} of turns.values())for(const {stamp,body} of rows.values()){
       if(!stamp)continue;
-      const text=clock(new Date(stamp.dateTime));
+      const date=new Date(stamp.dateTime),text=clock(date);
+      stamp.title=formats.second.format(date);
+      if(body.title)body.title=stamp.title;
       if(stamp.textContent!==text)stamp.textContent=text;
     }
     if(since){const text=sessionLine();if(line.textContent!==text)line.textContent=text;}
@@ -249,7 +252,7 @@ export function timeline(log, older, open, speaker, thumbs, about="", translated
     const turn=group(id);
     turn.pending=true;
     welcome.hidden=true;
-    put(turn,{id:"draft",role:"owner",text,at:Date.now()});
+    put(turn,{id:"draft",role:"owner",text,at:serverNow()});
     scroll();
   }
   function clear(){

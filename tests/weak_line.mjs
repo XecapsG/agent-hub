@@ -12,6 +12,7 @@ function transfer(done,size){
 }
 const timers=new Map(),seconds=()=>+(now/1000).toFixed(3);
 Date.now=()=>1800000000000+now;
+Object.defineProperty(globalThis,"performance",{value:{now:()=>now}});
 globalThis.setTimeout=(fn,ms)=>{timers.set(++id,{fn,at:now+ms});return id;};
 globalThis.setInterval=(fn,ms)=>{const key=setTimeout(fn,ms);timers.get(key).period=ms;return key;};
 globalThis.clearTimeout=globalThis.clearInterval=key=>timers.delete(key);

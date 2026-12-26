@@ -16,6 +16,7 @@ class MobileTests(unittest.TestCase):
     def run_node(self, files, main):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
+            shutil.copy(STATIC/"clock.js", root)
             (root/"package.json").write_text('{"type":"module"}')
             for name, content in files.items():
                 (root/name).write_text(content)
@@ -29,7 +30,7 @@ class MobileTests(unittest.TestCase):
         files = {
             "brief.js": (STATIC/"brief.js").read_text(),
             "lang.js": 'export const roundPercent=(n,d=0)=>n.toFixed(d),english=true,tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b),say=x=>String(x||""),starter=s=>s,many=(n,a,b)=>n===1?a:b,large=n=>String(n);',
-            "ui.js": 'let next;export const scrollStrip=()=>{};export const api=p=>p.endsWith("/export")?new Promise((ok,no)=>{next={ok,no};}):Promise.resolve({space:"host",brief:null,lines:{now:"",next:"",from:""},questions:{total:0,items:[]},running:"ok",behind:false,at:1,work:{total:0},reports:[],answers:[],quota:{},git:{folder:"x"},session:{model:"m",effort:"low"},versions:[]});export const settle=(ok,v)=>ok?next.ok(v):next.no(v);export const ago=()=>"1m",esc=s=>String(s),reading=(a,t)=>t,when=()=>"now";',
+            "ui.js": 'let next;export const contextPercent=()=>null,hours=String,scrollStrip=()=>{};export const api=p=>p.endsWith("/export")?new Promise((ok,no)=>{next={ok,no};}):Promise.resolve({space:"host",brief:null,lines:{now:"",next:"",from:""},questions:{total:0,items:[]},running:"ok",behind:false,at:1,work:{total:0},reports:[],answers:[],quota:{},git:{folder:"x"},session:{model:"m",effort:"low"},versions:[]});export const settle=(ok,v)=>ok?next.ok(v):next.no(v);export const ago=()=>"1m",esc=s=>String(s),reading=(a,t)=>t,when=()=>"now";',
             "floating.js": 'export const sayThis=()=>"";',
             "reports.js": 'export const reportLinks=()=>"";',
             "targets.js": 'export const targets=[],providers=[];',
@@ -704,7 +705,7 @@ class MobileTests(unittest.TestCase):
         files = {
             "usage.js": (STATIC/"usage.js").read_text(),
             "usage-sums.js": (STATIC/"usage-sums.js").read_text(),
-            "lang.js": 'export const roundPercent=(n,d=0)=>n.toFixed(d),english=true,locale="en-US",formats={},number=new Intl.NumberFormat("en-US"),tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b),say=x=>String(x||""),lower=s=>String(s).toLowerCase(),many=(n,a,b)=>n===1?a:b,large=n=>String(n);',
+            "lang.js": 'export const roundPercent=(n,d=0)=>n.toFixed(d),english=true,locale="en-US",deviceFormat=(...a)=>new Intl.DateTimeFormat(...a),formats={},number=new Intl.NumberFormat("en-US"),tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b),say=x=>String(x||""),lower=s=>String(s).toLowerCase(),many=(n,a,b)=>n===1?a:b,large=n=>String(n);',
             "ui.js": 'export const api=async()=>({}),esc=s=>String(s),holds=()=>"",isOld=()=>false,opt=()=>"",stale=()=>"",when=()=>"",source=()=>"",empty=()=>"",table=()=>"";',
             "rules.js": "export const paintSessions=()=>{};",
             "targets.js": 'export const targets=[{id:"alpha"}];',

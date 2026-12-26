@@ -8,7 +8,7 @@
     const given=page.dataset.language;
     if(given&&localStorage.getItem(key+"-given")!==given){localStorage.setItem(key+"-given",given);localStorage.setItem(key,language=given);}
     if(!["zh","en"].includes(language))language=page.dataset.language||"en";
-  }catch{language=page.dataset.language||"en";}
+  }catch(error){language=page.dataset.language||"en";}
   if(language==="zh"){page.lang="zh-CN";page.classList.add("translating");}
   // The words are the largest file and lang.js finds them late, so they are asked for now.
   if(page.classList.contains("translating"))for(const name of (page.dataset.words||"").split(" ").filter(Boolean)){
@@ -20,6 +20,18 @@
 // The page is made of many files. If one does not arrive, say so and load again instead of staying blank.
 (()=>{
   const hub=document.documentElement.dataset.hub,key=hub+"-boot",ready=()=>document.documentElement.dataset.ready==="1";
+  // The module tree needs both. A reload cannot add them.
+  if(!Object.hasOwn||!window.crypto||!window.crypto.randomUUID){
+    document.addEventListener("DOMContentLoaded",function(){
+      var note=document.createElement("p");
+      note.className="boot-note";
+      note.setAttribute("role","alert");
+      note.textContent="This browser is too old or the page needs HTTPS. Use the HTTPS link and update your browser, iOS or Android System WebView.";
+      document.documentElement.classList.remove("translating");
+      document.body.append(note);
+    });
+    return;
+  }
   // desktop.js puts this aside when the Windows program ends, because the memory of a tab ends with it.
   try{
     const place=hub+"-restart"+(window[hub+"Update"]?"":"-small"),kept=JSON.parse(localStorage.getItem(place));
@@ -29,11 +41,11 @@
       // Straight after a new version the same page opens again. The next morning it is the usual one.
       if(kept.hash&&!location.hash&&Date.now()-kept.at<600000)history.replaceState(null,"",kept.hash);
     }
-  }catch{/* Nothing was kept. */}
+  }catch(error){/* Nothing was kept. */}
   let tries=0;
-  try{tries=Number(sessionStorage.getItem(key))||0;}catch{/* Private window: count from zero. */}
+  try{tries=Number(sessionStorage.getItem(key))||0;}catch(error){/* Private window: count from zero. */}
   setTimeout(()=>{
-    if(ready()){try{sessionStorage.removeItem(key);}catch{/* Nothing was kept. */}return;}
+    if(ready()){try{sessionStorage.removeItem(key);}catch(error){/* Nothing was kept. */}return;}
     const note=document.createElement("p"),again=document.createElement("button");
     note.className="boot-note";
     note.setAttribute("role","alert");
@@ -43,7 +55,7 @@
     again.onclick=()=>location.reload();
     note.append(again);
     document.body.append(note);
-    try{sessionStorage.setItem(key,tries+1);}catch{/* Retry all the same. */}
+    try{sessionStorage.setItem(key,tries+1);}catch(error){/* Retry all the same. */}
     // On a slow network files still come in. Starting again would throw away what is on its way, so it waits until nothing comes any more.
     const come=()=>performance.getEntriesByType("resource").length;
     let had=come();

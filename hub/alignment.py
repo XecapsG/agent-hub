@@ -10,11 +10,11 @@ import json
 import re
 import time
 
-from .collaboration import STATES, board, cards
+from .collaboration import board, cards, task_order
 from .config import english
 from .names import room
 from .store import Problem, require, string
-from .system import timestamp
+from .system import project_time
 from .targets import workspace
 from .work import PRIVATE
 
@@ -25,7 +25,7 @@ def listed(store, cfg, space, now, selected=None):
     """Every task of a project. For the host these are its plan pages and the controller's own list."""
     found = []
     for task, card in cards(board(store, cfg, space, selected=selected, history=False), space, now):
-        created = timestamp(task.get("createdAt")) if space != "host" else None
+        created = project_time(task.get("createdAt")) if space != "host" else None
         found.append({**{k: card[k] for k in ("id", "title", "owner", "state", "at")}, "created": created,
                       "held": bool(task.get("hold") or task.get("paused") or task.get("onHold"))})
     return found
@@ -89,7 +89,7 @@ def linked(store, cfg, space, now, page=None):
             for task in tasks:
                 at = task["created"]
                 if space != "host" and at and at not in sent and task["id"] not in fixed:
-                    row = db.execute("SELECT id FROM seat_messages WHERE seat=? AND role='owner' AND author IS NULL "
+                    row = db.execute("SELECT id FROM seat_messages INDEXED BY seat_origin WHERE seat=? AND role='owner' AND author IS NULL "
                                      "AND at<=? ORDER BY at DESC,id DESC LIMIT 1", (space, at)).fetchone()
                     sent[at] = row and row["id"]
     placed = defaultdict(list)
@@ -140,8 +140,7 @@ def view(store, cfg, space, before=None, size=PAGE, now=None):
 
 def others(store, cfg, space):
     rest = linked(store, cfg, space, time.time(), ()).get(None, [])
-    order = {state: i for i, state in enumerate(STATES)}
-    return {"tasks": sorted(rest, key=lambda t: (order.get(t.get("state"), 0), -(t.get("at") or 0)))}
+    return {"tasks": sorted(rest, key=task_order)}
 
 
 def place(db, actor, space, message, idents, now):
@@ -173,7 +172,7 @@ def align(store, cfg, actor, space, message, idents=(), understood=None):
 def recent(store, cfg, space):
     """What a controller needs to pick a message number."""
     workspace(space)
-    return [{"id": m["id"], "at": time.strftime("%m-%d %H:%M", time.localtime(m["at"])), "text": english(" ".join(m["text"].split()))[:room(40)],
+    return [{"id": m["id"], "at": time.strftime("%Y-%m-%d %H:%M%z", time.localtime(m["at"])), "text": english(" ".join(m["text"].split()))[:room(40)],
              "tasks": [t["id"] for t in m["tasks"]]} for m in view(store, cfg, space)["messages"]]
 
 

@@ -125,7 +125,7 @@ def answers(store, space):
     return answers
 
 
-def vcs(store, cfg, space):
+def vcs(store, space):
     """The collector's last reading. No git command runs here."""
     at, snap = store.cache("overview")
     name = TARGETS[space].folder.name
@@ -160,6 +160,7 @@ def session(store, space, now):
     if duty["holder"] == "codex":
         return {"model": "Codex, standing in", "effort": duty["effort"], "began": duty["began"], "used": None, "size": None, "busy": None, "at": None,
                 "fresh": None, "health": None}
+    live = health.session_context(live, now, live.get("busy"))
     model, effort = engines.applied(store, space)
     return {"model": engines.MODELS.get(model, model), "effort": effort,
             **{k: live.get(k) for k in ("used", "size", "busy", "at", "fresh")}, "health": wear(store, space, now)}
@@ -216,7 +217,7 @@ def view(store, cfg, space, now=None, *, running=0):
     return {"space": space, "title": TARGETS[space].title, "at": now, "brief": brief, "versions": versions(store, space),
             "lines": lines, "since": news, "behind": behind(brief, news, now), "questions": part(questions, store, cfg, space), "answers": answers(store, space)[:SHOWN],
             "work": busy, "reports": told,
-            "quota": part(usage.quota, store, now), "git": part(vcs, store, cfg, space), "session": part(session, store, space, now)}
+            "quota": part(usage.quota, store, now), "git": part(vcs, store, space), "session": part(session, store, space, now)}
 
 
 # One Markdown file for a successor.
@@ -229,7 +230,7 @@ OPENING = """> For whoever takes over this workspace, person or model. The Hub p
 
 
 def clock(at):
-    return time.strftime("%Y-%m-%d %H:%M", time.localtime(at)) if at else "at an unknown time"
+    return time.strftime("%Y-%m-%d %H:%M%z", time.localtime(at)) if at else "at an unknown time"
 
 
 def ago(at, now):
@@ -323,11 +324,14 @@ def markdown(data):
     def chat(s):
         if "began" in s:
             return [f"- Codex is standing in, since {when(s['began'])}" if s["began"] else "- The owner has asked Codex to stand in. It has not begun yet"]
-        used = f"context {s['used']:,} / {s['size']:,}" if s["used"] and s["size"] else "context unknown"
+        used = f"context {s['used']:,} / {s['size']:,}" if s["used"] is not None and s["size"] else "context unknown"
         rows = [f"- {s['model']}, reasoning effort {s['effort']}, {used}, "+(f"last active {since(s['at'])}" if s["at"] else "no recorded activity")]
         worn = s["health"] or {}
         least = "at least " if worn.get("since") else ""
-        rows += [f"- Time worked: {least}{worn['worked']/HOUR:.1f} hours"] if worn.get("worked") is not None else ["- Time worked: unknown"]
+        worked = worn.get("worked")
+        duration = "unknown" if worked is None else least+(
+            f"{(worked+30)//60} min" if worked < 5400 else f"{worked/HOUR:.1f} hours")
+        rows.append(f"- Time worked: {duration}")
         return rows+([f"- Compactions: {least}{worn['compactions']}"] if worn.get("compactions") is not None else ["- Compactions: unknown"])
     given("Waiting for the owner’s answer", data["questions"], waiting)
     given("The owner’s latest answers", data["answers"], lambda rows: [f"- {when(a['at'])}  {a['question']}  Answer: {english(' '.join(a['answer'].split()))}" for a in rows])

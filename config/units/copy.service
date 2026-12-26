@@ -1,0 +1,18 @@
+[Unit]
+Description=Verified daily copy of the Hub on the second disk
+
+[Service]
+Type=oneshot
+WorkingDirectory=@ROOT@
+ExecStart=/usr/bin/python3 -I -B ops/second_copy.py @DISK@
+UMask=0077
+Nice=10
+IOSchedulingClass=idle
+CPUQuota=100%
+MemoryMax=2G
+TimeoutStartSec=8h
+NoNewPrivileges=yes
+PrivateUsers=yes
+ProtectSystem=strict
+ReadWritePaths=@ROOT@/data -@DISK@
+RestrictAddressFamilies=AF_UNIX

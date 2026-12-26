@@ -16,7 +16,7 @@ from hub import contexts, health, rules, shifts
 from hub.__main__ import main
 from hub.server import STATIC, api
 from hub.store import Problem,Store
-from page_words import page_words
+from page_words import page_words, search_helper
 
 
 class RulesTests(unittest.TestCase):
@@ -171,7 +171,7 @@ class RulesTests(unittest.TestCase):
             (base/"package.json").write_text('{"type":"module"}')
             shutil.copy(STATIC/"lang.js", base/"lang.js")
             page_words(base)
-            (base/"ui.js").write_text(
+            (base/"ui.js").write_text(search_helper()+
                 'export const age=t=>"A"+t,api=()=>null,esc=s=>String(s),opt=()=>"",when=t=>t==null?"time unknown":"W"+t,notice=()=>{};\n')
             (base/"drafts.js").write_text('export const formDraft=()=>({found:false,sent(){}});\n')
             (base/"targets.js").write_text('export const providers=[],targets=[{id:"host",kind:"controller",name:"Agent Hub controller"}];\n')

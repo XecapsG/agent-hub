@@ -10,7 +10,7 @@ try{language=localStorage.getItem(KEY);}catch{/* Private window. */}
 if(!["zh","en"].includes(language))language="en";
 let chinese={};
 const learn=async()=>{if(language==="zh")chinese=(await import("./login-chinese.js")).default;draw();};
-const say=text=>language==="zh"&&Object.hasOwn(chinese,text)?chinese[text]:text,tr=strings=>say(strings[0]);
+const say=text=>language==="zh"&&Object.prototype.hasOwnProperty.call(chinese,text)?chinese[text]:text,tr=strings=>say(strings[0]);
 
 const form=document.querySelector("form"),words=form.querySelector("p"),box=form.elements.code,button=form.querySelector("button"),said=form.querySelector("output");
 const tongues=document.querySelectorAll("nav button");
@@ -46,6 +46,19 @@ for(const one of tongues)one.onclick=()=>{
   draw();learn();
 };
 
+box.oninput=()=>{if(wrong)wrong=said.textContent="";};
+// Devices copies the whole link. Keep the code here until the owner presses Sign in.
+box.onpaste=event=>{
+  let text=event.clipboardData?.getData("text/plain").trim()||"";
+  text=text.replace(/^(["'])([\s\S]*)\1$/,"$2").trim();
+  const prefix=location.origin+"/login#";
+  if(text.startsWith(prefix))text=text.slice(prefix.length);
+  const code=text.replace(/[\s-]/g,"");
+  if(!/^[0-9a-z]{12}$/i.test(code))return;
+  event.preventDefault();
+  box.value=code.match(/.{4}/g).join("-");
+  box.oninput();
+};
 form.onsubmit=async event=>{
   event.preventDefault();
   const submitted=box.value;
@@ -71,5 +84,7 @@ addEventListener("hashchange",read);
 // After a link on another website the browser holds the cookie back once. From here it goes along.
 // The code goes out of the address first, also when this browser needs none.
 read();learn();
-if(await known())enter();
-else{form.hidden=false;if(!box.hidden)box.focus();}
+known().then(signed=>{
+  if(signed)enter();
+  else{form.hidden=false;if(!box.hidden)box.focus();}
+});

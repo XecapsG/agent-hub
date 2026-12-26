@@ -151,8 +151,8 @@ class ModelTests(unittest.TestCase):
             console,URL,Response,ReadableStream,TextEncoder,TextDecoder,DOMException,AbortSignal,atob,Uint8Array,Date,setTimeout,Intl,WeakMap,
             setInterval(){},history:{pushState(){},replaceState(){}},localStorage:store(),sessionStorage:store(),name:"",
             HTMLImageElement:class extends Thing{},Element:class extends Thing{},HTMLFormElement:class{},
-            CanvasRenderingContext2D:class{getImageData(){}},location:{reload(){}},
-            document:{documentElement:{lang:"en"},addEventListener(){}},
+            CanvasRenderingContext2D:class{getImageData(){}},location:{pathname:"/a/index.html",reload(){}},
+            document:{documentElement:{lang:"en",dataset:{hub:"demo-hub"}},addEventListener(){}},
             fetch:async()=>new Response(JSON.stringify(data))
           };
           world.globalThis=world.self=world;
@@ -188,8 +188,8 @@ class ModelTests(unittest.TestCase):
             console,URL,Response,ReadableStream,TextEncoder,TextDecoder,DOMException,AbortSignal,atob,Uint8Array,Date,setTimeout,Intl,WeakMap,
             setInterval(){},history:{pushState(){},replaceState(){}},localStorage:store(),sessionStorage:store(),name:"",
             HTMLImageElement:class extends Thing{},Element:class extends Thing{},HTMLFormElement:class{},
-            CanvasRenderingContext2D:class{getImageData(){}},location:{reload(){}},
-            document:{documentElement:{lang:"en"},addEventListener(){}},
+            CanvasRenderingContext2D:class{getImageData(){}},location:{pathname:"/a/index.html",reload(){}},
+            document:{documentElement:{lang:"en",dataset:{hub:"demo-hub"}},addEventListener(){}},
             fetch:async url=>new Response(JSON.stringify(String(url).includes("-more")?{actions:{}}:data))
           };
           world.globalThis=world.self=world;
@@ -210,13 +210,14 @@ class ModelTests(unittest.TestCase):
 
 class HistoryTests(unittest.TestCase):
     def test_missing_turn_and_status_fields_leave_watch_open(self):
-        for bad in (event("turn/started", turn={}), event("turn/completed", turn=None),
+        for bad in (event("thread/status/changed", status=None), event("turn/started", turn={}), event("turn/completed", turn=None),
                     event("thread/status/changed", status={"activeFlags": None})):
             client = Mock(media_root=None)
             client.call.side_effect = [{"thread": META}, {"data": []}]
             client.next_event.side_effect = [bad, event("item/completed", turnId="t", item=AGENT), event("thread/closed")]
             rows = list(feed.follow(client, THREAD, session.check, lambda: THREAD))
             self.assertEqual(rows[1]["message"]["text"], AGENT["text"])
+            self.assertFalse(rows[0]["waitingForOwner"])
 
     def test_mixed_items_keep_good_text_and_cursor(self):
         client = Mock(media_root=Path("/srv/demo"))
@@ -229,18 +230,21 @@ class HistoryTests(unittest.TestCase):
 
     def test_changed_event_does_not_stop_watch(self):
         client = Mock(media_root=None)
-        client.call.side_effect = [{"thread": META}, {"data": []}]
+        active = dict(META, status={"type": "active", "activeFlags": ["waitingOnApproval"]})
+        client.call.side_effect = [{"thread": active}, {"data": []}]
         client.next_event.side_effect = [{"method": "future", "params": [1]},
                                          event("item/completed", turnId="t", item=None),
                                          event("item/agentMessage/delta", turnId="t", delta="x"),
                                          event("item/completed", turnId="t", item=AGENT), event("thread/closed")]
         rows = list(feed.follow(client, THREAD, session.check, lambda: THREAD))
+        self.assertTrue(rows[0]["waitingForOwner"])
         self.assertEqual(rows[1]["message"]["text"], AGENT["text"])
 
     def test_reply_survives_unknown_and_partial_events(self):
         client = Mock()
         client.receive.side_effect = [{"method": "future", "params": [1]},
                                       event("item/completed", turnId="t", item={"type": "agentMessage"}),
+                                      event("item/completed", turnId="t", item=dict(AGENT, text=None)),
                                       event("item/completed", turnId="t", item=AGENT),
                                       event("turn/completed", turn={"id": "t", "status": "completed"})]
         self.assertEqual(list(session.reply(client, THREAD, "t")), [{"item": "a", "text": AGENT["text"]}, {"done": True}])

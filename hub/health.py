@@ -291,7 +291,7 @@ def record(hub, seen, threads, now):
             db.execute("UPDATE session_health SET chat=NULL WHERE chat=? AND ref!=?", (chat, ref))  # Another session answers in that chat now.
         for ref, row in known.items():
             if row["provider"] == "claude" and row["ended"] is None and row["changed"] is not None and ref not in here:
-                end = last or now
+                end = min(last or now, now)  # The clock may have moved back since the last poll.
                 store(db, ref, {"ended": end, "busy": None,
                                 "worked": row["worked"]+(max(0, end-row["busy"]) if row["busy"] is not None else 0)})
         # Keep the previous format for older readers.
@@ -362,6 +362,13 @@ def judge(row):
     return ("fine" if row["compactions"] is not None and row["since"] is None else None), []
 
 
+def session_context(live, now, busy):
+    """An idle session keeps its size. A busy one needs a recent reading."""
+    if live and busy and not -30 <= now-live["at"] <= OLD:
+        return dict(live, used=None, size=None)
+    return live
+
+
 def sessions(hub, now=None, **wanted):
     """Every known session with its numbers. `wanted` narrows by space, role, provider, state or level."""
     from . import contexts
@@ -384,8 +391,7 @@ def sessions(hub, now=None, **wanted):
     for r in found:
         marks, busy = times.get(r["ref"], []), r["busy"] is not None
         live = contexts.live(hub, r["chat"], now) if r["chat"] and r["ended"] is None else None
-        if live and busy and not -30 <= now-live["at"] <= OLD:
-            live = None  # An idle session keeps its size, a busy one does not.
+        live = session_context(live, now, busy)
         claude = r["provider"] == "claude"
         if not claude:
             r["model"] = codex_model(r["model"])  # Older rows predate the check.
@@ -439,8 +445,22 @@ def route(hub, query):
 
 def second_copy(store, now):
     """The installer or the copy job creates this file. Never send its error to the page."""
+    from . import config
+    path = store.path.parent/"second-copy.json"
+    if store.path == config.ROOT/"data/hub.sqlite3" and path.is_file():
+        try:
+            settings = json.loads((config.ROOT/"config/hub.json").read_text())
+            from ops.second_copy import configured
+            if not configured(config.ROOT, settings):
+                return None
+        except (OSError, ValueError, TypeError):
+            return None
+    return copy_status(path, now)
+
+
+def copy_status(path, now):
     try:
-        data = json.loads((store.path.parent/"second-copy.json").read_text())
+        data = json.loads(path.read_text())
         counts = {key: int(data[key]) for key in ("at", "days", "good", "bytes")}
         return dict(counts, error=str(data["error"]), late=not counts["good"] or not -30 <= now-counts["good"] <= 172800)
     except FileNotFoundError:

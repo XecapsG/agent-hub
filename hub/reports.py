@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 import struct
 import time
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from . import alignment, thumbnails
 from .collaboration import root_for
@@ -89,6 +89,30 @@ def gather(cfg, space, names):
     return files
 
 
+# A duplicate this large costs at least one extra 4 KiB page.
+PAGE_BYTES = 4096
+
+
+def share_previews(store):
+    """Check a small batch of old pictures per pass. A restart may repeat any step."""
+    for table in TABLES:
+        key = "shared-preview/"+table
+        last = store.cache(key)[1] or 0
+        with store.db() as db:
+            rows = db.execute(f"SELECT rowid,length(data),length(preview) FROM {table} "
+                              "WHERE rowid>? ORDER BY rowid LIMIT 32", (last,)).fetchall()
+        if not rows:
+            continue
+        # At most one picture per five-minute pass, with the cursor in the same commit.
+        with store.db(True) as db:
+            for number, size, small in rows:
+                if small == size and size >= PAGE_BYTES:
+                    db.execute(f"UPDATE {table} SET preview=NULL WHERE rowid=? AND mime='image/png' AND preview=data", (number,))
+                    break
+            db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", (key, time.time(), dump(number)))
+        return
+
+
 def keep(db, table, number, files):
     require(table in TABLES)
     db.executemany(f"INSERT INTO {table} VALUES(?,?,?,?,?,?,?,?,?)",
@@ -98,7 +122,8 @@ def keep(db, table, number, files):
 
 def shown(db, table, number):
     require(table in TABLES)
-    rows = db.execute(f"SELECT name,width,height,preview IS NULL FROM {table} WHERE {TABLES[table]}=? ORDER BY position", (number,))
+    # SQLite can read a blob length from the row header without fetching the picture.
+    rows = db.execute(f"SELECT name,width,height,length(preview) IS NULL FROM {table} WHERE {TABLES[table]}=? ORDER BY position", (number,))
     return [dict(name=name, width=w, height=h, **({"original": True} if original else {}))
             for name, w, h, original in rows]
 
@@ -109,12 +134,19 @@ def shrink(item):
     except (OSError, ValueError, thumbnails.subprocess.SubprocessError):
         # The page shows the original instead.
         item["preview"] = None
+    if item["mime"] == "image/png" and len(item["data"]) >= PAGE_BYTES and item["preview"] == item["data"]:
+        item["preview"] = None
     known = next((d for d in (item["preview"], item["data"]) if d and d.startswith(thumbnails.MAGIC)), None)
     item["width"], item["height"] = struct.unpack(">II", known[16:24]) if known else (None, None)
 
 
 def leads(link):
     """Whether this address names a page of the workbench. Agents have a chat and nothing else."""
+    if link in ("settings", "settings/cloud"):
+        return True
+    entry = re.fullmatch(r"briefing/(?:reports|decide)/([a-z0-9-]{1,24})/[1-9][0-9]{0,17}", link)
+    if entry:
+        return entry[1] in workspaces()
     match = ROUTE.fullmatch(link)
     return bool(match) and (not match[1] or match[2] in ([t.id for t in chats()] if match[1] == "chat" else workspaces()))
 
@@ -229,7 +261,8 @@ def opened(store, cfg, number, position):
     if position < len(links) and links[position]["kind"] == "file":
         try:
             root = home(cfg, links[position]["space"])
-            path = media.relative(links[position]["to"], root)
+            # document() saved a decoded path. Keep literal percent signs and hashes.
+            path = media.relative(quote(links[position]["to"]), root)
             if path:
                 return media.local_file(root, path)
         except (Problem, OSError, ValueError):
@@ -280,12 +313,14 @@ def listing(store, space=None, before=None):
         # Keep the list and badge on one snapshot even if another tab marks a report read.
         if not db.in_transaction:
             db.execute("BEGIN")
-        rows = db.execute("SELECT *,(SELECT day FROM morning_days WHERE report=reports.id) AS day FROM reports WHERE (? IS NULL OR space=?) AND id<? ORDER BY id DESC LIMIT ?",
-                          (space, space, before or 1 << 62, PAGE+1)).fetchall()
+        where = "" if space is None else "AND space=:space"
+        rows = db.execute(f"""SELECT *,(SELECT day FROM morning_days WHERE report=reports.id) AS day
+                              FROM reports WHERE id<:before {where} ORDER BY id DESC LIMIT :size""",
+                          {"space": space, "before": before or 1 << 62, "size": PAGE+1}).fetchall()
         items = []
         for row in rows[:PAGE]:
             items.append({**{k: row[k] for k in ("id", "space", "title", "summary", "link", "at")},
-                          **({"morning": {"day": row["day"], "rows": told(row["summary"], db)}} if row["day"] else {}), "links": linked(row), "fresh": row["seen"] is None, "tasks": json.loads(row["tasks"]),
+                          **({"morning": {"day": row["day"], "rows": told(row["summary"], db, row["at"])}} if row["day"] else {}), "links": linked(row), "fresh": row["seen"] is None, "tasks": json.loads(row["tasks"]),
                           "pictures": shown(db, "report_pictures", row["id"])})
         return {"items": items, "next": items[-1]["id"] if len(rows) > PAGE else None, "unread": unread(store)}
 
@@ -307,7 +342,7 @@ def image(store, table, number, position, small):
     return "image/png" if row["small"] else row["mime"], row["data"]
 
 
-def route(store, cfg, method, path, body):
+def route(store, method, path, body):
     match = re.fullmatch(r"/api/reports(?:/([a-z0-9-]{1,24}))?(?:/before/([1-9][0-9]{0,17}))?", path)
     if match and method == "GET":
         return listing(store, match[1] and workspace(match[1]), int(match[2] or 0))

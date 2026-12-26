@@ -121,8 +121,10 @@ class LaneTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_all_chats_switch_together_after_repeated_resets(self):
         script = """
-          let now=100000;
-          Date.now=()=>now;
+          let now=1000000;
+          let jump=0;
+          Date.now=()=>now+jump;
+          Object.defineProperty(globalThis,"performance",{value:{now:()=>now}});
           globalThis.fetch=async path=>{
             if(path==="/controller/lane")throw new TypeError("reset");
             return new Response("ok");
@@ -134,7 +136,8 @@ class LaneTests(unittest.TestCase):
             return response.text();
           }))).filter(r=>r.value==="ok").length;
           const counts=[];
-          for(const delay of [0,5000,5000,61000]){
+          for(const delay of [0,5000,5000,61000,5000,5000,61000]){
+            if(counts.length===4)jump-=180000;
             now+=delay;
             counts.push(await batch());
           }
@@ -142,7 +145,7 @@ class LaneTests(unittest.TestCase):
         """
         result = subprocess.check_output(["node", "--input-type=module", "-e", script,
                                           HERE.parent/"hub/static/lane.js"], timeout=10)
-        self.assertEqual(json.loads(result), [0, 0, 10, 0])
+        self.assertEqual(json.loads(result), [0, 0, 10, 0, 0, 10, 0])
 
     def test_canceled_watches_leave_a_shared_lane(self):
         pool, name = lanes.Lanes(), "a"*32
@@ -164,21 +167,22 @@ class LaneTests(unittest.TestCase):
           let now=100000,beat;
           Date.now=()=>now;
           globalThis.setInterval=fn=>{beat=fn;};
-          globalThis.fetch=()=>new Promise(()=>{});
+          globalThis.fetch=async()=>new Response(new ReadableStream({start(c){c.enqueue(new TextEncoder().encode("{}\\n"));}}));
           const source=(await import("node:fs")).readFileSync(process.argv[1],"utf8")
-            .replace("return lane;", "lane.countDrops=()=>dropped.size;return lane;");
+            .replace("return lane;", "lane.countDrops=()=>dropped.size;lane.closed=()=>ending.signal.aborted;return lane;");
           const {connect}=await import("data:text/javascript,"+encodeURIComponent(source+"\\nexport {connect};"));
-          const lane=connect();
+          const lane=connect();await lane.ready;
           for(let i=1;i<=500;i++)lane.drop(i);
           now+=5000;beat();
           const recent=lane.countDrops();
           now+=10000;beat();
-          console.log(JSON.stringify([recent,lane.countDrops()]));
+          now-=180000;beat();
+          console.log(JSON.stringify([recent,lane.countDrops(),lane.closed()]));
           lane.lost();
         """
         result = subprocess.check_output(["node", "--input-type=module", "-e", script,
                                           HERE.parent/"hub/static/lane.js"], timeout=10)
-        self.assertEqual(json.loads(result), [500, 0])
+        self.assertEqual(json.loads(result), [500, 0, True])
 
     def test_closed_lane_refuses_a_watch_before_cleanup(self):
         pool = lanes.Lanes()
@@ -298,6 +302,7 @@ class LaneTests(unittest.TestCase):
         script = """
           let now=100000;
           Date.now=()=>now;
+          Object.defineProperty(globalThis,"performance",{value:{now:()=>now}});
           const timers=new Set();
           const schedule=(fn,ms,repeat=0)=>{const t={fn,at:now+ms,repeat};timers.add(t);return t;};
           globalThis.setTimeout=(fn,ms)=>schedule(fn,ms);

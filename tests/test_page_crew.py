@@ -19,6 +19,7 @@ class PageTests(unittest.TestCase):
     def run_module(self, real_files, stubs, script):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (folder/"package.json").write_text('{"type":"module"}')
+        shutil.copy(STATIC/"clock.js", folder)
         for name in real_files:
             shutil.copy(STATIC/name, folder/name)
         for name, text in stubs.items():
@@ -45,8 +46,12 @@ const parts=[{name:"slower",bytes:30,daily:2,at:now,folders:[]},{name:"faster",b
 const split=storage({storage:{disks:[{path:"/",pct:60,total:100,free:40,used:60,parts,days:5,daily:8,at:now}],devices:[]},projects:[]});
 const project={name:"map",title:"Map",at:now,git:{},proc_ok:false,panes_ok:false,processes:[],panes:[],units:[],claude:{},codex:{threads:[]}};
 const detail=projects({projects:[project],unmatched:[]},"map").html;
-console.log(JSON.stringify({old:sample(now-61),fresh:sample(now-59),ahead:isOld(sampled(now+31)),disk,detail,split,almost,unknown}));
+const use=gpus=>projects({hardware:{gpus},projects:[],unmatched:[],resources:{at:now,threads:2,projects:{map:{cpu:0,gpu:0,rss:10,count:1,top:[]}}}}).html;
+console.log(JSON.stringify({bare:use([]),card:use([{}]),old:sample(now-61),fresh:sample(now-59),ahead:isOld(sampled(now+31)),disk,detail,split,almost,unknown}));
 """)
+        self.assertNotIn("GPU", got["bare"])
+        self.assertIn("GPU", got["card"])
+        self.assertNotIn("GPU", got["fresh"])
         self.assertIn('data-old', got["old"])
         self.assertNotIn('data-old', got["fresh"])
         self.assertTrue(got["ahead"])
@@ -76,13 +81,28 @@ console.log(JSON.stringify([{}, {partial:true}, {other:2}, {unknown:3}, {omitted
             if i > 1:
                 self.assertIn(str(i), text)
 
+    def test_quiet_helper_does_not_hide_codex_count(self):
+        source = (STATIC/"overview.js").read_text()
+        code = source[source.index("export function crewLine"):source.index("// The start is the only sign")]
+        result = self.run_module(("lang.js",), {}, """
+globalThis.document={documentElement:{lang:"en",classList:{remove(){}}}};
+const {tr}=await import("./lang.js");
+const fresh=()=>true,helping=()=>1,esc=x=>x,tally=()=>"";
+const crew={total:1,unknown:1,rows:[{helper:true,unknown:true},{ai:"codex"}]};
+const summary={spaces:[{space:"maps",crew}]};
+""" + code.replace("export function", "function") + """
+console.log(JSON.stringify(crewLine("maps",()=>"")));
+""")
+        self.assertIn('class="push">1</span>', result)
+
     def test_search_does_not_report_no_match_when_the_board_failed(self):
         source = (STATIC/"overview.js").read_text()
         code = source[source.index("  function drawList(){"):]
         code = code[:code.index("\n  }")+4]
-        out = self.run_module(("lang.js",), {}, """
+        out = self.run_module(("lang.js","ui.js"), {}, """
 globalThis.document={documentElement:{lang:"en",classList:{remove(){}}}};
 const {tr,say}=await import("./lang.js");
+const {searchFor}=await import("./ui.js");
 const space="map",query="x",titles={map:"Map"},summary={spaces:[]},groups=[],esc=x=>x,ago=()=>"";
 const lists={map:{stamp:"good",tasks:[]}};
 """ + code + """
@@ -100,11 +120,12 @@ console.log(JSON.stringify({good,failure,old:drawList()}));
         source = (STATIC/"overview.js").read_text()
         code = source[source.index("  function drawList(){"):]
         code = code[:code.index("\n  }")+4]
-        out = self.run_module(("lang.js",), {}, """
+        out = self.run_module(("lang.js","ui.js"), {}, """
 globalThis.document={documentElement:{lang:"en",classList:{remove(){}}}};
 const {tr,say}=await import("./lang.js");
+const {searchFor}=await import("./ui.js");
 const space="host",query="DISK",summary={spaces:[]},groups=[],titles={},esc=x=>x;
-const lists={host:{stamp:"ok",items:[{title:"One",note:"disk full"},{title:"Two",note:"busy"}]}};
+const lists={host:{stamp:"ok",items:[{id:"2",title:"One",note:"disk full"},{id:"1",title:"Two",note:"busy"}]}};
 const item=i=>i.title,section=(key,name,rows)=>rows.map(r=>r[1]()),alsoCalled=()=>"",search={};
 """ + code + """
 console.log(JSON.stringify(drawList()));
@@ -208,6 +229,7 @@ globalThis.document={
   dispatchEvent:e=>events.dispatchEvent(e),
 };
 const payload={at:NOW,working:1,agents:3,spaces:[{space:"pixel",counts:{working:1}}],helpers:{
+  past:{running:0,total:1,rows:[{title:"Earlier",since:NOW-84000,ended:NOW-82800,tasks:[]}]},
   paint:{running:2,total:2,rows:[
     {title:"Helper one",since:NOW-30,sign:NOW-5,ended:null,tasks:[{id:"P6",title:"Hero"}]},
     {title:"Helper two",since:NOW-30,sign:NOW-5,ended:null,tasks:[{id:"P6",title:"Hero"},{id:"P7",title:"Map"}]}
@@ -222,6 +244,7 @@ const ready=new Promise(done=>events.addEventListener("helpers",done,{once:true}
 startOverview(()=>{});
 await ready;
 const agent=helpersBox("paint",()=>""),controller=helpersBox("pixel",()=>"");
+const helpersPast=helpersBox("past",()=>"");
 let redraws=0;
 events.addEventListener("helpers",()=>redraws++);
 globalThis.fetch=async()=>{throw new Error("offline");};
@@ -233,10 +256,11 @@ Date.now=()=>(NOW+600)*1000;
 const boundary=await again();
 Date.now=()=>(NOW+601)*1000;
 const old=await again();
-process.stdout.write(JSON.stringify({agent,controller,lost,late,boundary,old})+"\\n",()=>process.exit(0));
+process.stdout.write(JSON.stringify({agent,controller,lost,late,boundary,old,past:helpersPast})+"\\n",()=>process.exit(0));
 """,
         )
         self.assertEqual((out["lost"], out["late"], out["old"]), ([0, True, 3], [0, True, 3], [1, False, "–"]))
+        self.assertIn("last 24 hours", out["past"])
         self.assertEqual(out["boundary"], [1, False, "–"])
         self.assertEqual(re.findall(r'data-go="([^"]+)"', out["agent"]), ["task/pixel/P6", "tasks/pixel"])
         self.assertEqual(re.findall(r'data-go="([^"]+)"', out["controller"]), ["task/pixel/P6"])

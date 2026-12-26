@@ -1,0 +1,9 @@
+[Unit]
+Description=Copy the Hub once a day
+
+[Timer]
+OnCalendar=*-*-* 11:30:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

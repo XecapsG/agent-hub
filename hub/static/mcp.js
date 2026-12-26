@@ -11,7 +11,7 @@ const command=text=>`<div class="mc-command"><code>${esc(text)}</code><button ty
 const told=row=>`<li><b>${esc(row.name)}</b><span class="pill" data-on="${row.state==="connected"?"on":"off"}">${live[row.state]||tr`Status unknown`}</span>
   ${row.tools.length?`<details><summary>${tr`${row.tools.length} ${many(row.tools.length,"tool","tools")}`}</summary><p>${row.tools.map(name=>`<code>${esc(name)}</code>`).join(" ")}</p></details>`:""}</li>`;
 function project(p,at){
-  if(p.private)return `<article class="card mc-card"><h3>${esc(p.title)}</h3><p class="meta">${tr`Only Claude may read this project, so its settings are not read here.`}</p></article>`;
+  if(p.private)return `<article class="card mc-card" data-space="${esc(p.space)}"><h3>${esc(p.title)}</h3><p class="meta">${tr`Only Claude may read this project, so its settings are not read here.`}</p></article>`;
   const chats=p.running.map(chat=>`<section><h4>${tr`Last reported by ${chat.controller?tr`${esc(chat.title)} controller`:esc(chat.title)},`} ${ago(chat.at)}</h4>${chat.servers.length?`<ul>${chat.servers.map(told).join("")}</ul>`:`<p class="meta">${tr`This chat has no MCP servers`}</p>`}</section>`).join("");
   return `<article class="card mc-card" data-space="${esc(p.space)}"><h3>${esc(p.title)}</h3>${chats}
     <section><h4>${tr`Comes with the project`} · .mcp.json</h4>${p.servers?.length?`<ul>${p.servers.map(server).join("")}</ul>`:`<p class="meta">${p.servers?tr`None`:at==null?tr`Reading…`:tr`This file cannot be read`}</p>`}</section>
@@ -23,10 +23,9 @@ export async function mcpPage(focus){
   const root=document.createElement("div");
   root.className="mc-page";
   let turn=0;
-  async function load(){
-    const n=++turn;
+  async function load(n,first){
     for(let wait=500,drawn=false;;wait=Math.min(wait*1.5,4000)){
-      const data=await api("mcp");
+      const data=drawn||!first?await api("mcp"):first;
       if(n!==turn)return;
       if(!data.reading||!drawn){
         drawn=true;
@@ -35,23 +34,31 @@ export async function mcpPage(focus){
           <div class="mc-grid">${data.projects.map(p=>project(p,data.at)).join("")}</div>
           <details class="mc-from"><summary>${tr`Where this comes from`}</summary><p>${tr`The Claude chats of the Hub report their servers and tools when an answer begins. They are noted every 5 minutes at most.`}</p>
           <p>${tr`Besides that only the .mcp.json of each project is read, and only names and kinds are kept. Settings files of people and programs stay closed, and so do transcripts.`}</p></details>`;
-        if(focus){root.querySelector(`[data-space="${CSS.escape(focus)}"]`)?.scrollIntoView({block:"start"});focus="";}
+        if(focus)requestAnimationFrame(()=>{
+          if(n!==turn||!root.isConnected)return;
+          root.querySelector(`[data-space="${CSS.escape(focus)}"]`)?.scrollIntoView({block:"start"});
+          focus="";
+        });
       }
       if(!data.reading)return;
       await new Promise(done=>setTimeout(done,wait));
       if(n!==turn||!root.isConnected)return;
     }
   }
-  const failed=err=>{root.innerHTML=empty(err.message);};
+  function refresh(first){
+    const n=++turn;
+    load(n,first).catch(err=>{if(n===turn)root.innerHTML=empty(err.message);});
+  }
   root.onclick=async e=>{
     const b=e.target.closest("button");
     if(!b)return;
-    if("again" in b.dataset)load().catch(failed);
+    if("again" in b.dataset)refresh();
     if("copy" in b.dataset){
       try{await navigator.clipboard.writeText(b.previousElementSibling.textContent);b.textContent=tr`Copied`;}
       catch{b.textContent=tr`Copying did not work. Please select it by hand`;}
     }
   };
-  await load();
+  // Return the first cards before the poll checks whether the page is still open.
+  refresh(await api("mcp"));
   return root;
 }

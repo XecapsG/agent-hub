@@ -1,5 +1,6 @@
 // Which workspace is open, and the way to the others: one capsule in the top bar, beside it the faces of those used last, and under it
 // a panel with all of them. The bar is as wide with twelve workspaces as with three. switcher.css draws it.
+import {serverNow} from "./clock.js";
 import {many,tr} from "./lang.js";
 import {age,esc} from "./ui.js";
 
@@ -11,7 +12,7 @@ const opening={submitted:tr`Submitted`,opening:tr`Being set up`,failed:tr`Failed
 // click on the same spot leads back. Only a workspace that had no face there brings the latest to the front.
 export function seats(faces,recent,now,before,room){
   const free=recent.filter(id=>id!==now),at=faces.indexOf(now);
-  const kept=at>=0?faces.with(at,before):before&&before!==now?[]:faces;
+  const kept=at>=0?faces.map((id,i)=>i===at?before:id):before&&before!==now?[]:faces;
   return [...new Set([...kept.filter(id=>free.includes(id)),...free])].slice(0,room);
 }
 
@@ -55,7 +56,7 @@ export function startSwitcher({nav,spaces,titles,short,face,about,queue,go}){
   function doing(id){
     const {state,started,doing,answered}=about(id),last=answered?tr`answered ${age(answered)}`:answered===undefined?tr`Loading…`:tr`No answers yet`;
     if(state!=="active")return ({offline:tr`Offline`+" · ",unknown:tr`Status unknown`+" · "}[state]||"")+last;
-    const minutes=started?Math.floor((Date.now()/1000-started)/60):0;
+    const minutes=started?Math.floor((serverNow()/1000-started)/60):0;
     return doing?tr`Busy`+" · "+doing:minutes>0?`${tr`Busy`} · ${tr`for ${minutes<60?tr`${minutes} min`:tr`${Math.floor(minutes/60)} h`}`}`:tr`Busy`;
   }
   // Red is something to read, gold waits for the owner, the ring breathes while the controller works.
@@ -112,10 +113,13 @@ export function startSwitcher({nav,spaces,titles,short,face,about,queue,go}){
     panel.style.setProperty("--x",Math.round(phone.matches?8:box.left)+"px");
     panel.style.setProperty("--y",Math.round(box.bottom+8)+"px");
   }
-  const shut=()=>{if(open)panel.hidePopover();};
+  const native=!!panel.showPopover;
+  const shut=()=>{if(open)native?panel.hidePopover():toggle(false);};
+  const showPanel=()=>native?panel.showPopover():toggle(true);
   // All is ready before the panel shows, so the first key already counts.
-  panel.addEventListener("beforetoggle",e=>{
-    open=e.newState==="open";
+  function toggle(next){
+    open=next;
+    if(!native)panel.hidden=!open;
     say(capsule,"aria-expanded",String(open));
     if(!open)return;
     if(find)find.value="";
@@ -124,8 +128,19 @@ export function startSwitcher({nav,spaces,titles,short,face,about,queue,go}){
     place();paint();point(now);
     // The browser puts the focus there. The keyboard of a phone would cover the list.
     for(const node of [keeper,list])node.autofocus=node===(fine.matches?keeper:list);
-  });
-  panel.addEventListener("toggle",()=>{if(open)point(active);});
+    if(!native)(fine.matches?keeper:list).focus({preventScroll:true});
+  }
+  if(native){
+    panel.addEventListener("beforetoggle",e=>toggle(e.newState==="open"));
+    panel.addEventListener("toggle",()=>{if(open)point(active);});
+  }else{
+    panel.hidden=true;
+    panel.classList.add("sw-fallback");
+    capsule.addEventListener("click",()=>toggle(!open));
+    document.addEventListener("pointerdown",e=>{
+      if(open&&!panel.contains(e.target)&&!capsule.contains(e.target))shut();
+    },true);
+  }
   // Whoever leaves with the Tab key is done here.
   panel.addEventListener("focusout",e=>{if(e.relatedTarget&&!panel.contains(e.relatedTarget)&&e.relatedTarget!==capsule)shut();});
   panel.addEventListener("click",e=>{if(e.target.closest("[data-go],[data-new-project]"))shut();});
@@ -149,7 +164,7 @@ export function startSwitcher({nav,spaces,titles,short,face,about,queue,go}){
       if(rows[at]){capsule.focus();rows[at].click();}
     }
   });
-  capsule.addEventListener("keydown",e=>{if(e.key==="ArrowDown"&&!open){e.preventDefault();panel.showPopover();}});
+  capsule.addEventListener("keydown",e=>{if(e.key==="ArrowDown"&&!open){e.preventDefault();showPanel();}});
   // Browsers keep Ctrl with a number for their own tabs. The number belongs to the workspace, whatever the panel shows.
   addEventListener("keydown",e=>{
     const id=e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&!e.repeat&&/^Digit[1-9]$/.test(e.code)&&spaces[e.code.at(-1)-1];

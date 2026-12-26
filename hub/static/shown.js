@@ -23,9 +23,9 @@ let queue=[],timer=0,running=0,placeId=0,placeTimer=0,textChars=0,placeChars=0;
 
 // English that somebody would have to read: two words that are no code, address or path, and not in the middle of Chinese, or one alone such as
 // "Delete" (but "maker" is the id of somebody). As in controller/chinese.py, which also knows the names.
-const KEEP=/```[^]*?(?:```|$)|`[^`\n]+`|https?:\/\/[^\s<>)\]\u3000-\u9fff\uff00-\uffef]+|(?<![\w/.<])[~.]*\/[\w@./-]+|(?=[\w@./-]*(?:\d|[._@-]\w)|[\w@.-]+\/(?:[\w@.-]+\/|(?![\w@.-])))[\w@.-]+\/[\w@./-]*/g;
+const KEEP=/```[^]*?(?:```|$)|`[^`\n]+`|https?:\/\/[^\s<>)\]\u3000-\u9fff\uff00-\uffef]+|(^|[^\w/.<])[~.]*\/[\w@./-]+|(?=[\w@./-]*(?:\d|[._@-]\w)|[\w@.-]+\/(?:[\w@.-]+\/|(?![\w@.-])))[\w@.-]+\/[\w@./-]*/g;
 function foreign(text){
-  const bare=text.replace(KEEP,""),words=(bare.match(/[A-Za-z][a-z'’]+/g)||[]).length;
+  const bare=text.replace(KEEP,"$1"),words=(bare.match(/[A-Za-z][a-z'’]+/g)||[]).length;
   const signs=(bare.match(/[\u3400-\u9fff]/g)||[]).length;
   return words>=2&&signs<2*words||words===1&&!signs&&!/^\s*[a-z]+\s*$/.test(bare)&&bare.trim().split(/\s+/).length<=3;
 }

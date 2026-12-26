@@ -31,6 +31,14 @@ class LoadTests(unittest.TestCase):
         self.enterContext(patch("hub.helpers.folder", return_value=None))
         self.enterContext(targets.TARGETS.attached(self.store, self.root))
 
+    def test_moved_session(self):
+        folder = self.root/".claude/projects/-srv-lab"
+        folder.mkdir(parents=True)
+        (folder/"sample.jsonl").touch()
+        moved = folder.rename(self.root/"archive")
+        folder.symlink_to(moved)
+        self.assertIsNone(load.written(self.root, "/srv/lab", "sample"))
+
     def test_preexisting_cpu_runaway_is_flagged_after_restart(self):
         home, proc = self.root/"home", self.root/"proc"
         proj = home/"app"

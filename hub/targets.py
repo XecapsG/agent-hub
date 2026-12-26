@@ -253,19 +253,52 @@ def folders():
     return {**found, **{name: (ident, titles[ident]) for name, ident in MORE.items() if ident in titles}}
 
 
+def folder_id(folder):
+    return re.sub("[^a-z0-9]+", "-", folder.lower()).strip("-") if folder.isascii() else ""
+
+
 def whose(folder):
     """Every id under which the settings may speak of a folder of the owner's home: its workspaces, also closed ones, and its own name."""
     found = {t.id for t in BUILT_IN.values() if t.kind == "controller" and t.folder.name == folder} | {MORE.get(folder)}
     if TARGETS.store is not None:
         with TARGETS.store.db() as db:
             found |= {row["id"] for row in db.execute("SELECT id FROM projects WHERE folder=?", (folder,))}
-    slug = re.sub("[^a-z0-9]+", "-", folder.lower()).strip("-") if folder.isascii() else ""
-    return (found | {slug}) - {None, ""}
+    return (found | {folder_id(folder)}) - {None, ""}
 
 
-def private(folder):
+def private(folder, rules=None):
     """Only Claude may read this project, `claude_only` in the settings."""
-    return folder in SETTINGS["claude_only"] or not whose(folder).isdisjoint(SETTINGS["claude_only"])
+    rules = SETTINGS["claude_only"] if rules is None else rules
+    if not rules:
+        return False
+    if folder in rules or folder_id(folder) in rules:
+        return True
+    # A link left at a private project's old name also protects its new home.
+    # This can only restrict access. It must never grant shared Git ownership.
+    known = [(t.folder.name, t.id) for t in BUILT_IN.values() if t.kind == "controller"]
+    known.extend(MORE.items())
+    if TARGETS.store is not None:
+        with TARGETS.store.db() as db:
+            known.extend(db.execute("SELECT folder,id FROM projects"))
+    names = set(rules) | {name for name, ident in known if ident in rules or folder_id(name) in rules}
+    if folder in names:
+        return True
+    seen = set()
+    for name in names:
+        if not folder_name(name):
+            continue
+        path = TARGETS.home/name
+        while path.is_relative_to(TARGETS.home) and path not in seen:
+            if path.is_relative_to(TARGETS.home/folder):
+                return True
+            if path.parent != TARGETS.home:
+                break
+            seen.add(path)
+            try:
+                path = TARGETS.home/path.readlink()
+            except OSError:
+                break
+    return False
 
 
 def script():

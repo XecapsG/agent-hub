@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 from hub.server import STATIC
-from page_words import page_words
+from page_words import page_words, search_helper
 
 
 def slice_between(source, start, end):
@@ -455,7 +455,7 @@ class UltraAccessibilityTests(unittest.TestCase):
         flushAll();
         const liveCleared = $("#toastLive").textContent;
 
-        const ai = true, target = "a1", TRIES = 3, expectedTurn = "", offline = "offline";
+        const ai = true, target = "a1", TRIES = 3, expectedTurn = "", offline = "offline", sending = false;
         let ticket = "t1", linkState = {{there: false, link: "offline"}}, later = null;
         const linkFor = () => linkState, away = () => ai && !linkFor(target).there;
         const knows = () => true, written = () => "draft", hint = () => {{}};
@@ -507,7 +507,7 @@ class UltraAccessibilityTests(unittest.TestCase):
           '<label class="find" hidden><input id="find"></label>' +
           '<div id="hosted"></div><div id="list"></div><div id="shelves"></div></section></main>'
         );
-        const $ = s => document.querySelector(s), main = $("main");
+        const $ = s => document.querySelector(s), main = $("main"), fill = (el, html) => {{ el.innerHTML = html; }};
         const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}}[c]));
         const toRead = t => esc(t), face = () => "", icon = () => "", ago = () => "";
         const chatPath = s => "chat/" + s, taskPath = t => "task/" + t.space + "/" + t.id;
@@ -541,7 +541,8 @@ class UltraAccessibilityTests(unittest.TestCase):
         const agentFor = () => "Claude", newSession = () => "", statusText = () => "Connected", liveMark = () => "";
         const crewLine = () => "", alsoCalled = () => "", label = t => t.state, seat = () => {{}}, when = () => "now";
         const titleOf = a => a.title, english = true, HUB = "hub", localStorage = {{setItem() {{}}}};
-        const settings = () => {{}}, showHelpers = () => {{}}, helping = () => 0;
+        let opened = 0;
+        const settings = () => opened++, showHelpers = () => {{}}, helping = () => 0;
         const search = open => {{ $(".find").hidden = !open; if (!open && $("#find").value) {{ $("#find").value = ""; rail(); }} }};
         const switcher = {{show() {{}}, paint() {{}}}};
         let aideState = "working";
@@ -553,6 +554,7 @@ class UltraAccessibilityTests(unittest.TestCase):
         ) : "";
         const keep = shut => main.classList.toggle("noList", shut);
         let space = "p1", current = "chat/p1";
+        {search_helper()}
         {rail_src}
 
         rail();
@@ -578,6 +580,8 @@ class UltraAccessibilityTests(unittest.TestCase):
 
         // 4. Background poll keeps focus on #organize, active helper across state change, ended helper with same data-go, and duplicate multi-task helper.
         $("#organize").focus();
+        $("#organize").onclick();
+        if(opened!==1)throw Error("settings");
         rail();
         const afterOrganize = document.activeElement.id;
         $("#hosted [data-aides='p1'] .aide").focus();
@@ -609,6 +613,7 @@ class UltraAccessibilityTests(unittest.TestCase):
         space = "host";
         current = "chat/host";
         rail();
+        if($("#list [data-fold=tasks]"))throw Error("empty host tasks");
         const p2Away = $("#hosted .putaway[data-key='p2'] [data-away]");
         p2Away.focus();
         rail();
@@ -776,8 +781,8 @@ class UltraAccessibilityTests(unittest.TestCase):
         script = FAKE_DOM + f"""
         const document = makeDoc(
           '<header>' +
-          '<button id="hardware" aria-label="Temperatures and GPU memory. Click for hardware and services"></button>' +
-          '<button id="connections" aria-label="Quota left per model. Click for usage and quota"></button>' +
+          '<button id="hardware" aria-label="Temperatures and GPU memory. Click for Hardware and services"></button>' +
+          '<button id="connections" aria-label="Quota left per model. Click for Usage and quota"></button>' +
           '<button id="pendingButton" title="Decisions" aria-label="Decisions"><span id="decisionCount"></span></button>' +
           '<button id="briefs" title="Reports" aria-label="Reports"><span id="reportCount" hidden></span></button>' +
           '</header><div id="quotaRow"><small></small></div><div id="hosted"></div>'
@@ -785,6 +790,7 @@ class UltraAccessibilityTests(unittest.TestCase):
         const $ = s => document.querySelector(s);
         const esc = v => String(v ?? ""), say = v => v, when = () => "now", prompted = () => "";
         Date.now = () => 1700000000000;
+        const serverNow = Date.now;
         const accounts = {{claude: "Claude", codex: "Codex"}};
         const providerState = () => "Signed in";
         const plan = q => [q ? Math.round(q.left) + "%" : "—", "", false];

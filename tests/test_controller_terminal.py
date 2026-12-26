@@ -16,7 +16,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from controller import bridge, continuity, decisions, desk, hook, seat, session, stand_in, targets, terminal
+from controller import continuity, decisions, desk, hook, seat, session, stand_in, targets, terminal
 from controller.context_stats import digest
 from hub import contexts, engines, shifts
 from hub.store import Store

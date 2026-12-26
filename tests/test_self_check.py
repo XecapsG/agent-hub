@@ -20,6 +20,36 @@ PRIVATE = "a private sentence"
 
 
 class Checks(unittest.TestCase):
+    def test_large_node_process(self):
+        proc = self.home/"proc"
+        proc.mkdir()
+        (proc/"stat").write_text("btime 100\n")
+        for pid, name, gib in ((1, "node", 34), (2, "node", 64), (3, "node", 71),
+                               (4, "node", 100), (5, "other", 100)):
+            entry = proc/str(pid)
+            entry.mkdir()
+            (entry/"comm").write_text(name+"\n")
+            pages = gib*2**30//check.os.sysconf("SC_PAGE_SIZE")
+            (entry/"stat").write_text(f"{pid} ({PRIVATE}) S 1 "+"0 "*19+str(pages))
+        self.assertEqual(check.processes(self.a, proc, {}), {})
+        self.assertEqual(len(self.a.wrong), 2)
+        self.assertIn("71 GiB", self.output())
+        self.assertIn("100 GiB", self.output())
+        self.assertFalse(self.a.missed)
+
+    def test_voice_majority(self):
+        def sample(bad, good, reason):
+            lines = ["voice "+json.dumps(dict(outcome="stopped", reason=reason, device=PRIVATE))]*bad
+            lines += ['voice {"outcome":"text"}']*good
+            check.voice(self.a, lambda args: "\n".join(lines))
+        sample(5, 5, 1)
+        sample(2, 0, 1)
+        sample(10, 0, 6)
+        self.assertFalse(self.a.wrong)
+        sample(6, 4, 1)
+        self.assertIn("6 of 10", self.output())
+        self.assertIn("6 empty", self.output())
+
     def test_partial_poll_keeps_the_old_week_clock(self):
         self.store.cache_put("usage", NOW, {})
         week = dict(label="7 days", used=100, reset=NOW+86400, observedAt=NOW-2000, until=NOW-200)
@@ -93,6 +123,12 @@ class Checks(unittest.TestCase):
         self.card["crew"].update(total=1, ais={"codex": 1}, rows=[p])
         check.workers(self.a, "first", self.card, NOW, {12: p}, [turn], [], False)
         self.output(0)
+
+    def test_queue_fits_the_sixty_request_trial(self):
+        from controller.door import LocalServer
+        from hub.server import UnixServer
+        for server in (UnixServer, LocalServer):
+            self.assertGreaterEqual(server.request_queue_size, 60, server.__name__)
 
     def test_phone_gets_html_but_cannot_open_a_chat(self):
         page = SimpleNamespace(phone=lambda: (200, False), lane=lambda: (403, 0, False))
@@ -276,7 +312,9 @@ class Checks(unittest.TestCase):
         page = SimpleNamespace(get=get, phone=lambda: (200, True), lane=lambda: (200, 2048, True))
         with patch.object(targets.TARGETS, "table", return_value={"first": self.seat}), \
                 patch("controller.seat.pin", return_value=pin), patch.object(check, "units", return_value=({}, set())):
-            check.check(self.a, cfg, self.db, page, self.home, proc)
+            with patch.object(check, "voice") as reports:
+                check.check(self.a, cfg, self.db, page, self.home, proc)
+                reports.assert_called_once_with(self.a)
         self.assertEqual(set(requested), {*check.FIELDS, "overview/first"})
         self.assertEqual(len(requested), 19)
         self.assertEqual(len(self.a.wrong), 19)
@@ -596,6 +634,7 @@ class Checks(unittest.TestCase):
         pet["targets"][0]["state"] = "active"
         check.chats(self.a, pet, None, self.db, {"first": self.seat}, {}, system, str)
         self.assertIn("service active", self.output())
+        self.assertEqual(len(self.a.wrong), 1)
 
     def test_quota_selection_expiry_and_sign_out(self):
         self.store.cache_put("usage", NOW, {})
@@ -787,6 +826,15 @@ class Checks(unittest.TestCase):
                        (PRIVATE, PRIVATE, PRIVATE, NOW))
         row, = self.db.rows("SELECT entry,about,text,said FROM ask_notes")
         self.assertEqual(tuple(row), ("1", None, None, None))
+
+    def test_service_age_counted_once(self):
+        row = dict(unit="one", scope="user", at=NOW-121, state="active", substate="running")
+        dash = dict(at=NOW, user_units_ok=True, services=[row], projects=[], queues=[],
+                    hardware=dict(monitor={"set": False}, sensors=[]))
+        cache = dict.fromkeys(("overview", "git", "load", "health/pass"), NOW)
+        check.freshness(self.a, {}, dash, cache)
+        check.services(self.a, "user", ({"one.service": ("active", "running")}, set()), dash)
+        self.assertEqual(len(self.a.wrong), 1, self.a.wrong)
 
     def test_sample_ages_and_balance_errors(self):
         dash = dict(at=NOW, hardware=dict(monitor={"latest": {"at": NOW}}, sensors=[dict(value=1, at=NOW)]),

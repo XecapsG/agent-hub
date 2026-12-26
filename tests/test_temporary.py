@@ -1193,7 +1193,7 @@ globalThis.setTimeout = (fn, ms = 0, ...args) => {{
   return realSetTimeout(fn, ms, ...args);
 }};
 const {{tr, say}} = await import("./lang.js");
-const {{answer, patience, reach}} = await import("./ui.js");
+const {{answer, patience, reach}} = await import("./ui.js"), serverNow = () => Date.now();
 const {{gate, promptSwitch, tongue}} = await import("./prompts.js");
 
 const calls = [], toasts = [];

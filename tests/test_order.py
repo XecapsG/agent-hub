@@ -10,6 +10,43 @@ from hub.server import STATIC
 class Order(unittest.TestCase):
     run_js = test_pages.PageBehaviourTests.run_js
 
+    def test_project_counts_toward_reload_check_before_pagehide(self):
+        self.assertEqual(self.page('''
+env.setFetch(async()=>env.json(info));
+const {kept}=await import("./drafts.js");
+const form=await open(), save=localStorage.setItem;
+localStorage.setItem=function(key,value){
+  if(key.endsWith("/new-project"))throw Error("full");
+  save.call(this,key,value);
+};
+type(form,"Map");
+sheet.close();
+const allowed=kept();
+localStorage.setItem=save;
+console.log(JSON.stringify([allowed,kept(),read("new-project")?.title]));
+'''), [False, True, "Map"])
+
+    def test_original_after_clock_correction(self):
+        self.assertEqual(self.page(r'''
+const {tongue,promptSwitch}=await import("./prompts.js");
+const [button]=promptSwitch("host"),text=document.createElement("textarea"),swap={};
+button.onclick();button.onclick();
+const earlier=Date.now()-3600000;
+Date.now=()=>earlier;
+const original="\u5730\u56fe";
+text.maxLength=16000;
+text.value="Map";
+const field=tongue({text,swap,about:"host",ticket:()=>"t",post:async()=>env.json({text:"Map"})});
+field.turned(original,text.value);
+swap.onclick();
+await field.ready();
+const kept=field.words()===original;
+button.onclick();button.onclick();
+await field.ready();
+console.log(JSON.stringify([kept,field.words()]));
+''', prompts="en"), [True, "Map"])
+
+
     def page(self, script, prompts=""):
         return self.run_js(("newproject.js", "shift.js", "views.js", "prompts.js", "drafts.js",
                             "ui.js", "lang.js", "shown.js"), {
@@ -39,6 +76,25 @@ const type=(form,title)=>{
 };
 env.setFetch(()=>gate.promise);
 ''' + script)
+
+    def test_mcp_focus_after_attach(self):
+        out = self.run_js(("mcp.js", "lang.js", "ui.js"), {}, '''
+import {setup,El} from "./dom.js";
+const env=setup(),seen=[];
+globalThis.CSS={escape:String};
+globalThis.requestAnimationFrame=fn=>setTimeout(fn);
+El.prototype.scrollIntoView=function(){if(this.isConnected)seen.push(this.dataset.space);};
+const projects=["one","two"].map(space=>({space,title:space,running:[],servers:[],commands:{}}));
+projects.push({space:"three",title:"Three",private:true});
+env.setFetch(async()=>env.json({projects}));
+const {mcpPage}=await import("./mcp.js");
+for(const space of ["two","three"]){
+  document.body.append(await mcpPage(space));
+  env.runTimers();
+}
+console.log(JSON.stringify(seen));
+''')
+        self.assertEqual(out, ["two", "three"])
 
     def test_old_tab_keeps_the_other_chats_character(self):
         code = (STATIC/"helper.js").read_text()
@@ -209,6 +265,45 @@ gate.resolve(env.json({}));await pending;
 console.log(JSON.stringify(read("request")?.purpose??null));
 '''), "Next")
 
+    def test_form_already_has_a_stand_in(self):
+        self.assertEqual(self.page('''
+let seen;
+env.setFetch(async()=>env.json({holder:"codex",number:1,offered:true,stops:[]}));
+await shiftDialog({target:"host",done:d=>seen=d.holder},opts);
+console.log(JSON.stringify([seen,sheet.open,!!panel.querySelector(".primary")]));
+'''), ["codex", False, False])
+
+    def test_late_status_cannot_undo_a_shift_or_hide_the_skip_button(self):
+        self.assertTrue(self.page('''
+const {dutyLine}=await import("./shift.js");
+let line;
+const show=dutyLine("host",{before:el=>line=el},()=>{},()=>{});
+const duty={holder:"codex",number:1,offered:true,state:"ending"};
+show(duty);
+const skip=line.children[2].textContent;
+show({...duty,state:"on"});
+const kept=line.children[2].textContent===skip;
+show({...duty,holder:"claude",number:2,state:"asked"});
+show(duty);
+console.log(JSON.stringify(kept&&line.dataset.holder==="claude"));
+'''))
+
+    def test_only_the_skip_button_can_cut_short_the_brief(self):
+        self.assertEqual(self.page('''
+const {dutyLine}=await import("./shift.js");
+let line;
+const show=dutyLine("host",{before:el=>line=el},()=>{},()=>{});
+const duty={holder:"codex",number:1,offered:true,state:"on"},ops=[];
+show(duty);
+env.setFetch(async(_,o)=>{
+  ops.push(JSON.parse(o.body).op);
+  return env.json({...duty,state:"ending"});
+});
+await line.children[2].onclick();
+await line.children[2].onclick();
+console.log(JSON.stringify(ops));
+'''), ["claude", "finish"])
+
     def test_shift_completion_spares_next_dialog(self):
         self.assertTrue(self.page('''
 env.setFetch(async (url,opts)=>JSON.parse(opts.body).op==="form"?env.json({stops:[],signedIn:"Offline"}):gate.promise);
@@ -225,7 +320,7 @@ console.log(JSON.stringify(sheet.open));
         self.assertTrue(self.page(block + '''
 AbortSignal.timeout=()=>undefined;
 const space="host",post=()=>gate.promise,checkProviders=()=>{},gathered=ready,tr=s=>s[0];
-const projects={host:"Host"}, makers={},face=()=>"",esc=String,empty=String,say=String,providerState=()=>"";
+const patience=()=>undefined,projects={host:"Host"}, makers={},face=()=>"",esc=String,empty=String,say=String,providerState=()=>"";
 const pending=chooseAgent();
 sheet.close();modal("Other","<p>Other</p>");
 gate.resolve({private:true});await pending;

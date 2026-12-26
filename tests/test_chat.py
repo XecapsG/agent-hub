@@ -20,7 +20,7 @@ PNG_URL = "data:image/png;base64," + base64.b64encode(PNG).decode()
 JPEG_URL = "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8\xff\xe0\x00\x10JFIF").decode()
 
 STUBS = {
-    "lang.js": 'export const english=true,called=s=>s,many=(n,a,b)=>n===1?a:b,say=s=>s,tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b),formats={day:{format:()=>""},exact:{format:()=>""}};',
+    "lang.js": 'export const english=true,called=s=>s,downloadName=s=>s,many=(n,a,b)=>n===1?a:b,say=s=>s,tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b),formats={day:{format:()=>""},exact:{format:()=>""}};',
     "ui.js": 'export const api=async()=>({}),ago=()=>"",answer=async p=>(await p).json(),esc=s=>s,reading=()=>"";',
     "targets.js": "export const targets=globalThis.__targets;",
     "rules.js": 'export const agentFor=id=>globalThis.__agent[id]||"Claude",linkFor=()=>({there:true,link:"idle",text:""}),'
@@ -39,7 +39,7 @@ export function picker(form,panel,hint,controls,transfer){
   const state={has:false,values:[],files:[],list:[],controls,transfer};
   globalThis.__pickers[panel.dataset.chat]=state;
   return {
-    update(){},has:()=>state.has,undecided:()=>false,loading:()=>false,forget(){},
+    update(){},has:()=>state.has,undecided:()=>false,loading:()=>!!state.loading,forget(){},
     list:()=>state.list,look:()=>({raw:false,edge:512}),pending:()=>false,settled:async()=>"",
     canReload:()=>!state.pending,whole:()=>true,references:()=>[],values:()=>state.values,files:()=>state.files,
     accepted(){state.has=false;state.values=[];state.files=[];state.list=[];controls();}
@@ -258,6 +258,24 @@ console.log(JSON.stringify([count,earlier,reading,log.count]));
             self.assertEqual(run.returncode, 0, run.stderr)
             return json.loads(run.stdout)
 
+    def test_chat_status_before_dashboard(self):
+        out = self.run_chat("""
+import {setup} from "./harness.mjs";
+const env=setup(JSON.parse(process.argv[2]));
+const at=1800000000000;
+Date.now=()=>at-180000;
+globalThis.fetch=async()=>{
+  const res=env.json({binding:"one",state:"idle",ticket:"t",models:{}});
+  res.headers.set("Date",new Date(at).toUTCString());
+  return res;
+};
+const {serverNow}=await import("./clock.js");
+const {startChats}=await import("./chat.js");
+startChats();await env.flush();
+console.log(JSON.stringify(Math.abs(serverNow()-at)<5000));
+""")
+        self.assertTrue(out)
+
     def test_chats_keep_separate_request_numbers(self):
         out = self.run_chat("""
 import {setup} from "./harness.mjs";
@@ -283,10 +301,12 @@ import {setup} from "./harness.mjs";
 const env=setup(JSON.parse(process.argv[2]));
 globalThis.clears=0;
 globalThis.fetch=async()=>env.json({binding:"one",state:"idle",models:{},ticket:"t"});
-const {startChats}=await import("./chat.js");
+const {startChats,chat}=await import("./chat.js");
 startChats();await env.flush();
+const heading=chat().querySelector(".welcome h2"),online=heading.textContent;
 globalThis.fetch=async()=>new Response("{}",{status:403});
 env.fireWin("online");await env.flush();
+if(heading.textContent===online)throw Error("still shows connected greeting");
 console.log(JSON.stringify([clears,env.watches[0].aborted]));
 """)
         self.assertEqual(out, [1, True])
@@ -315,12 +335,19 @@ console.log(JSON.stringify([sends.map(s=>s.text),text.value]));
 
     def test_accepted_send_with_no_end_unlocks_without_retry(self):
         self.assertEqual(self.send_case("""
+if(panel.querySelector("#mic").disabled)throw Error("microphone locked while idle");
+const picker=__pickers.host;
+picker.loading=true;picker.controls();
+if(!panel.querySelector("button[type=submit]").disabled)throw Error("can send unfinished file");
+picker.loading=false;picker.controls();
+if(!panel.querySelector("#model").disabled)throw Error("empty model list enabled");
 reply=()=>new Response(new ReadableStream({start(c){
   c.enqueue(new TextEncoder().encode('{"accepted":true,"turn":"m1"}\\n'));
   signal.addEventListener("abort",()=>c.error(new DOMException("lost","AbortError")));
 }}));
 const pending=form.onsubmit();
 await env.flush();
+for(const sel of ["button[type=submit]","#mic","#model"])if(!panel.querySelector(sel).disabled)throw Error(sel+" enabled during send");
 for(const {ms} of [...env.timers.values()])if(ms>=20000&&ms<21000)env.fireTimer(ms);
 await env.flush();
 if(text.readOnly)throw Error("still sending");
@@ -400,6 +427,26 @@ await form.onsubmit();
 await env.flush();
 if(!panel.querySelector(".chat-back").hidden)throw Error("Stale queue blocks reload");
 """), [[], "first"])
+
+    def test_reconnect_leaves_unsubmitted_draft_alone(self):
+        self.assertEqual(self.send_case("""
+env.fireWin("online");
+"""), [[], "first"])
+
+    def test_stop_needs_ticket_and_sent_hint_lasts_five_seconds(self):
+        with patch.dict(STUBS, {"stop.js": "export const stopButton=()=>(_,enabled)=>globalThis.canStop=enabled;"}):
+            self.assertEqual(self.send_case("""
+if(!globalThis.canStop)throw Error("connected");
+await form.onsubmit();
+await env.flush();
+const info=panel.querySelector(".chat-info");
+env.fireTimer(2500);
+if(!info.textContent)throw Error("hint vanished");
+env.fireTimer(5000);
+if(info.textContent)throw Error("hint stayed");
+env.fireWin("offline");
+if(globalThis.canStop)throw Error("offline");
+"""), [["first"], ""])
 
     def test_reconnect_still_sends_when_idle(self):
         self.assertEqual(self.send_case("""
@@ -631,6 +678,45 @@ console.log(JSON.stringify({overlap,wake,earlier}));
         self.assertEqual(out, {"overlap": [[1, 2, 3, 4, 5], "c1", True], "wake": [[8, 9], "c8", False],
                                "earlier": [[6, 7, 8, 9], "c6", True]})
 
+    def test_file_added_during_lost_send_waits_for_another_click(self):
+        out = self.run_chat("""
+import {setup} from "./harness.mjs";
+const env=setup(JSON.parse(process.argv[2])),sent=[];
+const create=document.createElement;
+let drop;
+document.createElement=tag=>{
+  const el=create(tag);
+  el.addEventListener=(type,fn)=>{if(type==="drop")drop=fn;};
+  return el;
+};
+for(const delay of [500,1000,2000])env.autoMs.add(delay);
+globalThis.XMLHttpRequest=class{
+  constructor(){this.upload={};}
+  open(){} setRequestHeader(){}
+  send(){this.responseText='{"id":"next"}';this.status=200;this.onload();this.onloadend();}
+};
+globalThis.fetch=async(url,opts)=>{
+  if(url.endsWith("/status"))return env.json({agent:"Claude",binding:"one",state:"idle",media:true,
+    ticket:"t",models:{},canSteer:true});
+  sent.push(JSON.parse(opts.body).files||[]);
+  if(sent.length===1){
+    drop({preventDefault(){},dataTransfer:{types:["Files"],files:[{name:"next.txt",size:3,type:"text/plain"}]}});
+  }
+  if(sent.length<=3)throw new TypeError("lost");
+  return env.ndjson({accepted:true,turn:"m1"});
+};
+const {startChats,chat}=await import("./chat.js");
+startChats();await env.flush();
+const form=chat().querySelector("form"),text=chat().querySelector("textarea");
+text.value="first";text.oninput();
+await form.onsubmit();await env.flush();
+env.fireTimer(120000);await env.flush();
+const before=[sent.length,text.value];
+await form.onsubmit();await env.flush();
+console.log(JSON.stringify([before,sent,text.value]));
+""", real_media=True)
+        self.assertEqual(out, [[3, "first"], [[], [], [], ["next"]], ""])
+
     def test_changed_send_uploads_a_fresh_copy_only_after_already(self):
         out = self.run_chat("""
 import {setup} from "./harness.mjs";
@@ -766,6 +852,10 @@ await env.flush();
 const host=chat("host"),model=host.querySelector("#model"),effort=host.querySelector("#effort");
 const legacy=chat("legacy"),legacyModel=legacy.querySelector("#model");
 const snap=()=>({models:model.options.map(o=>o.value),model:model.value,efforts:effort.options.map(o=>o.value),effort:effort.value,effortDisabled:effort.disabled});
+if(model.disabled)throw Error("cannot choose a model");
+env.watches.find(w=>w.body.target==="legacy").push({state:"active",activeTurn:"work"});
+await env.flush();
+if(!legacyModel.disabled)throw Error("busy session can switch models");
 const initial=snap(),legacyBefore=legacyModel.options.map(o=>o.value);
 
 // 1. Codex -> Claude handover via watch() duty event.

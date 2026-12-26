@@ -87,6 +87,8 @@ def processes(projects, now, proc=Path("/proc")):
             except OSError:
                 cwd = ""
             stat = read_text(path/"stat").rsplit(")", 1)[-1].split()
+            if not stat or stat[0] in ("Z", "X"):
+                continue  # It ended between cmdline and stat.
             start = boot + int(stat[19])/hz if boot is not None and len(stat) > 19 else None
             remote = None
             for i, arg in enumerate(argv):
@@ -101,16 +103,18 @@ def processes(projects, now, proc=Path("/proc")):
             (groups[project] if project else unmatched).append(row)
         except (OSError, ValueError):
             continue
-    for rows in [*groups.values(), unmatched]:
-        # The Node launcher and its direct native child represent one CLI invocation.
-        wrappers = {r["pid"]: r for r in rows if r["_wrapper"]}
-        duplicate = set()
+    # A native CLI may change folders after launch. Count it once in its own folder.
+    buckets = [*groups.values(), unmatched]
+    wrappers = {r["pid"]: (r, rows) for rows in buckets for r in rows if r["_wrapper"]}
+    duplicate = set()
+    for rows in buckets:
         for r in rows:
-            parent = wrappers.get(parents.get(r["pid"]))
+            parent, source = wrappers.get(parents.get(r["pid"]), (None, None))
             if parent and not r["_wrapper"] and parent["kind"] == r["kind"]:
                 duplicate.add(parent["pid"])
-                if r["remote"] is None:
+                if source is rows and r["remote"] is None:
                     r["remote"] = parent["remote"]
+    for rows in buckets:
         rows[:] = [r for r in rows if r["pid"] not in duplicate]
     return groups, unmatched, True
 
@@ -151,6 +155,8 @@ def claude_sessions(projects, base):
     encoded = sorted([(re.sub(r"[^a-zA-Z0-9]", "-", p["path"]), p["name"]) for p in projects],
                      key=lambda pair: -len(pair[0]))
     try:
+        if base.parent.is_symlink() or base.is_symlink():
+            raise OSError("linked session folder")
         dirs = list(base.iterdir())
     except OSError:
         return {name: {"count": None, "latest": None} for name in rows}
@@ -275,7 +281,7 @@ def cached_git(path, row, now):
             "commit": last.get("at", row.get("commit_at")), "dirty": row["changed"]+row["new"]+row["deleted"]}
 
 
-def git_info(path, now, run=None):
+def git_info(path, now):
     if not repos.present(path):
         return {"state": "Not a repository", "at": now}
     unknown = {"state": "Unknown", "branch": None, "commit": None, "subject": None, "dirty": None, "at": now}
@@ -370,15 +376,16 @@ def collect_projects(projects, associations, now, home, run=command, proc=Path("
         target = seats.get(ident)
         if not target:
             return None
-        folder = target.folder.resolve()
+        # Discovery excludes linked project folders. A seat cannot claim the link destination.
+        folder = target.folder
         if folder in by_folder:
             return by_folder[folder]
         if target.parent and (parent := seats.get(target.parent)):
-            return by_folder.get(parent.folder.resolve())
+            return by_folder.get(parent.folder)
         return None
 
     host = seats.get("host")
-    acting = host.folder.resolve()/".work/acting" if host else None
+    acting = host.folder/".work/acting" if host else None
     if acting is not None:
         # Codex stand-in runs under <hub>/.work/acting/<target>-<id>/files, which project_for() maps to the hub folder.
         for source_name, rows in [*groups.items(), (None, unmatched)]:

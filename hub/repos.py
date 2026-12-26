@@ -96,7 +96,9 @@ def changes(status, hides):
         code, name = record[:2], record[3:]
         if "R" in code or "C" in code:
             next(records, None)  # The old name of a rename or copy.
-        if "D" in code:
+        if "U" in code or code in ("AA", "DD"):
+            kinds["changed"] += 1  # Unmerged. Neither side has won yet.
+        elif "D" in code:
             kinds["deleted"] += 1
         elif code == "??" or "A" in code:
             kinds["new"] += 1

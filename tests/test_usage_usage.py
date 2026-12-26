@@ -74,7 +74,7 @@ const root = {
 const menu = {closest: () => null};
 const foreignRow = {closest(sel) { return sel.includes(".use-row") ? this : null; }};
 const listeners = new Map();
-const countListeners = () => [...listeners.values()].reduce((n, s) => n + s.size, 0);
+const countListeners = () => [...listeners.values()].reduce((n, s) => n + s.size, 0) - permanent;
 const fire = (type, e = {}) => { for (const fn of [...(listeners.get(type) || [])]) fn(e); };
 globalThis.document = {
   documentElement: {lang: "en", classList: classes()},
@@ -89,9 +89,14 @@ globalThis.document = {
 globalThis.window = globalThis;
 globalThis.addEventListener = document.addEventListener;
 const {usagePage} = await import("./usage.js");
+const permanent = listeners.get("visibilitychange").size;  // The device clock follows the whole page.
+if (permanent !== 1) throw Error("expected one clock listener");
 usagePage(DATA, () => {});
 btn1h.onclick();
 const html1h = body.innerHTML;
+if (!html1h.includes("<h4>Every 5 minutes</h4>")) throw Error("wrong hourly scale");
+if (!/<\/small>(<\/div>)+<p class="use-spoken"/.test(html1h)) throw Error("last tick missing");
+if (/<p(?: data-tone="(?!warn)[^"]*")?><span role="img"[^>]*>⚠/.test(html1h)) throw Error("ordinary note shown as warning");
 const tapSlot = s => {
   fire("pointerdown", {pointerType: "touch", target: s});
   plot.onpointerdown({pointerType: "touch", target: s});

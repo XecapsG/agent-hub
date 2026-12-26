@@ -2,9 +2,35 @@
 
 [中文](CHANGELOG.zh.md)
 
-The newest comes first, dates in UTC. To update, run `git pull` in the folder of the Hub. Then restart the page with
-`systemctl --user restart agents-hub` and, when a chat is not busy, the chat too, for example `systemctl --user restart agents-seat@host`
+The newest comes first, dates in UTC. Before updating, follow [the setup guide](docs/setup.md#update-or-remove-the-hub) for backups and stopping all chats. For a Git checkout with user services, run `git pull --ff-only` in the folder of the Hub. Then restart the page with
+`systemctl --user restart agents-hub` and restart each chat you stopped, for example `systemctl --user restart agents-seat@host`
 ("agents" is `slug` in your settings). Your chats, questions, pictures and settings stay: Git does not touch `data/` and `config/hub.json`.
+
+## 26 December 2026, night: search, Stop, travel and a year of data
+
+**New**
+
+- Search takes words in any order, and Back returns to your results.
+- An address on a decision card is a link. A question about a command must bring the command along.
+- When clocks go back, the page tells the two equal hours apart.
+
+**Repaired**
+
+- **Stop:** a message you stopped no longer starts after a restart, and a second Stop does not free the first one.
+- **Undo** stays when refreshing the page fails.
+- **Quota** is read by the server's time, even if the clock of your phone is wrong.
+- **Morning report:** it counts the work of its own hours and asks again only what is still open.
+- A new sign-in link hides the old code on other open pages. You can paste the whole link where the code goes.
+- After a project folder has moved, an old page no longer opens files of the folder that took its place. A private project stays private behind a link.
+- Error texts say what is known and what to do next.
+- **Shifts:** a crash or a full limit in the middle of a change loses no open order, and the bar says since when Claude or Codex is on duty.
+- **Machine:** numbers stay right with a full disk, an unreadable GPU, after sleep and inside a container.
+
+**Better**
+
+- With a year of data the task list and the short quota report answer more than ten times faster.
+- The microphone buttons are gone from this edition, because it has no speech recognition.
+- The README says more exactly what the demo leaves out, what Codex may read and what happens without a network.
 
 ## 26 December 2026, evening: two devices, a weak line and New Year
 
@@ -14,6 +40,8 @@ Several hundred repairs, found by made-up weeks, broken lines and full disks, an
 
 - Storage says how many days the disk will last and which project grows fastest. It warns before the disk is full.
 - A project can put links of its own into the list on the left.
+- Setup offers a checked daily copy of the Hub on another disk. The README says how to come back from it on a new computer.
+- The page says when a browser is too old for it, and works with Chrome 100, Safari 15.4 and Firefox 105 or newer.
 
 **Repaired**
 
@@ -74,7 +102,7 @@ Several hundred repairs, found by made-up weeks, broken lines and full disks, an
   browser: some chats stayed empty and messages hung until a reload. Now only the chat on the screen keeps a connection of its own, the others
   take turns, and after a minute the page goes back to the common one.
 - A page that wants to load itself again waits while you write or dictate, and no longer scrolls the chat you are reading.
-- On the page Tasks a ticket belongs to one worker only, and a helper is no longer joined to the task of another one that has just ended.
+- On the page Tasks a task belongs to one worker only, and a helper is no longer joined to the task of another one that has just ended.
 
 ## 24 December 2026, later: chats on an iPhone
 
@@ -87,7 +115,7 @@ Several hundred repairs, found by made-up weeks, broken lines and full disks, an
 
 **Better**
 
-- The page Tasks shows a helper of a controller and its task as one line, with model and level. Put the ticket at the end of the helper's name, or
+- The page Tasks shows a helper of a controller and its task as one line, with model and level. Put the task ID at the end of the helper's name, or
   let the task say "start" within two minutes after the helper has begun.
 - A Codex run that goes on with an earlier thread shows the model of that thread.
 

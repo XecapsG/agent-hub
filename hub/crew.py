@@ -18,6 +18,7 @@ import tomllib
 from . import health, load
 from .engines import MODELS
 from .extras import coded
+from .files import directory, opened
 from .projects import cgroup_unit
 from .providers import PROVIDERS
 from .readonly import read_rows
@@ -135,12 +136,26 @@ def run_of(unit):
 
 def about(folder, notes, name):
     """Ticket and title of one run, from the line that its controller has left beside it."""
-    try:
-        places = sorted(folder.glob(f"{notes}/{name}/ABOUT"), key=lambda p: p.stat().st_mtime)
-        with open(places[-1], encoding="utf-8", errors="replace") as file:
-            ticket, _, title = file.readline(400).partition("|")
-    except (OSError, IndexError):
-        return None, ""
+    pattern = Path(notes)/name/"ABOUT"
+    paths = [pattern]
+    if "*" in pattern.parts:
+        # The run lists use one wildcard, in the second folder.
+        try:
+            with directory(folder) as root, directory(pattern.parts[0], parent=root) as runs:
+                paths = [Path(pattern.parts[0], run, *pattern.parts[2:]) for run in os.listdir(runs)]
+        except OSError:
+            return None, ""
+    latest, line = None, ""
+    for path in paths:
+        try:
+            with opened(folder, path) as file:
+                at = os.fstat(file.fileno()).st_mtime_ns
+                if latest is None or at >= latest:
+                    line = file.readline(1600).decode("utf-8", "replace")[:400]
+                    latest = at
+        except (OSError, ValueError):
+            continue
+    ticket, _, title = line.partition("|")
     return ticket.strip() if TICKET.fullmatch(ticket.strip()) else None, plain(title)
 
 
@@ -326,7 +341,9 @@ def look(proc=Path("/proc"), home=None, run=command, sessions=None, chats=pins):
     # Two workers can share a ticket. Only a resume with the very same thread id proves a repeat.
     for turn in batch:
         if worker := resumed.get(turn["key"]):
-            worker.update(busy=True, sign=turn["sign"], task=worker["task"] or turn["task"])
+            worker.update(busy=True, sign=turn["sign"])
+            if turn["space"] == worker["space"] and turn["task"] and not worker["task"]:
+                worker.update(task=turn["task"], thread=True)
         else:
             rows.append(turn)
     batch[:] = rows
@@ -341,7 +358,7 @@ class Crew(Signs):
         self.look = look
 
     def read(self):
-        at, rows = time.monotonic(), Reading(partial=True)
+        at, rows = time.clock_gettime(time.CLOCK_BOOTTIME), Reading(partial=True)
         try:
             rows = self.look()
         except (OSError, sqlite3.Error):
@@ -372,7 +389,7 @@ def level(chat, found, help):
             h["model"] = MODELS.get(h["model"], h["model"])
 
 
-def match(help, board, seen):
+def match(help, board, seen, now=None):
     """On which task of a project's board each helper of its controller works. The board names a role there, such as claude:maps, and the
     helper has a title of its own.
 
@@ -385,7 +402,8 @@ def match(help, board, seen):
     known |= {i for i, t in free.items() if t["owner"] in seen.get("window", ())} | {t["id"] for h in help if h["ended"] is None for t in h["tasks"]}
     several = set()
     left = [h for h in help if h["ended"] is None and not h["tasks"]]
-    for h in sorted(left, key=lambda h: -h["since"]):  # Of two with the same ticket the later one.
+    # For one ticket prefer a live helper, then the later start.
+    for h in sorted(left, key=lambda h: (now is not None and not helping(h, now), -h["since"])):
         # A ticket has a number or a hyphen. A word like API in a title is none.
         named = [w for w in re.split(r"[^A-Za-z0-9_-]+", h["title"]) if w in tickets and re.search(r"[\d-]", w)]
         if not named:

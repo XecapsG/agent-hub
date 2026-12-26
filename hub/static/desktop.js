@@ -17,7 +17,7 @@ function putAside(){
     for(const key of Object.keys(sessionStorage))if(MINE.test(key))items[key]=sessionStorage.getItem(key);
     localStorage.setItem(PLACE,JSON.stringify({at:Date.now(),hash:desk?location.hash:"",items}));
     return true;
-  }catch{return false;}
+  }catch{/* A failed save blocks the restart. */}
 }
 
 // settle(word) keeps everything a refresh would lose, or says why not. waits() is the reason alone, keep() stores the drafts.
@@ -48,7 +48,7 @@ export function startDesktop({settle,waits,keep,toast,nothingLost,reload}){
   button.id="update";button.type="button";button.hidden=true;
   button.innerHTML='<span class="up-long"></span><span class="up-short" aria-hidden="true"></span>';
   document.querySelector("#refresh").before(button);
-  let timer=0,leaving=false;
+  let timer=0,leaving=false,checking=false;
   const paint=()=>{
     const loading=now?.state==="loading",ready=now?.state==="ready";
     const text=leaving?tr`Restarting…`:loading?tr`Downloading the new version, ${now.percent}%`:ready?tr`Update to ${now.next}`:"";
@@ -64,7 +64,11 @@ export function startDesktop({settle,waits,keep,toast,nothingLost,reload}){
     timer=setTimeout(tick,["loading","asking"].includes(now?.state)?1000:15000);
   }
   restart=button.onclick=async()=>{
-    if(leaving||!await settle(tr`Update`))return;
+    // Only one restart may wait for drafts and take the other window's reply.
+    if(leaving||checking)return;
+    checking=true;
+    try{if(!await settle(tr`Update`))return;}
+    finally{checking=false;}
     leaving=true;paint();
     const reason=await others();
     const went=!reason&&putAside()&&await desk.install().catch(()=>false);

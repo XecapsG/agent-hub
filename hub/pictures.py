@@ -8,6 +8,7 @@ import base64
 from datetime import datetime
 import hashlib
 import re
+import sqlite3
 import threading
 import time
 
@@ -107,7 +108,10 @@ def image(store, cfg, space, ident, row, column, small, tag=None):
             preview = thumbnails.encode(data)
     except (OSError, ValueError, thumbnails.subprocess.SubprocessError):
         return kind, data
-    store.cache_put(name, time.time(), base64.b64encode(preview).decode())
+    try:
+        store.cache_put(name, time.time(), base64.b64encode(preview).decode())
+    except sqlite3.OperationalError:
+        pass  # A busy or full cache need not hide the preview we already made.
     return "image/png", preview
 
 

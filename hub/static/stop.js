@@ -2,10 +2,11 @@
 import {say,tr} from "./lang.js";
 const AGAIN=10000;  // After this long without an effect the button can be used again.
 export function stopButton(button,{post,take,check,hint,controls}){
-  let shown="",asked="",confirmed=false,timer;
+  let shown="",asked="",confirmed=false,timer,attempt=0;
   button.onclick=async()=>{
     const turn=shown,ticket=turn&&take();
     if(!ticket)return;
+    const mine=++attempt;
     asked=turn;confirmed=false;
     clearTimeout(timer);
     timer=setTimeout(()=>{asked="";controls();},AGAIN);
@@ -14,8 +15,9 @@ export function stopButton(button,{post,take,check,hint,controls}){
     try{
       const res=await post("stop",{ticket,expectedTurn:turn},AbortSignal.timeout?.(15000)),data=await res.json();
       if(!res.ok)throw new Error(say(data.error)||tr`Stop unconfirmed. Check the chat and press again only if the same turn is still running.`);
-      if(asked===turn)confirmed=data.stopped===true;
+      if(mine===attempt&&asked===turn)confirmed=data.stopped===true;
     }catch(err){
+      if(mine!==attempt)return;
       asked="";
       hint(err.name==="Error"?err.message:tr`Stop unconfirmed. Check the chat and press again only if the same turn is still running.`);
     }

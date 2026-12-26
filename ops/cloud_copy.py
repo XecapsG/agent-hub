@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import random
 import re
 import shutil
 import sqlite3
@@ -17,6 +16,7 @@ import sys
 import tempfile
 import time
 from urllib.parse import urlencode
+import zlib
 
 from hub import cloud
 from hub.cloud import ROOT, Stop
@@ -229,9 +229,8 @@ def selected(path, spec, trusted):
                     yield child, rel
 
 
-def stage(out, sources, *, verified=None, rows=None):
+def stage(out, sources, *, verified=None, rows=None, total=0):
     """Only the verified day supplied by the job can opt out of name filtering."""
-    total = 0
     report = [] if rows is None else rows
     names = {"second"}
     inputs = [(dict(name="second", path=verified), True)] if verified else []
@@ -355,7 +354,10 @@ def staged(config, listing=False):
         manifest = second.manifest(latest)
         with staging() as out:
             rows = []
-            stage(out, config["sources"], verified=latest, rows=rows)
+            size = stage(out, [], verified=latest, rows=rows)
+            # Only the private copy is read from here on. Let the next daily job take the disk.
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            stage(out, config["sources"], rows=rows, total=size)
             # Check the bytes restic will read, including the list used for recovery.
             if second.manifest(out/"second", latest.name) != manifest:
                 raise Stop("source")
@@ -374,18 +376,21 @@ def backup(config):
                 raise Stop("disk")
             restic("init")
         restic("backup", ".", "--host", cloud.SLUG, cwd=out)
-    before = inventory()
+    # Written down first: a power cut during the prune must not leave files in Drive that nobody can explain.
+    mirror = cloud.read("mirror")
+    before = mirror["before"] = mirror.get("before", {}) | inventory()
+    cloud.save("mirror", mirror)
     restic("forget", "--prune", "--group-by", "host", "--keep-daily", "14",
            "--keep-weekly", "8", "--keep-monthly", "12")
     after = inventory()
-    mirror = cloud.read("mirror")
+    del mirror["before"]
     dropped = mirror.setdefault("dropped", {})
     for name in before.keys()-after.keys():
         if name in mirror.get("owned", {}):
             dropped[name] = [mirror["owned"][name], *before[name]]
     cloud.save("mirror", mirror)
     if time.time()-cloud.read("status").get("checked", 0) >= 7*86400:
-        restic("check")
+        restic("check", "--read-data")
         cloud.update(checked=int(time.time()))
     return after
 
@@ -408,7 +413,12 @@ def removals(mirror, remote, local):
               if name not in local and remote.get(name) == record and mirror["owned"].get(name) == record[0]]
     if len(remove)*3 > len(remote):
         raise Stop("delete")
-    return remove
+    # A crash during local prune can leave a snapshot or index we cannot
+    # account for. Do not remove packs it might still reference.
+    if any(n.startswith(("snapshots/", "index/")) for n in remote.keys()-local.keys()-set(remove)):
+        raise Stop("verify")
+    # Drop snapshots before indexes, and indexes before their data packs.
+    return sorted(remove, reverse=True)
 
 
 def identifier(value):
@@ -435,12 +445,17 @@ class Drive:
         if s.get("epoch") != self.epoch or not s.get("connected") or not s.get("confirmed") or s.get("paused"):
             raise Stop("paused")
 
-    def send(self, method, url, body=None, headers=None, charge=0):
+    def send(self, method, url, body=None, headers=None, charge=0, file_size=0):
         def before():
             self.guard()
             if charge:
-                self.budget(charge, True)
                 time.sleep(charge/self.rate)
+                if self.available is not None:
+                    # Drive can charge the whole file when the last chunk arrives.
+                    self.quota()
+                    if file_size > self.available:
+                        raise Stop("free")
+                self.budget(charge, True)
                 self.guard()
         for _ in range(2):
             if not self.token:
@@ -454,6 +469,10 @@ class Drive:
     def api(self, path, data=None, **query):
         code, _, body = self.send("POST" if data else "GET", API+path+"?"+urlencode(query),
                                   json.dumps(data).encode() if data else None, {"Content-Type":"application/json"})
+        if code == 404 and path.startswith("files/"):
+            raise Stop("verify")
+        if code == 403 and (b"accessNotConfigured" in body or b"SERVICE_DISABLED" in body):
+            raise Stop("api")
         if code != 200:
             raise Stop("google")
         return json.loads(body)
@@ -472,7 +491,7 @@ class Drive:
         if counter.get("day", "") > today:
             raise Stop("daily")  # Never reset the counter on a clock rollback.
         used = counter.get("bytes", 0) if counter.get("day") == today else 0
-        if cloud.read("status").get("good") and used+amount > DAY:
+        if cloud.read("status").get("good") and used+amount > DAY:  # The first copy may go up in one run.
             raise Stop("daily")
         if spend:
             cloud.save("sent", dict(day=today, bytes=used+amount))
@@ -551,7 +570,7 @@ class Drive:
                 span = "*" if probe else f"{offset}-{end-1}"
                 try:
                     code, headers, data = self.send("PUT", url, block, {"Content-Range":f"bytes {span}/{size}",
-                                                                       "Content-Type":"application/octet-stream"}, charge=len(block))
+                                                                       "Content-Type":"application/octet-stream"}, charge=len(block), file_size=size)
                 except Stop as error:
                     # A short fault of the line or at Google must not end the day. Ask how far it got, then go on from there.
                     if str(error) != "google" or tries == 6:
@@ -579,16 +598,20 @@ class Drive:
                     raise Stop("verify")
                 return identifier(item["id"])
 
+    def check_root(self, root):
+        item = self.api("files/"+root, fields=FIELDS)
+        if item.get("trashed") or item["mimeType"] != FOLDER or item.get("appProperties", {}).get("cloudCopy") != self.tag:
+            raise Stop("verify")
+
     def sync(self, local):
         # The local prune runs after the first quota check opened this Drive.
         self.mirror["dropped"] = cloud.read("mirror").get("dropped", {})
+        self.mirror.pop("before", None)
         if "root" not in self.mirror:
             self.mirror["root"] = self.folder(cloud.SLUG+"-cloud", "root")
             cloud.save("mirror", self.mirror)
         root = identifier(self.mirror["root"])
-        item = self.api("files/"+root, fields=FIELDS)
-        if item.get("trashed") or item["mimeType"] != FOLDER or item["appProperties"]["cloudCopy"] != self.tag:
-            raise Stop("verify")
+        self.check_root(root)
         self.folders[""] = root
         remote = self.scan(root)
         for name in local.keys() & remote.keys():
@@ -600,9 +623,13 @@ class Drive:
         if sessions.keys()-missing:
             self.save_sessions({name: sessions[name] for name in sessions.keys() & missing})
         # Charge each PUT in send so a backlog can drain over several UTC days.
-        if self.available is not None and sum(local[name][0] for name in missing) > self.available:
+        needed = sum(local[name][0] for name in missing)
+        if sum(record[1] for record in remote.values()) + needed > MAX:
+            raise Stop("large_history" if sum(v[0] for v in local.values()) <= MAX else "large")
+        if self.available is not None and needed > self.available:
             raise Stop("free")
         for name in sorted(missing, key=lambda n:(2 if n.startswith("snapshots/") else int(n.startswith("index/")), n)):
+            self.budget(min(CHUNK, local[name][0]))
             parent = ""
             for part in name.split("/")[:-1]:
                 folder = (parent+"/"+part).lstrip("/")
@@ -621,14 +648,19 @@ class Drive:
                 del self.owned[name]
         if absent:
             cloud.save("mirror", self.mirror)
-        month = utc().strftime("%Y-%m")
-        if cloud.read("status").get("sample") != month:
-            for name in random.sample(sorted(local), (len(local)+49)//50):
-                uid, size, digest = remote[name]
-                code, _, data = self.send("GET", API+"files/"+uid+"?alt=media")
-                if code != 200 or len(data) != size or hashlib.md5(data).hexdigest() != digest:
-                    raise Stop("verify")
-            cloud.update(expected_epoch=self.epoch, sample=month)
+        # Everything once after the first upload, then a thirtieth a day. A missed day is caught up.
+        today, status = utc().date().toordinal(), cloud.read("status")
+        last = status.get("sample") if status.get("good") else None
+        due = {day % 30 for day in range(max(today-30, last if isinstance(last, int) and last <= today else 0)+1, today+1)}
+        for name in sorted(n for n in local if zlib.crc32(n.encode()) % 30 in due):
+            uid, size, digest = remote[name]
+            code, _, data = self.send("GET", API+"files/"+uid+"?alt=media")
+            if code != 200 or len(data) != size or hashlib.md5(data).hexdigest() != digest:
+                raise Stop("verify")
+        # A long read can overlap a move or a trip to Trash.
+        self.check_root(root)
+        if self.scan(root) != remote:
+            raise Stop("verify")
         for name in remove:
             uid, size, digest = remote[name]
             current = self.api("files/"+uid, fields=FIELDS)
@@ -642,7 +674,8 @@ class Drive:
             del self.owned[name], self.mirror["dropped"][name]
             cloud.save("mirror", self.mirror)
         self.guard()
-        cloud.update(expected_epoch=self.epoch, good=int(time.time()), size=sum(v[0] for v in local.values()), error="")
+        cloud.update(expected_epoch=self.epoch, good=int(time.time()), sample=today,
+                     size=sum(v[0] for v in local.values()), error="")
 
 
 def run():

@@ -436,6 +436,330 @@ def extract_function(source, name):
 
 @unittest.skipUnless(shutil.which("node"), "needs node")
 class PageTests(unittest.TestCase):
+    def test_phone_rail_and_header_actions(self):
+        source = (STATIC/"ultra.js").read_text()
+        code = source[source.index("const usualFold="):source.index('sunSwitch($("#sun")')]
+        code += source[source.index('$("#shut").onclick'):source.index('$("#refresh").onclick=guarded')]
+        out = self.run_js([], {}, """
+          import {installGlobals} from "./dom.js";
+          const doc=installGlobals(),events=[],narrow={matches:true},saved=null,space="map";
+          const $=s=>doc.querySelector(s),record=v=>events.push(v);
+          doc.body.innerHTML='<div class="find" hidden></div>'+["searchOpen","closeRail","cover","home",
+            "briefs","pendingButton","manager","shut","pin","close","create"].map(id=>'<button id="'+id+'"></button>').join("");
+          let pinned=false;
+          globalThis.matchMedia=()=>({matches:true});
+          const fold=record,go=record,sidebar=record,search=record,chatPath=s=>"chat/"+s,
+            settings=()=>record("settings"),sheet={close:()=>record("closed")},guarded=f=>f,
+            chooseAgent=()=>record("choose"),briefPanel=visible=>record([visible,pinned]);
+        """ + code + """
+          for(const id of ["searchOpen","closeRail","cover","pendingButton","manager","pin","close","create"])$("#"+id).onclick();
+          console.log(JSON.stringify(events));
+        """)
+        self.assertEqual(out, [False, True, False, False, "briefing/decide", "settings", [True, True], "closed", "choose"])
+
+    def test_project_notices_survive_sleep_and_share_one_toast(self):
+        source = (STATIC/"ultra.js").read_text()
+        code = source[source.index("let counted="):source.index("async function refreshBoards")]
+        code += source[source.index("const WAITING="):source.index("async function settingsHere")]
+        out = self.run_js([], {}, """
+          import {installGlobals} from "./dom.js";
+          installGlobals();
+          let dashboard,ahead=0,stored="{}",visible="";
+          const HUB="hub",projects={map:"Map"},tr=(s,v)=>v,say=String;
+          const box={hidden:true},$=()=>box,toast=text=>{visible=text;box.hidden=false;};
+          let modal=null;
+          document.querySelector=s=>s==="#toast"?box:modal;
+          const status=()=>{},diskNotice=status,follow=status;
+          globalThis.localStorage={getItem:()=>stored,setItem:(k,v)=>stored=v};
+          let opening=[{id:"map",state:"opening"}],stamp="one";
+          const api=async(path,method,body,headers)=>headers["X-Have"]===stamp?{same:true}:{opening,stamp};
+        """ + code + """
+          await readDashboard();
+          opening=[{id:"lake",title:"Lake",state:"failed",note:"Busy"}];stamp="two";
+          document.hidden=true;
+          await readDashboard();
+          const shown=[visible];
+          document.hidden=false;
+          modal={open:true};
+          await readDashboard();
+          shown.push(visible);
+          modal=null;
+          for(let n=0;n<3;n++){
+            visible="";box.hidden=true;
+            await readDashboard();
+            shown.push(visible);
+          }
+          console.log(JSON.stringify(shown));
+        """)
+        self.assertEqual(out, ["", "", "Lake", "Map", ""])
+
+    def test_failed_project_does_not_repeat_without_storage(self):
+        source = (STATIC/"ultra.js").read_text()
+        code = source[source.index("const WAITING="):source.index("async function settingsHere")]
+        out = self.run_js([], {}, """
+          const HUB="hub",projects={},tr=String,say=String,document={querySelector:s=>s==="#toast"?{hidden:true}:null};
+          let calls=0;
+          const toast=()=>calls++;
+        """ + code + """
+          for(let i=0;i<3;i++)await opened([{id:"map",title:"Map",state:"failed",note:"Busy"}]);
+          console.log(JSON.stringify(calls));
+        """)
+        self.assertEqual(out, 1)
+
+    def test_project_retry_clears_only_its_failure(self):
+        source = (STATIC/"ultra.js").read_text()
+        code = source[source.index("const WAITING="):source.index("async function settingsHere")]
+        out = self.run_js([], {}, """
+          import {installGlobals,fakeTimers} from "./dom.js";
+          fakeTimers();
+          const doc=installGlobals(),HUB="hub",tr=String,say=String,sheet={};
+          doc.body.innerHTML='<div id="toast" hidden><span></span><button id="undo"></button></div><div id="toastLive"></div>';
+          const $=s=>doc.querySelector(s);
+          let toastId,liveId;
+        """ + extract_function(source,"toast") + code + """
+          const row={id:"map",title:"Map",note:"Busy"};
+          const fail=()=>opened([{...row,state:"failed"}]),retry=()=>opened([{...row,state:"opening"}]);
+          await fail();
+          const before=$("#toast").hidden;
+          await retry();
+          const after=$("#toast").hidden;
+          await fail();
+          toast("Other");
+          await retry();
+          console.log(JSON.stringify([before,after,$("#toast").hidden]));
+        """)
+        self.assertEqual(out, [False, True, False])
+
+    def test_other_tab_announced_the_project_while_targets_loaded(self):
+        source = (STATIC/"ultra.js").read_text()
+        code = source[source.index("const WAITING="):source.index("async function settingsHere")]
+        out = self.run_js([], {}, """
+          const HUB="hub",projects={},tr=String,dashboard={opening:[]},document={querySelector:()=>null};
+          let calls=0,stored=JSON.stringify({map:"opening"});
+          const localStorage={getItem:()=>stored,setItem:(k,v)=>stored=v};
+          const toast=()=>calls++,grow=async()=>{projects.map="Map";stored="{}";};
+        """ + code + """
+          await opened(dashboard.opening);
+          console.log(JSON.stringify(calls));
+        """)
+        self.assertEqual(out, 0)
+
+    def test_dashboard_clock_counts_and_first_project_failure(self):
+        source = (STATIC/"ultra.js").read_text()
+        code = source[source.index("let counted="):source.index("async function refreshBoards")]
+        code += source[source.index("const WAITING="):source.index("async function settingsHere")]
+        out = self.run_js([], {}, """
+          import {installGlobals} from "./dom.js";
+          installGlobals();
+          let dashboard,ahead=180;
+          const HUB="hub",events=[],projects={},tr=s=>s[0],say=String,toast=()=>events.push(ahead);
+          const api=async()=>({spaces:{host:{asks:1},map:{asks:2}},opening:[{state:"failed",id:"new",title:"New"}]});
+          const status=()=>{},diskNotice=status,follow=status;
+        """ + code + """
+          for(ahead of [180,180,-181,-181,-181])await readDashboard();
+          recount("asks",2,{map:2});
+          console.log(JSON.stringify([events,dashboard.spaces]));
+        """)
+        self.assertEqual(out, [[180,-181],{"host":{"asks":0},"map":{"asks":2}}])
+
+    def test_board_refresh_only_updates_open_controller_brief(self):
+        source = (STATIC/"ultra.js").read_text()
+        code = next(line for line in source.splitlines() if line.startswith("const liveMark="))
+        out = self.run_js([], {}, """
+          const store={},loads={},offline={},seen=[],card=null,space="host",current="chat/host";
+          const chatPath=s=>"chat/"+s,panelBrief=s=>seen.push(s),rail=()=>draws++,status=()=>{};
+          let draws=0;const $=()=>({value:"map"});
+          const api=async()=>({rows:[],prefs:{}}),linkFor=s=>s==="host"?{link:"busy"}:null;
+          const controllerStatus=()=>({state:"offline"});
+        """ + code + "\nasync " + extract_function(source,"load") + """
+          await load("map");await load("host");
+          console.log(JSON.stringify([draws,seen,liveMark("host"),liveMark("map")]));
+        """)
+        self.assertEqual(out, [2,["host"],"working","off"])
+
+    def test_explicit_host_chat_opens_accounts_when_alone(self):
+        source = (STATIC/"ultra.js").read_text()
+        code = source[source.index("const plain=!location.hash"):source.index("setInterval(()=>{if(!document.hidden)checkProviders()")]
+        out = self.run_js([], {}, """
+          const routes=[],current="chat/host",checkProviders=async()=>{},availability={alone:true};
+          for(const hash of ["#chat/host","#tasks"]){
+            const location={hash},go=path=>routes.push([hash,path]);
+        """ + code + """
+            await Promise.resolve();
+          }
+          console.log(JSON.stringify(routes));
+        """)
+        self.assertEqual(out, [["#chat/host","accounts"]])
+
+    def test_ring_keyboard_and_reduced_motion(self):
+        out = self.run_js(["ring.js", "sparks.js", "lang.js"], {}, """
+          import {installGlobals,dispatch,fakeTimers,El} from "./dom.js";
+          const doc=installGlobals(),girl=doc.createElement("button"),calm={matches:true};
+          El.prototype.focus=function(){doc.activeElement=this;};
+          fakeTimers();
+          Object.defineProperty(El.prototype,"lastChild",{get(){return this.children.at(-1);}});
+          globalThis.matchMedia=()=>calm;
+          const {ring}=await import("./ring.js"),{burst}=await import("./sparks.js");
+          const menu=ring({girl,face(){},opened(){},out:()=>20});
+          doc.body.append(girl,menu.all);
+          menu.paint([{id:"a",title:"A"},{id:"b",title:"B"}],"b");
+          dispatch(girl,"keydown",{key:"ContextMenu"});
+          const open=[menu.all.hidden,doc.activeElement.dataset.target];
+          menu.unfold(false);
+          burst("codex",1,1,3,50);
+          console.log(JSON.stringify([...open,menu.all.hidden,doc.querySelectorAll("s").length]));
+        """)
+        self.assertEqual(out, [False, "b", True, 0])
+
+    def test_scene_counts_only_playing_frames_and_ignores_old_errors(self):
+        out = self.run_js(["scenes.js"], {
+            "actor.js": "export const start=()=>({pause(){},resume(){},stop(){},stats:()=>({fps:30})});"
+        }, """
+          import {installGlobals} from "./dom.js";
+          const doc=installGlobals(),box=doc.body;
+          const {films,live}=await import("./scenes.js");
+          let faults=0,ready;
+          const loaded=new Promise(r=>ready=r);
+          const events={shown:ready,failed:()=>faults++};
+          const scene=live(box,{file:"./actor.js"},events);
+          await loaded;
+          const paused=scene.frames();
+          scene.play();
+          const playing=scene.frames();
+          scene.stop();
+          box.prepend=node=>box.append(node);
+          const film=films(box,{file:"one"},events),video=box.querySelector("video");
+          Object.assign(video,{pause(){},load(){},getVideoPlaybackQuality:()=>({})});
+          video.onerror();
+          const current=faults;
+          film.stop();
+          video.onerror();
+          console.log(JSON.stringify([paused,playing,current,faults]));
+        """)
+        self.assertEqual(out, [None, [0, 1], 1, 1])
+
+    def test_picture_only_lines_share_a_gallery(self):
+        out = self.run_js(["media.js", "lang.js"], {"uploads.js":"export const uploads=null,readable=String;"}, r"""
+          import {installGlobals} from "./dom.js";
+          const doc=installGlobals(),rows=[];
+          doc.createDocumentFragment=()=>doc.createElement("div");
+          const {richText}=await import("./media.js");
+          const files=["a","b"].map(key=>({key,image:true,link:key,name:key+".png"}));
+          richText(doc.body,"![Front](a)\n![Back](b)",files,null,true,{
+            row:items=>{rows.push(items.map(([file,label])=>[file.key,label]));return "row";}
+          });
+          console.log(JSON.stringify(rows));
+        """)
+        self.assertEqual(out, [[["a", "Front"], ["b", "Back"]]])
+
+    def test_host_tasks_in_reports_and_task_menu(self):
+        from test_reports_dates import STUBS
+        menu = extract_function((STATIC/"ultra.js").read_text(), "taskMenu")
+        out = self.run_js(["reports.js","lang.js"], STUBS, """
+          import {installGlobals,fakeTimers} from "./dom.js";
+          const doc=installGlobals();
+          fakeTimers();
+          const {reportsPage}=await import("./reports.js"),{setApi}=await import("./ui.js");
+          const ids=["T207","196","Named work"];
+          setApi(async()=>({items:[{id:7,space:"host",at:100,title:"Build",summary:"OK",pictures:[],
+            tasks:ids.map(id=>({id,title:id}))}],unread:{}}));
+          const root=await reportsPage({tab:"reports",projects:{host:"Hub"},issues:[],unread(){}});
+          const paths=[...root.querySelectorAll(".rp-links [data-go]")].map(b=>b.dataset.go);
+          const store={},guarded=f=>f,tr=()=>"",jump=path=>path;
+          const menu=(_,html)=>({html,querySelector:()=>({})});
+        """ + menu + """
+          console.log(JSON.stringify([paths,ids.slice(0,2).map(id=>taskMenu({id,space:"host"}).html.includes("plan/"+id))]));
+        """)
+        self.assertEqual(out, [["task/host/T207","plan/196"],[False,True]])
+
+    def test_old_report_and_mark_addresses(self):
+        from test_reports_dates import STUBS
+        out = self.run_js(["reports.js","lang.js"], STUBS, """
+          import {installGlobals,fakeTimers,settle,El} from "./dom.js";
+          const doc=installGlobals(), frames=[], notices=[];
+          fakeTimers();
+          globalThis.requestAnimationFrame=fn=>frames.push(fn);
+          El.prototype.scrollIntoView=()=>{};
+          El.prototype.getBoundingClientRect=function(){
+            return {top:(this.dataset.report||this.dataset.message)==="196"?312:0};
+          };
+          const {reportsPage}=await import("./reports.js"),{setApi}=await import("./ui.js");
+          setApi(async path=>{
+            const id=path.includes("before")?196:207,next=id===196?null:id;
+            return {items:[{id,space:"host",at:100,title:"Build",summary:"OK",tasks:[],pictures:[]}],
+              messages:[{id,at:100,text:"Review",tasks:[]}],others:{total:0},next,unread:{}};
+          });
+          const tops=[];
+          for(const [tab,entry,only="host"] of [["reports","196"],["tasks","196"],["reports","195"],["reports","196","past"]]){
+            const root=await reportsPage({tab,entry,only,projects:{host:"Hub"},issues:[],
+              unread(){},toast:s=>notices.push(s)});
+            doc.body.append(root);
+            for(const fn of frames.splice(0))fn();
+            await settle();
+            tops.push(root.scrollTop);
+          }
+          console.log(JSON.stringify([tops,notices]));
+        """)
+        self.assertEqual(out, [[300,300,0,0],["Nothing found","past (closed)"]])
+
+    def test_report_tab_summary_and_return_to_older_row(self):
+        from test_reports_dates import STUBS
+        out = self.run_js(["reports.js","lang.js"], STUBS, """
+          import {installGlobals,fakeTimers} from "./dom.js";
+          const doc=installGlobals();
+          fakeTimers();
+          const {reportsPage,backTo}=await import("./reports.js"),{setApi}=await import("./ui.js");
+          const calls=[];
+          setApi(async path=>{
+            calls.push(path);
+            const id=calls.length===1?2:1;
+            return {items:[{id,title:"Work",summary:"Done",at:100,space:"host",tasks:[],pictures:[]}],
+              unread:{},next:id===2?2:null};
+          });
+          const root=await reportsPage({tab:"reports",projects:{host:"Host"},issues:[],unread(){}});
+          doc.body.append(root);
+          const tab=root.querySelector('.rp-tabs [aria-pressed="true"]').dataset.go;
+          const summary=root.querySelector(".rp-gist").textContent;
+          await backTo(root,{row:'[data-report="2"]',top:0,off:0,opened:[]});
+          const first=calls.length;
+          await backTo(root,{row:'[data-report="1"]',top:0,off:0,opened:[]});
+          await backTo(root,{row:"",top:42,opened:[]});
+          console.log(JSON.stringify([tab,summary,first,calls,root.scrollTop]));
+        """)
+        self.assertEqual(out, ["briefing/reports","Done",1,["reports","reports/before/2"],42])
+
+    def test_weekly_pace_stays_within_one_week(self):
+        pace = extract_function((STATIC/"usage.js").read_text(), "pace")
+        out = self.run_js([], {}, """
+          const forecast=()=>null,tr=s=>s[0],roundPercent=Math.round;
+        """ + pace + """
+          console.log(JSON.stringify([604801,604800,1,-1].map(reset=>!!pace({minutes:10080,used:25,reset},0))));
+        """)
+        self.assertEqual(out, [False, True, True, False])
+
+    def test_host_projects_and_optional_render_queue(self):
+        host = extract_function((STATIC/"ultra-host.js").read_text(), "hostView")
+        out = self.run_js(["views.js","ui.js","lang.js"], {
+            "drafts.js":"export const formDraft=null;", "shown.js":"export const toRead=String;",
+            "targets.js":"export const targets=[];"
+        }, """
+          import {installGlobals} from "./dom.js";
+          installGlobals();
+          const {server}=await import("./views.js");
+          const data={hardware:{mem:{},at:10,monitor:{set:false},boots:[],gpus:[]},queues:[],services:[]};
+          const calls=[],usagePage=()=>document.createElement("div"),projects=(_,id)=>({html:id});
+          const api=async(path,method,body,headers)=>{if(path==="usage")calls.push(headers);return data;};
+          async """ + host + """
+          for(const zone of ["America/Los_Angeles","Asia/Kathmandu"]){
+            process.env.TZ=zone;
+            await hostView("usage");
+          }
+          const result=await hostView("projects","New%20Map");
+          const queues=[false,true].map(set=>server({...data,spool:{set,name:"Images",incoming:3,running:2,failed:1}}).includes("3 / 2 / 1"));
+          console.log(JSON.stringify([result.root.textContent,queues,calls]));
+        """)
+        self.assertEqual(out, ["New Map",[False,True],[{"X-Short":"1"},{}]])
+
     def run_js(self, copy_files, stubs, script):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -450,6 +774,342 @@ class PageTests(unittest.TestCase):
             done = subprocess.run([shutil.which("node"), "run.js"], cwd=root, capture_output=True, text=True, timeout=30)
             self.assertEqual(done.returncode, 0, done.stderr)
             return json.loads(done.stdout)
+
+    def test_wallpaper_refresh_uses_new_drawing_and_ignores_old_fade(self):
+        out = self.run_js(["backgrounds.js", "lang.js", "look.js"], {
+            "ui.js": "export const esc=String,api=async()=>({choice:{}});",
+            "motion.js": "export const moving=()=>{},allowed=()=>true;",
+            "glass.js": "export const through=()=>({share:()=>0,strong:1});",
+            "phone.js": "export const askFilms=()=>{},onSun=()=>{},small=false,sunny=()=>false,wantsFilms=()=>true;",
+        }, """
+            import {installGlobals,fakeTimers,settle} from "./dom.js";
+            const doc=installGlobals(), timers=fakeTimers();
+            doc.body.innerHTML='<div id="wall"></div>';
+            const wall=doc.querySelector("#wall");
+            wall.appendChild=node=>{wall.append(node);return node;};
+            globalThis.getComputedStyle=()=>({fontSize:"16px",getPropertyValue:()=>"0",backgroundSize:"0",backgroundPosition:"0"});
+            globalThis.Image=class {async decode(){}};
+            const gallery=v=>({pictures:["sky","sea","hill"].map(id=>({id,l:{v}})),defaults:{host:"sky",a:"sea",b:"hill"}});
+            globalThis.fetch=async()=>({ok:true,json:async()=>gallery(2)});
+            const {index}=await import("./look.js");
+            Object.assign(index,gallery(1));
+            const {background,startBackgrounds}=await import("./backgrounds.js");
+            const picture=()=>wall.style.getPropertyValue("--picture");
+            background("host");await settle();
+            const cached=picture();
+            startBackgrounds(["host","a","b"]);await settle();
+            timers.flush();await settle();
+            const updated=picture();
+            background("a");await settle();
+            background("b");await settle();
+            timers.flush();await settle();
+            console.log(JSON.stringify([cached,updated,picture()]));
+        """)
+        for url, file in zip(out, ["sky-l.webp?v=1", "sky-l.webp?v=2", "hill-l.webp?v=2"], strict=True):
+            self.assertIn(file, url)
+
+    def test_workspace_shortcuts_title_and_unread_report(self):
+        out = self.run_js(["switcher.js", "lang.js", "ui.js"], {}, """
+            import {installGlobals} from "./dom.js";
+            const doc=installGlobals(),nav=doc.body;
+            nav.appendChild=function(node){this.append(node);return node;};
+            const {startSwitcher}=await import("./switcher.js");
+            const spaces=Array.from({length:10},(_,n)=>"map"+n);
+            const titles=Object.fromEntries(spaces.map(id=>[id,id.toUpperCase()]));
+            const bar=startSwitcher({nav,spaces,titles,short:{},face(){},about:id=>({reports:+(id==="map1"),fresh:false})});
+            const row=doc.querySelector("#recent");
+            row.appendChild=nav.appendChild;
+            bar.show("map0");
+            console.log(JSON.stringify([doc.querySelector("#switch b .full")?.textContent,row.firstChild.hasAttribute("data-new"),
+                ...[8,9].map(i=>doc.querySelector("#space-map"+i).getAttribute("aria-keyshortcuts"))]));
+        """)
+        self.assertEqual(out, ["MAP0", True, "Alt+9", None])
+
+    def test_shift_start_time_follows_the_holder(self):
+        out = self.run_js(["shift.js", "lang.js", "ui.js"], {}, """
+            import {installGlobals} from "./dom.js";
+            const doc=installGlobals();
+            const {dutyLine}=await import("./shift.js"),{formats}=await import("./lang.js");
+            const show=dutyLine("map",{before:node=>doc.body.append(node)},()=>{},()=>{});
+            console.log(JSON.stringify(["codex","claude"].map((holder,i)=>{
+                const since=1700000000+i*7200;
+                show({holder,number:i+1,state:"on",offered:true,since});
+                return doc.body.firstChild.children[1].textContent.includes(formats.day.format(since*1000));
+            })));
+        """)
+        self.assertEqual(out, [True, True])
+
+    def test_duty_line_appears_for_offered_chats_and_tracks_return(self):
+        out = self.run_js(["shift.js", "lang.js", "ui.js"], {}, """
+            import {installGlobals} from "./dom.js";
+            const doc=installGlobals();
+            const {dutyLine}=await import("./shift.js");
+            const show=dutyLine("map",{before:node=>doc.body.append(node)},()=>{},()=>{});
+            const line=doc.body.firstChild;
+            const step=(state,offered=true)=>{
+                show({holder:"claude",number:2,state,offered});
+                return line.hidden?null:line.children[1].textContent;
+            };
+            console.log(JSON.stringify([step("asked",false),step("asked"),step("on"),step("asked")]));
+        """)
+        self.assertIsNone(out[0])
+        self.assertIn("…", out[1])
+        self.assertNotIn("…", out[2])
+        self.assertEqual(out[2], out[3])
+
+    def test_git_hidden_count_without_filenames(self):
+        out = self.run_js(["repos.js", "lang.js", "ui.js"], {}, """
+            import {installGlobals} from "./dom.js";
+            const doc=installGlobals();
+            const {reposPage}=await import("./repos.js");
+            doc.body.innerHTML=reposPage({at:1,rest:[],rows:[{title:"Map",files:[],hidden:7,commits:[]}]});
+            console.log(JSON.stringify(doc.querySelector(".repo-files")?.textContent||""));
+        """)
+        self.assertIn("7", out)
+
+    def test_phone_starts_films_after_quiet_chat_or_timeout(self):
+        out = self.run_js(["phone.js"], {}, """
+            import {installGlobals,fakeTimers,settle} from "./dom.js";
+            const doc=installGlobals(),timers=fakeTimers();
+            globalThis.window=globalThis;
+            let now=2000;
+            globalThis.performance={now:()=>now,getEntriesByType:()=>[]};
+            doc.documentElement.dataset.ready="1";
+            doc.body.innerHTML='<div id="view"><div class="conversation"></div></div>';
+            let ready=false;
+            (await import("./phone.js")).quiet.then(()=>ready=true);
+            await settle();
+            const empty=ready;
+            doc.querySelector(".conversation").innerHTML='<div class="bubble"></div>';
+            timers.flush();await settle();
+            const chat=ready;
+            now=31000;delete doc.documentElement.dataset.ready;
+            let late=false;
+            (await import("./phone.js?late")).quiet.then(()=>late=true);
+            await settle();
+            console.log(JSON.stringify([empty,chat,late]));
+        """)
+        self.assertEqual(out, [False, True, True])
+
+    def test_lane_leaving_one_chat_and_broken_direct_reader(self):
+        out = self.run_js(["lane.js"], {}, """
+            import {fakeTimers,settle} from "./dom.js";
+            const timers=fakeTimers(),drops=[];
+            let pipe;
+            globalThis.fetch=async (url,options)=>{
+                const body=JSON.parse(options.body);
+                if(body.drop){drops.push(body.drop);return {};}
+                if(body.lane)return new Response(new ReadableStream({start(c){pipe=c;c.enqueue(new TextEncoder().encode("\\n"));}}));
+                return {status:202};
+            };
+            const {stream}=await import("./lane.js");
+            const first=new AbortController(),second=new AbortController();
+            const watch=owner=>stream("/watch",{body:"{}",signal:owner.signal}).catch(e=>e.name);
+            const a=watch(first),b=watch(second);
+            await settle();
+            first.abort();timers.flush(t=>t.ms===50);
+            second.abort();pipe.close();
+            const direct=await import("./lane.js?direct");
+            globalThis.fetch=async url=>url==="/controller/lane"?{ok:false}:new Response(new ReadableStream({
+                start(c){c.error(new Error("broken"));}}));
+            const reply=await direct.stream("/watch",{near:()=>false});
+            let error="";
+            reply.body.getReader().read().catch(e=>error=e.message);
+            await settle();
+            console.log(JSON.stringify([await a,await b,drops,error,timers.pending.size]));
+        """)
+        self.assertEqual(out, ["AbortError", "AbortError", [1], "broken", 0])
+
+    def test_failed_wave_does_not_hide_work(self):
+        out = self.run_js(["film.js"], {
+            "phone.js": "export const quiet=Promise.resolve(),sparing=()=>false,onFilms=()=>{};",
+        }, """
+            import {fakeTimers,installGlobals,settle} from "./dom.js";
+            installGlobals();fakeTimers();
+            const {film}=await import("./film.js");
+            const states=Object.fromEntries(["idle","working","wave"].map(file=>[file,{file,frames:2,loop:file!=="wave"}]));
+            globalThis.fetch=async url=>({ok:!url.includes("/wave?"),json:async()=>({characters:{codex:states}}),blob:async()=>({})});
+            globalThis.createImageBitmap=async()=>({width:256,height:256,close(){}});
+            const canvas={classList:{toggle(){}},getContext:()=>({clearRect(){},drawImage(){}})};
+            const player=film(canvas,{watched:()=>true,shown(){}});
+            // The greeting can end while a phone waits for the chat to load.
+            const slow=film(canvas,{watched:()=>true,shown(){}});
+            slow.show("wave");
+            const loading=slow.use("codex");
+            slow.show("working");
+            await loading;
+            await player.use("codex");
+            const seen=[slow.playing()];
+            for(const state of ["wave","working","idle","wave","working"]){
+                player.show(state);await settle();seen.push(player.playing());
+            }
+            console.log(JSON.stringify(seen));
+        """)
+        self.assertEqual(out, ["working", "", "working", "idle", "", "working"])
+
+    def test_small_window_blocks_restart_when_storage_is_full(self):
+        out = self.run_js(["desktop.js", "lang.js", "ui.js"], {}, """
+            import {installGlobals} from "./dom.js";
+            installGlobals({dataset:{hub:"sample"}});
+            globalThis.window=globalThis;
+            Object.defineProperty(globalThis,"navigator",{value:{userAgent:"sample-desktop/1.0"}});
+            let line;
+            const replies=[];
+            globalThis.BroadcastChannel=class{constructor(){line=this;} postMessage(data){replies.push(!!data.reason);}};
+            const {startDesktop}=await import("./desktop.js");
+            startDesktop({waits:()=>"",keep:()=>true});
+            line.onmessage({data:"leaving"});
+            localStorage.setItem=()=>{throw Error("full");};
+            line.onmessage({data:"leaving"});
+            console.log(JSON.stringify(replies));
+        """)
+        self.assertEqual(out, [True])
+
+    def test_new_controller_keeps_a_distinct_face_from_its_agent(self):
+        out = self.run_js(["faces.js", "lang.js"], {
+            "targets.js": 'export const targets=[{id:"host",kind:"controller"}];',
+            "backgrounds.js": "export const backgroundPanel=()=>{};",
+            "ui.js": "export const esc=String;",
+            "look.js": """
+                export const index={faces:{claude:{0:"a",1:"b",2:"c"}}},look={lead:{},leads:{},off:{},seats:{}};
+                export const onLook=()=>{},answered=()=>true,save=change=>Object.assign(look.seats,change.seats);
+            """,
+        }, """
+            import {installGlobals} from "./dom.js";
+            const doc=installGlobals();
+            doc.adoptedStyleSheets=[];
+            globalThis.CSSStyleSheet=class{replaceSync(){}};
+            const {targets}=await import("./targets.js"),{look}=await import("./look.js");
+            const {face}=await import("./faces.js");
+            for(const item of [{id:"map",kind:"controller"},{id:"pen",parent:"map",kind:"agent"}]){
+                targets.push(item);doc.dispatchEvent({type:"joined",detail:item});
+            }
+            console.log(JSON.stringify([look.seats,face("Claude","chat/map"),face("Claude","chat/pen")]));
+        """)
+        self.assertEqual(out[0], {"apart/map/claude": 2})
+        self.assertIn(" f2", out[1])
+        self.assertIn(" f1", out[2])
+
+    def test_helper_taps_badges_and_walk_on_a_slow_line(self):
+        out = self.run_js(["helper.js", "spring.js", "ring.js", "manner.js", "touch.js", "lang.js", "ui.js"], {
+            "rules.js": 'export const controllerStatus=id=>({state:id==="map"?"active":"idle"});',
+            "shown.js": "export const called=t=>t.id,toRead=String;",
+            "desktop.js": "export const DESKTOP=false;",
+            "phone.js": "export const high=()=>innerHeight;",
+            "sparks.js": "export const burst=()=>globalThis.bursts++;",
+            "film.js": """export const film=()=>({use(){},show(){},face(){},answer:()=>"",knows:()=>true,
+                playing:()=>"",listed:async()=>true});""",
+        }, """
+            import {installGlobals,dispatch,fakeTimers,settle} from "./dom.js";
+            const doc=installGlobals({dataset:{hub:"test"}});fakeTimers();
+            Object.defineProperty(Object.getPrototypeOf(doc.body),"lastChild",{get(){return this.childNodes.at(-1);}});
+            globalThis.Image=class{set src(url){this.onload();}};
+            globalThis.getComputedStyle=()=>({});
+            globalThis.bursts=0;
+            let time=2000000,taps=0,poll,step;
+            Date.now=()=>time;globalThis.performance={now:()=>time};
+            globalThis.setInterval=fn=>poll=fn;
+            globalThis.requestAnimationFrame=fn=>{step=fn;return 1;};
+            const events={};
+            globalThis.addEventListener=(k,fn)=>events[k]=fn;
+            const blank=doc.createElement("div");
+            doc.elementsFromPoint=()=>[blank];
+            const {startHelper}=await import("./helper.js");
+            const helper=startHelper({targets:[{id:"host"},{id:"map"}],name:String,portrait:()=>"",wears:()=>"",
+                tap:()=>taps++,quiet:()=>true,switched(){}});
+            const root=helper.root,girl=root.querySelector("#floatingOpen"),line=root.querySelector(".hp-line");
+            doc.body.append(root);
+            helper.show(false);
+            if(root.dataset.pose)throw Error("hidden greeting");
+            helper.show(true);helper.place([]);helper.rest();
+            await settle();
+            const saved=JSON.parse(localStorage.getItem("test-helper"))?.at;
+            const busy=root.querySelectorAll(".ring-all button")[1].dataset.dot;
+            if(!saved||root.querySelector("img").hidden||busy!=="busy")throw Error("missing place, picture or status");
+            dispatch(girl,"pointerdown",{pointerId:3,isPrimary:true,button:0});
+            if(!girl.hasPointerCapture(3))throw Error("lost drag");
+            dispatch(girl,"pointerup",{pointerId:3});
+            for(let i=0;i<40&&root.classList.contains("moving");i++)step(time+=32);
+            time+=3000;helper.paint();
+            dispatch(girl,"click",{detail:1,clientY:750});
+            if(!girl.classList.contains("hop")||bursts!==1)throw Error("missing tap feedback");
+            time+=3000;helper.paint({open:true});
+            dispatch(girl,"click",{detail:0});
+            if(bursts!==1||root.dataset.pose!=="idle")throw Error("keyboard close waved");
+            helper.paint({open:false});
+            events.pointermove();
+            if(!line.hidden)throw Error("greeting too soon");
+            // With touch effects off, a pointer still holds her in place.
+            const settings=helper.settings(),feel=settings.querySelector('[data-set="feel"]');
+            feel.value="off";feel.onchange();
+            dispatch(girl,"pointerdown",{pointerId:4,isPrimary:true,button:0});
+            time+=160000;
+            poll();
+            if(root.dataset.pose==="walk")throw Error("walked under a finger");
+            dispatch(girl,"pointercancel",{pointerId:4});
+            poll();
+            if(root.dataset.pose!=="walk")throw Error("did not start walk");
+            time+=16001;step(time);
+            if(root.dataset.pose!=="idle")throw Error("stuck waiting for walk");
+            time+=910000;events.pointermove();
+            if(line.hidden)throw Error("missing welcome");
+            helper.paint({fresh:new Set(["host"])});
+            if(line.hidden||girl.classList.contains("fresh"))throw Error("wrong character badge");
+            const on=settings.querySelector('[data-set="on"]');
+            on.checked=false;on.onchange();
+            console.log(JSON.stringify([taps,line.hidden,girl.classList.contains("fresh"),root.querySelector("img").hidden]));
+        """)
+        self.assertEqual(out, [2, True, True, True])
+
+    def test_small_chat_drag_keyboard_expand_and_full_page(self):
+        out = self.run_js(["floating.js", "lang.js", "spring.js", "touch.js", "ui.js"], {
+            "targets.js": 'export const targets=[{id:"host",name:"Hub"},{id:"map",name:"Map"}];',
+            "shown.js": "export const called=t=>t.name;",
+            "rules.js": "export const controllerStatus=()=>({state:'idle'}),linkFor=()=>null;",
+            "phone.js": "export const high=()=>800;",
+            "helper.js": """
+                export function startHelper(actions){
+                    globalThis.turn=actions.turn;
+                    const root=document.createElement("div");
+                    root.innerHTML='<button id="floatingOpen"></button>';
+                    return {root,show(){},inChats:()=>true,plain:()=>false,paint({id}){root.dataset.id=id;},
+                        place(){return {l:750,r:850,t:660,b:760,off:12};},rest(){}};
+                }
+            """,
+        }, """
+            import {installGlobals,dispatch,fakeTimers} from "./dom.js";
+            const doc=installGlobals({dataset:{hub:"test"}});
+            fakeTimers();
+            doc.body.innerHTML='<header></header><main><div id="view"><div id="dock"></div></div></main><div id="recording" hidden><a></a></div>';
+            doc.querySelector("header").getBoundingClientRect=()=>({bottom:50,left:0,width:1200});
+            doc.querySelector("#dock").getBoundingClientRect=()=>({top:780,bottom:780,left:0,right:1200,width:1200,height:0});
+            const chat=doc.createElement("div"),paths=[];
+            chat.innerHTML='<div class="dialogue"></div><small class="chat-info"></small><form class="composer"><textarea></textarea><button id="mic"></button></form>';
+            const {startFloating}=await import("./floating.js");
+            const small=startFloating({prepare:()=>chat,portrait:()=>"",go:p=>paths.push(p)});
+            small.page("tasks/map","map");
+            small.page("chat/host","host");
+            const back=JSON.parse(sessionStorage.getItem("test-floating")).back;
+            const head=doc.querySelector("#floatingOpen").parentElement;
+            if(head.dataset.id!=="host")throw Error("wrong page chat");
+            turn("map");
+            const target=head.dataset.id;
+            small.talk("map");
+            const box=doc.querySelector("#floating"),last=box.querySelector(".fl-last");
+            const bounds=[box.style.left,box.style.top];
+            dispatch(box.querySelector('[data-act="line"]'),"click");
+            const pointer={pointerId:1,button:0,isPrimary:true,clientX:800,clientY:220};
+            dispatch(last,"pointerdown",pointer);
+            dispatch(box,"pointermove",{...pointer,clientX:600});
+            dispatch(box,"pointerup",pointer);
+            dispatch(last,"click",{detail:1});
+            const slid=box.classList.contains("line");
+            dispatch(last,"click",{detail:0});
+            const expanded=!box.classList.contains("line");
+            dispatch(box.querySelector('[data-act="full"]'),"click");
+            console.log(JSON.stringify([back,target,bounds,slid,expanded,paths]));
+        """)
+        self.assertEqual(out, ["tasks/map", "map", ["300px", "170px"], True, True, ["chat/map"]])
 
     def test_desktop_restart_recovers_written_draft(self):
         out = self.run_js(["desktop.js", "boot.js", "drafts.js", "lang.js"], {
@@ -482,11 +1142,13 @@ class PageTests(unittest.TestCase):
             sessionStorage=storage();
             location.hash="";
             await import("./boot.js");
+
             const back=await import("./drafts.js?new");
             await back.ready;
-            console.log(JSON.stringify([location.hash,back.read("chat/map")]));
+            console.log(JSON.stringify([location.hash,back.read("chat/map"),localStorage.getItem("sample-language")]));
         ''')
-        self.assertEqual(out, ["#chat/map", {"text":"first"}])
+        # An existing private browser keeps Chinese. The public build defaults to English without saving a choice.
+        self.assertEqual(out, ["#chat/map", {"text":"first"}, "zh" if (STATIC/"english.js").exists() else None])
 
     def test_small_paid_counts_in_the_top_bar(self):
         source = (STATIC/"ultra.js").read_text()
@@ -565,7 +1227,8 @@ const $=q=>q==="#refresh"?button:null, view={querySelector:()=>null};
 const scopes=["host"], agents=new Map(), temps=new Map(), editor=null, replaced=new Set();
 const panelOf=()=>({querySelector:q=>q===".chat-back:not([hidden])"&&queued?{}:null});
 const attachmentsBlock=()=>false, kept=()=>true, location={reload(){reloads++;}};
-const tr=s=>s[0], current="chat/host", READING=/never/, grow=async()=>true;
+let grows=0;
+const tr=s=>s[0], current="chat/host", READING=/never/, grow=async()=>++grows;
 ''' + code.replace("import.meta.url", '"https://example.com/v/aaaaaaaaaaaa/ultra.js"') + '''
 const next={build:"bbbbbbbbbbbb",code:"new"};
 await follow(next);
@@ -576,6 +1239,11 @@ await follow(next);
 results.push(button.old,reloads);
 queued=false;
 await follow(next);
+await follow({build:"aaaaaaaaaaaa",code:"base"});
+await follow({build:"aaaaaaaaaaaa",code:"base"});
+if(grows)throw Error("unchanged build");
+await follow({build:"cccccccccccc",code:"base"});
+if(grows!==1)throw Error("missed workspace update");
 console.log(JSON.stringify([...results,reloads]));
 ''')
         self.assertEqual(out, [True, True, 0, 1])
@@ -622,7 +1290,7 @@ console.log(JSON.stringify(counts));
             ("health.js", "ui.js", "lang.js", "shown.js"),
             {"overview.js": "export const who=name=>name;",
              "targets.js": "export const targets=[];",
-             "faces.js": 'export const face=()=>"";',
+             "faces.js": 'export const face=(_,key)=>`<i data-face="${key}"></i>`;',
              "floating.js": 'export const sayThis=id=>`<button data-chat="${id}"></button>`;'},
             self.POLLS + """
             const {healthPage}=await import("./health.js");
@@ -634,6 +1302,33 @@ console.log(JSON.stringify(counts));
               return root;
             }
             """ + check)
+
+    def test_context_meter_distinguishes_zero_from_missing(self):
+        out = self.run_js(("contexts.js", "ui.js", "lang.js"), {
+            "targets.js": 'export const targets=[{id:"host",name:"Host",title:"Host"}];',
+        }, self.POLLS + """
+            const {contextsPage}=await import("./contexts.js"),values=[];
+            for(const used of [null,0,72500]){
+              globalThis.fetch=async()=>json({live:{host:{used,size:500000,at}},items:[]});
+              values.push((await contextsPage()).querySelector("meter")?.getAttribute("value")??null);
+            }
+            console.log(JSON.stringify(values));
+        """)
+        self.assertEqual(out, [None, "0", "72500"])
+
+    def test_session_context_matches_brief_at_half_percent(self):
+        out = self.sessions("""
+            const root=await open([{...seat,used:72500,size:500000,reasons:["used"]}]);
+            console.log(JSON.stringify(root.querySelector("article").textContent.match(/[0-9.]+%/g)));
+        """)
+        self.assertEqual(out, ["15%", "15%"])
+
+    def test_session_faces_follow_the_controller_chat_only(self):
+        out = self.sessions("""
+            const root=await open([seat,{...seat,role:"worker",name:"Map"}]);
+            console.log(JSON.stringify(root.querySelectorAll("[data-face]").map(i=>i.dataset.face)));
+        """)
+        self.assertEqual(out, ["chat/pixel", ""])
 
     def test_late_sessions_cannot_clear_a_backup_warning(self):
         out = self.sessions("""
@@ -677,6 +1372,12 @@ console.log(JSON.stringify(counts));
             const root=await loadPanel(id=>calls.push(id));
             document.body.append(root);
             """ + check)
+
+    def test_load_without_graphics(self):
+        out = self.load_panel("""
+            console.log(JSON.stringify(root.querySelector(".load-bars").children.length));
+        """)
+        self.assertEqual(out, 2)
 
     def test_late_load_cannot_bring_back_a_stuck_job(self):
         out = self.load_panel("""
@@ -750,6 +1451,8 @@ console.log(JSON.stringify(counts));
             };
             const {thumbs}=await import("./thumbs.js");
             const view=thumbs(doc.body,async file=>{asked.push(file.id);return {status:415};});
+            if(view.tile({id:7,name:"map.png"},"Plan").title!=="Plan" ||
+               view.tile({id:8,name:"map.png"},"").title!=="map.png")throw Error("picture name");
             const tiles=[1,2,3,4,5].map(id=>view.tiny({id},"x"));
             doc.body.append(...tiles);
             const move=(list,isIntersecting)=>watchers[0](list.filter(t=>watch.has(t)).map(target=>({target,isIntersecting})));
@@ -778,6 +1481,11 @@ console.log(JSON.stringify(counts));
             index.faces={codex:{0:"a",1:"b"},claude:{0:"c"}};
             const {looksPanel}=await import("./faces.js");
             const panel=looksPanel("host","Hub",{id:"host",who:"Codex",title:"Hub"});
+            const faces=panel.querySelector("#faces");
+            panel.firstChild.onclick({target:panel.querySelector('[data-part="faces"]')});
+            if(faces.hidden)throw Error("tab stayed hidden");
+            const labels=faces.querySelectorAll("[data-give]").map(b=>b.getAttribute("aria-label").includes("in use"));
+            if(String(labels)!=="true,false")throw Error("wrong face announced");
             console.log(JSON.stringify(panel.querySelectorAll("#faces img").map(i=>i.getAttribute("loading"))));
         """)
         self.assertEqual(out, ["lazy"]*5)
@@ -816,6 +1524,33 @@ console.log(JSON.stringify(counts));
             console.log(JSON.stringify([doc.querySelector("dialog").querySelector(".main img").src,images[0].src]));
         """)
         self.assertEqual(out, ["/pictures/pixel/one/0-0"+part+"?v=abcdef012345" for part in ("/small", "")])
+
+    def test_missing_original_marks_only_its_own_preview(self):
+        out = self.run_js(["pictures.js", "lang.js"], {
+            "targets.js": 'export const targets=[];',
+            "ui.js": 'export const ago=String,when=String,esc=String,api=()=>{};',
+            "shown.js": 'export const inChinese=String,toRead=String;',
+        }, """
+            import {installGlobals,dispatch} from "./dom.js";
+            const doc=installGlobals({lang:"en"}),images=[];
+            globalThis.innerWidth=390;
+            globalThis.Image=class{constructor(){images.push(this);}};
+            const {enlarge}=await import("./pictures.js");
+            enlarge({id:"one",rows:["Front"],columns:[{label:"A"},{label:"B"},{label:"C"}],
+              cells:[[{}, {}, {original:true}]],source:(_,n)=>"/reports/1/"+n},"world",0,0);
+            const box=doc.querySelector("dialog"),caption=box.querySelector(".main figcaption");
+            images[0].onerror();
+            const first=caption.textContent;
+            dispatch(box.querySelector('[data-step="0,1"]'),"click");
+            images[0].onerror();
+            const second=caption.textContent;
+            dispatch(box.querySelector('[data-step="0,1"]'),"click");
+            images[1].onerror();
+            const third=caption.textContent;
+            box.querySelector(".main img").onerror?.();
+            console.log(JSON.stringify([first,second,third,caption.textContent]));
+        """)
+        self.assertEqual(out, ["A · Original unavailable", "B", "C", "C · Original unavailable"])
 
     def test_late_original_cannot_replace_the_version_under_review(self):
         out = self.run_js(["pictures.js", "lang.js"], {
@@ -985,7 +1720,9 @@ const row={isConnected:true,clientWidth:200,dataset:{key:"one",set:"first"},setP
   classList:{add(){},remove(){}},style:{}};
 const child={closest:s=>s===".putaway"?row:null};
 pushable({addEventListener:(type,fn)=>hooks[type]=fn},{row:".putaway",busy:b=>busy.push(b),done:(k,id)=>done.push([k,id])});
-const fire=(type,target=child,clientX=0)=>hooks[type]?.({type,target,clientX,clientY:0,pointerId:1,isPrimary:true,button:0});
+const fire=(type,target=child,clientX=0,pointerId=1)=>hooks[type]?.({type,target,clientX,clientY:0,pointerId,isPrimary:true,button:0});
+fire("pointermove",child,120);
+fire("pointerdown");fire("pointermove",child,120,2);fire("pointerup",row);
 fire("pointerdown");fire("pointermove",child,120);
 fire("lostpointercapture",child); // Implicit capture moves from the child to the row.
 const moving=row.style.transform;
@@ -1113,27 +1850,39 @@ console.log(JSON.stringify({busy,done,moving,reset}));
             "ui.js": "export const explainTerms=()=>null;",
             "pieces.js": "export const pieces=()=>({arrange(){},note(){}});",
             "media.js": "export const words=String,richText=()=>{};",
-            "shown.js": "export const other=String,ownFirst=String,ownRest=String,whenShown=()=>{};",
+            "shown.js": "export const other=String,ownFirst=String,ownRest=String,whenShown=()=>globalThis.shown++;",
         }, """
             import {installGlobals,fakeTimers} from "./dom.js";
             const doc=installGlobals(),log=doc.createElement("div"),timers=fakeTimers();
             doc.body.append(log);
             log.innerHTML='<div class="welcome"></div>';
             log.insertBefore=node=>log.append(node);
+            process.env.TZ="Asia/Kathmandu";
             let now=new Date(2026,11,31,23,59).getTime();
             Date.now=()=>now;
             const {timeline}=await import("./timeline.js");
-            const feed=timeline(log,doc.createElement("button"));
+            globalThis.shown=0;
+            const older=doc.createElement("button"),feed=timeline(log,older,null,"Writer");
             feed.page({turns:[{id:"1",messages:[false,true].map((final,id)=>({
               id,role:"agent",text:"Update",at:now,final
             }))}]});
+            if(globalThis.shown!==2)throw Error("translation");
+            if(!older.hidden)throw Error("no older page");
+            if(log.querySelector(".note .who").textContent || !log.querySelector(".bubble .who").textContent.includes("·"))
+              throw Error("speaker separator");
             const stamps=()=>Array.from(log.querySelectorAll("time"),t=>t.textContent);
             const before=stamps();
+            process.env.TZ="America/Los_Angeles";
+            doc.dispatchEvent(new Event("visibilitychange"));
+            const away=stamps();
+            process.env.TZ="Asia/Kathmandu";
+            doc.dispatchEvent(new Event("visibilitychange"));
             now+=120000;
             timers.flush();
-            console.log(JSON.stringify([before,stamps()]));
+            console.log(JSON.stringify([before,stamps(),away]));
         """)
         self.assertEqual(stamps[0], ["23:59"]*2)
+        self.assertEqual(stamps[2], ["10:14"]*2)
         self.assertEqual(len(stamps[1]), 2)
         for stamp in stamps[1]:
             self.assertIn("2026", stamp)
@@ -1209,7 +1958,9 @@ console.log(JSON.stringify({busy,done,moving,reset}));
             const page=await open();doc.body.append(page);
             for(const fn of frames)fn();
             await Promise.resolve();
-            await page.querySelector(".picture-home").onclick();
+            const keep=page.querySelector(".picture-home"),saving=keep.onclick();
+            if(!keep.disabled)throw Error("can hide twice");
+            await saving;
             store.host.pictures={id:"s2",away:true};
             await undo();
             await page.querySelector(".picture-home").onclick();
@@ -1268,6 +2019,9 @@ console.log(JSON.stringify({busy,done,moving,reset}));
             // Moving to the next version clears the status line.
             dispatch(viewer.querySelector('[data-step="0,1"]'), "click");
             const afterMove = status?.textContent || "";
+            if(viewer.querySelector(".reference").hidden)throw Error("missing reference");
+            dispatch(viewer.querySelector('[data-act="pair"]'), "click");
+            if(!viewer.querySelector(".reference").hidden)throw Error("reference stayed");
 
             // A full draft error is also visible inside the viewer and clears after timeout.
             accept = false;
@@ -1381,22 +2135,28 @@ console.log(JSON.stringify({busy,done,moving,reset}));
         source = (STATIC/"ultra.js").read_text()
         code = "\n".join(("async " if name in ("route", "settingsHere") else "") + extract_function(source, name)
                          for name in ("normalize", "go", "settingsHere", "route"))
-        out = self.run_js([], {}, """
+        out = self.run_js([], {"ultra-host.js":"export const hostView=async()=>({});"}, """
           const entries=[{hash:"#chat/host"}],location={get hash(){return entries[i].hash}};
-          let i=0,current="",space="host",editor=null,epoch=0,card,previous="chat/host",dialog=false,finish;
+          let lastSearch,i=0,current="",space="host",editor=null,epoch=0,card,previous="chat/host",dialog=false,finish;
           const history={get state(){return entries[i].state},
             replaceState(state,_,hash){entries[i]={state,hash:hash||location.hash}},
             pushState(state,_,hash){entries.splice(++i,Infinity,{state,hash})}};
           const targets=[{id:"host"},{id:"map"}],scopes=["host","map"],agents=new Map(),positions=new Map();
           const gathered=Promise.resolve(),initial=new Promise(r=>finish=r),grow=async()=>true;
           const noop=()=>{},settings=()=>dialog=true,sheet={},sidebar=noop,former=noop,pages={},chatPath=s=>"chat/"+s;
-          const tools={host:{},map:{}},projects={},store={},sessionStorage={setItem:noop},LAST="last";
+          const tools={host:{storage:"Storage",plan:"Plan"},map:{}},projects={host:"Home"},store={},sessionStorage={setItem:noop},LAST="last";
           const $=()=>({insertAdjacentHTML:noop}),floating={page:noop},view={replaceChildren:noop,append:noop};
-          const remember=noop,background=noop,rail=noop,topic=noop,dispose=noop,setTimeout=noop,toast=noop;
+          const titles=[],topic=title=>titles.push(title),propose=noop;
+          const remember=noop,background=noop,rail=noop,dispose=noop,setTimeout=noop,toast=noop;
           const tr=noop,agentFor=noop,standingIn=noop,chat=noop,decorateComposer=noop,panelBrief=noop,diskNotice=noop;
           const tasksPage=noop,icon=noop,tabName=noop,jump=noop,reportsPage=noop,states={},dashboard={},post=noop,permits={},api=noop,link=noop,taskDetail=noop;
         """ + code + """
           await route();
+          await go("storage");
+          if(titles.at(-1)!=="Storage")throw Error("host tool title");
+          await go("collaboration/map/A");
+          if(current!=="task/map/A")throw Error("old board link");
+          await go("chat/host");
           await go("briefing");await go("task/map/A");i--;await route();
           const back=[space,previous];
           const pending=go("settings");await Promise.resolve();await Promise.resolve();
@@ -1410,12 +2170,22 @@ console.log(JSON.stringify({busy,done,moving,reset}));
             const before=i;await go(path);await Promise.resolve();
             closed.push([i-before,location.hash,current]);
           }
-          console.log(JSON.stringify({back,viaSettings,lateDialog,closed}));
+          const box={open:false,scrollIntoView:noop},document={getElementById:id=>id==="cloud"?box:null};
+          await go("plan/1");
+          editor={flush:async()=>false};dialog=false;
+          await go("settings/cloud");
+          const blocked=[current,dialog,box.open];
+          editor=null;
+          await go("settings/cloud");
+          const opened=[current,dialog,box.open];
+          console.log(JSON.stringify({back,viaSettings,lateDialog,closed,blocked,opened}));
         """)
         self.assertEqual(out["closed"], [[1, "#chat/host", "chat/host"]]*2)
         self.assertEqual(out["back"], ["host", "chat/host"])
         self.assertFalse(out["lateDialog"])
         self.assertEqual(out["viaSettings"], "map")
+        self.assertEqual(out["blocked"], ["plan/1", False, False])
+        self.assertEqual(out["opened"], ["chat/host", True, True])
 
     def test_delivery_keeps_its_task_marked(self):
         source = (STATIC/"ultra.js").read_text()
@@ -1433,31 +2203,35 @@ console.log(JSON.stringify({busy,done,moving,reset}));
         code = source[source.index("const briefs="):source.index("function briefPanel(")]
         out = self.run_js([], {}, """
           const current="chat/map",space="map",card=null,drawn=[],requests=[];
-          const briefCard=()=>new Promise(r=>requests.push(html=>r({html:()=>html,data:{lines:{next:"A"}}})));
-          const $=()=>({set innerHTML(v){drawn.push(v)}}),dispose=()=>{},renew=dispose,starter=String,whenShown=dispose;
+          const briefCard=()=>new Promise(r=>requests.push(html=>r({html:()=>html,data:{lines:{now:"current"}}})));
+          const $=()=>({set innerHTML(v){drawn.push(v)}}),dispose=()=>{},renew=dispose,starter=String,whenShown=(_,text)=>drawn.push(text);
         """ + code + """
           const first=panelBrief(space),second=panelBrief(space);
           requests[1]("new");await second;requests[0]("old");await first;await panelBrief(space);
           console.log(JSON.stringify(drawn));
         """)
-        self.assertEqual(out, ["new", "new"])
+        self.assertEqual(out, ["new", "current", "new", "current"])
 
     def test_switch_from_agent_to_project_uses_each_chat(self):
-        route = extract_function((STATIC/"ultra.js").read_text(), "route")
+        source = (STATIC/"ultra.js").read_text()
+        route = extract_function(source, "route")
+        index = source[source.index("const projects=Object.fromEntries(targets"):source.index("const agentsOf=")]
         out = self.run_js([], {}, """
-          const opened=[],location={},targets=[{id:"map"},{id:"ink"}],scopes=["host","map"];
-          const agents=new Map([["ink",{id:"ink",parent:"map",title:"Ink"}]]);
+          const opened=[],location={},targets=[{kind:"controller",id:"map",title:"Map"},{kind:"agent",id:"ink",parent:"map",title:"Ink"}],scopes=["host","map"];
+          """ + index + """
           const normalize=()=>location.hash.slice(1),gathered=Promise.resolve(),positions=new Map();
-          const tools={map:{},host:{}},projects={map:"Map"},store={},sessionStorage={setItem(){}},LAST="last";
+          const tools={map:{},host:{}},store={},sessionStorage={setItem(){}},LAST="last";
           let current="",space="host",editor=null,epoch=0,card,previous;
           const noop=()=>{},$=()=>({}),floating={page:noop},view={replaceChildren:noop,append:id=>opened.push([space,id])};
-          const remember=noop,background=noop,rail=noop,topic=noop,dispose=noop,setTimeout=noop,whenShown=noop;
-          const tr=noop,agentFor=noop,standingIn=noop,chat=id=>id,decorateComposer=noop,panelBrief=noop,diskNotice=noop;
+          const backgrounds=[],titles=[],briefs=[];
+          const background=(_,path)=>backgrounds.push(path),topic=title=>titles.push(title);
+          const remember=noop,rail=noop,dispose=noop,setTimeout=noop,whenShown=noop;
+          const tr=noop,agentFor=noop,standingIn=noop,chat=id=>id,decorateComposer=noop,panelBrief=s=>briefs.push(s),diskNotice=()=>opened.push("disk");
           async """ + route + """
           for(const target of ["ink","map"]){location.hash="#chat/"+target;await route();}
-          console.log(JSON.stringify(opened));
+          console.log(JSON.stringify([opened,backgrounds,titles[0],briefs]));
         """)
-        self.assertEqual(out, [["map", "ink"], ["map", "map"]])
+        self.assertEqual(out, [[["map","ink"],"disk",["map","map"],"disk"],["chat/ink","chat/map"],"Map",["map"]])
 
     def test_closed_workspace_discuss_and_stranded_draft_do_not_throw(self):
         ultra = (STATIC/"ultra.js").read_text()
@@ -1570,9 +2344,11 @@ console.log(JSON.stringify({busy,done,moving,reset}));
               calls.push([about,texts]);
               return {ok:true,json:async()=>({texts:texts.map(()=>"done")})};
             };
-            const {inChinese} = await import("./shown.js");
+            const {inChinese,other,toRead} = await import("./shown.js");
             inChinese("    build local target\\n\\nRead the output below.", "private");
             inChinese("Read the next report.", "work");
+            toRead("Read the next report.", "work",{item:"report/1"});
+            if(!other("report/1").includes("hidden"))throw Error("no second language yet");
             timers.flush(t=>t.ms===50);
             await settle();
             console.log(JSON.stringify(calls));

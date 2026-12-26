@@ -137,6 +137,11 @@ class ReposTests(unittest.TestCase):
         row = repos.read(path, time.time())
         self.assertEqual((row["last"]["subject"], row["branch"]), ("use \u2022\u2022\u2022 now", "\u2022\u2022\u2022"))
 
+    def test_unmerged_paths_are_changes(self):
+        counts, files, _ = repos.changes(b"UD one\0DU two\0AA three\0", lambda name: False)
+        self.assertEqual(counts, {"changed": 3, "new": 0, "deleted": 0})
+        self.assertEqual(files, ["one", "two", "three"])
+
     def test_changed_new_deleted_and_strange_names(self):
         path = self.make("dirty")
         (path/"keep.txt").write_text("changed")

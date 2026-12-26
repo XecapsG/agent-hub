@@ -19,6 +19,10 @@ const LOOPBACK=/stereo mix|\u7acb\u4f53\u58f0\u6df7\u97f3|what u hear|virtual|ca
 const phone=/iPhone|iPad|Android/.test(navigator.userAgent) || navigator.platform==="MacIntel" && navigator.maxTouchPoints>1;
 const between=(a,b)=>a+(/[A-Za-z0-9.,!?;:%)]$/.test(a)&&/^[A-Za-z0-9(]/.test(b)?" ":"")+b;
 
+// A recognizer can loop on a word. Keep the draft for review.
+const looping=words=>/(?:^|[\s,\uff0c\u3002.!?])([a-z0-9]+)(?:[\s,\uff0c\u3002.!?]+\1\b){15}/i.test(words) ||
+  /([\u3400-\u9fff]{1,8})(?:[\s,\uff0c\u3002.!?]*\1){15}/.test(words);
+
 async function pcm(blocks,rate){
   const size=blocks.length*BLOCK;
   const offline=new OfflineAudioContext(1,Math.ceil(size*16000/rate),16000);
@@ -49,6 +53,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
   const seconds=(s,count)=>count*BLOCK/s.context.sampleRate;
 
   function release(s){
+    clearTimeout(s.watchdog);
     for(const stream of s.opened)stream.getTracks().forEach(track=>track.stop());
     s.spares=[];
     if(s.context.state!=="closed")s.context.close().catch(()=>{});
@@ -61,7 +66,8 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
   }
   // Numbers and the device name only, so a silent microphone can be told from a lost recording.
   function report(s,outcome){
-    post("voice",{ticket:ticket(),report:{outcome,seconds:Math.round(s.connected?(Date.now()-s.began)/1000:0),
+    const reason=s.cancelled?6:s.full?5:s.missed?3:s.loop?4:s.partial?2:s.unconfirmed?1:0;
+    post("voice",{ticket:ticket(),report:{outcome,reason,seconds:Math.round(s.connected?(Date.now()-s.began)/1000:0),
       peak:Number(s.top.toFixed(4)),frames:s.frames,pieces:s.pieces,inputs:s.inputs,muted:!!s.muted,switched:!!s.switched,
       known:!!s.known,english:s.turned?"done":s.unturned?"failed":prompts.state(),held:s.opened.filter(stream=>stream.getTracks().some(t=>t.readyState==="live")).length,
       device:s.device.slice(0,80)}}).catch(()=>{});
@@ -72,6 +78,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
     clearTimeout(s.timer);
     clearTimeout(s.limit);
     for(const piece of s.queue)if(piece.line)s.insert(piece.line);
+    s.blocks.length=s.queue.length=s.heardAll.length=0;
     s.cancel.abort();
     release(s);
     active=null;
@@ -79,9 +86,16 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
     mic.style.removeProperty("--level");
     label(tr`Voice input`);
     controls();
-    if(s.unconfirmed && !warning && !s.full)warning=tr`The final check found no words. Review the draft before sending.`;
-    const complete=s.words && !!s.spoken().trim() && !warning && !s.full;
-    hint(warning || (s.full?tr`The box is full, and the rest was not written. Please speak in shorter parts.`:s.unturned?tr`It could not be put into English, so the Chinese stays. Sending tries it once more.`:complete&&s.turned?s.turned:complete&&prompts.off(s.spoken(),about)?tr`ZH→EN is off, so your own words go out. Click “My words” to turn ZH→EN on.`:complete?tr`${s.idle?tr`You were quiet for a while, so recording stopped. Click the microphone to go on. `:""}Turned into text. The microphone is off.`:
+    if(s.partial && !warning && !s.full)warning=tr`Only part of the draft was confirmed. Review it before sending.`;
+    if(s.missed && !warning && !s.full)warning=tr`Microphone input was interrupted. Some words may be missing. Review the draft before sending.`;
+    if(s.loop && !warning && !s.full)warning=tr`Speech recognition repeated a word many times. Review the draft before sending.`;
+    if(s.unconfirmed && s.words && !warning && !s.full)warning=tr`No words were recognized in one part. Review the draft before sending.`;
+    if(!warning && !s.full && (!s.frames || s.words && !s.spoken().trim())){
+      s.cancelled=true;
+      warning=tr`Recording ended.`;
+    }
+    const complete=s.words && !warning && !s.full;
+    hint(warning || (s.full?tr`The box is full, and the rest was not written. Please speak in shorter parts.`:s.unturned?(prompts.chinese(s.spoken())?tr`It could not be put into English, so the Chinese stays. Sending tries it once more.`:tr`Could not polish the English. Your words are unchanged.`):complete&&s.turned?s.turned:complete&&prompts.off(s.spoken(),about)?tr`ZH→EN is off, so your own words go out. Click “My words” to turn ZH→EN on.`:complete?tr`${s.idle?tr`You were quiet for a while, so recording stopped. Click the microphone to go on. `:""}Turned into text. The microphone is off.`:
       s.heard?tr`There was sound, but no words were recognized. The microphone in use is “${s.device}”. Please move closer and try again.`:
       tr`The microphone “${s.device}” sends only silence. ${phone?tr`Please check the microphone permission of your phone.`:
         tr`Check that the headset is on and not muted, then try again.`}`),complete);
@@ -93,9 +107,13 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
   // Recognize whole sentences: a long mixed recording can lose one of its languages.
   function cut(s,count=s.blocks.length){
     const blocks=s.blocks.splice(0,count);
-    s.heardAll.push(blocks);
-    s.queue.push({blocks:blocks.slice()});
-    s.voiced=s.blocks.length;
+    // Once a second pass is too long, only pending pieces still need their audio.
+    s.total+=blocks.length;
+    const piece={blocks};
+    if(seconds(s,s.total)<=AGAIN)s.heardAll.push(piece);
+    else s.heardAll.length=0;
+    s.queue.push(piece);
+    s.voiced=s.blocks.filter(b=>b.level>QUIET).length;
     s.silent=s.seen=s.peak=0;
   }
   function hear(s,data){
@@ -121,7 +139,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
       s.silent=0;
       if(!s.heard){
         s.heard=true;
-        hint(tr`Listening`+" · "+tr`↑ sends right away. Click the microphone to stop`);
+        hint(mic.id==="mic"?tr`Listening`+" · "+tr`↑ sends right away. Click the microphone to stop`:tr`Listening`);
       }
     }else s.silent++;
     if(!s.voiced)s.blocks.splice(0,Math.max(0,s.blocks.length-12));
@@ -135,12 +153,11 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
   }
   // Nothing recognized yet: listen on the other microphones too and move to one that clearly hears the voice.
   async function search(s){
-    if(active!==s || s.stopping || s.words)return;
+    if(phone || active!==s || s.stopping || s.words)return;
     if(!s.heard)hint(tr`No sound yet. Checking other microphones, please keep talking.`);
     const known=new Set([s.stream.getAudioTracks()[0]?.getSettings().groupId]);
     const found=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==="audioinput");
     s.inputs=found.length;
-    if(phone)return;
     for(const item of found){
       if(active!==s || s.stopping || s.switched || s.words)return;
       if(["default","communications"].includes(item.deviceId) || known.has(item.groupId) || LOOPBACK.test(item.label))continue;
@@ -150,7 +167,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
         if(active!==s || s.stopping || s.switched){stream.getTracks().forEach(track=>track.stop());return;}
         const spare={stream,id:item.deviceId,blocks:[],hits:0};
         spare.node=listen(s,stream,data=>{
-          if(active!==s || !s.spares.includes(spare))return;
+          if(active!==s || s.stopping || !s.spares.includes(spare))return;
           let power=0;
           for(const v of data)power+=v*v;
           const level=Math.sqrt(power/data.length);
@@ -174,6 +191,9 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
   }
   function change(s,spare){
     drop(s,spare);
+    // The new input replaces the unfinished audio. Ignore late blocks and its old preview.
+    s.missed=!!s.voiced;
+    s.node.port.onmessage=null;
     s.node.disconnect();
     s.stream.getTracks().forEach(track=>track.stop());
     Object.assign(s,{stream:spare.stream,node:spare.node,switched:true,heard:true,blocks:spare.blocks,
@@ -194,14 +214,14 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
     s.pieces++;
     const audio=await pcm(blocks,s.context.sampleRate);
     for(;;){
-      let problem=tr`The network dropped before all speech was turned into text.`;
+      let problem=tr`Transcription stopped early. Check the draft for missing words.`;
       if(ticket())try{
         const res=await post("voice",{ticket:ticket(),audio},AbortSignal.any?.([s.cancel.signal,AbortSignal.timeout(STALLED)])||s.cancel.signal);
         const data=await res.json().catch(()=>({}));
         if(active!==s)throw new DOMException("stopped","AbortError");
         if(res.ok){
           if(typeof data?.text!=="string")throw new TypeError();
-          if(s.lost){s.lost=0;hint(tr`Connected again. Please go on.`);}
+          if(s.lost){s.lost=0;hint(s.stopping?tr`Finishing the last sentence…`:tr`Connected again. Please go on.`);}
           return data.text;
         }
         problem=say(data.error)||tr`Speech recognition is not available right now.`;
@@ -214,7 +234,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
       if(document.hidden)s.lost=0;
       else s.lost||=Date.now();
       if(s.lost && Date.now()-s.lost>PATIENCE*1000)throw new Error(problem);
-      hint(s.stopping?tr`The service is restarting. One moment, the recording is safe…`:tr`The service is restarting. Recording goes on, keep talking…`);
+      hint(s.stopping?tr`Trying again to transcribe the recording. Please wait…`:tr`Trying again to transcribe. You can keep talking…`);
       await new Promise(resolve=>setTimeout(resolve,700));
       if(active!==s)throw new DOMException("stopped","AbortError");
     }
@@ -224,7 +244,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
     s.running=true;
     try{
       while(active===s){
-        const edits=s.edits;
+        const edits=s.edits,stream=s.stream;
         const piece=s.queue[0];
         if(piece?.line){
           await s.calm();
@@ -242,9 +262,9 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
         const words=await recognize(s,piece?piece.blocks:s.blocks.slice());
         await s.calm();
         if(active!==s)break;
-        if(edits!==s.edits)continue;
+        if(edits!==s.edits || !piece && stream!==s.stream)continue;
         if(piece)s.queue.shift();
-        s.show(words,count);
+        s.show(words,count,piece);
         if(piece && s.words)s.settle();
       }
     }catch(err){
@@ -254,8 +274,10 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
       }
     }
     if(s.ended && !s.queue.length && active===s){
-      await again(s).catch(()=>{});
-      if(!s.unconfirmed)await turn(s).catch(()=>{s.unturned=active===s;});
+      if(!s.partial && !s.unconfirmed && !s.loop && !s.missed){
+        await again(s).catch(()=>{});
+        await turn(s).catch(()=>{s.unturned=active===s;});
+      }
       s.running=false;
       finish(s);
       return;
@@ -264,16 +286,22 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
   }
   // Whole stretches read better than single phrases. Never replace words the owner has edited.
   async function again(s){
-    const total=s.heardAll.reduce((sum,b)=>sum+b.length,0);
-    if(s.heardAll.length<2 || s.touched || s.full || seconds(s,total)>AGAIN)return;
+    if(s.heardAll.length<2 || s.touched || s.full)return;
     hint(tr`Checking the whole passage once more…`);
-    const stretches=[[]];
-    for(const blocks of s.heardAll){
-      if(stretches.at(-1).length && seconds(s,stretches.at(-1).length+blocks.length)>STRETCH)stretches.push([]);
-      stretches.at(-1).push(...blocks);
+    const stretches=[];
+    for(const {blocks,words} of s.heardAll){
+      if(!stretches.length || seconds(s,stretches.at(-1).audio.length+blocks.length)>STRETCH)
+        stretches.push({audio:[],draft:""});
+      const stretch=stretches.at(-1);
+      stretch.audio.push(...blocks);
+      stretch.draft=between(stretch.draft,words);
     }
     let words="";
-    for(const blocks of stretches)words=between(words,await recognize(s,blocks));
+    for(const {audio,draft} of stretches){
+      const part=await recognize(s,audio);
+      if(!part.trim() || looping(part) || !better(draft,part))return;
+      words=between(words,part);
+    }
     await s.calm();
     if(active===s && !s.touched)s.replace(words);
   }
@@ -285,7 +313,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
     hint(prompts.chinese(s.spoken())?tr`Putting it into English…`:tr`Polishing your English…`);
     const said=s.spoken(),words=await prompts.english(said,{post,ticket,renew,about},s.cancel.signal,true);
     await s.calm();
-    if(active!==s || s.spoken()!==said)return;
+    if(active!==s || s.spoken()!==said || !wanted(said,true))return;
     if(!s.replace(words,true))throw new Error();
     s.turned=prompts.chinese(said)?tr`Now in English. Check it, then send.`:tr`Your English is polished. Check it, then send.`;
     turned(said,s.spoken());
@@ -293,7 +321,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
   function stop(immediate=false,away=false){
     const s=active;
     if(!s)return Promise.resolve(false);
-    if(immediate || !s.connected){finish(s,tr`Recording ended.`);return s.done;}
+    if(immediate || !s.connected){s.cancelled=true;finish(s,tr`Recording ended.`);return s.done;}
     if(!s.stopping){
       s.stopping=true;
       clearTimeout(s.timer);
@@ -322,7 +350,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
     }
     // Create and wake the context inside the click, before any wait, or the browser keeps it suspended.
     const s=active={context:new AudioContext(),cancel:new AbortController(),blocks:[],queue:[],
-      opened:[],heardAll:[],touched:false,lost:0,words:false,edits:0,quiet:0,device:tr`System default`,voiced:0,silent:0,seen:0,peak:0,top:0,recent:0,frames:0,pieces:0,inputs:0,spares:[]};
+      opened:[],total:0,heardAll:[],touched:false,lost:0,words:false,edits:0,quiet:0,device:tr`System default`,voiced:0,silent:0,seen:0,peak:0,top:0,recent:0,frames:0,pieces:0,inputs:0,spares:[]};
     s.done=new Promise(resolve=>{s.resolve=resolve;});
     // [from,end) holds the words of the piece still being recognized. Everything else belongs to the owner.
     const line=text.value.lastIndexOf("\n",text.selectionStart-1)+1;
@@ -331,7 +359,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
       const stop=(text.value.indexOf("\n",line)+1||text.value.length+1)-1;
       text.setRangeText(/[\uff1a:]/.test(text.value[stop-1])?"":"\n",stop,stop,"end");
     }
-    let from=text.selectionStart,end=text.selectionEnd,last=text.value,shown=0,composing=false,waiting=[],first=from;
+    let from=text.selectionStart,end=text.selectionEnd,last=text.value,shown=0,clipped=false,composing=false,waiting=[],first=from;
     s.settle=()=>{from=end;shown=0;};
     s.reconcile=()=>{
       const now=text.value;
@@ -348,6 +376,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
       if(head>=end)return;
       // The words on screen were corrected by hand. Keep them and listen on from the sound that followed.
       const piece=s.queue[0],blocks=piece?piece.blocks:s.blocks;
+      if(clipped)s.full=true;
       blocks.splice(0,shown);
       if(piece)piece.trimmed=true;
       else{s.seen=0;s.voiced=blocks.filter(b=>b.level>QUIET).length;}
@@ -361,7 +390,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
       if(text.value.length-old.length+next.length>text.maxLength)return false;
       // Only a second reading needs to retain both languages.
       if(!translated && (next===old || !better(old,next)))return false;
-      const follow=translated || text.selectionStart===end && text.selectionEnd===end;
+      const follow=text.selectionStart===end && text.selectionEnd===end;
       text.setRangeText(next,first,end,follow?"end":"preserve");
       from=end=first+next.length;
       last=text.value;
@@ -384,15 +413,31 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
       if(composing)await new Promise(resolve=>waiting.push(resolve));
       s.reconcile();
     };
-    s.show=(words,count=0)=>{
+    s.show=(words,count=0,piece)=>{
+      if(piece)piece.words=words;
+      // A short prefix alone can leave out a whole instruction from the preview.
+      // A timed cut can put the end of the preview in the next piece.
+      if(piece && shown && shown<=piece.blocks.length){
+        const preview=text.value.slice(from,end).trim();
+        const prefix=words.trim().replace(/[.!?\u3002\uff01\uff1f]+$/u,"").trimEnd();
+        if(prefix && preview.startsWith(prefix) && !looping(preview) && !better(preview,words)){
+          s.partial=true;
+          return;
+        }
+      }
       // Silence cannot replace a selection or confirm a preview for direct send.
       if(!words.trim()){
-        if(!count && s.words)s.unconfirmed=true;  // A short last word may have no preview.
+        // Every recording ends with the tap on the button and some room noise. Only sound as long and as loud
+        // as a word may be one that was lost.
+        const loud=piece?.blocks.filter(b=>b.level>Math.max(QUIET,s.top*.2)).length;
+        if(!count&&(shown||seconds(s,loud)>=.3))s.unconfirmed=true;
         return;
       }
+      if(!count && looping(words))s.loop=true;
       shown=count;
       const spoken=between(text.value.slice(0,from),words).slice(from),room=text.maxLength-text.value.length+end-from;
-      s.full=s.full||spoken.length>room;
+      clipped=spoken.length>room;
+      if(piece && clipped)s.full=true;
       s.words=s.words||!!spoken.trim();
       const next=spoken.slice(0,room);
       if(next===text.value.slice(from,end))return;
@@ -429,11 +474,16 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
     },{signal:watch.signal});
     if(tablet)document.addEventListener("hubpause",away,{signal:watch.signal});
     addEventListener("pagehide",()=>stop(true),{signal:watch.signal});
-    s.context.addEventListener("statechange",()=>{if(s.context.state==="interrupted")stop();},{signal:watch.signal});
+    const interrupted=()=>{
+      if(active!==s || s.ended)return;
+      s.missed=true;
+      stop();
+    };
+    s.context.addEventListener("statechange",()=>{if(s.context.state==="interrupted")interrupted();},{signal:watch.signal});
     s.watchTrack=stream=>{
       const track=stream?.getAudioTracks()[0];
-      if(track?.readyState==="ended")stop();
-      else track?.addEventListener("ended",()=>{if(active===s && s.stream?.getAudioTracks()[0]===track)stop();},{signal:watch.signal});
+      if(track?.readyState==="ended")interrupted();
+      else track?.addEventListener("ended",()=>{if(s.stream?.getAudioTracks()[0]===track)interrupted();},{signal:watch.signal});
     };
     s.done.then(()=>watch.abort());
     mic.setAttribute("aria-pressed","true");
@@ -468,6 +518,16 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
       s.device=name(s.stream);
       s.watchTrack(s.stream);
       if(active!==s)return;
+      // A stalled module or a silent audio thread sends no blocks to the idle timer.
+      const watchFrames=()=>{
+        const frames=s.frames;
+        s.watchdog=setTimeout(()=>{
+          if(active!==s || s.stopping)return;
+          if(s.frames!==frames)watchFrames();
+          else finish(s,tr`Recording stopped because no microphone data arrived. Check the draft and try again.`);
+        },10000);
+      };
+      watchFrames();
       await s.context.audioWorklet.addModule("/recorder.js");
       if(active!==s)return;
       if(s.context.state==="interrupted"){stop();return;}

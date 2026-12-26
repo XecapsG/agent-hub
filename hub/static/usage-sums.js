@@ -2,7 +2,7 @@
 // No page code in here. Times are seconds, days are those of the clock of the browser.
 // Channels are never added together. Where a channel records the context that is read again apart (Claude, Grok), its measure
 // is the rest: read for the first time, stored and written. Codex and others give one sum with the repeated context inside.
-import {english,formats,large,locale,lower,many,number,roundPercent,tr} from "./lang.js";
+import {deviceFormat,english,large,locale,lower,many,number,roundPercent,tr} from "./lang.js";
 export const makers=["claude","codex","grok","gemini","deepseek","openai"];
 export const short={codex:"Codex",claude:"Claude",gemini:"Gemini",grok:"Grok",deepseek:"DeepSeek",openai:"OpenAI API"};
 export const ranges={"1h":tr`Last hour`,"24h":tr`Last 24 hours`,"7d":tr`Last 7 days`,all:tr`All`};
@@ -22,30 +22,28 @@ export const span=seconds=>{
   const hours=Math.max(0,Math.round(seconds/HOUR));
   return hours>=48?tr`${Math.floor(hours/24)} ${many(Math.floor(hours/24),"day","days")}${hours%24?" "+tr`${hours%24} h`:""}`:hours?tr`${hours} h`:tr`under 1 h`;
 };
-const format=new Intl.DateTimeFormat("en-US",{hourCycle:"h23",month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",second:"2-digit"});
+const format=deviceFormat("en-US",{hourCycle:"h23",month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",second:"2-digit"});
 const local=at=>Object.fromEntries(format.formatToParts(at*1000).map(p=>[p.type,p.value]));
-const zoned=new Intl.DateTimeFormat(locale,{hourCycle:"h23",hour:"2-digit",minute:"2-digit",timeZoneName:"shortOffset"});
+const zoned=deviceFormat(locale,{hourCycle:"h23",hour:"2-digit",minute:"2-digit",timeZoneName:"shortOffset"});
 export function clock(at,offset=false){
   if(offset)return zoned.format(at*1000);
   const p=local(at);return p.hour+":"+p.minute;
 }
-const month=new Intl.DateTimeFormat(locale,{month:"short",day:"numeric"});
+const month=deviceFormat(locale,{month:"short",day:"numeric"});
 export const day=at=>month.format(at*1000);
 export function mark(at){const p=local(at);return p.month+"/"+p.day;}
 function midnight(at,back=0){
-  // From noon, so that a day of 23 or 25 hours does not shift the date.
-  const start=t=>{
-    const p=local(t),s=t-p.hour*HOUR-p.minute*60-p.second,off=Number(local(s).hour);
-    return s+(off===23?HOUR:off===1?-HOUR:0);
-  };
-  const today=start(Math.floor(at));
-  return back?start(today+DAY/2-back*DAY):today;
+  const d=new Date(at*1000);
+  return new Date(d.getFullYear(),d.getMonth(),d.getDate()-back).getTime()/1000;
 }
 
 // Where the columns of a period begin, and now as the last end. The column that is still running is shorter.
 export function edges(key,now,first=now){
   const size={"1h":300,"24h":HOUR}[key],marks=[];
-  if(size)for(let i=key==="1h"?11:23;i>=0;i--)marks.push((Math.floor(now/size)-i)*size);
+  if(size){
+    const offset=new Date(now*1000).getTimezoneOffset()*60;
+    for(let i=key==="1h"?11:23;i>=0;i--)marks.push((Math.floor((now-offset)/size)-i)*size+offset);
+  }
   else{
     const days=key==="7d"?7:Math.min(KEPT,Math.max(1,Math.round((midnight(now)-midnight(first))/DAY)+1));
     for(let i=days-1;i>=0;i--)marks.push(midnight(now,i));

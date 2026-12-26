@@ -1,5 +1,6 @@
 // One page with three tabs. Reports: milestone reports the controllers wrote with `bin/hub report`.
 // Requests: the owner's own words next to the tasks each board created after them. Decisions is in asks.js.
+import {serverNow} from "./clock.js";
 import {english,formats,many,say,tr} from "./lang.js";
 import {ago,api,esc,when} from "./ui.js";
 import {targets} from "./targets.js";
@@ -14,12 +15,12 @@ const date=at=>formats.date.format(at*1000);
 const short=Object.fromEntries(targets.filter(t=>t.short).map(t=>[t.id,t.short]));
 const total=counts=>Object.values(counts).reduce((a,b)=>a+b,0);
 function day(at){
-  const d=new Date(at*1000).toDateString(),now=new Date(),y=new Date(now.getFullYear(),now.getMonth(),now.getDate()-1,12);
+  const d=new Date(at*1000).toDateString(),now=new Date(serverNow()),y=new Date(now.getFullYear(),now.getMonth(),now.getDate()-1,12);
   return d===now.toDateString()?tr`Today`:d===y.toDateString()?tr`Yesterday`:date(at);
 }
 const go=(path,html,cls="soft")=>`<button type="button" class="${cls}" data-go="${esc(path)}">${html}</button>`;
-// The host has plan pages instead of a board, and a named piece of work has no page at all.
-const taskPath=(space,id)=>space!=="host"?"task/"+space+"/"+id:/^[1-9][0-9]{0,17}$/.test(id)?"plan/"+id:"";
+// Host task numbers start with T. Plan numbers are plain digits. Other labels have no page.
+const taskPath=(space,id)=>space!=="host"||/^T[1-9][0-9]{0,17}$/.test(id)?"task/"+space+"/"+id:/^[1-9][0-9]{0,17}$/.test(id)?"plan/"+id:"";
 // A closed project keeps its reports and answers, but the page no longer has its name.
 const named=projects=>id=>projects[id]||tr`${id} (closed)`;
 const taskLink=(space,t)=>{
@@ -55,7 +56,7 @@ function morningLine(r,n,seek){
   const words=`<span data-words="${n}"></span>`,number=esc(r.number||"");
   if(r.kind==="disk")return esc(say(`${r.path} has ${r.free} free · Days left ${r.days} · Fastest growth ${r.leader}`));
   if(r.kind==="ask")return `${go(`briefing/decide/${r.space||""}/${number}`,"#"+number,"rp-to")} ${words}`;
-  if(r.kind==="report")return words+" "+(seek?`<button type="button" class="rp-to" data-seek="${number}">${tr`report ${number}`}</button>`:`<small>${tr`report ${number}`}</small>`);
+  if(r.kind==="report")return words+" "+(seek?`<button type="button" class="rp-to" data-seek="${number}">${tr`report ${number}`}</button>`:go(`briefing/reports/${r.space||""}/${number}`,tr`report ${number}`,"rp-to"));
   if(r.kind==="owed")return `<b>${esc(r.name)}</b> ${words} <small>${tr`promised ${moment(r.when)}`}</small>${number?` <small>#${number}</small>`:""}`;
   if(r.kind==="week")return tr`${esc(r.name)}: quota reset on ${moment(r.when)}, no reading since`;
   if(r.kind==="left")return tr`${esc(r.name)} ${esc(r.left)}% left`+(r.when?tr`, resets ${moment(r.when)}`:"")+(r.old?tr` (old reading)`:"");
@@ -96,9 +97,10 @@ export function placeOf(root){
 }
 export async function backTo(root,{top,row,off,opened}){
   const part=row.startsWith(".ta-space")?root.querySelector(row.split(" ")[0]):root;
-  for(let n=0;row&&part&&n<20&&!root.querySelector(row);n++){
+  for(let n=0;row&&part&&root.isConnected&&n<20&&!root.querySelector(row);n++){
     const older=part.querySelector(".rp-older:not([hidden])");
-    if(!older||older.disabled||await older.onclick()===false)break;
+    if(!older)break;
+    if(older.disabled||await older.onclick()===false)return;
   }
   if(!root.isConnected)return;
   for(const name of opened){
@@ -107,6 +109,7 @@ export async function backTo(root,{top,row,off,opened}){
   }
   const found=row&&root.querySelector(row);
   root.scrollTop=found?root.scrollTop+found.getBoundingClientRect().top-root.getBoundingClientRect().top-off:top;
+  return !!found;
 }
 
 const tabs={reports:tr`Reports`,tasks:tr`Requests`,decide:tr`Decisions`};
@@ -137,6 +140,13 @@ export async function reportsPage({tab,only,entry,projects,states,toast,issues,u
   if(tab==="tasks")await alignment(body,space?[space]:spaces,{projects,states,toast,single:!!space});
   else if(tab==="decide")await asksPage(body,{...decide,space,entry,projects,name,toast,link:taskLink,count:count(decide.waiting)});
   else reports(body,first,{projects,name,toast,count:count(unread),space,issues});
+  if(entry&&tab!=="decide")requestAnimationFrame(async()=>{
+    if(!root.isConnected)return;
+    if(only&&!space)return toast(name(only));
+    if(!/^[1-9][0-9]{0,17}$/.test(entry))return toast(tr`Nothing found`);
+    const row=tab==="reports"?`[data-report="${entry}"]`:`[data-message="${entry}"]`;
+    if(await backTo(root,{top:0,row,off:12,opened:[]})===false)toast(tr`Nothing found`);
+  });
   return root;
 }
 
@@ -145,7 +155,7 @@ function reports(body,page,{projects,name,toast,count,space,issues}){
   const list=document.createElement("div"),older=document.createElement("button");
   older.type="button";older.className="soft rp-older";older.textContent=tr`Earlier reports`;
   body.append(list,older);
-  if(issues.length)body.insertAdjacentHTML("beforeend",`<details class="rp-old"><summary>${tr`Older records`} · ${tr`${issues.length} ${many(issues.length,"entry","entries")} about the server and due dates`}</summary>${issues.map(i=>`<p><b>${esc(say(i.title))}</b> · ${esc(say(i.action))} ${i.key.startsWith("plan/")?go(i.key,tr`See plan`):""}${
+  if(issues.length)body.insertAdjacentHTML("beforeend",`<details class="rp-old"><summary>${tr`Older records`} · ${tr`${issues.length} ${many(issues.length,"entry","entries")} about the server and due dates`}</summary>${issues.map(i=>`<p><b>${esc(say(i.title))}</b> · ${i.key.startsWith("disk/")?go("storage",esc(say(i.action))):esc(say(i.action))} ${i.key.startsWith("plan/")?go(i.key,tr`See plan`):""}${
       i.key.startsWith("boot/")?`<button type="button" class="soft" data-boot="${i.at}">${tr`Got it`}</button>`:""}</p>`).join("")}</details>`);
   // A power loss stays in the records of the host page. Here the owner can put the notice away.
   body.addEventListener("click",async e=>{

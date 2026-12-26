@@ -1,8 +1,11 @@
 """Regression tests for lazy chat watches, idle heartbeats, hidden timers, overview and short dashboard polling."""
 from contextlib import contextmanager
 from datetime import datetime, timedelta
+from email.message import Message
+import gzip
 import io
 import json
+import sqlite3
 from pathlib import Path
 import shutil
 import subprocess
@@ -16,7 +19,7 @@ from hub import alignment, asks, crew, dashboard, helpers, overview, plugins, pr
 from hub.config import load_config
 from hub.store import Problem, Store
 from empty_db import fresh
-from page_words import page_words
+from page_words import page_words, search_helper
 
 STATIC = Path(server.__file__).parent/"static"
 NODE = shutil.which("node")
@@ -64,6 +67,8 @@ def run_node(files, entry):
         # The day-change test supplies its own date formats.
         if "lang.js" in files and not ("timeline.js" in files and "pieces.js" not in files):
             page_words(root)
+        else:
+            shutil.copy(STATIC/"clock.js", root)
         (root/"run.mjs").write_text(entry)
         done = subprocess.run([NODE, "run.mjs"], cwd=root, capture_output=True, text=True, timeout=30)
         if done.returncode != 0:
@@ -103,11 +108,52 @@ class WatchTests(unittest.TestCase):
             with self.subTest(bad), self.assertRaises(Problem):
                 next(gate.stream("owner", "watch", {"ticket": ticket, **bad}))
 
+    def test_first_watch_line_needs_padding_only_on_its_own_connection(self):
+        for shared in (False, True):
+            h = object.__new__(gateway.OwnerHandler)
+            h.headers = Message()
+            if shared:
+                h.headers["X-Lane"] = "a"*32+"/1"
+            h.headers["Content-Type"] = "application/json"
+            h.headers["Content-Length"] = "2"
+            h.path, h.actor = "/controller/watch", "owner"
+            h.rfile, h.wfile = io.BytesIO(b"{}"), io.BytesIO()
+            h.trust = h.end_headers = lambda: None
+            h.send_response = h.send_header = lambda *a: None
+            h.entrance = lambda target: SimpleNamespace(stream=lambda *a: iter([{"state": "idle"}]))
+            h.answer_post()
+            line = h.wfile.getvalue()
+            self.assertEqual(json.loads(line), {"state": "idle"})
+            self.assertEqual(len(line), 17 if shared else gateway.FIRST+1)
+
+    def test_status_uses_one_read_for_the_holder_and_model_menu(self):
+        pin = self.root/"session"
+        pin.write_text("test")
+        with (patch.object(seat, "pin", return_value=pin),
+              patch.object(seat, "alive", return_value=True),
+              patch.object(seat, "engine", wraps=seat.engine) as engine):
+            reply, = seat.exchange({"renew": True}, self.store)
+        self.assertIn(reply["model"], reply["models"])
+        self.assertEqual(engine.call_count, 1)
+
+    def test_background_beat_reuses_reads_and_releases_before_sleep(self):
+        with (patch.object(seat, "pin", return_value=self.root/"absent"),
+              patch.object(self.log, "holds", return_value=True),
+              patch.object(seat.time, "sleep"),
+              patch.object(seat.time, "monotonic", side_effect=range(0, 500, 11)),
+              patch.object(sqlite3, "connect", wraps=sqlite3.connect) as opened):
+            watch = seat.follow(self.log, "seat", mode="background")
+            next(watch)
+            opened.reset_mock()
+            self.assertIn("syncedAt", next(watch))
+            self.assertIsNone(getattr(self.store.reading, "db", None))
+            self.assertLessEqual(opened.call_count, 2)
+
     def test_background_watch_skips_page_and_suppresses_turns(self):
         for n in range(5):
             mid = self.log.add("owner", f"msg {n}")
             self.log.arrived(mid)
-            self.log.add("agent", f"reply {n}", final=True)
+            last = self.log.add("agent", f"reply {n}", final=True)
         clock = [0.0]
         ticks = [0]
 
@@ -126,6 +172,7 @@ class WatchTests(unittest.TestCase):
               patch.object(seat.time, "sleep", side_effect=sleep)):
             events = list(seat.serve(self.log, "seat-1", {"action": "watch", "mode": "background"}, {}))
         self.assertTrue(events[0].get("background"))
+        self.assertEqual([event.get("answerId") for event in events[:2]], [last, last+1])
         self.assertNotIn("turns", events[0])
         self.assertFalse(any("turn" in ev for ev in events))
         page.assert_not_called()
@@ -747,7 +794,7 @@ class IdleAndTimerJsTests(unittest.TestCase):
         stubs = {
             "rules.js": STATIC/"rules.js",
             "lang.js": 'export const roundPercent=(n,d=0)=>n.toFixed(d),formats={clock:{format:()=>""},time:{format:()=>""},day:{format:()=>""}}, many=(n,a,b)=>n===1?a:b, number={format:String}, say=x=>String(x??""), tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b);',
-            "ui.js": 'export const age=()=>"0 s ago", api=async()=>({}), esc=String, opt=()=>"", when=()=>"", notice=()=>{};',
+            "ui.js": search_helper()+'export const age=()=>"0 s ago", api=async()=>({}), esc=String, opt=()=>"", when=()=>"", notice=()=>{};',
             "drafts.js": "export const formDraft=()=>({found:false,sent(){}});",
             "targets.js": 'export const providers=[{id:"claude",maker:"claude",name:"Claude"}], targets=[{id:"host",kind:"controller",name:"Host"}];',
             "shown.js": 'export const alsoCalled=()=>"", other=()=>"", toRead=x=>x;',
@@ -775,6 +822,11 @@ class IdleAndTimerJsTests(unittest.TestCase):
             observeSession("host",{newSince:now+delta});
             return Boolean(newSession("host"));
           });
+          observeSession("host",{state:"idle"});
+          if(controllerStatus("host").started)throw Error("idle still has a start");
+          const before=work;
+          observeSession("host",{duty:{holder:"codex"}});
+          if(work!==before+1)throw Error("missed duty change");
           console.log(JSON.stringify({...active,badges}));
         """
         out = run_node(stubs, entry)
@@ -959,7 +1011,7 @@ class IdleAndTimerJsTests(unittest.TestCase):
         stubs = {
             "overview.js": STATIC/"overview.js",
             "lang.js": 'export const many=(n,a,b)=>n===1?a:b, say=x=>String(x??""), starter=x=>x||"", tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b);',
-            "ui.js": 'export const calls=[]; export async function api(p,m="GET",d=null,h={}){calls.push([p,m,h]); if(globalThis.hold)return hold(); return h["X-Have"]?{at:1020,stamp:h["X-Have"],same:true}:{at:1000,stamp:"a".repeat(64),working:2,agents:2,helpers:{},spaces:[{space:"host",questions:0,counts:{working:2},total:2,working:[],yours:0,calls:[],today:0,finished:[],stuck:0,stops:[],unsure:0,items:[],crew:{rows:[],total:0,idle:0,told:0,ais:{},efforts:{},lead:null}}]};} export const scrollStrip=()=>{}, age=()=>"1 s ago", esc=x=>String(x??""), when=()=>"now";',
+            "ui.js": search_helper()+'export const calls=[]; export async function api(p,m="GET",d=null,h={}){calls.push([p,m,h]); if(globalThis.hold)return hold(); return h["X-Have"]?{at:1020,stamp:h["X-Have"],same:true}:{at:1000,stamp:"a".repeat(64),working:2,agents:2,helpers:{},spaces:[{space:"host",questions:0,counts:{working:2},total:2,working:[],yours:0,calls:[],today:0,finished:[],stuck:0,stops:[],unsure:0,items:[],crew:{rows:[],total:0,idle:0,told:0,ais:{},efforts:{},lead:null}}]};} export const scrollStrip=()=>{}, age=()=>"1 s ago", esc=x=>String(x??""), when=()=>"now";',
             "attention.js": "export const decisionCounts=()=>({});",
             "faces.js": 'export const face=()=>{globalThis.faces++;return "";};',
             "floating.js": 'export const sayThis=()=>"";',
@@ -972,12 +1024,12 @@ class IdleAndTimerJsTests(unittest.TestCase):
           Date.now=()=>1005000;
           let interval;globalThis.setInterval=fn=>interval=fn;
           globalThis.localStorage={getItem:()=>null,setItem(){}};
-          let flexWrites=0, flexVal="";
+          let flexWrites=0, flexVal="", bounds=0;
           const part={dataset:{n:"2"},style:{get flexGrow(){return flexVal;},set flexGrow(v){flexWrites++;flexVal=String(v);}}};
           let writes=0;
           const listeners={}, tasksCount={textContent:""}, tasksButton={title:"",setAttribute(){writes++;}};
           const hosted={addEventListener(){}};
-          const body={parentElement:{scrollTop:0,getBoundingClientRect:()=>({top:0})},children:[],classList:{toggle(){}},
+          const body={parentElement:{scrollTop:0,getBoundingClientRect:()=>{bounds++;return {top:0};}},children:[],classList:{toggle(){}},
             insertBefore(n){this.children.push(n);},querySelectorAll:s=>s===".ov-bar [data-n]"?[part]:[],contains:()=>false};
           const input={};
           const root={className:"",innerHTML:"",isConnected:true,addEventListener(t,f){this[t]=f;},
@@ -999,10 +1051,10 @@ class IdleAndTimerJsTests(unittest.TestCase):
           document.hidden=true;interval();document.hidden=false;
           interval();await new Promise(r=>setImmediate(r));
           // Each request takes longer than a poll period. Then the next two complete in reverse order.
-          const pending=[],poll=listeners.visibilitychange[0],seen=[];
+          const pending=[],poll=listeners.visibilitychange.at(-1),seen=[];
           globalThis.hold=()=>new Promise(r=>pending.push(working=>r({working,agents:working,at:1000,spaces:[],helpers:{}})));
           root.isConnected=false;
-          const idle=writes;
+          const idle=writes, atTop=bounds;
           const a=poll(),b=poll();
           pending[0](3);await a;seen.push(tasksCount.textContent);
           const c=poll();
@@ -1021,9 +1073,10 @@ class IdleAndTimerJsTests(unittest.TestCase):
           globalThis.getSelection=()=>"";
           root.click({target:{closest:s=>s.includes("data-open")?{dataset:{open:"all/done"}}:null}});
           const full=body.children.find(n=>n.dataset.key==="all/done").innerHTML;
-          console.log(JSON.stringify({cost,ordered:full.indexOf("row 399")>=0&&full.indexOf("row 399")<full.indexOf("row 0"),idle,initialLabelWrites,calls,count,writesAfterFirst,writesAfterRedraw,seen:seen.map(Number)}));
+          console.log(JSON.stringify({atTop,cost,ordered:full.indexOf("row 399")>=0&&full.indexOf("row 399")<full.indexOf("row 0"),idle,initialLabelWrites,calls,count,writesAfterFirst,writesAfterRedraw,seen:seen.map(Number)}));
         """
         out = run_node(stubs, entry)
+        self.assertEqual(out["atTop"], 0)
         self.assertTrue(out["ordered"])
         self.assertEqual(out["cost"], [1, 10, 10])
         self.assertEqual(out["calls"][0], ["overview", "GET", {}])
@@ -1037,9 +1090,9 @@ class IdleAndTimerJsTests(unittest.TestCase):
     def test_ultra_js_guards_hidden_timer_updates_titles_in_place_and_sends_have(self):
         stubs = {
             "ultra.js": (STATIC/"ultra.js").read_text().replace("function rail(){", "function rail(){globalThis.rails++;")
-            + "\nexport const retryPage=()=>again(epoch);export {checkProviders,load,diskNotice,dashboard};export const selectTask=t=>{card=t;};",
+            + "\nexport const retryPage=()=>again(epoch);export {checkProviders,load,diskNotice,dashboard,opened};export const selectTask=t=>{card=t;};",
             "lang.js": 'export const roundPercent=(n,d=0)=>n.toFixed(d),english=true, language="en", large=(n,f)=>String(f(n)), lower=s=>s, many=(n,a,b)=>n===1?a:b, say=x=>String(x??""), seatName=()=>{}, starter=x=>x||"", tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b);',
-            "ui.js": """
+            "ui.js": search_helper()+"""
               export const dashCalls=[];
               export let tickCalls=0;
               export const ahead=0;
@@ -1073,14 +1126,14 @@ class IdleAndTimerJsTests(unittest.TestCase):
             "prompts.js": "export const gate=()=>({}), promptSwitch=()=>[], tongue=()=>({}), tongueOf=()=>({});",
             "drafts.js": "export const all=()=>[], forget=()=>{}, kept=()=>true, read=()=>null, ready=Promise.resolve(), write=()=>{};",
             "backgrounds.js": "export const background=()=>{}, startBackgrounds=()=>{};",
-            "faces.js": 'export const avatar=()=>"", face=()=>"", looksPanel=()=>null, picked=()=>"", seat=()=>{};',
+            "faces.js": 'export const avatar=()=>"", face=()=>"", looksPanel=()=>null, picked=()=>"", seat=()=>{}, styleSheet=()=>new CSSStyleSheet();',
             "brief.js": 'export const briefCard=async()=>({data:{lines:{}},html:()=>""}), briefPage=async()=>null, freshly=()=>"";',
             "health.js": "export const healthPage=async()=>null;",
             "reports.js": 'export const backTo=()=>{}, placeOf=()=>0, reportsPage=async()=>null, tabName=()=>"";',
             "floating.js": 'export const sayThis=()=>"", startFloating=()=>({talk(){},settings(){},fresh:()=>false,head(){},page(){}});',
             "desktop.js": "export const desktopRow=()=>[], startDesktop=()=>{};",
             "devices.js": "export const devicesRow=()=>[];",
-            "cloud.js": "export const cloudRow=()=>[];",
+            "cloud.js": "export const cameBack=()=>{},cloudRow=()=>[];",
             "plugins.js": "export const pluginsPanel=()=>null;",
             "switcher.js": "export let paints=0; export const startSwitcher=()=>({show(){},paint(){paints++;}});",
             "shown.js": 'export const alsoCalled=()=>"", called=()=>"", other=()=>"", renew=()=>{}, toRead=x=>x, whenShown=()=>{};',
@@ -1137,9 +1190,14 @@ class IdleAndTimerJsTests(unittest.TestCase):
           for(const id of ["#modelStates","#projectStates"])els[id]={set innerHTML(html){changes++;}};
           const every5=intervals.find(x=>x.ms===5000).fn;
           every5();
+          let badgeWrites=0;
+          for(const [id,key] of [["#reportCount","hidden"],["#briefs","title"],["#pendingButton","title"]]){
+            let value=els[id][key];
+            Object.defineProperty(els[id],key,{get:()=>value,set:v=>{value=v;badgeWrites++;}});
+          }
           const firstWrites=changes;
           every5();
-          const repeatWrites=changes-firstWrites;
+          const repeatWrites=changes-firstWrites, repeatBadge=badgeWrites;
           const t0=ui.tickCalls, r0=connRewrites, p0=sw.paints, title0=conn.children[0].title;
           const pulse=intervals.find(x=>x.ms===20000).fn;
           document.hidden=true;
@@ -1154,9 +1212,11 @@ class IdleAndTimerJsTests(unittest.TestCase):
           await pulse();
           const paintsAfterPulse=sw.paints-p0,rewritesAfterPulse=connRewrites-r0;
           globalThis.rails=0;
+          let redraws=0;
+          for(const id of ["#list","#shelves","#strip"])Object.defineProperty(els[id],"innerHTML",{set(){redraws++;}});
           const before=ui.dashCalls.length;
           await Promise.all([pulse(),intervals.find(x=>x.ms===60000).fn()]);
-          const minute=[ui.dashCalls.length-before,rails];
+          const minute=[ui.dashCalls.length-before,rails], repeatedLists=redraws;
           const replies=[],originalFetch=globalThis.fetch;
           globalThis.fetch=()=>new Promise(r=>replies.push(r));
           const first=checkProviders(),last=checkProviders();
@@ -1174,6 +1234,14 @@ class IdleAndTimerJsTests(unittest.TestCase):
           await tries.shift()();
           const hiddenRetry=ui.dashCalls.length-calls;
           const page=await import("./ultra.js");
+          let stored="{}", saves=0;
+          globalThis.localStorage={getItem:()=>stored,setItem(k,v){stored=v;saves++;}};
+          await page.opened([]);
+          const pending=[{id:"rain",state:"opening"}];
+          await page.opened(pending);
+          await page.opened(pending);
+          stored="{}";  // Another window.
+          await page.opened(pending);
           let link=null,notice="";
           els["#notice"]={querySelector:()=>link,append:a=>{link=a;},set textContent(v){notice=v;link=null;}};
           page.dashboard.issues=[{storage:true,title:"Low space"}];
@@ -1183,11 +1251,14 @@ class IdleAndTimerJsTests(unittest.TestCase):
           globalThis.boardRows=[{id:"A",revision:2}];
           await page.load("host");
           const warning=[initialLink,!!notice,link?.textContent,link?.href];
-          console.log(JSON.stringify({changed,firstWrites,repeatWrites,warning,title0,hiddenDelta,afterVisible,paintsAfterPulse,rewritesAfterPulse,
+          console.log(JSON.stringify({repeatedLists,repeatBadge,saves,changed,firstWrites,repeatWrites,warning,title0,hiddenDelta,afterVisible,paintsAfterPulse,rewritesAfterPulse,
             dashCalls:ui.dashCalls,minute,hiddenRetry,latest}));
           process.exit(0);
         """
         out = run_node(stubs, entry)
+        self.assertEqual(out["repeatedLists"], 0)
+        self.assertEqual(out["repeatBadge"], 0)
+        self.assertEqual(out["saves"], 2)
         self.assertTrue(out["changed"])
         self.assertEqual([out["firstWrites"], out["repeatWrites"]], [2, 0])
         self.assertIn("80% left, read 10 s ago", out["title0"])
@@ -1272,7 +1343,9 @@ class IdleAndTimerJsTests(unittest.TestCase):
           const {startDesktop}=await import("./desktop.js");
           startDesktop({settle:async()=>!opts.blocked,waits:()=>opts.busy?"busy":"",keep:()=>!opts.unsaved,toast(){}});
           if(opts.small)line.onmessage({data:"leaving"});
+          else if(opts.double)await Promise.all([button.onclick(),button.onclick()]);
           else await button.onclick();
+          if(installed&&!button.disabled)throw Error("can restart twice");
           console.log(JSON.stringify([installed,!!reason,saved?.items]));
         """)
 
@@ -1284,6 +1357,10 @@ class IdleAndTimerJsTests(unittest.TestCase):
 
     def test_small_window_passes_on_hold(self):
         self.assertEqual(self.restart_case(dict(small=True, busy=True)), [0, True, None])
+
+    def test_double_restart_respects_other_window(self):
+        self.assertEqual(self.restart_case(dict(double=True, busy=True)), [0, False, None])
+        self.assertEqual(self.restart_case(dict(double=True)), [1, False, {"agents-window": "tab"}])
 
     def test_restart_respects_other_window(self):
         self.assertEqual(self.restart_case(dict(busy=True)), [0, False, None])
@@ -1392,11 +1469,19 @@ class IdleAndTimerJsTests(unittest.TestCase):
           console.log(JSON.stringify([!!log.querySelector(".follows"),!!log.querySelector(".own")]));
         """), [False, False])
 
+    def test_note_before_later_question_keeps_its_place(self):
+        self.assertEqual(self.timeline_case("""
+          feed.live({turn:"m1",message:{id:"1",role:"agent",text:"checking",final:false,at:start}});
+          feed.live({turn:"m2",message:{id:"2",role:"owner",text:"more",at:start+1,since:start+2,step:"seen"}});
+          console.log(JSON.stringify(log.children.slice(-2).map(c=>c.className.split(" ")[0])));
+        """), ["piece", "chat-item"])
+
     def test_new_session_line_separates_prior_work(self):
         self.assertEqual(self.timeline_case("""
           feed.began(start);
           for(const id of ["1","2"])feed.live({turn:"m"+id,message:{
             id,role:"agent",text:"done",final:true,at:start+Number(id)-2}});
+          if(!log.querySelector(".new-session").textContent)throw Error("missing session time");
           console.log(JSON.stringify(log.children.slice(-3).map(c=>c.className)));
         """), ["chat-item", "new-session", "chat-item"])
 
@@ -1468,9 +1553,9 @@ class IdleAndTimerJsTests(unittest.TestCase):
 
     def test_ultra_js_drops_stamp_when_recount_overrides_inflight_dashboard(self):
         stubs = {
-            "ultra.js": STATIC/"ultra.js",
+            "ultra.js": (STATIC/"ultra.js").read_text()+"\nexport {route};",
             "lang.js": 'export const roundPercent=(n,d=0)=>n.toFixed(d),english=true, language="en", large=(n,f)=>String(f(n)), lower=s=>s, many=(n,a,b)=>n===1?a:b, say=x=>String(x??""), seatName=()=>{}, starter=x=>x||"", tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b);',
-            "ui.js": """
+            "ui.js": search_helper()+"""
               export const dashCalls=[];
               export const ahead=0;
               export let release=null;
@@ -1506,14 +1591,14 @@ class IdleAndTimerJsTests(unittest.TestCase):
             "prompts.js": "export const gate=()=>({}), promptSwitch=()=>[], tongue=()=>({}), tongueOf=()=>({});",
             "drafts.js": "export const all=()=>[], forget=()=>{}, kept=()=>true, read=()=>null, ready=Promise.resolve(), write=()=>{};",
             "backgrounds.js": "export const background=()=>{}, startBackgrounds=()=>{};",
-            "faces.js": 'export const avatar=()=>"", face=()=>"", looksPanel=()=>null, picked=()=>"", seat=()=>{};',
+            "faces.js": 'export const avatar=()=>"", face=()=>"", looksPanel=()=>null, picked=()=>"", seat=()=>{}, styleSheet=()=>new CSSStyleSheet();',
             "brief.js": 'export const briefCard=async()=>({data:{lines:{}},html:()=>""}), briefPage=async()=>null, freshly=()=>"";',
             "health.js": "export const healthPage=async()=>null;",
             "reports.js": 'export let hooks=null; export const backTo=()=>{}, placeOf=()=>0, tabName=()=>"Reports", reportsPage=async o=>{hooks=o;return {className:""};};',
             "floating.js": 'export const sayThis=()=>"", startFloating=()=>({talk(){},settings(){},fresh:()=>false,head(){},page(){}});',
             "desktop.js": "export const desktopRow=()=>[], startDesktop=()=>{};",
             "devices.js": "export const devicesRow=()=>[];",
-            "cloud.js": "export const cloudRow=()=>[];",
+            "cloud.js": "export const cameBack=()=>{},cloudRow=()=>[];",
             "plugins.js": "export const pluginsPanel=()=>null;",
             "switcher.js": "export const startSwitcher=()=>({show(){},paint(){}});",
             "shown.js": 'export const alsoCalled=()=>"", called=()=>"", other=()=>"", renew=()=>{}, toRead=x=>x, whenShown=()=>{};',
@@ -1533,8 +1618,12 @@ class IdleAndTimerJsTests(unittest.TestCase):
           globalThis.localStorage={getItem:()=>null,setItem(){}};
           globalThis.sessionStorage={getItem:()=>null,setItem(){},removeItem(){}};
           globalThis.location={hash:"#briefing",pathname:"/ultra",reload(){}};
-          globalThis.history={pushState(){},replaceState(){}};
-          globalThis.addEventListener=()=>{};
+          let back,hashchange;
+          globalThis.history={
+            pushState(state,_,hash){back={state:this.state,hash:location.hash};this.state=state;location.hash=hash;},
+            replaceState(state){this.state=state;}
+          };
+          globalThis.addEventListener=(type,fn)=>{if(type==="hashchange")hashchange=fn;};
           globalThis.window=globalThis;
           function makeEl(){
             return {dataset:{},style:{setProperty(){},getPropertyValue:()=>""},classList:{toggle(){},add(){},remove(){},contains:()=>false},
@@ -1571,13 +1660,47 @@ class IdleAndTimerJsTests(unittest.TestCase):
           await pulse();
           ui.release();await slow;
           const afterSlow=String(els["#reportCount"].textContent);
-          console.log(JSON.stringify({afterOverride,afterNext,dashCalls,afterSlow}));
+          const previous=rep.hooks;
+          location.hash="#briefing/decide";
+          await (await import("./ultra.js")).route();
+          const decisions=rep.hooks;
+          decisions.decide.waiting(1,{host:1});
+          location.hash="#briefing/reports";
+          await (await import("./ultra.js")).route();
+          rep.hooks.unread(3,{host:3});
+          previous.unread(4,{host:4});
+          decisions.decide.waiting(2,{host:2});
+          const counts=[els["#reportCount"].textContent,els["#decisionCount"].textContent,document.title];
+          els["#find"].value="Host";
+          els["#list"].scrollTop=87;
+          els["#list [data-go]"]={dataset:{go:"tasks"}};
+          els["#find"].onkeydown({key:"Enter",preventDefault(){}});
+          await new Promise(r=>setImmediate(r));
+          const closed=els[".find"].hidden;
+          els["#list"].scrollTop=0;
+          location.hash=back.hash;history.state=back.state;
+          await hashchange({type:"hashchange"});
+          const restored=[closed,els[".find"].hidden,els["#find"].value,els["#list"].scrollTop];
+          history.state=null;location.hash="#tasks";
+          await hashchange({type:"hashchange"});
+          restored.push(els[".find"].hidden);
+          location.hash=back.hash;history.state=back.state;
+          await hashchange({type:"hashchange"});
+          els["#searchOpen"].onclick();  // Dismiss the restored search.
+          await els["#pendingButton"].onclick();
+          location.hash=back.hash;history.state=back.state;
+          await hashchange({type:"hashchange"});
+          restored.push(els[".find"].hidden,els["#find"].value);
+          console.log(JSON.stringify({afterOverride,afterNext,dashCalls,afterSlow,counts,restored}));
           process.exit(0);
         """
         out = run_node(stubs, entry)
+        self.assertEqual(out["restored"], [True,False,"Host",87,True,True,""])
         self.assertEqual(out["afterOverride"], "0")
         self.assertEqual(out["afterNext"], "1")
         self.assertEqual(out["afterSlow"], "3")
+        self.assertEqual(list(map(str, out["counts"][:2])), ["3", "1"])
+        self.assertTrue(out["counts"][2].startswith("(1) "))
         self.assertEqual(out["dashCalls"], [
             {"X-Short": "1"},
             {"X-Short": "1", "X-Have": "S0"},
@@ -1636,12 +1759,7 @@ class OverviewAndDashboardTests(unittest.TestCase):
             db.execute("UPDATE todos SET at=?,started=?,changed=? WHERE id=1", (NOW, NOW, NOW))
             db.execute("UPDATE todo_log SET at=? WHERE todo=1", (NOW,))
 
-        # alignment.linked("host") must not scan seat_messages, and overview.hub() must use the seat_owner index.
-        with self.store.db() as db:
-            plan = " ".join(str(r[-1]) for r in db.execute(
-                "EXPLAIN QUERY PLAN SELECT id,at FROM (SELECT id,at FROM seat_messages WHERE seat='host' AND role='owner' AND author IS NULL ORDER BY id DESC LIMIT ?) "
-                "WHERE at>? AND at<=? ORDER BY at DESC,id DESC", (reports.PAGE, NOW-overview.RECENT, NOW+overview.AHEAD)))
-        self.assertIn("seat_owner", plan)
+        # alignment.linked("host") must not scan seat_messages, and overview.hub() must seek marks by seat and time.
         self.store.sql.clear()
         placed = alignment.linked(self.store, self.cfg, "host", NOW)
         self.assertFalse(any("seat_messages" in q for q in self.store.sql))
@@ -1659,17 +1777,19 @@ class OverviewAndDashboardTests(unittest.TestCase):
             self.store.sql.clear()
             first = overview.summary(self.store, self.cfg, NOW+10)
             with self.store.db() as db:
-                for table, index in (("todo_log", "todo_messages"), ("task_origins", "origin_messages")):
-                    sql, = [q for q in self.store.sql if q.startswith("SELECT") and f"FROM {table} " in q and "message IN (" in q]
-                    details = " ".join(r["detail"] for r in db.execute("EXPLAIN QUERY PLAN "+sql))
-                    self.assertIn(index, details)
-                    self.assertIn("message=?", details)
+                sql, = [q for q in self.store.sql if q.startswith("SELECT m.id,m.at,n.understood")]
+                details = " ".join(r["detail"] for r in db.execute("EXPLAIN QUERY PLAN "+sql))
+                self.assertIn("seat_origin", details)
+                self.assertIn("todo_messages (message=?)", details)
+                self.assertEqual(details.count("origin_messages (space=? AND message=?"), 2, details)
+                sql, = [q for q in self.store.sql if q.startswith("SELECT task,message FROM task_origins") and "message IN (" in q]
+                self.assertIn("origin_messages (space=? AND message=?)", " ".join(r["detail"] for r in db.execute("EXPLAIN QUERY PLAN "+sql)))
             self.assertEqual(todo_board.call_count, 1)
             self.assertEqual(asks_naming.call_count, 1)
             host_card = next(s for s in first["spaces"] if s["space"] == "host")
             self.assertEqual([(i["kind"], i["title"]) for i in host_card["items"]], [("mark", "Checked backups")])
             # Full hub() excludes m1 (todo origin) and m4 (todo_log tied to T1), keeps m3 note, report, and m2 plan.
-            self.assertEqual([(i["kind"], i["title"]) for i in overview.hub(self.store, self.cfg, NOW+10)],
+            self.assertEqual([(i["kind"], i["title"]) for i in overview.hub(self.store, NOW+10)],
                              [("mark", "Checked backups"), ("report", "Weekly report"), ("mark", "Upgrade disk")])
             # Unchanged poll returns same: True.
             self.assertEqual(overview.summary(self.store, self.cfg, NOW+30, stamp=first["stamp"]),
@@ -1703,11 +1823,20 @@ class OverviewAndDashboardTests(unittest.TestCase):
                 info = plugins.view(self.store)
             self.assertEqual(info["plugins"][0]["day"]["tokens"], 70)
 
+    def test_small_board_poll_accepts_gzip(self):
+        request = ("GET /api/ultra/host/index HTTP/1.1\r\nHost: localhost:8190\r\n"
+                   f"Tailscale-User-Login: {self.login}\r\nAccept-Encoding: gzip\r\n\r\n")
+        sock = MemorySocket(request.encode())
+        server.Handler(sock, ("local", 0), SimpleNamespace(cfg=self.cfg, store=self.store))
+        head, body = bytes(sock.response).split(b"\r\n\r\n", 1)
+        self.assertIn(b"Content-Encoding: gzip", head)
+        self.assertEqual(json.loads(gzip.decompress(body))["space"], "host")
+
     def test_short_dashboard_skips_heavy_fields_preserves_blockers_and_checks_stamp(self):
         snap = {
             "hardware": {"at": NOW, "gpus": [{"memory": 24576}], "boots": [],
                          "monitor": {"latest": {"at": NOW, "cpu_temp_c": 50, "gpu_temp_c": 45, "gpu_mem_mib": 4096},
-                                     "history": [{"at": NOW-10, "cpu_temp_c": 49}]}},
+                                     "history": [{"at": NOW-10, "cpu_temp_c": 49}]}, "uptime": 12345},
             "storage": {"at": NOW, "disks": [{"path": "/", "pct": 40, "at": NOW}]},
             "services": [], "spool": {"failed": 0, "at": NOW}, "queues": [], "work": {}, "unmatched": [],
             "projects": [{"name": "proj1", "title": "Proj 1", "at": NOW, "proc_ok": True, "processes": [], "units": [],
@@ -1733,6 +1862,8 @@ class OverviewAndDashboardTests(unittest.TestCase):
             code2, same = self.http("/api/ultra/host/dashboard", ["X-Short: 1", f"X-Have: {short['stamp']}"])
         self.assertEqual((code1, code2), (200, 200))
         self.assertEqual(set(short), {"at", "hardware", "issues", "quota", "payer", "build", "code", "revision", "opening", "reports", "asks", "spaces", "stamp"})
+        self.assertNotIn("uptime", short["hardware"])
+        self.assertEqual(short["hardware"]["monitor"]["latest"], snap["hardware"]["monitor"]["latest"])
         self.assertNotIn("history", short["hardware"]["monitor"])
         self.assertEqual({i["key"] for i in short["issues"]}, {"agent/proj1", "plan/1"})
         self.assertEqual(same, {"stamp": short["stamp"], "same": True})
@@ -1741,6 +1872,7 @@ class OverviewAndDashboardTests(unittest.TestCase):
         with targets.TARGETS.attached(self.store, self.root), patch("hub.dashboard.time.time", return_value=NOW), patch("hub.usage.time.time", return_value=NOW):
             code3, full = self.http("/api/ultra/host/dashboard")
         self.assertEqual(code3, 200)
+        self.assertEqual(full["hardware"]["uptime"], 12345)
         self.assertIn("projects", full)
         self.assertIn("history", full["hardware"]["monitor"])
         self.assertEqual(full["plans"][0]["checklist"], [1, 2])

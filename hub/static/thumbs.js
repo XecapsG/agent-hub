@@ -1,6 +1,6 @@
 // Pictures in a conversation: a small one in its message, the large one in a window of its own. Sound and film play in their message.
 // The server makes the small one. The page asks for it with the key of the file, once the message comes near the view.
-import {called,say,tr} from "./lang.js";
+import {called,downloadName,say,tr} from "./lang.js";
 const AT_ONCE=3,KEPT=120,WIDE=420,HIGH=260,AGAIN=[409,423,502,503];
 const make=(tag,cls,...children)=>{const el=document.createElement(tag);if(cls)el.className=cls;el.append(...children);return el;};
 const clamp=(n,low,high)=>Math.min(high,Math.max(low,n));
@@ -146,7 +146,7 @@ export function thumbs(log,ask,pill){
     const media=document.createElement(file.play),el=make("span","chat-player "+file.play,make("span","cp-play",media),make("span","cp-line",make("span","cp-name",name)));
     const save=make("a","cp-save",tr`Download`);
     save.href=file.src;
-    save.download=file.name;
+    save.download=downloadName(file.name);
     save.setAttribute("aria-label",tr`Download`+" "+file.name);
     el.lastChild.append(save);
     let tries=0;
@@ -165,6 +165,8 @@ export function thumbs(log,ask,pill){
       const res=await fetch(file.src,{headers:{Range:"bytes=0-0"}}).catch(()=>null);
       if(res&&!AGAIN.includes(res.status)&&(!res.ok||tries>1)){
         const lost=mute(name,res.ok?tr`This browser cannot play this file.`:say((await res.json().catch(()=>({}))).error)||tr`Cannot find this file`);
+        // An unsupported codec still leaves a file the owner can save.
+        if(res.ok)lost.append(save);
         entry.el=lost;
         if(el.parentNode)steady(el,()=>el.replaceWith(lost));
       }else setTimeout(()=>close.observe(el),Math.min(15000,1500*++tries));
@@ -222,7 +224,7 @@ export function showPictures(all,start,ask,known){
     img.hidden=false;
     line.textContent="";
     save.href=urls.get(mine);
-    save.download=file.link||file.upload?file.name:name+"."+(exts.get(mine)||"png");
+    save.download=file.link||file.upload?downloadName(file.name):name+"."+(exts.get(mine)||"png");
     save.hidden=false;
   }
   if(all.length>1)for(const [step,path,name] of [[-1,BACK,tr`Previous`],[1,NEXT,tr`Next`]]){

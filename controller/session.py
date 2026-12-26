@@ -31,7 +31,7 @@ def claude_holds():
 def duty():
     # systemd can still report the shared tmux server active after Codex left.
     if OPUS_SEAT.exists():
-        raise Unavailable("The controller of this server is Claude now. Use the page or Claude Code.")
+        raise Unavailable("The host controller is Claude now. Use the page or Claude Code.")
     services = subprocess.run(
         ["/usr/bin/systemctl", "--user", "is-active", CODEX, CLAUDE],
         env={"XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}"}, capture_output=True, timeout=3)

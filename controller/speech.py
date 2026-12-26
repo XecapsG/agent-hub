@@ -119,19 +119,21 @@ def transcribe(audio, path=None):
         raise Problem(503, "Speech recognition on this server does not respond. Please try again later.") from None
 
 
-REPORT = {"outcome": str, "device": str, "seconds": (int, float), "peak": (int, float), "frames": int, "pieces": int,
+# 0 other or old page, 1 empty final, 2 short final, 3 input lost, 4 loop, 5 full, 6 cancelled.
+REPORT = {"reason": int, "outcome": str, "device": str, "seconds": (int, float), "peak": (int, float), "frames": int, "pieces": int,
           "inputs": int, "muted": bool, "switched": bool, "known": bool, "held": int, "english": str}
 
 
 def report(fields):
     """One log line about a recording: numbers and the microphone's name, never words or sound."""
     require(isinstance(fields, dict))
-    fields = {"english": "unknown", **fields}  # A page that was opened before this field came.
+    fields = {"reason": 0, "english": "unknown", **fields}  # A page that was opened before this field came.
     require(fields.keys() == REPORT.keys())
     for key, kind in REPORT.items():
         value = fields[key]
         require(isinstance(value, kind) and (kind is bool or not isinstance(value, bool)))
         require(isinstance(value, str) or math.isfinite(value) and 0 <= value < 100000)
+    require(fields["reason"] <= 6)
     require(all(re.fullmatch(r"[a-zA-Z-]{1,40}", fields[key]) for key in ("outcome", "english")) and len(fields["device"]) <= 80)
     device = "".join(c if c.isprintable() else " " for c in fields["device"])
     return json.dumps({**fields, "device": device}, ensure_ascii=False, sort_keys=True)

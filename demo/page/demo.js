@@ -8,10 +8,11 @@
     static now(){return now();}
   };
   // Another run is another story. Only what this page itself keeps is thrown away.
+  const hub=document.documentElement.dataset.hub+=":demo",key=hub+"-run";
   try{
-    if(localStorage.getItem("demo-run")!==START.run){
-      for(const place of [localStorage,sessionStorage])for(const name of Object.keys(place))if(name.startsWith(document.documentElement.dataset.hub+"-"))place.removeItem(name);
-      localStorage.setItem("demo-run",START.run);
+    for(const place of [localStorage,sessionStorage])if(place.getItem(key)!==START.run){
+      for(const name of Object.keys(place))if(name.startsWith(hub+"-"))place.removeItem(name);
+      place.setItem(key,START.run);
     }
   }catch{/* Private window: nothing was kept. */}
   addEventListener("DOMContentLoaded",()=>{

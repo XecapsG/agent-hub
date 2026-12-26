@@ -2,6 +2,7 @@
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import json
 from pathlib import Path
@@ -38,11 +39,14 @@ class Counter:
     created: float = 0
 
 
-def stamp(raw):
+def stamp(raw, *, require_zone=False):
     """Provider time in seconds, milliseconds or ISO format. Keep cached seconds stable."""
     if isinstance(raw, str):
         try:
-            raw = datetime.fromisoformat(raw).timestamp()
+            instant = datetime.fromisoformat(raw)
+            if require_zone and instant.tzinfo is None:
+                return None
+            raw = instant.timestamp()
         except (ValueError, OSError, OverflowError):
             return None
     if type(raw) in (int, float) and 1 <= raw <= 10**14:
@@ -122,8 +126,8 @@ def track(windows, last, at):
 def newer_saved(saved, seen, now):
     # In older stores "at" was the poll time. Only compare times known to come from Claude.
     return (saved.get("observed") and not saved.get("unavailable") and
-            (now is None or saved["at"]<now+30) and
-            (saved["at"]>seen or now is not None and seen>=now+30))
+            (now is None or saved["at"]<=now+30) and
+            (saved["at"]>seen or now is not None and seen>now+30))
 
 
 def cached(db, live=True, now=None):
@@ -136,7 +140,7 @@ def cached(db, live=True, now=None):
         saved=data["limits"].get("claude",{})
         if rows and not newer_saved(saved,seen["at"],now):
             account=track(rows,saved,seen["at"])
-            if (saved.get("unavailable") and saved.get("at")==seen["at"]) or (now is not None and seen["at"]>=now+30):
+            if saved.get("unavailable") and saved.get("at")==seen["at"]:
                 account["unavailable"]=True
             data["limits"]["claude"]=account
         for account in data["limits"].values():
@@ -165,7 +169,7 @@ def save_sample(store, readings, limits, projects, at, grok_build=None, *, start
         # A manual refresh can finish while the background poll is still counting files.
         if started is not None and started<data.get("started",data.get("at",0))<=at:
             return
-        if 0<=data.get("at",0)-at<30:
+        if 0<=data.get("at",0)-at<=30:
             return
         if data.get("at",0)>at:
             db.execute("DELETE FROM usage_increments WHERE at>?",(at,))
@@ -194,7 +198,7 @@ def save_sample(store, readings, limits, projects, at, grok_build=None, *, start
             if live:
                 # A turn may have arrived or expired while the other accounts were read.
                 seen,windows=live["at"],json.loads(live["value"])
-                if seen>=at+30:
+                if seen>at+30:
                     db.execute("DELETE FROM cache WHERE name='usage/claude'")
                 saved=data["limits"].get(provider,{})
                 if newer_saved(saved,seen,at):
@@ -214,7 +218,7 @@ def save_sample(store, readings, limits, projects, at, grok_build=None, *, start
                 data["limits"][provider]=track(windows,previous,seen)
                 if live:
                     data["limits"][provider]["observed"]=True
-            if (not windows or seen>=at+30 or at-seen>=1800) and provider in data["limits"]:
+            if (not windows or seen>at+30 or at-seen>=1800) and provider in data["limits"]:
                 data["limits"][provider]["unavailable"]=True
         if grok_build is not None:
             save_slots(db,"grok",grok_build["rows"])
@@ -283,10 +287,23 @@ def save_slots(db, provider, rows):
         [(provider,*key,*values) for key,values in rows.items()])
 
 
-def recorded(db, sources, at):
+# The short report needs each project's name and first time, even for a quiet project.
+# Seek to the next project or provider in primary key order, all on one snapshot.
+FIRST_SLOTS = """WITH RECURSIVE firsts(provider,project,first) AS (
+    SELECT provider,project,at FROM usage_slots WHERE rowid=(
+        SELECT rowid FROM usage_slots ORDER BY provider,project,at LIMIT 1)
+    UNION ALL
+    SELECT s.provider,s.project,s.at FROM firsts f JOIN usage_slots s ON s.rowid=coalesce(
+        (SELECT rowid FROM usage_slots WHERE provider=f.provider AND project>f.project ORDER BY project,at LIMIT 1),
+        (SELECT rowid FROM usage_slots WHERE provider>f.provider ORDER BY provider,project,at LIMIT 1)))
+    SELECT * FROM firsts"""
+
+
+def recorded(db, sources, at, short=False):
     """Add the ledger of slots to what the counters say per channel."""
     seen,fixed=set(),set()
-    for row in db.execute(f"SELECT provider,project,MIN(at) AS first,{PARTS} FROM usage_slots GROUP BY 1,2").fetchall():
+    query=FIRST_SLOTS if short else f"SELECT provider,project,MIN(at) AS first,{PARTS} FROM usage_slots GROUP BY 1,2"
+    for row in db.execute(query).fetchall():
         provider=row["provider"]
         source=sources.get(provider)
         if provider not in seen:
@@ -316,6 +333,9 @@ def recorded(db, sources, at):
                         source.pop("unavailable",None)
         if provider not in fixed:
             source["since"]=min(source.get("since") or row["first"],row["first"])
+        if short:
+            source["totals"].setdefault(row["project"],0)
+            continue
         source["totals"][row["project"]]=source["totals"].get(row["project"],0)+row["amount"]
         # "again" is there only for a channel that records it apart.
         for name in ("again","calls","context"):
@@ -328,12 +348,12 @@ def spaces():
             for t in shown() if t.kind=="controller"}
 
 
-def report(store,now=None,*,short=False):
+def report(store,now=None,*,short=False,quarters=False):
     now=now if now is not None else time.time()
     with store.db() as db:
         data=cached(db,now=now)
         sources=data["sources"]
-        recorded(db,sources,data.get("at"))
+        recorded(db,sources,data.get("at"),short)
         periods={}
         for code,seconds in WINDOWS.items():
             if short and code!="24h":
@@ -388,14 +408,24 @@ def report(store,now=None,*,short=False):
             status={k:{field:v for field,v in src.items() if field in
                        ("at","since","manual","unavailable","rebase","filling","gap","missing") and v}
                     for k,src in sources.items()}
-            return {**{k:data[k] for k in ("at","limits") if k in data},"now":now,"periods":periods,
+            result={**{k:data[k] for k in ("at","limits") if k in data},"now":now,"periods":periods,
                     "sources":status,"balance":balance(now=now)}
+            # Whole seconds for the CLI only, after all freshness and quota checks.
+            accounts=data["limits"].values()
+            windows=[w for account in accounts for w in account["windows"]]
+            for row in (result, *status.values(), *accounts, *windows, result["balance"] or {}):
+                for key in ("now","at","since","gap","observedAt","until"):
+                    if isinstance(row.get(key), float):
+                        row[key]=int(row[key])
+            return result
+        # Keep quarter hours until the page knows where local hours and days start.
+        chart = 15*60 if quarters else 3600
         # The entry form must offer only projects that manual() will accept.
         return {**data,"projects":[p for p in data.get("projects",[]) if p!=UNKNOWN],"payer":PAID["payer"],
                 "periods":periods,"providers":PROVIDERS,"accounts":ACCOUNTS,"balance":balance(now=now),"prompts":prompting.view(store,now),
                 "interval":INTERVAL,"now":now,"spaces":spaces(),"notes":PAID["notes"],"hide":PAID["hide"],
-                "hours":slots(db,now-RETENTION,3600,now+30),"minutes":slots(db,now-2.5*3600,INTERVAL,now+30),
-                "models":models(db,now-RETENTION,3600,now+30),"modelMinutes":models(db,now-2.5*3600,INTERVAL,now+30)}
+                "hours":slots(db,now-RETENTION,chart,now+30),"minutes":slots(db,now-2.5*3600,INTERVAL,now+30),
+                "models":models(db,now-RETENTION,chart,now+30),"modelMinutes":models(db,now-2.5*3600,INTERVAL,now+30)}
 
 
 def manual(store, body, at=None):
@@ -433,7 +463,8 @@ def percentage(used):
 
 def remaining(used):
     left = 100 - used
-    rounded = round(left, 1)
+    # Match the usage card (Number.toFixed rounds exact ties up).
+    rounded = float(Decimal(left).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
     if 0 < used < 100 and rounded in (0, 100):
         # Avoid subtraction noise for readings such as 99.999.
         precise = round(left, 10)
@@ -528,11 +559,10 @@ def observe_claude(store, windows, now=None):
         if any(window_key(r)[1] in expired and (r["reset"] or 0) > now for r in saved or ()):
             return False
         # The lock order need not be the observation order.
-        if saved and now < at < now+30:
+        if saved and now < at <= now+30:
             return False
         before = {window_key(r)[1]: r for r in saved or ()}
-        current = rows
-        skipped = set()
+        updated = rows
         if saved and at <= now+30:
             # After an early renewal the previous week can still have a future reset, and an idle session still reports it.
             # Not for longer than six hours: another account may have a week that really ends earlier.
@@ -541,25 +571,29 @@ def observe_claude(store, windows, now=None):
             new = next((r["reset"] for r in rows if r["minutes"] == week), None)
             if old and new and new < old-120 and now-before[week].get("observedAt", at) < 21600:
                 return False
-            current = []
+            updated = []
             for row in rows:
                 key = row["minutes"]
                 prior = before.get(key)
+                # A missing reset cannot lift a known stop, even after the reading grows old.
+                if prior and not row["reset"] and prior["used"] == 100 and (prior["reset"] or 0) > now:
+                    continue
                 if prior and now-prior.get("observedAt", at) < 1800:
                     row = recent(row, prior)
-                if row is None:
-                    skipped.add(key)
-                else:
-                    current.append(row)
-            if not current:
+                if row is not None:
+                    updated.append(row)
+                    before.pop(key, None)
+            if not updated:
                 return False
-        # A status line reports several times a minute, mostly with the same numbers. Write those once in five minutes.
-        # A partial status line cannot reopen an exhausted window before its reset.
-        seen = {r["minutes"] for r in current}
-        updated = current + [dict(r, observedAt=r.get("observedAt", at)) for r in saved or ()
-                             if window_key(r)[1] not in seen and at <= now+30 and
-                             (window_key(r)[1] in skipped or exhausted(r, {"at": at}, now))]
-        if updated != saved or not -30 <= now-at < INTERVAL:
+            # Keep a missing or late window for comparison without refreshing it.
+            for key, prior in before.items():
+                end = prior["reset"]
+                seen = prior.get("observedAt", at)
+                keep = 21600 if key == week and end else 1800
+                if (not end or end > now) and (now-seen < keep or exhausted(prior, {"at": at}, now)):
+                    updated.append(dict(prior, observedAt=seen))
+        # Write repeated numbers only once in five minutes.
+        if updated != saved or not 0 <= now-at < INTERVAL:
             return updated
 
     if not write(*store.cache("usage/claude")):

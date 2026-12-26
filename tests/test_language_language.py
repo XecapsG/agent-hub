@@ -574,5 +574,77 @@ process.exit(0);
             self.assertEqual(out["numbers"], ["1 "+out["W1"], original, original])
 
 
+@unittest.skipUnless(shutil.which("node"), "needs node")
+class FailureWords(unittest.TestCase):
+    def test_voice_retry_does_not_guess_why_or_ask_for_more_after_stop(self):
+        self.check_page("""
+            const source=fs.readFileSync("dictation.js","utf8");
+            const active={context:{},cancel:new AbortController(),pieces:0};
+            const ticket=()=>1,pcm=async()=>"",STALLED=30000,PATIENCE=60;
+            const notes=[],hint=text=>{if(notes.at(-1)!==text)notes.push(text);},setTimeout=done=>done();
+            let waiting;
+            const post=async()=>{
+              if(waiting===null)throw new DOMException("","TimeoutError");
+              return waiting--?new Response("{}",{status:503}):Response.json({text:"ok"});
+            };
+            const recognize=eval("("+source.slice(source.indexOf("async function recognize("),
+                                                  source.indexOf("async function pump("))+")");
+            for(const stopping of [true,false]){
+              active.stopping=stopping;waiting=2;notes.length=0;
+              assert.equal(await recognize(active,[]),"ok");
+              assert.equal(notes.length,2);
+              assert.equal((en?/keep talking/i:/\u7ee7\u7eed\u8bf4/).test(notes[0]),!stopping);
+              assert.equal((en?/go on|continue|keep talking/i:/\u7ee7\u7eed\u8bf4/).test(notes[1]),!stopping);
+              assert.match(notes[0],en?/trying again/i:/\u6b63\u5728\u91cd\u8bd5/);
+            }
+            active.lost=Date.now()-61000;
+            waiting=null;
+            await assert.rejects(recognize(active,[]),en?/check.*draft/i:/\u6838\u5bf9.*\u8349\u7a3f/);
+        """)
+
+    def check_page(self, code):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ("lang", "uploads", "dictation"):
+                shutil.copy(STATIC/(name+".js"), root)
+            (root/"targets.js").write_text("export const targets=[]")
+            page_words(root)
+            (root/"package.json").write_text('{"type":"module"}')
+            for lang in ("en", "zh"):
+                with self.subTest(lang=lang):
+                    run = subprocess.run(["node", "--input-type=module", "-", lang], cwd=root, input="""
+                        import assert from "node:assert/strict";
+                        import fs from "node:fs";
+                        const lang=process.argv[2],en=lang==="en";
+                        globalThis.document={documentElement:{lang},
+                          createElement:()=>({dataset:{},children:[],setAttribute(){},append(...c){this.children.push(...c)}})};
+                        const {say,tr}=await import("./lang.js");
+                    """+code, text=True, capture_output=True, timeout=15)
+                    self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_upload_with_no_receipt_can_be_retried_in_place(self):
+        self.check_page("""
+            const {uploads,sender}=await import("./uploads.js");
+            let id="";
+            globalThis.XMLHttpRequest=class{
+              upload={};open(){}setRequestHeader(){}
+              send(){this.status=200;this.responseText=JSON.stringify({id});this.onload();this.onloadend();}
+            };
+            const live={children:[],append(node){this.children.push(node);node.remove=()=>this.children.pop();}};
+            const list=uploads(sender("demo",()=>1),()=>{},live);
+            list.add([{name:"a.pdf",size:12}]);
+            await new Promise(setImmediate);
+            const row=list.rows(false)[0].children;
+            assert.equal(list.ready(),false);
+            list.rows(false);
+            assert.deepEqual(live.children.map(n=>n.textContent),["a.pdf "+row[1].textContent]);
+            assert.match(row[1].textContent,en?/confirm.*Retry.*remove/i:/\u786e\u8ba4.*\u91cd\u8bd5.*\u79fb\u9664/);
+            id="ok";row[3].onclick();await new Promise(setImmediate);
+            assert.equal(list.ready(),true);
+            assert.equal(list.rows(false)[0].dataset.failed,undefined);
+            assert.equal(live.children.length,0);
+        """)
+
+
 if __name__ == "__main__":
     unittest.main()

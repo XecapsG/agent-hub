@@ -21,6 +21,7 @@ import sys
 import time
 
 from .config import ROOT, load_config
+from .files import opened
 from .health import reference
 from .metering import studio
 from .store import Store
@@ -75,8 +76,11 @@ def encoded(path):
 
 def owner(folder, home, names, base=None):
     """The project of a session folder. None: begun in the home folder or in /tmp, so the working folder decides."""
-    places = {encoded(home/name): label for name, label in names.items()}
-    places[encoded(BUILT_IN["host"].folder)] = HOST_LEDGER
+    places = {encoded(BUILT_IN["host"].folder): HOST_LEDGER}
+    for name, label in names.items():
+        key = encoded(home/name)
+        if home/name != BUILT_IN["host"].folder:
+            places[key] = label if places.get(key, label) == label else UNKNOWN
     for start in sorted(places, key=len, reverse=True):
         if folder == start or folder.startswith(start+"-"):  # Worktrees and subfolders included.
             return places[start]
@@ -92,6 +96,10 @@ def place(cwd, root, names):
 def files(home, onerror=None):
     """Every session file with its state, the latest first. Links are not followed."""
     base, found = home/".claude/projects", []
+    if base.parent.is_symlink() or base.is_symlink():
+        if onerror:
+            onerror(OSError("linked session folder"))
+        return []
     for folder, _, names in os.walk(base, onerror=onerror):
         if Path(folder) == base:  # No project or session to attribute here.
             continue
@@ -110,11 +118,11 @@ def files(home, onerror=None):
     return [row[1:] for row in sorted(found, key=lambda row: row[0], reverse=True)]
 
 
-def piece(path, inode, offset, marker):
+def piece(home, path, info, offset, marker):
     """Answers from the next part of a file: rows, unreadable lines, new offset. A line still being written waits."""
     rows, bad, start = {}, 0, offset
-    with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC), "rb") as handle:
-        if os.fstat(handle.fileno()).st_ino != inode:
+    with opened(home, path.relative_to(home)) as handle:
+        if not os.path.samestat(os.fstat(handle.fileno()), info):
             return [], 0, None  # Replaced since the folder was read. The next pass takes the new file.
         # A session can be cut and grow again between passes. Check only the
         # last counted answer, using the same permitted fields as the ledger.
@@ -190,8 +198,8 @@ def collect(store, home, names=NAMES, pause=PAUSE, root=None):
         project, session = owner(parts[0], root, names, home), Path(parts[1]).stem
         while True:
             try:
-                rows, bad, end = piece(path, info.st_ino, done, marker)
-            except OSError:
+                rows, bad, end = piece(home, path, info, done, marker)
+            except (OSError, ValueError):
                 end = None
             if end is None:
                 left += 1

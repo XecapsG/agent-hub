@@ -1,4 +1,15 @@
+import {serverNow,syncClock} from "./clock.js";
 import {formats,many,say,tr} from "./lang.js";
+// Fold only for comparison. Keep the original path or id for opening a result.
+export function searchFor(query){
+  const fold=text=>text.normalize("NFKC").toLowerCase();
+  const words=fold(query).split(/\s+/).filter(Boolean);
+  if(!words.length)return ()=>true;
+  return values=>{
+    const text=fold(values.join(" "));
+    return words.every(word=>text.includes(word));
+  };
+}
 export const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 export const empty = (msg,art="") => art ?
   '<div class="empty art"><img src="/img/'+esc(art)+'.webp" alt="" width="400" height="300" loading="lazy"><p>'+esc(msg)+'</p></div>' :
@@ -12,7 +23,7 @@ const knownTime=at=>Number.isFinite(at)&&at>=Date.UTC(1971,0,1)/1000&&at<=8.64e1
 export const when = at => !knownTime(at) ? tr`time unknown` : formats.exact.format(at*1000);
 export function age(at) {
   if (!knownTime(at)) return tr`unknown`;
-  const n = Date.now()/1000-at;
+  const n = serverNow()/1000-at;
   if (n < -30) return tr`wrong time`;
   const seconds = Math.max(0,n);
   if (seconds<60) return tr`${Math.floor(seconds)} s ago`;
@@ -30,16 +41,16 @@ const seen=at=>when(at)+' · '+age(at);
 export const aged=at=>!knownTime(at)?`title="${esc(when(at))}"`:`data-aged="${Number(at)}" title="${esc(seen(at))}"`;
 // A number that was measured. The server says until when it counts (`until`). After that it is dimmed and says so, also on a page that
 // is only left open: tick() looks at the clock.
-export const isOld=q=>!q||!!q.old||q.until<=Date.now()/1000;
+export const isOld=q=>!q||!!q.old||q.until<=serverNow()/1000;
 export const holds=q=>`data-until="${q.old?0:Number(q.until)}"${isOld(q)?" data-old":""}`;
 export const stale=()=>`<i class="stale"> · ${tr`old reading`}</i>`;
 export const reading=(q,html)=>{
   const reset=q.left!=null&&q.reset;
-  if(reset&&reset<=Date.now()/1000)return "—";
+  if(reset&&reset<=serverNow()/1000)return "—";
   return `<span ${holds(q)}${reset?` data-renew="${Number(reset)}"`:""}>${html}${stale()}</span>`;
 };
 // What the computer measures itself comes every few seconds. After three minutes it says nothing about now.
-export const sampled=(at,limit=180)=>({until:at&&at<=Date.now()/1000+30?at+limit:0});
+export const sampled=(at,limit=180)=>({until:at&&at<=serverNow()/1000+30?at+limit:0});
 export function statePill({state,activityCode="unknown"},at,limit){
   return '<span class="pill" data-original="'+esc(state)+'" data-code="'+esc(activityCode)+'" data-state="'+esc(activityCode)+'" data-signal="'+esc(at)+'" data-limit="'+esc(limit)+'">'+esc(say(state))+'</span>';
 }
@@ -52,15 +63,17 @@ export function tick(){
   for(const el of document.querySelectorAll("[data-aged]"))el.title=seen(Number(el.dataset.aged));
   for(const el of document.querySelectorAll("[data-until]"))el.toggleAttribute("data-old",isOld({until:Number(el.dataset.until)}));
   for(const el of document.querySelectorAll("[data-renew]")){
-    if(Number(el.dataset.renew)<=Date.now()/1000)el.replaceWith("—");
+    if(Number(el.dataset.renew)<=serverNow()/1000)el.replaceWith("—");
   }
   document.querySelectorAll("[data-signal]").forEach(el=>{
-    const delta=Date.now()/1000-Number(el.dataset.signal);
+    const delta=serverNow()/1000-Number(el.dataset.signal);
     const old=delta < -30 || delta >= Number(el.dataset.limit);
     el.dataset.state=old?"unknown":el.dataset.code;
     el.textContent=say(old?"Unknown":el.dataset.original);
   });
 }
+export const contextPercent=s=>s.used!=null&&s.size?100*s.used/s.size:null;
+export const hours=s=>s<5400?tr`${Math.round(s/60)} min`:s<36000?tr`${(s/3600).toFixed(1)} h`:tr`${Math.round(s/3600)} h`;
 export const bytes = n => {
   if(n == null) return tr`unknown`;
   let i=0, v=Math.abs(n);
@@ -95,13 +108,19 @@ export function notice(message){ document.querySelector("#notice").textContent=m
 // An answer that does not come gets one plain sentence, whatever the browser calls it. `away` says that asking again can help.
 const away=()=>Object.assign(new Error(tr`The server is not answering.`),{away:true});
 // A bad network does not refuse, it keeps silent. After this long the page says so instead of waiting for minutes.
-export const patience=(ms=30000)=>AbortSignal.timeout?.(ms);
+export const patience=(ms=30000)=>{
+  if(AbortSignal.timeout)return AbortSignal.timeout(ms);
+  const timer=new AbortController();
+  setTimeout(()=>timer.abort(new DOMException("Timed out","TimeoutError")),ms);
+  return timer.signal;
+};
 export const reach=request=>request.catch(err=>{throw err.name==="AbortError"?err:away();});
 // How many seconds the clock of this device is ahead of the server's, by the last answer.
 export let ahead=0;
-export async function answer(request,failed=tr`Could not load`){
-  const response=await reach(request),sent=Date.parse(response.headers?.get("Date"));
-  if(sent)ahead=(Date.now()-sent)/1000;
+export async function answer(request,failed=tr`Could not load`,started=Date.now()){
+  const response=await reach(request);
+  syncClock(response,started);
+  ahead=(Date.now()-serverNow())/1000;
   // A server that restarts, or the way to it, may send half an answer or an empty page.
   const value=await response.json().catch(err=>{if(err.name==="AbortError")throw err;if(response.ok||response.status>=500)throw away();return {};});
   if(!response.ok){

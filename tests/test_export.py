@@ -142,6 +142,37 @@ runpy.run_module("demo.record", run_name="__main__")
 
 
 class Destination(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_demo_reuses_a_port_without_clearing_real_drafts(self):
+        script = """
+const vm=require("node:vm"),source=require("node:fs").readFileSync("demo/page/demo.js","utf8");
+const store=()=>({getItem(k){return this[k]},setItem(k,v){this[k]=v},removeItem(k){delete this[k]}});
+const localStorage=store(),sessionStorage=store(),draft="agents-unsent/one/host";
+localStorage.setItem(draft,"keep");
+sessionStorage.setItem("agents-window","one");
+const open=(run,tab=sessionStorage)=>{
+  const dataset={hub:"agents"};
+  vm.runInNewContext(source,{START:{run,now:1},document:{documentElement:{dataset}},localStorage,sessionStorage:tab,addEventListener(){}});
+  return dataset.hub;
+};
+for(const run of ["first","second"]){
+  const hub=open(run);
+  if(localStorage[draft]!=="keep"||sessionStorage["agents-window"]!=="one")throw Error("lost a real draft");
+  const key=hub+"-unsent/one/host";
+  if(localStorage[key])throw Error("old demo draft");
+  localStorage.setItem(key,"trial");
+}
+// Another tab still has the old mini window. A reload of the same run must preserve it.
+const other=store(),mini=open("second",other)+"-floating";
+other.setItem(mini,"open");
+open("second",other);
+if(!other[mini])throw Error("lost the mini window on reload");
+open("third");
+open("third",other);
+if(other[mini])throw Error("previous demo mini window came back");
+"""
+        subprocess.run([shutil.which("node"), "-e", script], cwd=ROOT, check=True, timeout=10)
+
     def test_a_foreign_folder_is_left_alone(self):
         with tempfile.TemporaryDirectory() as folder:
             place = Path(folder)

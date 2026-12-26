@@ -28,6 +28,24 @@ class DeskPermissionTests(unittest.TestCase):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.store = Store(self.folder/"hub.sqlite3")
 
+    def test_controller_role(self):
+        from controller import stand_in
+        for prompt in (desk.ROLE, stand_in.ROLE):
+            self.assertIn("only holder of that role", prompt)
+
+    def test_decision_pointers(self):
+        role = desk.role("host")
+        for hint in ("--run", "--why", "#settings/cloud"):
+            with self.subTest(hint=hint):
+                self.assertTrue(hint in role)
+
+    def test_first_read_waits_for_permission_to_delegate(self):
+        for name in ("project.md", "start.md"):
+            with self.subTest(name=name):
+                note = (desk.BRIEFS/name).read_text()
+                self.assertIn("open no other agent before the owner has answered", note)
+                self.assertNotIn("Give long reading to a helper", note.split("owner has answered")[0])
+
     def test_desk_command_uses_auto_mode_no_prompts_and_refuses_admin_tools(self):
         seat = desk.Desk("host", self.store)
         seat.applied, seat.engine = seat.wanted()

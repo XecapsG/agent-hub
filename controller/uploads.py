@@ -70,7 +70,7 @@ def prune(store):
 def check_space(db, size):
     used = db.execute("SELECT coalesce(sum(size),0) FROM uploads").fetchone()[0]
     if used+size > QUOTA:
-        raise Problem(413, "Attachments on the server have reached 20 GB. Ask the controller to clean up before you upload more.")
+        raise Problem(413, "This file would exceed the 20 GB attachment limit. Ask the controller to check storage.")
 
 
 def save(store, target, name, size, source):

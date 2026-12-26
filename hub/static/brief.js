@@ -1,6 +1,7 @@
 // Brief: one page per workspace. Three lines for the owner, everything else folded, one file for a successor.
+import {serverNow} from "./clock.js";
 import {english,large,many,roundPercent,say,starter,tr} from "./lang.js";
-import {ago as told,api,esc,reading,scrollStrip,when} from "./ui.js";
+import {ago as told,api,contextPercent,esc,hours,reading,scrollStrip,when} from "./ui.js";
 import {sayThis} from "./floating.js";
 import {reportLinks} from "./reports.js";
 import {providers,targets} from "./targets.js";
@@ -18,7 +19,7 @@ function lines(d){
   const q=d.questions,none=d.brief||d.lines.from?tr`Not written.`:tr`Not written yet.`;
   const mine=q.problem?esc(say(q.problem)):q.total?tr`${q.total} ${many(q.total,"thing needs","things need")} your decision${q.items[0].waits?tr`, and work is waiting for it`:""}${q.total>1?tr`. Most urgent: `:tr`: `}${toRead(q.items[0].question,q.items[0].seat||d.space)}`:tr`Nothing for you to do right now.`;
   return `<dl class="bf-lines"><div><dt>${tr`Now`}</dt><dd>${d.lines.now?toRead(starter(d.lines.now),d.space):none}</dd></div><div><dt>${tr`Next step`}</dt><dd>${d.lines.next?toRead(starter(d.lines.next),d.space):none}</dd></div>
-    <div class="${q.total?"mine":""}"><dt>${tr`For you`}</dt><dd>${mine}${q.total?go("briefing/decide/"+d.space,tr`Answer →`,"bf-answer"):""}</dd></div></dl>`;
+    <div class="${q.total?"mine":""}"><dt>${tr`For you`}</dt><dd>${mine}${q.total?go("briefing/decide/"+d.space+(q.items[0].id?"/"+q.items[0].id:""),tr`Answer →`,"bf-answer"):""}</dd></div></dl>`;
 }
 export const freshly=(d,age=told)=>esc(say(d.running)).replace(/\[(\d+)\]/g,(_,at)=>age(Number(at)));
 const fresh=d=>`<p class="bf-fresh" data-behind="${d.behind}"><span>${freshly(d)}${d.brief?"":{board:tr` The two lines above come from the task board.`,todo:tr` The two lines above come from the to-do list.`,report:tr` The first line is the latest report.`}[d.lines.from]||""}</span>${
@@ -50,22 +51,22 @@ function seen(d){
       list(w.working.map(t=>`<b>${own(t.title||t.id)}</b>${esc(t.owner||tr`nobody named`)} · ${told(t.at)}`))+`<p>${count(Object.keys(kinds),tr`, `)}</p>`+go("tasks/"+d.space,tr`See the task list →`)]:
       [w.total?tr`${w.total} ${many(w.total,"entry","entries")} in 7 days`:tr`No entries`,"<p>"+tr`This workspace has no task board.`+"</p>"+go("tasks/"+d.space,tr`See reports and marks →`)];
   })+add(tr`Latest reports`,d.reports,r=>[r.length?`<span class="bf-cut">${own(r[0].title)}</span><span class="bf-at">· ${told(r[0].at)}</span>`:tr`None`,
-    list(r.map(i=>`${own(i.title)} · ${told(i.at)}${reportLinks(i,d.space)}`))+go("briefing/reports/"+d.space,tr`See reports →`)]
+    list(r.map(i=>`${i.id?go("briefing/reports/"+d.space+"/"+i.id,own(i.title)):own(i.title)} · ${told(i.at)}${reportLinks(i,d.space)}`))+go("briefing/reports/"+d.space,tr`See reports →`)]
   )+add(tr`Your latest answers`,d.answers,a=>[a.length?told(a[0].at):tr`None`,list(a.map(i=>`${toRead(i.question,i.seat||d.space)} <b>${reply(i)}</b>${told(i.at)}`))]
   )+add(tr`Quota`,d.quota,q=>{
     const all=Object.entries(q).filter(([,a])=>"left" in a),name=k=>makers[k]||esc(k),b=q.deepseek?.balance;
     const money=b?[`<b>DeepSeek</b>${reading(b,tr`balance`+" "+[b,...b.others||[]].map(m=>esc(m.sign)+m.total.toFixed(2)).join(" + "))} · ${tr`read ${told(b.at)}`}`]:[];
-    return [all.map(([k,a])=>`${name(k)} ${a.reset&&a.reset*1000<=Date.now()?tr`out of date`:reading(a,tr`${roundPercent(a.left)}% left`)}`).join(" · ")||tr`unknown`,
+    return [all.map(([k,a])=>`${name(k)} ${a.reset&&a.reset*1000<=serverNow()?tr`out of date`:reading(a,tr`${roundPercent(a.left)}% left`)}`).join(" · ")||tr`unknown`,
       list([...all.map(([k,a])=>`<b>${name(k)}</b>${reading(a,tr`${a.left}% left`)} · ${a.reset?tr`resets ${esc(when(a.reset))}`:tr`reset time unknown`} · ${told(a.at)}${a.manual?tr` entered by hand`:tr` read`}`),...money],"ul",tr`No reading.`)];
   })+add(tr`Version`,d.git,g=>[g.dirty==null?esc(say(g.state)||tr`unknown`):g.dirty?tr`${g.dirty} uncommitted`:tr`All committed`,
     list([tr`Folder ~/${esc(g.folder)}`,g.branch&&tr`Branch ${esc(g.branch)}`,g.commit?(g.subject?tr`Last commit ${told(g.commit)}: ${esc(g.subject)}`:tr`Last commit ${told(g.commit)}`):esc(say(g.state)||tr`Status unknown`),
       g.dirty!=null&&tr`${g.dirty} uncommitted ${many(g.dirty,"change","changes")}`,g.at?tr`read ${told(g.at)}`:tr`not read yet`].filter(Boolean))]
   )+add(tr`Controller’s session`,d.session,s=>{
     if("began" in s)return [tr`Codex standing in`,list([s.began?tr`Codex has been standing in since ${told(s.began)}`:tr`You asked Codex to stand in. It has not started yet`])];
-    const known=s.used&&s.size;
-    return [`${esc(s.model)} · ${known?tr`${roundPercent(100*s.used/s.size)}% of context used`:tr`context unknown`}`,
+    const part=contextPercent(s),known=part!=null;
+    return [`${esc(s.model)} · ${known?tr`${roundPercent(part)}% of context used`:tr`context unknown`}`,
       list([tr`${esc(s.model)}, reasoning effort ${esc(s.effort)}`,known?tr`Context ${tokens(s.used)}, compacted at ${tokens(s.size)}`:tr`context unknown`,s.at?tr`last active ${told(s.at)}`:tr`no recorded activity`,
-        worn(s.health,"worked",()=>tr`Worked`,n=>tr`${(n/3600).toFixed(1)} h`),worn(s.health,"compactions",()=>tr`Context compacted`,n=>tr`${n} ${many(n,"time","times")}`)])+go("tasks/sessions",tr`See all sessions →`)];
+        worn(s.health,"worked",()=>tr`Worked`,hours),worn(s.health,"compactions",()=>tr`Context compacted`,n=>tr`${n} ${many(n,"time","times")}`)])+go("tasks/sessions",tr`See all sessions →`)];
   });
 }
 

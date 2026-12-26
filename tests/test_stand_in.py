@@ -103,6 +103,72 @@ class StandInTests(unittest.TestCase):
             desk.events = ClockQueue(clock, step=step)
         return desk
 
+    def test_return_keeps_a_receipt_delayed_by_a_busy_database(self):
+        store = self.seated_codex(state="ending")
+        stand = self.make_stand_in(store)
+        number = stand.log.add("owner", "Check files")
+        stand.log.claim()
+        with patch.object(stand.log, "settle", return_value=False):
+            stand.log.arrived(number)
+        stand.say("Checked", True)
+        stand.briefed = True
+        with self.assertRaises(shifts.Relieved):
+            stand.finish()
+        store.take()
+        self.assertFalse(stand.log.open())
+        self.assertEqual(handover.unanswered(stand.log, time.time()+1), "")
+
+    def test_answer_and_return_brief_can_have_the_same_words(self):
+        store = self.seated_codex(state="ending")
+        stand = self.make_stand_in(store)
+        stand.log.arrived(stand.log.add("owner", "Check tests"))
+        stand.say("All passed", True)
+        stand.final = ""
+        stand.heed("All passed")
+        stand.completed({"status": "completed"})
+        with self.assertRaises(shifts.Relieved):
+            stand.give_back(brief=stand.final)
+        self.assertNotIn("These messages were taken and not answered", handover.returning(store, "host", store.take()))
+
+    def test_saved_brief_survives_restart_without_answering_the_owner(self):
+        store = self.seated_codex(state="ending")
+        stand = self.make_stand_in(store)
+        stand.log.arrived(stand.log.add("owner", "Finish the review"))
+        stand.final = ""
+        stand.heed("Tests pending")
+        stand.completed({"status": "completed"})
+        # The seat dies between posting the brief and changing duty.
+        restarted = self.make_stand_in(store)
+        restarted.begin({}, [])
+        self.assertEqual(handover.unanswered(stand.log, time.time()+1), "> Finish the review")
+        self.assertEqual(restarted.final, "Tests pending")
+        with self.assertRaises(shifts.Relieved):
+            restarted.finish()
+        self.assertFalse(restarted.child.written)
+        self.assertEqual(store.take()["brief"], "Tests pending")
+
+    def test_restart_after_quota_failure_shows_failure_once(self):
+        store = self.seated_codex(state="ending")
+        stand = self.make_stand_in(store)
+        number = stand.log.add("owner", "Check files")
+        stand.log.arrived(number)
+        stand.say("Checking", False)
+        turns = [{"status": "failed", "error": {"codexErrorInfo": "usageLimitExceeded"}, "items": [
+            {"type": "userMessage", "clientId": f"message-{number}"},
+            {"type": "agentMessage", "phase": "commentary", "text": "Checking"}]}]
+        for _ in range(2):
+            self.make_stand_in(store).begin({}, turns)
+        rows = stand.log.rows("m.author='codex'", (), "ASC", 5)
+        self.assertEqual(sum(stand_in.WRONG["usageLimitExceeded"] in row["text"] for row in rows), 1)
+        self.assertEqual(handover.unanswered(stand.log, time.time()+1), "> Check files")
+
+    def test_all_short_voice_orders_in_one_turn_reach_the_next_controller(self):
+        log = self.make_stand_in(self.seated_codex()).log
+        orders = [f"Review part {n}" for n in range(12)]
+        for text in orders:
+            log.arrived(log.add("owner", text))
+        self.assertEqual(handover.unanswered(log, time.time()+1).splitlines()[::2], ["> "+s for s in orders])
+
     def test_restarted_stand_in_warns_of_possible_redelivery(self):
         desk = self.make_stand_in(self.seated_codex())
         with patch.object(desk, "say_to", return_value="turn") as send:
@@ -232,6 +298,18 @@ class StandInTests(unittest.TestCase):
                            [("owner", "Check files", 10, 1, 10, None), ("agent", "Reading", 11, 0, None, "claude"),
                             ("owner", "Reminder", 12, 1, 12, "hub")])
         self.assertEqual(handover.unanswered(log, 20), "> Check files")
+
+    def test_opening_distinguishes_stopped_helpers_from_independent_workers(self):
+        store = fresh_store(self.folder/"helpers.sqlite3")
+        with store.db(True) as db:
+            db.executemany("INSERT INTO helpers(seat,ident,kind,title,started,ended) VALUES(?,?,'worker',?,10,25)",
+                           [("host", "one", "Files"), ("other", "two", "Private")])
+        place = {"files": self.folder, "branch": "acting/host-1", "at": 30, "source": "", "tmp": self.folder, "added": 0}
+        with patch.object(handover, "brief", return_value="One question is open."):
+            note = handover.opening(store, "host", {"id": 1, "at": 20}, place)
+        self.assertIn("1 helper", note)
+        self.assertNotIn("Private", note)
+        self.assertIn("One question is open.", note)
 
     def test_return_names_only_helpers_of_this_chat(self):
         store = fresh_store(self.folder/"chat.sqlite3")

@@ -19,7 +19,7 @@ from .readonly import file_state
 from .signs import workers
 from .names import room
 from .store import Problem
-from .system import timestamp
+from .system import project_time
 from .targets import shown, workspaces
 from .work import plain
 
@@ -42,7 +42,7 @@ def digest(data, space):
     for event in data.get("events", ()):
         if not isinstance(event, dict) or not isinstance(event.get("taskId"), str) or not isinstance(event.get("by"), str):
             continue
-        uid, at = event["taskId"], timestamp(event.get("at"))
+        uid, at = event["taskId"], project_time(event.get("at"))
         if at:
             signs[uid, event["by"]] = max(signs.get((uid, event["by"]), 0), at)
             if event.get("kind") == "done":
@@ -59,7 +59,7 @@ def digest(data, space):
     notes = []
     for task in data["tasks"]:
         if isinstance(task, dict) and (task.get("role") == "management" or task.get("id") == extra(space).manager):
-            note = {"at": timestamp(task.get("updatedAt")), "text": plain(task.get("summary"), 320), "next": plain(task.get("next"), 320)}
+            note = {"at": project_time(task.get("updatedAt")), "text": plain(task.get("summary"), 320), "next": plain(task.get("next"), 320)}
             if note["at"] and (note["text"] or note["next"]):
                 notes.append(note)
     return rows, sorted(notes, key=lambda n: -n["at"])
@@ -136,7 +136,7 @@ def helped(store, cfg, space, seen, help, now, board=None):
         # A review with no separate ticket belongs beside its parent, but is not work by the parent owner.
         if kind in seen:
             seen[kind] = {crew.ticket(i, ids) for i in seen[kind] if i and (i in ids or not crew.REVIEW.fullmatch(i))}
-    crew.match(help, board, seen)
+    crew.match(help, board, seen, now)
     return {**seen, "helper": {t["id"] for h in help if crew.helping(h, now) for t in h["tasks"]}}
 
 
@@ -221,22 +221,27 @@ def tasks(store, cfg, space, now, seen, *, board=None, asked=None):
     return found, next((n for n in notes if n["at"] <= now+AHEAD), None)
 
 
-def hub(store, cfg, now, latest=False):
+def hub(store, now, latest=False):
     """Next to the list of the host: reports, and the owner's messages whose work the controller named in words of its own."""
     low, high = now-RECENT, now+AHEAD
-    with store.db() as db:
-        rows = db.execute("SELECT id,title,at,link,links FROM (SELECT id,title,at,link,links FROM reports WHERE space='host' ORDER BY id DESC LIMIT ?) "
-                          "WHERE at>? AND at<=? ORDER BY at DESC,id DESC"+(" LIMIT 1" if latest else ""), (reports.PAGE, low, high)).fetchall()
+    with todos.snapshot(store) as db:
+        limit = 1 if latest else reports.PAGE
+        rows = db.execute("SELECT id,title,at,link,links FROM reports WHERE space='host' AND at>? AND at<=? "
+                          "ORDER BY at DESC,id DESC LIMIT ?", (low, high, limit)).fetchall()
         shown = [{"kind": "report", "id": str(r["id"]), "title": r["title"], "at": r["at"], "link": r["link"], "links": reports.linked(r)} for r in rows]
-        msgs = db.execute("SELECT id,at FROM (SELECT id,at FROM seat_messages WHERE seat='host' AND role='owner' AND author IS NULL ORDER BY id DESC LIMIT ?) "
-                          "WHERE at>? AND at<=? ORDER BY at DESC,id DESC", (reports.PAGE, low, high)).fetchall()
+        # Limit marks, not chat traffic. A host todo already has its own entry in the list.
+        msgs = db.execute("""SELECT m.id,m.at,n.understood FROM seat_messages m INDEXED BY seat_origin
+            LEFT JOIN message_notes n ON n.message=m.id
+            WHERE m.seat='host' AND m.role='owner' AND m.author IS NULL AND m.at>? AND m.at<=?
+            AND (n.understood<>'' OR EXISTS (SELECT 1 FROM task_origins WHERE space='host' AND message=m.id))
+            AND NOT EXISTS (SELECT 1 FROM todo_log WHERE message=m.id AND todo IS NOT NULL)
+            AND NOT EXISTS (SELECT 1 FROM task_origins WHERE space='host' AND message=m.id
+                            AND task GLOB 'T[1-9]*' AND substr(task,2) NOT GLOB '*[^0-9]*')
+            ORDER BY m.at DESC,m.id DESC LIMIT ?""", (low, high, limit)).fetchall()
         if msgs:
             ids = [m["id"] for m in msgs]
             marks = ",".join("?"*len(ids))
-            notes = {r["message"]: r["understood"] for r in db.execute(f"SELECT message,understood FROM message_notes WHERE message IN ({marks})", ids)}
             origins = db.execute(f"SELECT task,message FROM task_origins WHERE space='host' AND message IN ({marks}) ORDER BY message,task", ids).fetchall()
-            # A message that belongs to a host todo via todo_log is already on the todo list, just like task_origins.
-            tied = {r["message"] for r in db.execute(f"SELECT message FROM todo_log WHERE message IN ({marks}) AND todo IS NOT NULL", ids)}
             by_msg = {}
             for r in origins:
                 by_msg.setdefault(r["message"], []).append(r["task"])
@@ -245,23 +250,15 @@ def hub(store, cfg, now, latest=False):
             if nums:
                 for p in db.execute(f"SELECT id,fields,updated FROM plans WHERE archived=0 AND id IN ({','.join('?'*len(nums))})", nums):
                     fields = json.loads(p["fields"])
-                    at = timestamp(p["updated"])
+                    at = project_time(p["updated"])
                     if collaboration.HOST_STATES.get(fields.get("status")) in collaboration.STATES and at and at <= high:
                         titles[str(p["id"])] = plain(fields.get("title"), room(110)) or str(p["id"])
             for m in msgs:
                 mid = m["id"]
-                if mid in tied:
-                    continue
-                named = by_msg.get(mid, ())
-                if any(todos.IDENT.fullmatch(t) for t in named):
-                    continue
-                names = ", ".join(titles.get(t, t) for t in named)
-                understood = notes.get(mid, "")
-                if names or understood:
-                    shown.append({"kind": "mark", "id": "m"+str(mid), "title": names or understood, "at": m["at"],
-                                  "note": understood if names else ""})
-                    if latest:
-                        break
+                names = ", ".join(titles.get(t, t) for t in by_msg.get(mid, ()))
+                understood = m["understood"] or ""
+                shown.append({"kind": "mark", "id": "m"+str(mid), "title": names or understood, "at": m["at"],
+                              "note": understood if names else ""})
     shown.sort(key=lambda i: -i["at"])
     return shown[:1] if latest else shown
 
@@ -281,8 +278,8 @@ def team(store, space, now):
     return {t.id: helpers.view(store, t.id, now) for t in shown() if space in (t.id, t.parent)}
 
 
-def card(store, cfg, space, now, seen, help=None, *, asked=None, running=0):
-    more = {"items": hub(store, cfg, now, latest=True)} if space == "host" else {}
+def card(store, cfg, space, now, seen, help=None, *, asked=None, running=0, for_report=False):
+    more = {"items": hub(store, now, latest=True)} if space == "host" else {}
     workers = crew.workers.current() if help is not None else ()
     board = read(store, cfg, space, now, workers)
     near = help if help is not None else [h for view in team(store, space, now).values() for h in view["rows"]]
@@ -293,7 +290,9 @@ def card(store, cfg, space, now, seen, help=None, *, asked=None, running=0):
     if asked is not None and space != "host":
         more["board_questions"] = board_questions(board[0], now)
     counts = {kind: sum(t["group"] == kind for t in rows) for kind in GROUPS}
-    today = [t for t in rows if t["group"] == "done" and now-t["at"] < DAY]
+    # The morning report applies its own time range and line limit at publication.
+    today = [t for t in rows if t["group"] == "done" and (for_report or now-t["at"] < DAY)]
+    limit = None if for_report else LINES
     yours = sorted((t for t in rows if "ask" in t), key=lambda t: -t["at"])
     stuck = sorted((t for t in rows if t["group"] == "blocked"), key=lambda t: (WAITS.index(t["waits"]), -t["at"]))
     dropped = counts.pop("dropped")
@@ -302,7 +301,7 @@ def card(store, cfg, space, now, seen, help=None, *, asked=None, running=0):
     # Somebody is there, but has several tasks. That is more than silence and less than a task in work.
     more["unsure"] = sum(t["group"] == "quiet" and "open" in t for t in rows)
     return {**more, "now": present(store, space, note, now), "counts": counts, "total": len(rows)-dropped, "working": rows[:min(FEW, counts["working"])],
-            "yours": len(yours), "calls": yours[:LINES], "today": len(today), "finished": today[:LINES], "stuck": len(stuck), "stops": stuck[:LINES]}
+            "yours": len(yours), "calls": yours[:LINES], "today": len(today), "finished": today[:limit], "stuck": len(stuck), "stops": stuck[:limit]}
 
 
 def guarded(call, *args, **kwargs):
@@ -339,7 +338,7 @@ def summary(store, cfg, now=None, stamp=None, *, for_report=False):
         views = [help[t.id] for t in shown() if (t.parent or t.id) == space and t.id in help]
         near = [h for view in views for h in view["rows"]]
         found = guarded(card, store, cfg, space, now, signals(store, space, help[space], now), near,
-                        asked=(handled, later, named.get(space, {})))
+                        asked=(handled, later, named.get(space, {})), for_report=for_report)
         if "problem" in found:  # Without its board the workers are still known.
             found["crew"] = crew.join(space, crew.workers.current(), (), (), near, now)
         found["crew"]["omitted"] = sum(view["running"] for view in views)-sum(h["ended"] is None for h in near)
@@ -359,7 +358,7 @@ def listed(store, cfg, space, stamp=None, now=None):
         help = team(store, space, now)
         board = read(store, cfg, space, now)
         seen = helped(store, cfg, space, signals(store, space, help[space], now), [h for view in help.values() for h in view["rows"]], now, board[0])
-        return {"tasks": tasks(store, cfg, space, now, seen, board=board)[0], **({"items": hub(store, cfg, now)} if space == "host" else {})}
+        return {"tasks": tasks(store, cfg, space, now, seen, board=board)[0], **({"items": hub(store, now)} if space == "host" else {})}
     result = {"space": space, **guarded(rows)}
     mark = deliveries.fingerprint(result)
     # An open page asks again and again. An unchanged list is not sent again.

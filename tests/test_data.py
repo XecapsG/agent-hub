@@ -50,6 +50,11 @@ class DataTests(unittest.TestCase):
                 self.assertEqual(conflict.exception.status, 409)
                 self.assertNotEqual(self.api(path, dict(data, key="next")), first)
 
+    def test_partial_surrogate_is_rejected_before_storage(self):
+        from hub.store import Problem, string
+        with self.assertRaises(Problem):
+            string("\ud800", 10)
+
     def test_old_request_page_cannot_reopen_a_closed_request(self):
         from hub.store import Problem, REQUEST_FIELDS
         item = self.api("requests", dict.fromkeys(REQUEST_FIELDS, "Review"))
@@ -63,6 +68,10 @@ class DataTests(unittest.TestCase):
             change(REQUEST_STATES[1])
         self.assertEqual(conflict.exception.status, 409)
         self.assertEqual(self.store.requests(), before)
+        item["id"] += 1
+        with self.assertRaises(Problem) as missing:
+            change(REQUEST_STATES[1])
+        self.assertEqual(missing.exception.status, 404)
 
     def test_page_choices_survive_a_save_and_reload(self):
         def choices(source, name):
@@ -111,6 +120,8 @@ class DataTests(unittest.TestCase):
             self.assertEqual(self.api("brief/host")["quota"]["deepseek"]["balance"], data["balance"])
 
     def test_every_project_offered_for_entry_can_be_saved(self):
+        with self.assertRaises(ValueError):
+            targets.built_in(dict(id="lab", folder="lab", title="Lab", links=[{"label": "Lab", "url": "https://example.com"}]*7))
         usage.save_sample(self.store, {"codex": {"rows": [usage.Counter("one", "Former", 20)]}}, {}, ["Lab", usage.UNKNOWN], NOW)
         data = self.api("usage")
         self.assertIn("Lab", data["projects"])

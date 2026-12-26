@@ -4,12 +4,12 @@ import fs from "node:fs";
 import vm from "node:vm";
 const [,,folder,place]=process.argv,ends=JSON.parse(fs.readFileSync(place)),out={different:[],unanswered:[],compared:0,asked:0};
 const store=()=>{const kept={};return {getItem:k=>kept[k]??null,setItem(k,v){kept[k]=String(v);},removeItem(k){delete kept[k];}};};
-async function page(language){
+async function page(language,pathname="/a/index.html",shared={}){
   class Thing{get src(){return "";}set src(_){} get innerHTML(){return "";}set innerHTML(_){}}
   const asked=[],world={console,URL,Response,ReadableStream,TextEncoder,TextDecoder,DOMException,AbortSignal,atob,Uint8Array,Date,setTimeout,Intl,WeakMap,
-    setInterval(){},history:{pushState(){},replaceState(){}},localStorage:store(),sessionStorage:store(),name:"",HTMLImageElement:class extends Thing{},Element:class extends Thing{},
-    HTMLFormElement:class{},CanvasRenderingContext2D:class{getImageData(){}},location:{reload(){}},
-    document:{documentElement:{lang:language==="en"?"en":"zh-CN"},addEventListener(){}},
+    setInterval(){},history:{pushState(){},replaceState(){}},localStorage:shared.localStorage||store(),sessionStorage:shared.sessionStorage||store(),name:"",HTMLImageElement:class extends Thing{},Element:class extends Thing{},
+    HTMLFormElement:class{},CanvasRenderingContext2D:class{getImageData(){}},location:{pathname,reload(){}},
+    document:{documentElement:{dataset:{hub:"demo-hub"},lang:language==="en"?"en":"zh-CN"},addEventListener(){}},
     fetch:async path=>{asked.push(path);return fs.existsSync(folder+"/"+path)?new Response(fs.readFileSync(folder+"/"+path)):new Response("",{status:404});}};
   world.globalThis=world.self=world;world.origin="http://demo";
   vm.createContext(world);
@@ -75,6 +75,15 @@ for(const [language,docs] of Object.entries(ends)){
   }
   await call("/api/look",{shine:50,picks:{host:{id:"star-sea",day:1}}});
   if((await call("/api/look",{picks:{host:null}})).choice.shine!==50)out.unanswered.push("the look is not kept");
+  world.localStorage.setItem("probe","kept");
+  const other=await page(language,"/b(1/index.html",world);
+  if(other.ALONE.story.journal.length)out.different.push("another folder read the first journal");
+  if(other.document.documentElement.dataset.hub===world.document.documentElement.dataset.hub)out.different.push("shared draft keys");
+  if(world.localStorage.getItem("probe")!=="kept")out.different.push("lost an unrelated key");
+  other.ALONE.again();
+  new RegExp(other.document.documentElement.dataset.hub);
+  const back=await page(language,"/a/",world);
+  if(!story.journal.length||back.ALONE.story.journal.length!==story.journal.length)out.different.push("lost the first journal");
   await call("/api/engine",{space:"weather",model:"claude-sonnet-5-6",effort:"high"});
   await call("/api/contexts",{space:"host",role:"manager",provider:"claude",size:300000});
   await call("/api/briefing/seen",{until:1});

@@ -228,6 +228,10 @@ class Layout(unittest.TestCase):
         status_sel = {"#status", "header #status", "body>header #status"}
         hw_sel = {"#hardware", "header #hardware", "body>header #hardware"}
         conn_sel = {"#connections", "header #connections", "body>header #connections"}
+        icon_sel = {"#status>[data-icon]", "header #status>[data-icon]"}
+        for width in (390, 730, 730.5, 731, 1060, 1160, 1440):
+            shown = [winning(combined, width, selectors, lambda p: p.get("display")) for selectors in (icon_sel, hw_sel, conn_sel)]
+            self.assertEqual(shown, ["flex", "none", "none"] if width < 731 else ["none", "flex", "flex"], width)
         btn_sel = {"#status button", "header #status button"}
         sig_sel = {"#connections .signal", "header #connections .signal", "header:not([data-bar~=line]) #connections .signal"}
         gap = lambda p: px0(p["gap"]) if "gap" in p else None

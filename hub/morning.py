@@ -158,9 +158,11 @@ def quota(store, now):
     return found
 
 
-def bullets(name, rows):
+def bullets(name, rows, *, first=False):
     more = [f"and {len(rows)-MANY} more"] if len(rows) > MANY+1 else []
-    return ["", f"**{name}**", *("- "+r for r in [*(rows[-MANY:] if more else rows), *more])] if rows else []
+    if more:
+        rows = rows[:MANY] if first else rows[-MANY:]
+    return ["", f"**{name}**", *("- "+r for r in rows+more)] if rows else []
 
 
 def facts(store, cfg, now):
@@ -170,13 +172,28 @@ def facts(store, cfg, now):
     return spaces, quota(store, now)
 
 
+def question_seat(db, space, number, words):
+    # A task may have the same number. Only an exact copy belongs to the asking chat.
+    ask = db.execute("SELECT seat,question FROM asks WHERE id=?", (number,)).fetchone()
+    if ask and asks.workspace(ask["seat"]) == space and " ".join(ask["question"].split()) == words:
+        return ask["seat"]
+
+
 def text(store, day, now, seen):
     """Everything else is read here, so that a caller inside a transaction of its own misses no line."""
     spaces, left = seen
     boards = [(r["space"], r["board_questions"]) for r in spaces if r.get("board_questions")]
     with store.db() as db:
         own = {r["space"]: json.loads(r["lines"]) for r in db.execute("SELECT space,lines FROM mornings WHERE day=?", (day,))}
-    news, open_ = told(store, *span(store, day, now)), asked(store, boards)
+        # Let asked() alone decide if a copied question still waits for the owner.
+        for space, given in own.items():
+            if "waits" in given:
+                given["waits"] = [line for line in given["waits"] if not (
+                    (match := re.fullmatch(AROUND["waits"][0][1], line)) and question_seat(db, space, *match.groups()))]
+                if not given["waits"]:
+                    del given["waits"]
+    since, until = span(store, day, now)
+    news, open_ = told(store, since, until), asked(store, boards)
     parts, silent = [], []
     for row in spaces:
         space = row["space"]
@@ -185,18 +202,21 @@ def text(store, day, now, seen):
             continue  # It closed while the boards were being read.
         name = target.title
         given = own.get(space, {})
-        facts = {"done": [t["title"] for t in row.get("finished", ())], "stuck": [t["title"] for t in row.get("stops", ())]}
+        finished = [t["title"] for t in row.get("finished", ()) if since < t.get("at", until) <= until]
+        facts = {"done": finished, "stuck": [t["title"] for t in row.get("stops", ())]}
         body = []
         for part, title in PARTS.items():
-            rows = [*given.get(part, ()), *(open_.get(space, []) if part == "waits" else [])] if given or part == "waits" else facts.get(part, [])
-            body += bullets(title, rows)
+            rows = given.get(part, facts.get(part, []))
+            if part == "waits":
+                rows = rows + open_.get(space, [])
+            body += bullets(title, rows, first=part in facts)
         body += bullets(NEWS, news.get(space, []))
         if row.get("problem"):  # Silence would read as "nothing new".
             body = ["", BROKEN, *body]
         if not body:
             silent.append(name)
             continue
-        if not given and not row.get("problem"):
+        if not given and any(facts.values()) and not row.get("problem"):
             body = ["", SILENT, *body]
         parts.append("\n".join([f"## {name}", *body]))
     late = [f"{TARGETS[r['space']].title if r['space'] in TARGETS else r['space']}: {r['title']} (promised {clock(r['at'])}{', question '+str(r['ask']) if r['ask'] else ''})" for r in owed(store)]
@@ -205,12 +225,15 @@ def text(store, day, now, seen):
     return "\n".join(["\n".join(head).strip(), "", *("\n\n".join(parts).split("\n")), *(["", "Nothing new: "+", ".join(silent)+"."] if silent else [])]).strip()
 
 
-def rows(report, db=None):
+def rows(report, db=None, at=None):
     """A finished report line by line, so that the page says what this program wrote in its own language, and has the words of each AI
     translated only by those who may read that project (`space`). With `db` a question also names the chat that asked (`seat`): it may have a rule of its own.
     What it does not know is shown as it is."""
-    from .asks import workspace as home
     homes = {t.title: t.id for t in TARGETS.values() if t.kind == "controller"}
+    # A closed project's title can be used again. Leave old words in their original language.
+    if db is not None and at is not None:
+        for project in db.execute("SELECT title FROM projects WHERE at>? AND state IN ('opening','open')", (at,)):
+            homes.pop(project["title"], None)
     space, part, found = None, "", []
     for line in filter(None, report.splitlines()):
         if line.startswith("## "):
@@ -230,17 +253,15 @@ def rows(report, db=None):
             kind, m = next(((kind, m) for kind, form in AROUND.get(part, ()) if (m := re.fullmatch(form, words))), ("line", None))
             row = {"kind": kind, **({k: v for k, v in m.groupdict().items() if v} if m else {"words": words})}
             if db is not None and kind == "ask":
-                # A controller's own line may also start with a task number. Only asked() names another chat.
-                ask = db.execute("SELECT seat,question FROM asks WHERE id=?", (row["number"],)).fetchone()
-                if ask and home(ask["seat"]) == space and " ".join(ask["question"].split()) == row.get("words"):
-                    row["seat"] = ask["seat"]
+                if seat := question_seat(db, space, row["number"], row.get("words")):
+                    row["seat"] = seat
                 else:
                     row = {"kind": "line", "words": words}
             found.append({**row, "space": homes.get(row["name"]) if kind == "owed" else space})
     return found
 
 
-def request(store, space, due, now):
+def request(store, space, due):
     target = TARGETS.get(space)
     if not target or not target.ready:
         return None
@@ -276,7 +297,7 @@ def step(store, cfg, now=None):
     if now < due and not row:
         news = told(store, *span(store, day, now))
         spaces = [r["space"] for r in overview.summary(store, cfg, now)["spaces"] if r["space"] in workspaces() and moved(r, news) and seat.alive(r["space"])]
-        words = [(s, request(store, s, due, now)) for s in spaces]
+        words = [(s, request(store, s, due)) for s in spaces]
         with store.db(True) as db:
             if not db.execute("INSERT INTO morning_days(day,asked) VALUES(?,?) ON CONFLICT(day) DO NOTHING", (day, now)).rowcount:
                 return
