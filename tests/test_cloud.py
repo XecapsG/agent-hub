@@ -102,7 +102,8 @@ class Cloud(unittest.TestCase):
 
     def test_incomplete_exchange(self):
         cloud.action(dict(action="app", file=self.web()), self.back)
-        for reply in (dict(refresh_token="r"), dict(access_token="a"), dict(access_token="a", refresh_token="r", scope=None)):
+        for reply in (dict(refresh_token="r"), dict(access_token="a"), dict(access_token="a", refresh_token="r", scope=None),
+                      dict(access_token="a", refresh_token="r", scope="other")):
             with self.subTest(reply=reply), patch.object(cloud, "oauth", return_value=reply), patch.object(cloud, "request") as drive:
                 cloud.action(dict(action="connect"), self.back)
                 answer = cloud.action(dict(action="return", state=cloud.read("pending")["state"], code="code"), self.back)
@@ -155,6 +156,110 @@ class Cloud(unittest.TestCase):
         self.root = Path(folder.name)
         self.private = self.root/"private"
         self.enterContext(patch.object(cloud, "HOME", self.private))
+
+    def test_private_settings_survive_a_failed_sync(self):
+        self.private.mkdir()
+        self.private.chmod(0o755)
+        cloud.private(self.private)
+        self.assertEqual(self.private.stat().st_mode & 0o777, 0o700)
+        link = self.root/"link"
+        link.symlink_to(self.private)
+        with self.assertRaisesRegex(cloud.Stop, "settings"):
+            cloud.private(link)
+        cloud.save("status", {"good": 1})
+        for calls, good in (([OSError()], 1), ([None, OSError()], 2)):
+            with patch.object(os, "fsync", side_effect=calls), self.assertRaises(OSError):
+                cloud.save("status", {"good": 2})
+            self.assertEqual(cloud.read("status")["good"], good)
+            self.assertEqual(list(self.private.iterdir()), [self.private/"status"])
+
+    def test_only_google_over_https_and_no_repeat_after_lost_write(self):
+        with patch.object(cloud.http.client, "HTTPSConnection") as connect, patch.object(cloud.time, "sleep"):
+            for address in ("https://example.com/", "http://www.googleapis.com/"):
+                with self.assertRaisesRegex(cloud.Stop, "google"):
+                    cloud.request("GET", address)
+            connect.assert_not_called()
+            conn = connect.return_value
+            conn.request.side_effect = OSError()
+            for method, attempts in (("POST", 1), ("GET", 6)):
+                conn.reset_mock()
+                with self.assertRaisesRegex(cloud.Stop, "google"):
+                    cloud.request(method, job.API+"files?q=one")
+                self.assertEqual(conn.request.call_count, attempts)
+                self.assertEqual(conn.request.call_args.args[1], "/drive/v3/files?q=one")
+
+    def test_refresh_cannot_clear_a_new_login(self):
+        epoch = self.sign_in()
+        with patch.object(cloud, "request", return_value=(200, {}, b'{"access_token":"sample"}')):
+            self.assertEqual(cloud.refresh(epoch), "sample")
+        with patch.object(cloud, "oauth", return_value={}), self.assertRaisesRegex(cloud.Stop, "google"):
+            cloud.refresh(epoch)
+        def late(*args, **kwargs):
+            cloud.update(epoch="new")
+            return dict(error="invalid_grant")
+        with patch.object(cloud, "oauth", side_effect=late) as provider:
+            for _ in range(2):
+                with self.assertRaises(cloud.Stop):
+                    cloud.refresh(epoch)
+            provider.assert_called_once()
+        self.assertTrue(cloud.status()["connected"])
+        self.assertTrue(cloud.read("auth"))
+
+    def test_disabled_and_missing_inputs(self):
+        self.assertEqual(job.main(["--unknown"]), 2)
+        with patch.object(job.os, "umask"), patch.object(cloud, "request") as network:
+            cloud.update(enabled=True)
+            self.assertEqual(job.run(), 1)
+            self.assertEqual(cloud.status()["error"], "login")
+            self.sign_in()
+            cloud.update(confirmed=True)
+            for value in (None, "bad"):
+                if value:
+                    cloud.save("key", value)
+                self.assertEqual(job.run(), 1)
+                self.assertEqual(cloud.status()["error"], "restore_key")
+            network.assert_not_called()
+
+    def test_job_lock_never_waits_for_another_job(self):
+        import fcntl
+        with patch.object(fcntl, "flock") as lock, cloud.lock("job", blocking=False):
+            self.assertEqual(lock.call_args.args[1], fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_write_rate_limit_and_permission_error(self):
+        from unittest.mock import Mock
+        with patch.object(cloud.http.client, "HTTPSConnection") as connect, patch.object(cloud.time, "sleep"):
+            conn = connect.return_value
+            conn.getresponse.side_effect = [Mock(status=403, read=lambda: b"rateLimitExceeded"),
+                                            Mock(status=403, read=lambda: b"forbidden")]
+            self.assertEqual(cloud.request("POST", job.API)[2], b"forbidden")
+            self.assertEqual(conn.request.call_count, 2)
+
+    def test_next_copy_and_safe_status(self):
+        self.sign_in()
+        cloud.update(project="old", error="internal")
+        with patch.object(cloud, "datetime") as clock:
+            for hour, day in ((12, 1), (13, 2)):
+                clock.now.return_value = datetime(2026, 1, 1, hour, tzinfo=timezone.utc)
+                status = cloud.status()
+                self.assertEqual(status["next"], datetime(2026, 1, day, 13, tzinfo=timezone.utc).timestamp())
+                self.assertEqual((status["project"], status["error"]), ("", ""))
+        self.assertEqual(cloud.action(dict(action="pause"))["next"], 0)
+        cloud.save("status", "broken")
+        with self.assertRaisesRegex(cloud.Stop, "settings"):
+            cloud.status()
+
+    def test_old_code_and_invalid_settings(self):
+        with patch.object(cloud, "oauth") as provider:
+            for body in (dict(action="unknown"), dict(action="connect", client_id="x"*1025, client_secret="test")):
+                with self.assertRaisesRegex(cloud.Stop, "settings"):
+                    cloud.action(body)
+            provider.assert_not_called()
+            provider.return_value = dict(user_code="AB", device_code="sample", expires_in=60)
+            with patch.object(cloud.time, "time", return_value=1):
+                cloud.action(dict(action="connect", client_id="id", client_secret="test"))
+            self.assertEqual(cloud.read("pending")["poll"], 6)
+            self.assertNotIn("code", cloud.action(dict(action="status")))
+            self.assertNotIn("away", cloud.action(dict(action="status")))
 
     def test_setup_address(self):
         back = "https://hub.example.com/ultra"
@@ -1140,6 +1245,101 @@ class CloudChecks(unittest.TestCase):
         with self.assertRaisesRegex(cloud.Stop, "paused"):
             drive.guard()
 
+    def test_incomplete_drive_listing_stops_before_upload(self):
+        drive = job.Drive("one", 5)
+        with patch.object(drive, "api", return_value=dict(files=[], incompleteSearch=True)), self.assertRaisesRegex(cloud.Stop, "verify"):
+            drive.scan("root")
+        with patch.object(drive, "api", return_value=dict(files=[])), self.assertRaisesRegex(cloud.Stop, "verify"):
+            drive.scan("root", depth=3)
+        with self.assertRaisesRegex(cloud.Stop, "verify"):
+            job.identifier("bad id")
+        with self.assertRaisesRegex(cloud.Stop, "settings"):
+            job.Drive("one", 0)
+
+    def test_recheck_the_root_and_each_file_before_deletion(self):
+        server, local = self.world(["config", "index/a", "snapshots/b"])
+        drive = job.Drive("one", 5)
+        drive.sync(local)
+        mirror = cloud.read("mirror")
+        root = server.files[mirror["root"]]
+        for change in (dict(mimeType="text/plain"), dict(appProperties={}), dict(trashed=True)):
+            with patch.dict(root, change), self.assertRaisesRegex(cloud.Stop, "verify"):
+                drive.check_root(mirror["root"])
+        name = "snapshots/b"
+        uid = mirror["owned"][name]
+        mirror["dropped"] = {name: [uid, *local.pop(name)]}
+        cloud.save("mirror", mirror)
+        api = drive.api
+        for change in (dict(trashed=True), dict(parents=["other"]), dict(name="other"),
+                       dict(appProperties={}), dict(size=1), dict(md5Checksum="other")):
+            def changed(path, *args, **kwargs):
+                reply = api(path, *args, **kwargs)
+                return reply | change if path == "files/"+uid else reply
+            with self.subTest(change=change), patch.object(drive, "api", changed), self.assertRaisesRegex(cloud.Stop, "verify"):
+                drive.sync(local)
+            self.assertFalse(server.removed)
+        drive.quota()
+        drive.sync(local)
+        self.assertEqual(server.removed, ["b"])
+        self.assertEqual(cloud.status()["usage"], server.usage)
+
+    def test_a_lost_upload_reply_needs_the_same_file_id(self):
+        server, local = self.world(["config", "snapshots/a", "index/b"])
+        job.Drive("one", 5).sync(local)
+        name = "snapshots/a"
+        mirror = cloud.read("mirror")
+        uid = mirror["owned"].pop(name)
+        cloud.save("mirror", mirror)
+        parent, = server.files[uid]["parents"]
+        key = [parent, *local.pop(name)]
+        for code, ident in ((404, ""), (410, ""), (308, ""), (201, "other"), (201, uid)):
+            cloud.save("sessions", {name: dict(key=key, url=job.API)})
+            drive = job.Drive("one", 5)
+            send = drive.send
+            def reply(method, *args, **kwargs):
+                if method == "PUT":
+                    return code, {}, json.dumps(dict(id=ident)).encode()
+                return send(method, *args, **kwargs)
+            with patch.object(drive, "send", reply):
+                if ident == uid:
+                    drive.sync(local)
+                else:
+                    with self.assertRaisesRegex(cloud.Stop, "verify"):
+                        drive.sync(local)
+                    self.assertFalse(server.removed)
+        self.assertEqual(server.removed, ["a"])
+
+    def test_only_owned_files_may_be_removed(self):
+        remote = {"old": ["one", 2, "md"], "a": ["a", 1, "a"], "b": ["b", 2, "b"]}
+        mirror = dict(owned={"old": "other"}, dropped={"old": remote["old"]})
+        self.assertEqual(job.removals(mirror, remote, {}), [])
+
+    def test_upload_checks_the_final_reply(self):
+        server, local = self.world(["config"])
+        drive = job.Drive("one", 5)
+        start = (200, {"Location": job.API}, b"")
+        bad = (201, {}, b'{"size":4,"md5Checksum":"wrong","id":"other"}')
+        for replies, reason in (([(500, {}, b"")], "google"), ([start, bad], "verify")):
+            with patch.object(drive, "send", side_effect=replies), self.assertRaisesRegex(cloud.Stop, reason):
+                drive.upload("config", "root", local["config"])
+            self.assertFalse(drive.owned)
+        cloud.save("sessions", {})
+        drive.sync(local)
+        self.assertEqual(server.downloads, 1)
+
+    def test_api_errors_and_pause_during_send(self):
+        self.world([])
+        drive = job.Drive("one", 5)
+        with patch.object(drive, "send", return_value=(500, {}, b"{}")), self.assertRaisesRegex(cloud.Stop, "google"):
+            drive.api("files")
+        with patch.object(cloud, "request", return_value=(401, {}, b"")), self.assertRaisesRegex(cloud.Stop, "google"):
+            drive.send("GET", job.API)
+        with patch.object(job.time, "sleep", side_effect=lambda _: cloud.update(paused=True)):
+            with self.assertRaisesRegex(cloud.Stop, "paused"):
+                drive.send("PUT", job.API, charge=1)
+        with self.assertRaisesRegex(cloud.Stop, "paused"):
+            drive.send("GET", job.API)
+
     def test_duplicate_across_pages(self):
         drive = job.Drive("one", 5)
         item = drive.metadata("config", "root") | dict(id="id", mimeType="text/plain", size=1, md5Checksum="md")
@@ -1486,6 +1686,145 @@ class Sources(unittest.TestCase):
 
     def stage(self, **options):
         return job.stage(self.out,[dict(name="data",path=str(self.source),**options)])
+
+    def test_staging_holds_the_disk_and_checks_the_manifest(self):
+        import fcntl
+        def stage(*args, **kwargs):
+            if kwargs.get("verified"):
+                with job.second.directory_lock(job.DISK) as fd, self.assertRaises(BlockingIOError):
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return 0
+        with (patch.object(job, "stage", stage), patch.object(job.second, "manifest", side_effect=[{}, {"day":"other"}]),
+              self.assertRaisesRegex(cloud.Stop, "source"), job.staged({"sources": []})):
+            pass
+
+    def test_missing_local_repository_with_old_mirror(self):
+        from contextlib import nullcontext
+        cloud.private(cloud.HOME)
+        cloud.save("mirror", {"root": "existing"})
+        with (patch.object(job, "staged", return_value=nullcontext(self.out)), patch.object(job, "REPO", self.root/"repo"),
+              patch.object(job, "restic") as restic, self.assertRaisesRegex(cloud.Stop, "disk")):
+            job.backup({})
+        restic.assert_not_called()
+
+    def test_incomplete_git_tree_scan_blocks_the_bundle(self):
+        import io
+        from unittest.mock import MagicMock
+        entry = b"100644 notes\0"+bytes(20)
+        for first, last, data in ((1, 0, b""), (0, 1, b""), (0, 0, b"id blob 0\n\n"),
+                                  (0, 0, b"id tree 67108865\n"), (0, 0, b"id tree 13\n"+entry[:13]+b"\n")):
+            listing, batch = MagicMock(), MagicMock()
+            listing.__enter__.return_value, batch.__enter__.return_value = listing, batch
+            listing.stdout, batch.stdout = [b"tree id\n"], io.BytesIO(data)
+            listing.wait.return_value, batch.wait.return_value = first, last
+            with patch("subprocess.Popen", side_effect=[listing, batch]), self.assertRaisesRegex(cloud.Stop, "source"):
+                job.check_trees({"cwd": self.root}, 20)
+
+    def test_git_requires_a_full_local_repository(self):
+        metadata = self.source/".git"
+        metadata.symlink_to(self.out)
+        with patch("subprocess.run") as run, self.assertRaisesRegex(cloud.Stop, "source"):
+            job.bundle(self.source, self.out/"copy")
+        run.assert_not_called()
+        metadata.unlink()
+        for status, answer in ((1, b"false"), (0, b"true"), (0, b"false")):
+            with patch("subprocess.run") as run, self.assertRaisesRegex(cloud.Stop, "source"):
+                run.return_value.returncode = status
+                run.return_value.stdout = answer
+                job.bundle(self.source, self.out/"copy")
+            self.assertEqual(run.call_count, 2 if status == 0 and answer == b"false" else 1)
+
+    def test_multi_block_copy_and_bad_database_index(self):
+        import sqlite3
+        path = self.source/"notes"
+        path.write_bytes(b"x"*(1024*1024+1))
+        os.utime(path, (100, 200))
+        dest = self.out/"notes"
+        job.copy_once(path, dest, job.MAX)
+        self.assertEqual(dest.read_bytes(), path.read_bytes())
+        self.assertEqual(dest.stat().st_mtime, 200)
+        db = self.source/"records"
+        with sqlite3.connect(db) as writer:
+            writer.execute("create table items(name unique)")
+            writer.execute("insert into items values('fixtureKey')")
+        db.write_bytes(db.read_bytes().replace(b"fixtureKey", b"fixtureBad", 1))
+        with self.assertRaisesRegex(cloud.Stop, "source"):
+            job.database(db, self.out/"records", job.MAX)
+
+    def test_source_boundaries(self):
+        link = self.root/"alias"
+        link.symlink_to(self.source)
+        cloud.HOME.mkdir()
+        (cloud.HOME/"sub").mkdir()
+        for path in (link, self.root, cloud.HOME, cloud.HOME/"sub"):
+            with self.subTest(path=path), self.assertRaisesRegex(cloud.Stop, "source"):
+                job.stage(self.out, [dict(name="extra", path=str(path))])
+        for options in (dict(after="marker"), dict(sqlite=1), dict(git="no")):
+            with self.subTest(options=options), self.assertRaisesRegex(cloud.Stop, "source"):
+                self.stage(**options)
+        for pattern in ("", "no/match", "missing"):
+            with self.assertRaisesRegex(cloud.Stop, "source"):
+                self.stage(newest=pattern)
+
+    def test_copy_limits_before_and_after_read(self):
+        source = self.source/"notes"
+        source.write_bytes(b"abc")
+        os.utime(source, (100, 200))
+        with self.assertRaisesRegex(cloud.Stop, "large"):
+            job.copy_once(source, self.out/"large", 2)
+        self.assertFalse((self.out/"large").exists())
+        with patch.object(job, "stamp", return_value=(0, 0, 3, 0, 0)), self.assertRaises(job.Changed):
+            job.copy_once(source, self.out/"changed", 3)
+        self.assertEqual(self.stage(), 3)
+        self.assertEqual((self.out/"data/notes").stat().st_mtime, 200)
+        with self.assertRaisesRegex(cloud.Stop, "source"):
+            job.stamp(self.source)
+
+    def test_unreadable_tree_and_busy_source_stop_the_copy(self):
+        def denied(path, onerror):
+            onerror(PermissionError())
+            return []
+        with patch.object(os, "fwalk", denied), self.assertRaisesRegex(cloud.Stop, "source"):
+            self.stage()
+        (self.source/"busy").touch()
+        with patch.object(job, "copy_once", side_effect=job.Changed), patch.object(job.time, "sleep"), self.assertRaisesRegex(cloud.Stop, "source"):
+            self.stage()
+
+    def test_database_and_git_sizes_count(self):
+        import sqlite3
+        from test_second_copy import Disk
+        db = self.source/"daily"
+        with sqlite3.connect(db) as writer:
+            writer.execute("create table data(n)")
+        self.assertEqual(job.database(db, self.out/"db", job.MAX), (self.out/"db").stat().st_size)
+        fixture = Disk("test_day")
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        size = job.bundle(fixture.root, self.out/"first")
+        self.assertEqual(size, (self.out/"first").stat().st_size)
+        with patch.object(job, "MAX", 1), self.assertRaisesRegex(cloud.Stop, "large"):
+            job.bundle(fixture.root, self.out/"large")
+        with self.assertRaisesRegex(cloud.Stop, "source"):
+            job.bundle(self.source, self.out/"bad")
+
+    def test_repository_requires_config_and_ignores_locks(self):
+        with patch.object(job, "REPO", self.source):
+            for folder in ("keys", "index", "snapshots", "data/aa", "locks"):
+                path = self.source/folder
+                path.mkdir(parents=True)
+                (path/("a"*64)).write_bytes(b"x")
+            with self.assertRaisesRegex(cloud.Stop, "restic"):
+                job.inventory()
+            (self.source/"config").touch()
+            self.assertEqual(len(job.inventory()), 5)
+            (self.source/"locks/link").symlink_to(self.source)
+            with self.assertRaisesRegex(cloud.Stop, "disk"):
+                job.inventory()
+
+    def test_restic_failure_stops_the_job(self):
+        with patch("subprocess.run") as run, self.assertRaisesRegex(cloud.Stop, "restic"):
+            run.return_value.returncode = 1
+            job.restic("check")
 
     def test_private_names(self):
         names = ".env live.env mylogin1.txt file.pem example.key test.p12 db.pass id_notes credentials1 auth.json accounts.json cookies2"

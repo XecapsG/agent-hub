@@ -47,7 +47,8 @@ def require(ok, reason):
 
 def configured(root, settings):
     if "copy_folder" in settings:
-        return settings["copy_folder"]
+        folder = settings["copy_folder"]
+        return str(Path(folder)) if isinstance(folder, str) and folder else folder
     # The original installation has its own unit and no setting.
     slug = settings.get("slug", "agents")
     unit = root/"config/systemd"/(slug+"-copy.service")
@@ -405,7 +406,8 @@ def keep(dates):
 
 
 def prune(disk, current):
-    known = days(disk)
+    # A wrong clock can leave a future copy. Keep it outside the retention count.
+    known = {day: path for day, path in days(disk).items() if day <= current}
     for day in known.keys()-keep(known)-{current}:
         folder = known[day]
         # A copied manifest, an extra file or a changed tree is not ours to remove.

@@ -728,18 +728,46 @@ class IdleAndTimerJsTests(unittest.TestCase):
             self.assertIn("/"+name, server.ASSETS)
             self.assertNotIn(name, initial)
 
+    def test_lane_releases_last_status_check_and_restarts_after_gone(self):
+        out = run_node({"lane.js": STATIC/"lane.js"}, r"""
+          const signals=[],joins=[];
+          globalThis.fetch=async (path,options)=>{
+            if(path==="/controller/lane"){
+              signals.push(options.signal);
+              return new Response(new ReadableStream({start(c){c.enqueue(new TextEncoder().encode("{}\n"));}}));
+            }
+            joins.push(options.headers["X-Lane"]);
+            return {status:410};
+          };
+          const {prepare,stream}=await import("./lane.js");
+          const one=prepare(),two=prepare();
+          one();
+          if(signals.length!==1||signals[0].aborted)throw Error("lost a shared lane");
+          two();
+          if(!signals[0].aborted)throw Error("kept an unused lane");
+          for(let i=0;i<2;i++){
+            await stream("/watch",{}).then(()=>{throw Error("missing lane");},()=>{});
+          }
+          console.log(JSON.stringify([signals.map(s=>s.aborted),new Set(joins).size]));
+        """)
+        self.assertEqual(out, [[True, True, True], 2])
+
     def test_live_lane_cannot_mask_one_silent_chat(self):
         out = run_node({"lane.js": STATIC/"lane.js"}, r"""
           globalThis.setInterval=()=>0;
           const timers=new Map();
           globalThis.setTimeout=(fn,ms)=>{const id=()=>fn();timers.set(id,ms);return id;};
           globalThis.clearTimeout=fn=>timers.delete(fn);
-          let write,opened=0;
+          let write,opened=0,lane;
           globalThis.fetch=async (path,options)=>{
-            if(path==="/controller/lane")return new Response(new ReadableStream({start(c){
+            if(path==="/controller/lane"){
+              lane=JSON.parse(options.body).lane;
+              if(!/^[a-f0-9]{32}$/.test(lane))throw Error("bad lane name");
+              return new Response(new ReadableStream({start(c){
               write=s=>c.enqueue(new TextEncoder().encode(s+"\n"));write("{}");
-            }}));
+            }}));}
             opened++;
+            if(options.headers["X-Lane"]!==lane+"/"+opened)throw Error("wrong stream");
             return new Response(null,{status:202});
           };
           const {stream}=await import("./lane.js");
@@ -758,6 +786,9 @@ class IdleAndTimerJsTests(unittest.TestCase):
           await new Promise(r=>setImmediate(r));
           write('{"id":2,"data":"again"}');
           const next=await reader.read();
+          write('{"id":2,"end":true}');
+          const end=await reader.read();
+          if(!end.done||timers.size)throw Error("watch did not close");
           console.log(JSON.stringify([lost,new TextDecoder().decode(first.value),new TextDecoder().decode(next.value)]));
           process.exit(0);
         """)

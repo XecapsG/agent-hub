@@ -25,7 +25,13 @@ const drop=key=>{drafts.delete(key);forget("decide/"+key);};
 const sameDraft=(a,b)=>a===b||a&&b&&a.words===b.words&&a.choice===b.choice&&ownOf(a)===ownOf(b);
 function dropSent(node){
   const key=node.dataset.key;
-  if(node.draft&&sameDraft(drafts.get(key),node.draft))drop(key);
+  if(!node.draft||!sameDraft(drafts.get(key),node.draft))return;
+  drop(key);
+  // The card can outlive a slow or failed refresh. A new answer starts empty.
+  node.draft=null;
+  const text=node.querySelector("textarea");
+  text.value="";
+  text.dispatchEvent(new Event("input"));
 }
 const microphone='<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="8.8" y="2.8" width="6.4" height="11.6" rx="3.2" fill="currentColor" fill-opacity=".17"/><path d="M5.3 11.2a6.7 6.7 0 0 0 13.4 0M12 17.9V21M9 21h6"/></svg>';
 // The same dictation as in a chat, for one answer field. Its ticket comes from the host's gateway.
@@ -54,7 +60,7 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
   // A poll can reopen a card while another field has focus. Wait for its own field before including it.
   const ready=()=>[...nodes()].filter(node=>{
     const key=node.dataset.key,item=itemOf(key);
-    return item&&!item.later&&drafts.has(key)&&open.contains(node)&&prompts.tongueOf(node.querySelector("textarea"));
+    return item&&!item.later&&node.draft&&drafts.has(key)&&open.contains(node)&&prompts.tongueOf(node.querySelector("textarea"));
   });
   const itemOf=key=>[...data.asked,...data.boards].find(i=>keyOf(i)===key);
   const canTell=s=>!!s&&(Object.hasOwn(projects,s)||!!agent(s));
@@ -114,7 +120,7 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
   }
   function marks(){
     for(const node of nodes()){
-      const draft=drafts.get(node.dataset.key),over=!itemOf(node.dataset.key);
+      const draft=node.draft&&drafts.get(node.dataset.key),over=!itemOf(node.dataset.key);
       node.classList.toggle("dc-ready",!!draft);
       // What is written now would not be in what is on its way, and would go away with it.
       node.querySelector("textarea").readOnly=node.querySelector(".dc-mic").disabled=sending;

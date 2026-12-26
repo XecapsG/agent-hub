@@ -2,6 +2,7 @@
 import ast
 import base64
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -159,7 +160,7 @@ class ChineseTests(unittest.TestCase):
         # targets.js is made by the server.
         source = (STATIC/"lang.js").read_text().replace('"./targets.js"', module("export const targets=[]")).replace('"./chinese.js"', module((STATIC/"chinese.js").read_text()))
         for language in ("en", "zh-CN"):
-            run = subprocess.run([shutil.which("node"), "--input-type=module", "-"], env={"TZ":"Asia/Kathmandu"}, input=code.replace("PAGE", json.dumps(language)).replace("LANG", module(source)),
+            run = subprocess.run([shutil.which("node"), "--input-type=module", "-"], env={**os.environ, "TZ":"Asia/Kathmandu"}, input=code.replace("PAGE", json.dumps(language)).replace("LANG", module(source)),
                                  capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stderr[-600:])
             out[language] = json.loads(run.stdout)

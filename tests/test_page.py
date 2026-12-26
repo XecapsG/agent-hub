@@ -1257,7 +1257,8 @@ installGlobals();
 const {tr,lower=s=>s}=await import("./lang.js");  // The public edition needs `lower`.
 let reason="recording", saved=false, room=false, reloads=0;
 const location={reload(){reloads++;}},temps=new Map(),confirm=()=>false,toast=()=>{};
-const blocked=()=>reason,editor={flush:async()=>saved},kept=()=>room;
+let checks=0;
+const blocked=()=>reason,editor={flush:async()=>saved},kept=()=>{checks++;return room;};
 ''' + code + '''
 const attempt=async()=>{await reloadByHand();return reloads;};
 saved=room=true;
@@ -1270,6 +1271,7 @@ saved=false;
 counts.push(await attempt());
 saved=true;room=false;
 counts.push(await attempt());
+if(checks!==1)throw Error("repeated storage write");
 room=true;
 counts.push(await attempt());
 console.log(JSON.stringify(counts));

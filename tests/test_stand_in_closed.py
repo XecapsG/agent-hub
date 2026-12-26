@@ -735,6 +735,14 @@ class RuntimeLimitsTests(Case):
             self.assertEqual(desk.open(place), [])
         self.assertEqual(desk.thread, "thr-1")
         self.assertEqual((seated.duty()["thread"], seated.duty()["model"]), ("thr-1", "gpt-5"))
+        self.assertEqual(seated.duty()["effort"], "high")
+        desk.row = seated.duty()
+        turns = [{"id": "last"}]
+        with mock.patch.object(desk, "call", side_effect=[good, {"thread": {"turns": turns}}]) as call:
+            self.assertEqual(desk.open(place), turns)
+        resume, read = call.call_args_list
+        self.assertEqual((resume.args[0], resume.kwargs["threadId"]), ("thread/resume", "thr-1"))
+        self.assertEqual(read, mock.call("thread/read", 40, threadId="thr-1", includeTurns=True))
 
     def test_check_connectors_and_start_refuse_enabled_mcp_servers(self):
         folder = self.add_project("alpha")

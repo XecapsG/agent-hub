@@ -17,7 +17,6 @@ import signal
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import uuid
@@ -28,7 +27,7 @@ from hub.extras import extra
 from hub.names import BRAND, LANGUAGE, LOGIN, SLUG, unit
 from hub.store import Problem, dump
 from hub.targets import BUILT_IN, HUB, ROWS, TARGETS, agent, bridged
-from . import accounts, handover, hook, media, seat
+from . import accounts, handover, hook, media, seat, setup
 
 CLAUDE = providers.place("claude")
 HERE = Path(__file__).resolve().parents[1]
@@ -144,16 +143,7 @@ def folder(root):
 def put(path, text):
     """A whole new file that only this user can read, in place of the old one."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd, draft = tempfile.mkstemp(dir=path.parent, prefix=".new-")  # Made with 0600.
-    try:
-        with os.fdopen(fd, "w") as out:
-            out.write(text)
-            out.flush()
-            os.fsync(out.fileno())
-        machine.replace(draft, path)
-    except BaseException:
-        Path(draft).unlink(missing_ok=True)
-        raise
+    setup.write(path, text, mode=0o600)
 
 
 # A program that ends with the seat process, however that ends. Two sessions must never answer in one chat.
@@ -184,6 +174,7 @@ class Desk:
         self.beat, self.sent, self.reported = 0, 0, None
         # When the last turn ended, whether the owner has stopped the running one, and when to say who goes on after that.
         self.rested, self.rested_wall, self.halted, self.left = machine.up(), time.time(), False, None
+        self.halt_limit = None
         self.wish = self.wish_turn = self.halted_turn = None  # Stop time, target message id from page, and id of the halted turn.
 
     def session(self):
@@ -307,7 +298,7 @@ class Desk:
         return True
 
     def interrupted(self):
-        if self.log.state()["state"] == "active" and not self.log.open():
+        if self.log.unanswered() and not self.log.open():
             self.tell(RESTARTED, author="hub")
 
     def brief(self):
@@ -398,11 +389,12 @@ class Desk:
         try:
             kind = event.get("type")
             if kind == "user" and event.get("isReplay") and isinstance(uid := event.get("uuid"), str) and uid in self.waiting:
-                self.heard.append(self.waiting.pop(uid))
+                number = self.waiting.pop(uid)
+                self.heard.append(number)
                 if not self.turn:
                     # No turn began: it had answered this one before the last process ended. That answer may be lost here.
-                    if any(number not in (SHIFT, FIRST) for number in self.heard):
-                        self.tell(ANSWERED, author="hub")
+                    if number not in (SHIFT, FIRST):
+                        self.put({"text": ANSWERED, "final": True, "ref": f"answered/{number}", "author": "hub"})
                     self.arrive()
                     self.busy = bool(self.waiting)
                     if not self.busy:
@@ -454,7 +446,7 @@ class Desk:
                 if event.get("is_error") and not halted:
                     note = event.get("result")
                     note = note if isinstance(note, str) and note.strip() and note != text else ""
-                    text = "\n\n".join(filter(None, (text, hook.BROKEN+note[:600])))
+                    text = hook.failed(text, hook.BROKEN+note[:600])
                 if text:
                     self.say(text, True)
                 elif self.shown:
@@ -571,6 +563,7 @@ class Desk:
         elif self.stoppable():
             self.wish, self.halted, self.halted_turn = None, True, self.wish_turn
             self.wish_turn = None
+            self.halt_limit = time.monotonic()+SILENT
             self.halt()
 
     def stoppable(self):
@@ -688,6 +681,9 @@ class Desk:
                 self.eof = True
                 raise ConnectionError("session ended")
             self.handle(event)
+        # A silent interrupt must not block the queue or feed new work to the old turn.
+        if self.halted and self.halt_limit is not None and time.monotonic() >= self.halt_limit:
+            raise ConnectionError("interrupt did not end the turn")
         if self.waiting and not self.turn and time.monotonic()-self.sent > SILENT:
             # Never acknowledged and no turn either. Count it as arrived, or every new process would send it again.
             print("no acknowledgement for", len(self.waiting), "messages", file=sys.stderr, flush=True)
@@ -759,6 +755,10 @@ class Desk:
     def leave(self):
         self.close()
         self.drain()
+        if self.halted:
+            self.ended(True)  # The child exited without a result. Do not resume this stopped turn.
+        if self.helpers:
+            self.help([])  # Local helpers ended with the child, even if the next start fails.
         self.busy = self.turn = False
         self.beat = 0
         self.report()

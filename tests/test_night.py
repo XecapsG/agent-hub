@@ -160,6 +160,46 @@ class Night(unittest.TestCase):
             self.store.backup()
         self.assertEqual(list((self.root/"backups").iterdir()), [])
 
+    def test_daily_name_cannot_point_to_another_copy(self):
+        today = self.store.backup()
+        other = today.rename(self.root/"manual.sqlite3")
+        today.symlink_to(other)
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.store.backup()
+
+    def test_daily_copy_with_a_journal_cannot_expire_good_days(self):
+        with patch("hub.store.date") as calendar:
+            calendar.today.return_value.isoformat.return_value = "2000-01-01"
+            kept = self.store.backup()
+        today = self.store.backup()
+        for suffix in ("-wal", "-journal"):
+            journal = Path(str(today)+suffix)
+            journal.touch()
+            with self.subTest(suffix=suffix), self.assertRaises(sqlite3.DatabaseError):
+                self.store.backup(keep=1)
+            self.assertTrue(kept.exists())
+            journal.unlink()
+
+    def test_old_journals_stay_with_their_copies(self):
+        today = self.store.backup()
+        good = today.with_name("hub-2000-01-02.sqlite3")
+        good.write_bytes(today.read_bytes())
+        for day, suffix in (("01", "-wal"), ("03", "-journal")):
+            old = today.with_name(f"hub-2000-01-{day}.sqlite3")
+            old.write_bytes(today.read_bytes())
+            Path(str(old)+suffix).touch()
+        self.store.backup(keep=2)
+        self.assertEqual(len(list(today.parent.glob("*.sqlite3"))), 4)
+        self.assertTrue(good.is_file())
+
+    def test_only_daily_names_count_toward_retention(self):
+        folder = self.root/"backups"
+        folder.mkdir()
+        manual = folder/"hub-test-db-01.sqlite3"
+        manual.write_text("keep")
+        self.store.backup(keep=1)
+        self.assertTrue(manual.is_file())
+
     def test_bad_existing_day_cannot_expire_a_good_day(self):
         with patch("hub.store.date") as calendar:
             calendar.today.return_value.isoformat.return_value = "2000-01-01"

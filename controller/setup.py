@@ -173,23 +173,24 @@ def given():
     raise Stop("config/hub.json is not valid JSON. It was not changed. Please repair it first.")
 
 
-def write(path, text, mode=0o644, *, exclusive=False):
+def write(path, text, mode=None, *, exclusive=False):
     """The whole new file or nothing."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        mode = path.stat().st_mode & 0o777
+    if mode is None:
+        mode = path.stat().st_mode & 0o777 if not exclusive and path.exists() else 0o644
     fd, draft = tempfile.mkstemp(dir=path.parent, prefix=".new-")
     try:
         with os.fdopen(fd, "w") as out:
             out.write(text)
             out.flush()
+            os.chmod(draft, mode)
             os.fsync(out.fileno())
-        os.chmod(draft, mode)
         if exclusive:
             machine.place(draft, path)
             Path(draft).unlink(missing_ok=True)
         else:
             machine.replace(draft, path)
+        machine.sync_folder(path.parent)
     except BaseException:
         Path(draft).unlink(missing_ok=True)
         raise
@@ -767,7 +768,8 @@ def begin(store, cfg, services, ready, outside=False):
     if machine.SYSTEMD and (ROOT/"ops/second_copy.py").is_file():
         copy_setup()
     down = workspaces.systemctl("is-active", "--quiet", page) != 0
-    names = ([page] if down else [])+[workspaces.unit(ident) for ident in [*chats, *(row["id"] for row in unfinished)]]
+    enable_page = down or workspaces.systemctl("is-enabled", "--quiet", page) != 0
+    names = ([page] if enable_page else [])+[workspaces.unit(ident) for ident in [*chats, *(row["id"] for row in unfinished)]]
     if not names:
         say("   ✓ "+"everything is running")
         return True
@@ -785,10 +787,12 @@ def begin(store, cfg, services, ready, outside=False):
             if where != cfg["address"]:
                 raise Stop(f"Port {local[1]} is unavailable. Check --tcp in {page} and the proxy settings.")
             raise Stop(f"Port {local[1]} is unavailable. Choose another port in config/hub.json and run bin/hub setup again.")
-        why = f"journalctl --user -u {page} -n 20" if machine.SYSTEMD else reason(page)
         workspaces.systemctl("reset-failed", page)
+    if enable_page:
+        why = f"journalctl --user -u {page} -n 20" if machine.SYSTEMD else reason(page)
         if workspaces.systemctl("enable", "--now", page):
             raise Stop(f"{page} did not start. The reason: "+why)
+    if down:
         limit = time.monotonic()+20
         while not answers(where):
             if time.monotonic() > limit:

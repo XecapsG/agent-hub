@@ -296,6 +296,75 @@ console.log(JSON.stringify(root.textContent));
         self.assertIn("chat", out.lower())
         self.assertIn("undo", out.lower())
 
+    def test_send_keys_ignore_composition_and_guard_a_pending_form(self):
+        source = (STATIC/"ultra.js").read_text()
+        keys = source[source.index("const sendKeys="):source.index("const askedAt=")]
+        guard = source[source.index("function guarded("):source.index("async function post(")]
+        out = self.run_js((), {}, r'''
+import {setup} from "./dom.js";
+const env=setup(),gate=env.defer(),form={inert:false,contains:()=>false};
+let submits=0,prevented=0,key,failed;
+const report=e=>failed=e.message;
+''' + keys + guard + r'''
+const press=guarded(async()=>{submits++;await gate.promise;throw Error("offline");});
+form.requestSubmit=()=>press({currentTarget:form});
+sendKeys({form,addEventListener:(type,fn)=>{if(type==="keydown")key=fn;}});
+const hit=opts=>key({key:"Enter",preventDefault(){prevented++;},...opts});
+hit({});hit({ctrlKey:true,isComposing:true});hit({metaKey:true,key:"Tab"});
+if(prevented)throw Error("unexpected submit");
+hit({ctrlKey:true});hit({metaKey:true});
+const pending=form.inert;
+gate.resolve();await env.flush();
+console.log(JSON.stringify([submits,prevented,pending,form.inert,failed]));
+''')
+        self.assertEqual(out, [1, 2, True, False, "offline"])
+
+    def test_replaced_chat_waits_for_typing_and_saved_drafts(self):
+        source = (STATIC/"ultra.js").read_text()
+        code = source[source.index("const replaced=new Set(),RENEWED="):source.index("function prepare(s)")]
+        out = self.run_js((), {}, r'''
+let now=100000,wrote=now,touched=now,current="chat/map",reloads=0,clear=true,saved=true,again,replace;
+Date.now=()=>now;
+const HUB="test",READING=/^brief/,nothingLost=()=>clear,kept=()=>saved;
+const location={reload(){reloads++;}},sessionStorage={getItem:k=>sessionStorage[k],setItem:(k,v)=>sessionStorage[k]=v};
+const document={hidden:false,addEventListener:(type,fn)=>{if(type==="replaced")replace=fn;}};
+const setInterval=fn=>{again=fn;return 1;};
+''' + code + r'''
+replace({detail:"map"});
+const check=()=>{again();return reloads;};
+now+=19999;const result=[check()];
+now++;saved=false;result.push(check());saved=true;clear=false;result.push(check());
+clear=true;document.hidden=true;result.push(check());document.hidden=false;
+touched=now;result.push(check());now+=1500;result.push(check(),check());
+now+=60000;current="chat/other";touched=now-44999;result.push(check());now++;result.push(check());
+console.log(JSON.stringify(result));
+''')
+        self.assertEqual(out, [0, 0, 0, 0, 0, 1, 1, 1, 2])
+
+    def test_task_receipt_survives_a_lost_reply_and_parallel_click(self):
+        source = (STATIC/"ultra.js").read_text()
+        code = source[source.index("const requests=new Map()"):source.index("const statusText=")]
+        out = self.run_js((), {}, r'''
+let seq=0,state="idle",lost=true;
+const uid=()=>String(++seq),tr=s=>s[0],calls=[];
+async function post(space,fields,route){
+  if(route==="status")return {state,ticket:space};
+  calls.push([space,fields.action,fields.request,fields.ticket]);
+  if(lost&&fields.action!=="lookup")throw Error("lost");
+  return {delivery:"sent",request:fields.request};
+}
+''' + code + r'''
+const send=s=>submit(s,{action:"message",message:"Check"});
+const pair=await Promise.all([send("a"),send("a")]);
+lost=false;
+await send("b");
+state="active";
+const busy=await send("c").catch(err=>err.busy);
+console.log(JSON.stringify([pair.map(x=>x.request),busy,calls]));
+''')
+        self.assertEqual(out, [["1", "1"], True, [["a", "message", "1", "a"],
+                         ["a", "lookup", "1", None], ["a", "lookup", "1", None], ["b", "message", "2", "b"]]])
+
     def test_stop_poll_before_refusal(self):
         out = self.run_js(("stop.js", "lang.js"), {}, r'''
 import {setup} from "./dom.js";

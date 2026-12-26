@@ -2,6 +2,7 @@
 from contextlib import redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
 import shlex
 import sqlite3
@@ -11,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from controller import desk, hook, terminal
+from hub import machine
 from hub.store import Store
 
 ADMIN = ("Bash(sudo *)", "Bash(su *)", "Bash(pkexec *)", "Bash(doas *)")
@@ -27,6 +29,56 @@ class DeskPermissionTests(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.store = Store(self.folder/"hub.sqlite3")
+
+    def test_restart_after_long_outage(self):
+        d = desk.Desk("host", self.store)
+        with patch("time.time", return_value=1000):
+            number = d.log.add("owner", "Work")
+            d.log.arrived(number)
+            d.log.add("agent", "In progress", final=False)
+        self.assertEqual(d.log.state()["state"], "idle")
+        d.interrupted()
+        d.interrupted()
+        with self.store.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM seat_messages WHERE author='hub'").fetchone()[0], 1)
+
+    def test_restart_ignores_old_busy_signal(self):
+        d = desk.Desk("host", self.store)
+        d.log.add("agent", "Done")
+        with patch.object(desk.contexts, "live", return_value={"fresh": True, "busy": True}), patch.object(d, "tell") as tell:
+            d.interrupted()
+            number = d.log.add("owner", "Wait")
+            d.interrupted()
+            d.log.stopped(number)
+            d.interrupted()
+            tell.assert_not_called()
+
+    def test_start_checks_both_program_and_project_before_work(self):
+        program = self.folder/"program"
+        project = self.folder/"project"
+        with patch.object(desk, "CLAUDE", program), patch.object(desk.seat, "root", return_value=project):
+            self.assertIn(str(program), desk.missing("host"))
+            program.touch()
+            self.assertIn(str(project), desk.missing("host"))
+            project.mkdir()
+            self.assertEqual(desk.missing("host"), "")
+        self.assertEqual(desk.folder(Path("/srv/example.one")).name, "-srv-example-one")
+
+    @unittest.skipIf(machine.WINDOWS, "Windows cannot sync a folder")
+    def test_pin_is_private_and_synced_before_start(self):
+        pin = self.folder/"seat/session"
+        desk.put(pin, "old")
+        self.assertEqual(pin.parent.stat().st_mode & 0o777, 0o700)
+        pin.chmod(0o644)
+        saved = []
+
+        def sync(fd):
+            if os.path.samestat(os.fstat(fd), pin.parent.stat()):
+                saved.append((pin.read_text(), pin.stat().st_mode & 0o777))
+
+        with patch("os.fsync", sync):
+            desk.put(pin, "new")
+        self.assertEqual(saved, [("new", 0o600)])
 
     def test_controller_role(self):
         from controller import stand_in

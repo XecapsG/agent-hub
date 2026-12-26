@@ -373,6 +373,12 @@ class Store:
         copy = folder/f"hub-{date.today().isoformat()}.sqlite3"
         if copy.is_symlink():
             raise sqlite3.DatabaseError("linked backup")
+
+        def journal(path):
+            return any(os.path.lexists(str(path)+end) for end in ("-wal", "-journal"))
+
+        if journal(copy):
+            raise sqlite3.DatabaseError("daily backup has a journal")
         if copy.exists():
             with closing(sqlite3.connect(copy.absolute().as_uri()+"?mode=ro&immutable=1", uri=True)) as target:
                 self._check_backup(target)
@@ -406,7 +412,14 @@ class Store:
             finally:
                 clear()
         # After a clock correction the copy just made can sort first. Keep it even then.
-        copies = folder.glob("hub-????-??-??.sqlite3")
+        copies = []
+        for path in folder.glob("hub-????-??-??.sqlite3"):
+            try:
+                date.fromisoformat(path.stem[4:])
+            except ValueError:
+                continue
+            if not path.is_symlink() and path.is_file() and not journal(path):
+                copies.append(path)
         expired = sorted(copies, key=lambda path: (path == copy, path))[:-keep]
         # A previous run may have renamed the copy but failed to sync the directory.
         if expired or getattr(self, "_synced_backup", None) != copy:

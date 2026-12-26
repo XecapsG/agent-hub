@@ -341,6 +341,18 @@ class Log:
         """Messages an earlier process has handed over without hearing that they arrived."""
         return [r["id"] for r in self.rows("m.role='owner' AND m.handed IS NOT NULL AND m.delivered IS NULL AND m.stopped IS NULL", (), "ASC", 50)]
 
+    def unanswered(self):
+        """After a restart the old busy flag and the age of a message tell us little."""
+        with self.store.db() as db:
+            row = db.execute("SELECT id,at,author,handed,delivered FROM seat_messages WHERE seat=? AND role='owner' AND stopped IS NULL "
+                             "ORDER BY id DESC LIMIT 1", (self.target,)).fetchone()
+            if not row or row["author"] == "hub" or row["delivered"] is None:
+                return False
+            # A queued message can be handed over after the previous answer crossed it.
+            last = db.execute("SELECT id,at FROM seat_messages WHERE seat=? AND role='agent' AND final=1 "
+                              "ORDER BY id DESC LIMIT 1", (self.target,)).fetchone()
+        return not last or row["id"] > last["id"] or row["at"] <= last["at"] < (row["handed"] or 0) <= row["delivered"]
+
     def open(self):
         """Whether a message has not arrived yet. It goes out by itself, so nobody has to ask for it."""
         with self.store.db() as db:
@@ -447,15 +459,15 @@ class Log:
         working = contexts.live(self.store, self.target)
         busy = bool(working and working["fresh"] and working["busy"])
         with self.store.db() as db:
-            row = db.execute("SELECT id,role,at,stopped FROM seat_messages WHERE seat=? AND (role='owner' OR final=1) ORDER BY id DESC LIMIT 1",
+            row = db.execute("SELECT id,role,at FROM seat_messages WHERE seat=? AND stopped IS NULL AND (role='owner' OR final=1) ORDER BY id DESC LIMIT 1",
                              (self.target,)).fetchone()
             # A reply to the previous turn may have crossed a send that still waits in the queue.
-            if row and (row["role"] == "agent" or row["stopped"] is not None):
-                row = db.execute("SELECT id,role,at,stopped FROM seat_messages INDEXED BY seat_waiting WHERE seat=? AND role='owner' AND delivered IS NULL "
+            if row and row["role"] == "agent":
+                row = db.execute("SELECT id,role,at FROM seat_messages INDEXED BY seat_waiting WHERE seat=? AND role='owner' AND delivered IS NULL "
                                  "AND (handed IS NULL OR ?) AND stopped IS NULL AND author IS NULL ORDER BY id DESC LIMIT 1",
                                  (self.target, busy)).fetchone() or row
         if (busy or
-                row and row["role"] == "owner" and row["stopped"] is None and -30 <= time.time()-row["at"] < WAIT):
+                row and row["role"] == "owner" and -30 <= time.time()-row["at"] < WAIT):
             return {"state": "active", "activeTurn": "m"+str(row["id"]) if row else None,
                     "turnStartedAt": row["at"] if row else None}
         return {"state": "idle", "activeTurn": None, "turnStartedAt": None}

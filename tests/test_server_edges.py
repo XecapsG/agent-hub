@@ -295,6 +295,81 @@ class Messages(unittest.TestCase):
         h.fail.assert_not_called()
         return h.reply.call_args.args[0]
 
+    def test_controller_routes_files_only_to_their_chat(self):
+        payload = {"target": "studio", "text": "Check", "files": ["file"]}
+        with patch.object(gateway, "bridged") as linked, patch.object(gateway, "opus") as seated, \
+                patch.object(gateway, "worker") as worker, patch.object(bridge, "exchange") as remote, patch.object(seat, "exchange") as local:
+            linked.return_value = True
+            self.assertIs(gateway.controller(payload), remote.return_value)
+            remote.assert_called_once_with(payload)
+            linked.return_value, seated.return_value = False, True
+            self.assertIs(gateway.controller(payload), local.return_value)
+            local.assert_called_once_with(payload)
+            seated.return_value = False
+            self.assertIs(gateway.controller(payload), worker.return_value)
+            worker.assert_called_once_with({"target": "studio", "text": "Check"})
+
+    def test_steering_keeps_original_words_and_rechecks_a_duplicate(self):
+        log = Mock()
+        log.add.side_effect = [7, None]
+        body = dict(text="Check"+seat.uploads.HEAD+"path", files=["file"], said=" Read ", expectedTurn="m3", request="one")
+        first, = seat.serve(log, "chat", body)
+        self.assertEqual(first, {"accepted": True, "turn": "m7", "steered": True})
+        log.add.assert_called_once_with("owner", body["text"], [], attached=["file"], ref="send/one", said="Read", new_only=True)
+        again, = seat.serve(log, "chat", body)
+        self.assertIs(again, log.repeated.return_value)
+        log.repeated.assert_called_once_with("one", "Check", [], ["file"])
+        self.assertEqual(list(seat.serve(log, "chat", {"action": "stop", "expectedTurn": "m7"})), [log.stop.return_value])
+        log.stop.assert_called_once_with("m7")
+
+    def test_handover_limits_a_burst_without_silently_losing_orders(self):
+        log = Mock()
+        orders = [{"role": "owner", "text": str(i)+"x"*handover.WORDS} for i in range(51)]
+        log.rows.side_effect = [[], orders]
+        text = handover.unanswered(log, 10)
+        lines = text.splitlines()[::2]
+        self.assertEqual(len(lines), 51)
+        self.assertTrue(all(line.endswith("(shortened)") for line in lines[:-1]))
+        self.assertIn("Check with the owner", lines[-1])
+        self.assertLess(len(text), 6*handover.WORDS)
+
+    def test_send_receipt_and_stop_need_no_socket(self):
+        gate = Mock()
+        gate.stop.return_value = {"stopped": True}
+        body = {"ticket": "ticket", "expectedTurn": "m9"}
+        self.assertEqual(self.post("stop", body, gate), 200)
+        self.assertEqual(gate.stop.call_args.args[1], body)
+        gate.send.return_value = (row for row in [{"locked": True, "error": seat.BUSY}])
+        self.assertEqual(self.post("send", {"text": "Check"}, gate), 423)
+        gate.send.return_value = iter(())
+        self.assertEqual(self.post("send", {"text": "Check"}, gate), 503)
+        gate.send.side_effect = ValueError
+        self.assertEqual(self.post("send", {"text": "Check"}, gate), 400)
+        busy = sqlite3.OperationalError()
+        busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        with patch("sys.stderr"):
+            gate.send.side_effect = busy
+            self.assertEqual(self.post("send", {"text": "Check"}, gate), 423)
+            gate.send.side_effect = sqlite3.OperationalError()
+            self.assertEqual(self.post("send", {"text": "Check"}, gate), 503)
+
+    def test_asset_skips_wait_and_keeps_the_original(self):
+        gate = Mock()
+        def asset(**extra):
+            return self.post("asset", {"key": "one", "ticket": "ticket", **extra}, gate)
+        gate.stream.return_value = iter([{"waiting": True}, {"error": "gone"}])
+        self.assertEqual(asset(), 404)
+        def stream(*args):
+            yield {"waiting": True}
+            yield {"mime": "image/png", "content": "YWJj"}
+        gate.stream.side_effect = stream
+        with patch.object(gateway.thumbnails, "small", side_effect=[None, b"png"]) as small:
+            self.assertEqual(asset(), 200)
+            small.assert_not_called()
+            self.assertEqual(asset(small=True), 415)
+            self.assertEqual(asset(small=True), 200)
+            small.assert_called_with(b"abc")
+
     def test_file_send_disconnect(self):
         g = Mock()
         g.send.side_effect = OSError
@@ -361,6 +436,15 @@ class Messages(unittest.TestCase):
             note = handover.returning(hub, "host", dict(id=2, at=3, brief=""))
         self.assertTrue(note.rstrip().endswith("x"*(4*handover.ANSWERS-1)+"!"))
         self.assertNotIn(text, note)
+
+    def test_brief_wait_ends_on_time_even_without_an_event(self):
+        d = stand_in.StandIn("host", Mock())
+        d.events.get = Mock(side_effect=[stand_in.queue.Empty, AssertionError("waited past deadline")])
+        d.catch = Mock()
+        with patch.object(time, "monotonic", side_effect=[10, 11, 11]):
+            d.listen(1, lambda: False)
+        d.store.duty.assert_called_once()
+        d.catch.assert_called_once()
 
     def test_stand_in_call_keeps_notices(self):
         d = stand_in.StandIn("host", Mock())
@@ -629,7 +713,7 @@ class Collection(LocalStore):
         data = {"files": {"docs/note": copy.measure(file)}, "inode": day.stat().st_ino, "day": day.name, "format": "hub-copy-1"}
         (day/copy.LIST).write_text(json.dumps(data))
         with patch.object(copy, "keep", return_value=set()):
-            copy.prune(self.root, None)
+            copy.prune(self.root, copy.date(2020, 1, 2))
         self.assertFalse(day.exists())
 
     @unittest.skipIf(machine.WINDOWS, "Linux backup job")

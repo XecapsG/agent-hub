@@ -41,6 +41,20 @@ class SetupTests(unittest.TestCase):
         setup.write(path, "new")
         self.assertEqual(path.read_text(), "new")
 
+    @unittest.skipIf(machine.WINDOWS, "Windows cannot sync a folder")
+    def test_setup_syncs_the_name_after_publication(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory()))/"unit"
+        seen = []
+
+        def sync(fd):
+            if os.path.samestat(os.fstat(fd), path.parent.stat()):
+                seen.append(path.read_text())
+
+        with patch("os.fsync", sync):
+            setup.write(path, "first", exclusive=True)
+            setup.write(path, "next")
+        self.assertEqual(seen, ["first", "next"])
+
     def test_board_disk_full(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory()))/"board"
         with patch("os.fsync", side_effect=OSError(28, "full")), self.assertRaises(OSError):
@@ -678,6 +692,32 @@ class FirstDay(unittest.TestCase):
               patch.object(workspaces, "systemctl", return_value=1), redirect_stdout(io.StringIO())):
             with self.assertRaisesRegex(setup.Stop, "systemctl --user daemon-reload"):
                 setup.units()
+
+    def test_running_page_disabled_at_login(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        store = Store(tmp/"hub.sqlite3")
+        page = "lab-hub.service"
+        (tmp/page).write_text("[Install]\nWantedBy=default.target\n")
+        enabled = set()
+
+        def systemctl(action, *args):
+            self.assertEqual(args[-1], page)
+            if action == "is-enabled":
+                return int(page not in enabled)
+            if action == "enable":
+                self.assertIn("WantedBy=default.target", (tmp/page).read_text())
+                enabled.add(page)
+            else:
+                self.assertEqual(action, "is-active")
+            return 0
+
+        with (patch.object(setup, "units", return_value=page), patch.object(setup, "copy_setup"),
+              patch.object(setup, "yes", side_effect=[False, True]) as ask,
+              patch.object(workspaces, "systemctl", side_effect=systemctl), redirect_stdout(io.StringIO())):
+            for expected in (False, True, True):
+                self.assertTrue(setup.begin(store, {}, services=True, ready=False))
+                self.assertEqual(page in enabled, expected)
+            self.assertEqual(ask.call_count, 2)
 
     def test_no_boot_promise_without_linger(self):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))

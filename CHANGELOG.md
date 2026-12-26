@@ -28,6 +28,10 @@ The newest comes first, dates in UTC. Before updating, follow [the setup guide](
 - Error texts say what is known and what to do next.
 - **Shifts:** a crash or a full limit in the middle of a change loses no open order, and the bar says since when Claude or Codex is on duty.
 - **Machine:** numbers stay right with a full disk, an unreadable GPU, after sleep and inside a container.
+- **Chat:** a message the server refused is not sent a second time. An error at the end of a very long answer is no longer cut off.
+- **After a restart** an order that was already answered no longer counts as open, and work that was cut off is named once.
+- **Decisions:** after "Ask first" the next answer starts without your old choice.
+- **Daily copy:** a database copy with an unfinished journal beside it no longer counts as good, and does not push out an older good one.
 
 **Better**
 

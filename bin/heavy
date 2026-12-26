@@ -141,7 +141,14 @@ if [ "${1:-}" = --status ]; then
   sleep "$nap"
   cores && now=$((REPLY / 10)).$((REPLY % 10)) || now=unknown
   available
-  echo "jobs running: $used, always allowed: $base, up to $most while fewer than $busy cores are busy and $spare GB of memory are free, busy cores: $now, free memory: $REPLY GB, threads: $threads, waiting: $(ls "$line" | wc -l)"
+  # A power cut leaves tickets on disk but releases their locks.
+  queued=0
+  for ticket in "$line"/*; do
+    [ -f "$ticket" ] && { exec {fd}<"$ticket"; } 2>/dev/null || continue
+    flock -sn "$fd" || queued=$((queued + 1))
+    exec {fd}<&-
+  done
+  echo "jobs running: $used, always allowed: $base, up to $most while fewer than $busy cores are busy and $spare GB of memory are free, busy cores: $now, free memory: $REPLY GB, threads: $threads, waiting: $queued"
   exit
 fi
 [ $# -gt 0 ] || { sed -n '2,8p' "$0"; exit 2; }
