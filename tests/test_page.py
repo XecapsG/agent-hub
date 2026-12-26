@@ -819,6 +819,28 @@ console.log(JSON.stringify(counts));
         """)
         self.assertEqual(out, ["/pictures/pixel/one/0-0"+part+"?v=abcdef012345" for part in ("/small", "")])
 
+    def test_missing_original_marks_only_its_own_preview(self):
+        out = self.run_js(["pictures.js", "lang.js"], {
+            "targets.js": 'export const targets=[];',
+            "ui.js": 'export const ago=String,when=String,esc=String,api=()=>{};',
+            "shown.js": 'export const inChinese=String,toRead=String;',
+        }, """
+            import {installGlobals,dispatch} from "./dom.js";
+            const doc=installGlobals({lang:"en"}),images=[];
+            globalThis.innerWidth=390;
+            globalThis.Image=class{constructor(){images.push(this);}};
+            const {enlarge}=await import("./pictures.js");
+            enlarge({id:"one",rows:["Front"],columns:[{label:"A"},{label:"B"}],
+              cells:[[{},{}]]},"world",0,0,()=>{});
+            const box=doc.querySelector("dialog"),caption=box.querySelector(".main figcaption");
+            images[0].onerror();
+            const first=caption.textContent;
+            dispatch(box.querySelector('[data-step="0,1"]'),"click");
+            images[0].onerror();
+            console.log(JSON.stringify([first,caption.textContent]));
+        """)
+        self.assertEqual(out, ["A · Original unavailable", "B"])
+
     def test_late_original_cannot_replace_the_version_under_review(self):
         out = self.run_js(["pictures.js", "lang.js"], {
             "targets.js": 'export const targets=[{id:"pixel",title:"Pixel"}];',

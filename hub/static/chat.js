@@ -623,6 +623,8 @@ async function submit(e,tries=0){
   // Bind the click to the task the owner saw, even while finalizing speech.
   const expectedTurn=activeTurn;
   function hold(tries,sent=false){
+    // A drop while sending waits in the picker. A retry must never take it along.
+    if(sending && images.pending()){hint(sent?offline():tr`Not sent. It is still in the field.`);return;}
     if(tries>=TRIES || sent && !knows()){hint(sent?offline():tr`Not connected, so this has not been sent. Press send again once it is back.`);return;}
     later={mark:written(),tries,sent,expectedTurn};
     hint("");

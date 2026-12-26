@@ -192,7 +192,11 @@ def model_file(root,path,digest):
 
 def local_file(root,path):
     with opened(root,path,MAX_FILE) as f:
+        before=os.fstat(f.fileno())
         data=f.read(MAX_FILE+1)
+        after=os.fstat(f.fileno())
+        if before.st_ctime_ns!=after.st_ctime_ns or before.st_size!=after.st_size:
+            raise ValueError("file is changing")
     if len(data)>MAX_FILE:
         raise ValueError("file too large")
     ext=path.suffix.lower()

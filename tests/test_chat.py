@@ -658,6 +658,45 @@ console.log(JSON.stringify({overlap,wake,earlier}));
         self.assertEqual(out, {"overlap": [[1, 2, 3, 4, 5], "c1", True], "wake": [[8, 9], "c8", False],
                                "earlier": [[6, 7, 8, 9], "c6", True]})
 
+    def test_file_added_during_lost_send_waits_for_another_click(self):
+        out = self.run_chat("""
+import {setup} from "./harness.mjs";
+const env=setup(JSON.parse(process.argv[2])),sent=[];
+const create=document.createElement;
+let drop;
+document.createElement=tag=>{
+  const el=create(tag);
+  el.addEventListener=(type,fn)=>{if(type==="drop")drop=fn;};
+  return el;
+};
+for(const delay of [500,1000,2000])env.autoMs.add(delay);
+globalThis.XMLHttpRequest=class{
+  constructor(){this.upload={};}
+  open(){} setRequestHeader(){}
+  send(){this.responseText='{"id":"next"}';this.status=200;this.onload();this.onloadend();}
+};
+globalThis.fetch=async(url,opts)=>{
+  if(url.endsWith("/status"))return env.json({agent:"Claude",binding:"one",state:"idle",media:true,
+    ticket:"t",models:{},canSteer:true});
+  sent.push(JSON.parse(opts.body).files||[]);
+  if(sent.length===1){
+    drop({preventDefault(){},dataTransfer:{types:["Files"],files:[{name:"next.txt",size:3,type:"text/plain"}]}});
+  }
+  if(sent.length<=3)throw new TypeError("lost");
+  return env.ndjson({accepted:true,turn:"m1"});
+};
+const {startChats,chat}=await import("./chat.js");
+startChats();await env.flush();
+const form=chat().querySelector("form"),text=chat().querySelector("textarea");
+text.value="first";text.oninput();
+await form.onsubmit();await env.flush();
+env.fireTimer(120000);await env.flush();
+const before=[sent.length,text.value];
+await form.onsubmit();await env.flush();
+console.log(JSON.stringify([before,sent,text.value]));
+""", real_media=True)
+        self.assertEqual(out, [[3, "first"], [[], [], [], ["next"]], ""])
+
     def test_changed_send_uploads_a_fresh_copy_only_after_already(self):
         out = self.run_chat("""
 import {setup} from "./harness.mjs";

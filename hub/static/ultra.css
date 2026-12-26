@@ -1695,7 +1695,7 @@ header[data-bar~=corner] .tools :is(#decisionCount,#tasksCount,#reportCount):not
 .picture-stage figure {margin:0;display:grid;grid-template-rows:minmax(0,1fr) auto;place-items:center;min-height:0;gap:4px}
 .picture-stage figure[hidden] {display:none}
 .picture-stage figcaption {font-size:var(--t-2);color:var(--soft)}
-.picture-stage:not(.pair) figcaption {display:none}
+.picture-stage:not(.pair) figcaption:not([data-failed]) {display:none}
 .picture-stage img {max-width:100%;max-height:100%;object-fit:contain;min-height:0}
 .picture-stage.actual {place-items:start;grid-template-columns:max-content}
 .picture-stage.actual.pair {grid-template-columns:max-content max-content}

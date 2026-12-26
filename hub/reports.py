@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 import struct
 import time
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from . import alignment, thumbnails
 from .collaboration import root_for
@@ -229,7 +229,8 @@ def opened(store, cfg, number, position):
     if position < len(links) and links[position]["kind"] == "file":
         try:
             root = home(cfg, links[position]["space"])
-            path = media.relative(links[position]["to"], root)
+            # document() saved a decoded path. Keep literal percent signs and hashes.
+            path = media.relative(quote(links[position]["to"]), root)
             if path:
                 return media.local_file(root, path)
         except (Problem, OSError, ValueError):

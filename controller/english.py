@@ -303,7 +303,9 @@ def turned_round(said, answer, chinese=True, polish=False):
     if src == "zh":  # "Is it done?" is asked with a denial, and "at most" is written with one.
         said = ASKED.sub(" ", said)
     (sure, may), (new, other) = DENIED[src], DENIED[dst]
-    least = (len(sure.findall(said))+1)//2
+    least = len(sure.findall(said))  # One denial must not hide the loss of another.
+    if src == "zh" and least > 2:  # A long Chinese text says some of them in other words. Counted on real messages.
+        least = (least+1)//2
     if polish:  # "Do not stop it" holds "stop" as well, so a word that was there before makes up for no lost "not".
         before, after = (Counter(w.lower() for w in other.findall(text)) for text in (said, answer))
         lost = len(sure.findall(answer)) < least and not after-before

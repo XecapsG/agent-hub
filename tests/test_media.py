@@ -78,6 +78,21 @@ class MediaTests(unittest.TestCase):
             png.write_text("not a png")
             with self.assertRaises(ValueError):media.local_file(root,ok)
 
+    def test_local_file_refuses_a_rewrite_during_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, path = Path(tmp), Path("note.txt")
+            (root/path).write_bytes(b"first")
+            with (root/path).open("rb", buffering=0) as file:
+                def read(limit):
+                    head = file.read(2)
+                    (root/path).write_bytes(b"second")
+                    return head + file.read(limit-2)
+
+                with patch.object(media, "opened") as opened:
+                    opened.return_value.__enter__.return_value = Mock(fileno=file.fileno, read=read)
+                    with self.assertRaises(ValueError):
+                        media.local_file(root, path)
+
     def test_uploads_refuse_links_tampering_and_oversized_files(self):
         raw = base64.b64decode(PNG)
         with tempfile.TemporaryDirectory() as tmp:

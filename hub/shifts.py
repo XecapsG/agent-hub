@@ -102,7 +102,7 @@ def begin(db, seat, holder, why, actor, now=None, brief=None):
                       (seat, holder, why, now or time.time(), actor, brief)).lastrowid
 
 
-def ask(store, actor, seat, holder, seen):
+def ask(store, actor, seat, holder, seen, *, skip_brief=None):
     """The owner's tap. `seen` is the number the page showed, so a second tap or an old page changes nothing."""
     require(isinstance(seat, str) and seat in TARGETS and isinstance(holder, str) and holder in NAMES and type(seen) is int)
     if holder == "codex":
@@ -111,7 +111,9 @@ def ask(store, actor, seat, holder, seen):
                                    f"tell {BUILT_IN['host'].called}.")
     with store.db(True) as db:
         row = current(db, seat)
-        if row["id"] != seen:
+        # Both return buttons see the same shift number. Only the one shown during the brief may skip it.
+        changed = holder == "claude" and skip_brief is not None and skip_brief != (row["state"] == "ending")
+        if row["id"] != seen or changed:
             raise Problem(409, "The shift has just changed. See who is on duty now, then decide.")
         if holder == row["holder"]:
             raise Problem(409, f"{NAMES[holder]} is already on duty.")

@@ -209,6 +209,45 @@ gate.resolve(env.json({}));await pending;
 console.log(JSON.stringify(read("request")?.purpose??null));
 '''), "Next")
 
+    def test_form_already_has_a_stand_in(self):
+        self.assertEqual(self.page('''
+let seen;
+env.setFetch(async()=>env.json({holder:"codex",number:1,offered:true,stops:[]}));
+await shiftDialog({target:"host",done:d=>seen=d.holder},opts);
+console.log(JSON.stringify([seen,sheet.open,!!panel.querySelector(".primary")]));
+'''), ["codex", False, False])
+
+    def test_late_status_cannot_undo_a_shift_or_hide_the_skip_button(self):
+        self.assertTrue(self.page('''
+const {dutyLine}=await import("./shift.js");
+let line;
+const show=dutyLine("host",{before:el=>line=el},()=>{},()=>{});
+const duty={holder:"codex",number:1,offered:true,state:"ending"};
+show(duty);
+const skip=line.children[2].textContent;
+show({...duty,state:"on"});
+const kept=line.children[2].textContent===skip;
+show({...duty,holder:"claude",number:2,state:"asked"});
+show(duty);
+console.log(JSON.stringify(kept&&line.dataset.holder==="claude"));
+'''))
+
+    def test_only_the_skip_button_can_cut_short_the_brief(self):
+        self.assertEqual(self.page('''
+const {dutyLine}=await import("./shift.js");
+let line;
+const show=dutyLine("host",{before:el=>line=el},()=>{},()=>{});
+const duty={holder:"codex",number:1,offered:true,state:"on"},ops=[];
+show(duty);
+env.setFetch(async(_,o)=>{
+  ops.push(JSON.parse(o.body).op);
+  return env.json({...duty,state:"ending"});
+});
+await line.children[2].onclick();
+await line.children[2].onclick();
+console.log(JSON.stringify(ops));
+'''), ["claude", "finish"])
+
     def test_shift_completion_spares_next_dialog(self):
         self.assertTrue(self.page('''
 env.setFetch(async (url,opts)=>JSON.parse(opts.body).op==="form"?env.json({stops:[],signedIn:"Offline"}):gate.promise);

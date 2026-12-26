@@ -506,8 +506,6 @@ def observe_claude(store, windows, now=None):
     def recent(row, prior):
         """Merge one window with its last half hour. None means a late status line."""
         end, previous = row["reset"], prior["reset"]
-        if not end and previous and previous > now and prior["used"] == 100:
-            return None
         if end and previous:
             tolerance = 120 if row["minutes"] == 10080 else 0
             if abs(end-previous) > tolerance:
@@ -546,6 +544,9 @@ def observe_claude(store, windows, now=None):
             for row in rows:
                 key = row["minutes"]
                 prior = before.get(key)
+                # A missing reset cannot lift a known stop, even after the reading grows old.
+                if prior and not row["reset"] and prior["used"] == 100 and (prior["reset"] or 0) > now:
+                    continue
                 if prior and now-prior.get("observedAt", at) < 1800:
                     row = recent(row, prior)
                 if row is not None:

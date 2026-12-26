@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -34,6 +35,14 @@ class QuotaTests(unittest.TestCase):
                 self.assertEqual((week["left"], week["at"]), (98, at+30))
                 self.assertNotIn("claude", usage.spent(self.store, at+90))
                 self.assertIsNone(shifts.suggestion(self.store, at+90))
+
+    def test_missing_reset_after_half_an_hour_keeps_the_stop(self):
+        now = 1800000000
+        usage.observe_claude(self.store, {"seven_day": (100, now+86400)}, now)
+        usage.observe_claude(self.store, {"seven_day": (85, None)}, now+1801)
+        self.assertEqual(usage.spent(self.store, now+1801).get("claude"), now+86400)
+        self.assertEqual(usage.quota(self.store, now+1801)["claude"]["at"], now)
+        self.assertNotIn("claude", usage.spent(self.store, now+86400))
 
     def test_missing_reset_cannot_lift_a_known_stop(self):
         now = 1800000000
@@ -188,7 +197,7 @@ class QuotaTests(unittest.TestCase):
             "total_input_tokens": 900000,
             "current_usage": {"input_tokens": 1200, "cache_creation_input_tokens": 3000, "cache_read_input_tokens": 45000, "output_tokens": 800}}})
         self.assertEqual(statusline.reading(text), 50000)
-        line = subprocess.run(["/usr/bin/python3", "-B", statusline.__file__, "500000", "host", self.store.path],
+        line = subprocess.run([sys.executable, "-B", statusline.__file__, "500000", "host", self.store.path],
                               input=text, capture_output=True, text=True, check=True, timeout=5)
         self.assertEqual(line.stdout.strip(), "Context 50K / 500K")
         for empty in ("{}", '{"context_window":{"total_input_tokens":900000,"current_usage":null}}',

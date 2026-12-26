@@ -311,7 +311,13 @@ def bundle(kind, texts, words, kept, read, private, count, best=False, put=None)
             with calls:
                 answer, used = way(kind, words)
             count(name, used)
+            # A repeated label may belong to either row. Ask for that text on its own.
+            seen = set()
             for n, marked, chinese in read(answer):
+                if n in seen:
+                    found.pop(n, None)
+                    continue
+                seen.add(n)
                 good, clean = judged("titles", marked, chinese) or (None, False)
                 if clean:
                     found[n] = back(good, kept)

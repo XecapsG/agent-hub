@@ -76,6 +76,15 @@ class ShiftTests(unittest.TestCase):
         return number
 
     @unittest.skipIf(machine.WINDOWS, "Linux stand-in and peer credentials")
+    def test_two_return_buttons_do_not_skip_the_brief(self):
+        number = self.codex_on()
+        body = {"target": "host", "op": "claude", "number": number}
+        self.assertEqual(self.post("/controller/shift", body)[1]["state"], "ending")
+        self.assertEqual(self.post("/controller/shift", body)[0], 409)
+        self.assertEqual(shifts.mark(self.store, "host"), (number, "ending"))
+        self.assertEqual(self.post("/controller/shift", dict(body, op="finish"))[1]["holder"], "claude")
+
+    @unittest.skipIf(machine.WINDOWS, "Linux stand-in and peer credentials")
     def test_returning_to_claude_works_when_stand_in_config_breaks_or_forbids_it(self):
         good = json.dumps({"host": {"folders": [], "files": []}})
         cases = (("removed", "{}", frozenset()),

@@ -1,4 +1,5 @@
 import argparse
+import errno
 import json
 import os
 from pathlib import Path
@@ -31,6 +32,11 @@ class Parser(argparse.ArgumentParser):
         self.exit(2, f"{self.prog}: {message}. See {self.prog} --help.\n")
 
 
+def closed(err):
+    """Has the reader of our output gone? Windows says EINVAL for that, without the name of a file."""
+    return isinstance(err, BrokenPipeError) or machine.WINDOWS and isinstance(err, OSError) and err.errno == errno.EINVAL and err.filename is None
+
+
 def main(argv=None, root=ROOT):
     # Added projects are known to this call only, not to whoever imported the module.
     with TARGETS.attached(None):
@@ -39,7 +45,9 @@ def main(argv=None, root=ROOT):
                 return run(argv, root)
             finally:
                 sys.stdout.flush()
-        except BrokenPipeError:
+        except OSError as err:
+            if not closed(err):
+                raise
             # Do not flush a broken pipe a second time at interpreter shutdown.
             with open(os.devnull, "w") as sink:
                 os.dup2(sink.fileno(), sys.stdout.fileno())
@@ -361,14 +369,14 @@ def run(argv, root):
             result = store.requests()
         print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
         return 0
-    except BrokenPipeError:
-        raise
     except sqlite3.OperationalError as exc:
         if (getattr(exc, "sqlite_errorcode", 0) & 255) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
             raise
         print("The database is busy. Check the result before trying again.", file=sys.stderr)
         return 1
     except (Problem, ValueError, OSError) as exc:
+        if closed(exc):
+            raise
         # Some sentences are the page's own, which has them in Chinese and translates them itself.
         print(english(str(exc)), file=sys.stderr)
         return 1

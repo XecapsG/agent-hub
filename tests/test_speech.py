@@ -327,7 +327,21 @@ function session(initial="",{english=false,translate=s=>"EN:"+s}={}){
 const start=async s=>{await s.voice.start();if(!s.voice.listening())throw new Error("not listening: "+s.hints.join("; "));return nodes.at(-1);};
 const kind=process.argv[2];
 let out;
-if(kind==="other_field"){
+if(kind==="as_said"){
+  document.createElement=()=>({setAttribute(){}});
+  const [button]=prompts.promptSwitch("host"),original="\u4fdd\u5b58",late=()=>{button.onclick();return "Save";};
+  const text=new Box(original),field=prompts.tongue({text,swap:{},ticket:()=>"t",post:()=>ok({text:late()})});
+  await field.ready();
+  out=[field.words()];
+  button.onclick();
+  const s=session("",{english:true,translate:late}),node=await start(s);
+  feed(node,6,.2);await flush();
+  s.audio[0].resolve(original);await flush();
+  const done=s.voice.stop();
+  await advance(250);
+  s.audio[1].resolve(original);await done;
+  out.push(s.translated,s.text.value);
+}else if(kind==="other_field"){
   const a=session(),b=session();
   a.text.focus=()=>{document.activeElement=a.text;};
   await start(a);
@@ -518,6 +532,10 @@ class DictationTests(unittest.TestCase):
             run = subprocess.run([shutil.which("node"), "run.js", kind], cwd=folder, capture_output=True, text=True, timeout=60)
         self.assertEqual(run.returncode, 0, run.stderr)
         return json.loads(run.stdout)
+
+    def test_as_said_wins_while_english_is_on_the_way(self):
+        original = "\u4fdd\u5b58"
+        self.assertEqual(self.run_case("as_said"), [original, [original], original])
 
     def test_late_stop_keeps_focus_in_other_chat(self):
         self.assertTrue(self.run_case("other_field"))

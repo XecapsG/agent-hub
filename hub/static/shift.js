@@ -3,6 +3,7 @@ import {english,formats,say,tr} from "./lang.js";
 import {ago,answer,esc,reading} from "./ui.js";
 
 const names={claude:"Claude",codex:"Codex"};
+const stages={asked:0,on:1,ending:2};
 // The name belongs to the seat. Where the duty can change, the AI that wrote a message stands beside it.
 export const writer=(by,seat,offered)=>by==="hub"?tr`System note`:by==="codex"?seat+" · "+tr`Codex standing in`:offered&&names[by]?seat+" · "+names[by]:seat;
 
@@ -40,6 +41,8 @@ export function dutyLine(target,before,report,changed,named){
   const [,label,button]=el.children;
   function show(duty){
     if(!duty)return;
+    // A status poll started before a tap can arrive after its reply.
+    if(shown&&(duty.number<shown.number||duty.number===shown.number&&stages[duty.state]<stages[shown.state]))return;
     const moved=shown&&shown.holder!==duty.holder,first=duty.offered&&!shown?.offered;
     shown=duty;
     el.hidden=!duty.offered;
@@ -57,7 +60,7 @@ export function dutyLine(target,before,report,changed,named){
       return;
     }
     button.disabled=true;
-    try{show(await ask(target,"claude",shown.number));}
+    try{show(await ask(target,shown.state==="ending"?"finish":"claude",shown.number));}
     catch(err){report(err.message);}
     finally{button.disabled=false;}
   };
@@ -77,6 +80,11 @@ export async function shiftDialog({target,done},{modal,sheet,panel,toast,guarded
     throw error;
   });
   if(!current())return;
+  if(info.holder==="codex"||info.offered===false){
+    sheet.close();
+    done(info);
+    return;
+  }
   const ready=info.login==="ready";
   modal(tr`Ask Codex to stand in`,`<div class="stack shift-form">
     ${info.suggest?`<p>${tr`${esc(why(info.suggest))}.`}</p>`:""}

@@ -63,7 +63,7 @@ const tally=c=>{
 export function crewLine(space,icon){
   const c=fresh()?summary.spaces.find(s=>s.space===space)?.crew:null;
   // When the helpers listed right below are all of them, the number says nothing new.
-  return c&&c.total>helping(space)?`<button type="button" class="side-action" data-crew data-go="tasks/${esc(space)}" title="${esc(tally(c))}">${icon("list")}${tr`Working now`}<span class="push">${c.total}</span></button>`:"";
+  return c?.total&&(c.total>helping(space)||c.omitted||c.rows.some(r=>!(r.helper||r.unknown||r.idle||r.told)))?`<button type="button" class="side-action" data-crew data-go="tasks/${esc(space)}" title="${esc(tally(c))}">${icon("list")}${tr`Working now`}<span class="push">${c.total}</span></button>`:"";
 }
 // The start is the only sign so far when nothing followed it.
 const signs=kind=>t=>[t.started&&ago(t.started,"start"),running[t.open],!t.silent&&!(t.at-t.started<60)&&ago(t.at,kind)];

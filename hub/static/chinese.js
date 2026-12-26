@@ -881,6 +881,7 @@ export default [{
 "version":"版",
 "picture":"张",
 "Actual size":"原始大小",
+"Original unavailable":"原图打不开",
 "↑ Previous angle":"↑ 上一个角度",
 "← Previous {0}":"← 上一{0}",
 "Next {0} →":"下一{0} →",

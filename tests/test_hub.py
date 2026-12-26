@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from controller import bridge, chinese, seat
 from hub import alignment, asks, briefs, client, morning, readonly, reports, todos
+from hub import __main__ as cli
 from hub.__main__ import main
 from hub.store import Problem, Store
 from hub.targets import TARGETS
@@ -152,6 +153,12 @@ class HubRepairTests(unittest.TestCase):
             code, error = self.command("plan", "list", out=out)
             self.assertEqual(code, 1)
             self.assertIn("pipe", error)
+
+    def test_a_closed_pipe_on_windows_has_another_number(self):
+        for name, expected in ((None, True), ("a:b", False)):
+            with patch.object(cli.machine, "WINDOWS", True):
+                self.assertEqual(cli.closed(OSError(22, "Invalid argument", name)), expected)
+        self.assertFalse(cli.closed(OSError(22, "Invalid argument")) and not cli.machine.WINDOWS)
 
     def test_help_matches_project_root_and_context_limits(self):
         from hub import contexts

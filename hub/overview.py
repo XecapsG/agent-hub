@@ -136,7 +136,7 @@ def helped(store, cfg, space, seen, help, now, board=None):
         # A review with no separate ticket belongs beside its parent, but is not work by the parent owner.
         if kind in seen:
             seen[kind] = {crew.ticket(i, ids) for i in seen[kind] if i and (i in ids or not crew.REVIEW.fullmatch(i))}
-    crew.match(help, board, seen)
+    crew.match(help, board, seen, now)
     return {**seen, "helper": {t["id"] for h in help if crew.helping(h, now) for t in h["tasks"]}}
 
 

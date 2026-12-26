@@ -77,6 +77,20 @@ console.log(JSON.stringify([{}, {partial:true}, {other:2}, {unknown:3}, {omitted
             if i > 1:
                 self.assertIn(str(i), text)
 
+    def test_quiet_helper_does_not_hide_codex_count(self):
+        source = (STATIC/"overview.js").read_text()
+        code = source[source.index("export function crewLine"):source.index("// The start is the only sign")]
+        result = self.run_module(("lang.js",), {}, """
+globalThis.document={documentElement:{lang:"en",classList:{remove(){}}}};
+const {tr}=await import("./lang.js");
+const fresh=()=>true,helping=()=>1,esc=x=>x,tally=()=>"";
+const crew={total:1,unknown:1,rows:[{helper:true,unknown:true},{ai:"codex"}]};
+const summary={spaces:[{space:"maps",crew}]};
+""" + code.replace("export function", "function") + """
+console.log(JSON.stringify(crewLine("maps",()=>"")));
+""")
+        self.assertIn('class="push">1</span>', result)
+
     def test_search_does_not_report_no_match_when_the_board_failed(self):
         source = (STATIC/"overview.js").read_text()
         code = source[source.index("  function drawList(){"):]

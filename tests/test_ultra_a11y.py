@@ -455,7 +455,7 @@ class UltraAccessibilityTests(unittest.TestCase):
         flushAll();
         const liveCleared = $("#toastLive").textContent;
 
-        const ai = true, target = "a1", TRIES = 3, expectedTurn = "", offline = "offline";
+        const ai = true, target = "a1", TRIES = 3, expectedTurn = "", offline = "offline", sending = false;
         let ticket = "t1", linkState = {{there: false, link: "offline"}}, later = null;
         const linkFor = () => linkState, away = () => ai && !linkFor(target).there;
         const knows = () => true, written = () => "draft", hint = () => {{}};

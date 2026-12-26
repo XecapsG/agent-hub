@@ -196,6 +196,7 @@ export function tongue({text,swap,kept,changed=()=>{},hint=()=>{},...way}){
       try{
         if(done)long(field.words());
         const words=await english(text.value.trimEnd(),way,undefined,heard);
+        if(!on){hint("");return;}  // The owner chose the original while the reply was on its way.
         if(chineseView){
           long(words);
           data.pairs=[];

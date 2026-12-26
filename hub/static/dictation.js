@@ -285,7 +285,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
     hint(prompts.chinese(s.spoken())?tr`Putting it into English…`:tr`Polishing your English…`);
     const said=s.spoken(),words=await prompts.english(said,{post,ticket,renew,about},s.cancel.signal,true);
     await s.calm();
-    if(active!==s || s.spoken()!==said)return;
+    if(active!==s || s.spoken()!==said || !wanted(said,true))return;
     if(!s.replace(words,true))throw new Error();
     s.turned=prompts.chinese(said)?tr`Now in English. Check it, then send.`:tr`Your English is polished. Check it, then send.`;
     turned(said,s.spoken());
