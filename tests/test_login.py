@@ -420,15 +420,16 @@ class DeviceTests(Base):
         key = self.sign_in()
         lane = self.link("POST", "/controller/lane", {"lane": "c"*32}, key).makefile("rb")
         self.assertIn(b"200", lane.readline())
+        crowd, entered, enter = [], [], self.door.enter
         # On Windows a thread that waits for a silent browser does not notice that its connection was cut. It goes when its time is over.
-        with patch.object(door, "STRANGERS", 5), patch.object(self.web.RequestHandlerClass, "timeout", 4 if machine.WINDOWS else 60):
-            crowd = []
+        with patch.object(door, "STRANGERS", 5), patch.object(self.web.RequestHandlerClass, "timeout", 4 if machine.WINDOWS else 60), \
+                patch.object(self.door, "enter", side_effect=lambda link: (enter(link), entered.append(link))):
             for _ in range(20):
                 link = ground.connect(self.web, 30)
                 self.addCleanup(link.close)
-
                 link.sendall(b"GET /login HTTP/1.1\r\nX: ")
                 crowd.append(link)
+                self.until(lambda: len(entered) == len(crowd))  # Each has a thread of its own. On a busy computer a later one can be first.
             self.assertEqual([link.recv(1) for link in crowd[:15]], [b""]*15)  # The oldest had to go.
             self.assertEqual((self.ask("GET", "/api/look", key=key).code, self.ask("GET", "/login").code), (200, 200))
             self.until(lambda: len(self.door.open) <= 6)

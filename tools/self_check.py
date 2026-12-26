@@ -1433,9 +1433,9 @@ def check(a, cfg, db, page, home, proc):
     else:
         a.skip("workers and tasks", "there is no overview")
     if "health/sessions" in pages:
-        readings, running = confirm(a, page, pages["health/sessions"], running,
-                                    lambda: claude(a, home, processes(a, proc, folders), pins, proc, folders))
-        a.try_read("session health", sessions, a, readings, db, threads, running)
+        recent_health, running = confirm(a, page, pages["health/sessions"], running,
+                                         lambda: claude(a, home, processes(a, proc, folders), pins, proc, folders))
+        a.try_read("session health", sessions, a, recent_health, db, threads, running)
     if "pet" in pages:
         a.try_read("chat state", chats, a, pages["pet"], pages.get("contexts"), db, shown, running, system.get("user"), unit)
     a.try_read("questions", questions, a, db, shown, pages.get("asks"), cards, pages.get("ultra/host/dashboard"))

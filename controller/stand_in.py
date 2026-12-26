@@ -675,7 +675,8 @@ class StandIn(Desk):
             said = [hook.fitting(i["text"]) for i in replies]
             # An equal text from before this turn's own messages is another answer.
             asked = newest_message(items)
-            after = [row["text"] for row in rows if row["id"] > asked]
+            # Old English cut marks could take a stored reply past the limit. Compare both at today's length.
+            after = [hook.fitting(row["text"]) for row in rows if row["id"] > asked]
             # A failure may have arrived after its progress was already on the page.
             if turn.get("status") == "failed":
                 if any(hook.BROKEN in text for text in after):

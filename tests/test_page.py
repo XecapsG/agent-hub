@@ -2377,6 +2377,76 @@ console.log(JSON.stringify({busy,done,moving,reset}));
         """)
         self.assertEqual(out, ["map", "map", "host"])
 
+    def test_failed_translation_leaves_the_original_in_place(self):
+        out = self.run_js(["shown.js", "lang.js"], {
+            "ui.js": "export const esc=String;", "targets.js": "export const targets=[];",
+        }, """
+            import {fakeTimers, installGlobals, settle} from "./dom.js";
+            const timers=fakeTimers(), doc=installGlobals({lang:"zh-CN",dataset:{shown:"zh"}});
+            const {whenShown}=await import("./shown.js");
+            let calls=0;
+            globalThis.fetch=async()=>({ok:++calls===2,json:async()=>({texts:["Translated"]})});
+            doc.body.innerHTML='<div class="workspace"><div></div></div>';
+            const spot=doc.body.querySelector(".workspace div"),draws=[];
+            whenShown(spot,"Read this report","host",t=>{draws.push(t);spot.textContent=t;},{now:true});
+            for(const ms of [50,15000,50]){timers.flush(t=>t.ms===ms);await settle();}
+            console.log(JSON.stringify(draws));
+        """)
+        self.assertEqual(out, ["Read this report", "Translated"])
+
+    def test_translation_keeps_the_reading_place_including_new_buttons(self):
+        out = self.run_js(["shown.js", "lang.js"], {
+            "ui.js": "export const esc=String;", "targets.js": "export const targets=[];",
+        }, """
+            import {fakeTimers, installGlobals, settle} from "./dom.js";
+            const timers=fakeTimers(), doc=installGlobals({lang:"zh-CN",dataset:{shown:"zh"}});
+            const {whenShown,other}=await import("./shown.js");
+            globalThis.fetch=async (_,req)=>({ok:true,json:async()=>({
+              texts:JSON.parse(req.body).texts.map(t=>"Translated "+t)
+            })});
+            async function read(id,oldPitch,newPitch,offset,end=false,view=400){
+              doc.body.innerHTML='<div class="dialogue"><div></div><div></div></div>';
+              const log=doc.body.firstElementChild,[above,here]=log.children;
+              log.clientHeight=view;
+              log.getBoundingClientRect=()=>({top:60,bottom:60+view});
+              let height,pitch,scroll=0;
+              const start=()=>height+(log.children[1].hidden?0:41);
+              Object.defineProperty(log,"scrollHeight",{get:()=>start()+pitch*2+500+(log.children[3].hidden?0:41)});
+              Object.defineProperty(log,"scrollTop",{get:()=>scroll,
+                set:y=>scroll=Math.max(0,Math.min(y,log.scrollHeight-log.clientHeight))});
+              const rect=(y,h)=>({top:y+60-log.scrollTop,bottom:y+60-log.scrollTop+h,height:h});
+              function bind(el,draw){
+                const item=id+(el===above?" first":" second");
+                whenShown(el,item,"host",t=>draw(t.startsWith("Translated")),{item,now:true});
+                el.insertAdjacentHTML("afterend",other(item));
+              }
+              bind(above,translated=>{
+                height=translated?550:850;
+                above.innerHTML="<p></p>";
+                above.firstElementChild.getBoundingClientRect=()=>rect(0,height);
+              });
+              bind(here,translated=>{
+                pitch=translated?newPitch:oldPitch;
+                here.innerHTML="<p>129</p><p>130</p>";
+                [...here.children].forEach((p,i)=>p.getBoundingClientRect=()=>rect(start()+pitch*i,pitch-10));
+              });
+              for(const b of log.querySelectorAll("button"))b.getBoundingClientRect=()=>b.hidden?rect(-1,0):
+                rect(b===log.children[1]?height:start()+pitch*2,41);
+              timers.flush(t=>t.ms===50);
+              // Move by hand while both replies are in flight.
+              log.scrollTop=end?log.scrollHeight-log.clientHeight:start()+pitch-offset;
+              await settle();
+              if(end)return log.scrollHeight-log.clientHeight-log.scrollTop;
+              if(id==="Top")return log.scrollTop;
+              return [...here.children].map(p=>p.getBoundingClientRect().top-60);
+            }
+            console.log(JSON.stringify([await read("Narrow answer",270,236,199),
+              await read("Short answer",180,260,50),await read("Long answer",610,910,510),
+              await read("At the end",200,120,0,true),await read("Fits",50,610,0,true,1500),
+              await read("Top",50,610,900,false,1400),await read("Shrinks",610,130,510)]));
+        """)
+        self.assertEqual(out, [[-37, 199], [-210, 50], [-150, 760], 0, 0, 0, [-20, 110]])
+
     def test_original_chinese_toggle_works_in_mini_chat_over_viewer(self):
         out = self.run_js(
             ["shown.js", "lang.js", "floating.js", "spring.js", "touch.js"],

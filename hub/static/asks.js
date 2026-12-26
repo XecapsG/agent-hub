@@ -27,6 +27,11 @@ function dropSent(node){
   const key=node.dataset.key;
   if(!node.draft||!sameDraft(drafts.get(key),node.draft))return;
   drop(key);
+  if(!node.isConnected){
+    const current=document.querySelector(`.dc-card[data-key="${key}"]`);
+    if(!sameDraft(current?.draft,node.draft))return;
+    node=current;
+  }
   // The card can outlive a slow or failed refresh. A new answer starts empty.
   node.draft=null;
   const text=node.querySelector("textarea");

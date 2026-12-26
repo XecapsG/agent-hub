@@ -233,8 +233,13 @@ class Model(unittest.TestCase):
         d = self.d
         number = d.log.add("owner", "Next")
         d.log.add("agent", "Previous answer")
+        time.sleep(.02)  # Python 3.12 counts time in steps of 16 ms on Windows.
         d.step(0)
         d.step(0)
+        self.assertEqual(d.log.state()["activeTurn"], f"m{number}")
+
+        d.log.arrived(number)
+        self.assertTrue(d.log.cancel(d.log.add("owner", "Later")))
         self.assertEqual(d.log.state()["activeTurn"], f"m{number}")
 
     def test_restart_after_crossed_answer(self):
@@ -242,6 +247,7 @@ class Model(unittest.TestCase):
         d = self.d
         number = d.log.add("owner", "Next")
         d.log.add("agent", "Previous answer")
+        time.sleep(.02)  # Python 3.12 counts time in steps of 16 ms on Windows.
         d.step(0)
         d.log.arrived(number)
         self.restart()
@@ -257,6 +263,33 @@ class Model(unittest.TestCase):
         self.d.log.add("agent", "Done")
         self.restart()
         self.assertFalse(self.d.log.rows("m.author='hub'", (), "DESC", 1))
+
+    def test_daily_note_does_not_take_the_owners_stop(self):
+        self.restart()
+        d = self.d
+        self.store.cache_put(seat.STOPS+"host", time.time(), True)
+        owner = d.log.add("owner", "Cancel this")
+        note = d.log.add("owner", "Daily check")
+        self.db.execute("UPDATE seat_messages SET author='hub' WHERE id=?", (note,))
+        self.assertEqual(d.log.stop(d.log.state()["activeTurn"]), {"stopped": True})
+        d.step(0)
+        self.assertEqual(d.log.reached()[owner]["step"], "stopped")
+        self.assertEqual(list(d.waiting.values()), [note])
+
+    def test_daily_note_during_crossed_turn(self):
+        self.restart()
+        d = self.d
+        owner = d.log.add("owner", "Continue")
+        d.log.add("agent", "Previous answer")
+        time.sleep(.02)  # Python 3.12 counts time in steps of 16 ms on Windows.
+        d.step(0)
+        d.step(0)
+        d.log.arrived(owner)
+        note = d.log.add("owner", "Daily check")
+        self.db.execute("UPDATE seat_messages SET author='hub' WHERE id=?", (note,))
+        self.assertEqual(d.log.state()["activeTurn"], f"m{owner}")
+        d.log.add("agent", "Done")
+        self.assertFalse(d.log.unanswered())
 
     def test_restart_after_daily_note(self):
         self.restart()

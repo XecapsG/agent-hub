@@ -315,6 +315,25 @@ class StandInTests(unittest.TestCase):
         self.assertEqual(len(log.rows("m.text='Checked'", (), "ASC", 2)), 1)
         self.assertEqual(handover.unanswered(log, start+100), "")
 
+    def test_restart_matches_old_public_cut(self):
+        store = self.seated_codex()
+        stand = self.make_stand_in(store)
+        text = "x"*(hook.LIMIT+1)
+        old = text[:hook.LIMIT-20]+"\n(cut here, the text was too long)"
+        number = stand.log.add("owner", "Review")
+        stand.log.arrived(number)
+        stand.say("Progress", False)
+        with store.db(True) as db:
+            db.execute("UPDATE seat_messages SET text=? WHERE ref=?", (old, stand.shown))
+        turn = {"status": "completed", "items": [
+            {"type": "userMessage", "clientId": f"message-{number}"},
+            {"type": "agentMessage", "phase": "final_answer", "text": text}]}
+        stand.recover([turn])
+        rows = stand.log.rows("m.role='agent'", (), "ASC", 2)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["text"], old)
+        self.assertTrue(rows[0]["final"])
+
     def test_restart_finishes_an_answer_already_shown_before_exit(self):
         store = self.seated_codex(state="ending")
         stand = self.make_stand_in(store)

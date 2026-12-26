@@ -42,6 +42,24 @@ class DeskPermissionTests(unittest.TestCase):
         with self.store.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM seat_messages WHERE author='hub'").fetchone()[0], 1)
 
+    def test_daily_check_does_not_hide_interrupted_work(self):
+        for delivered in (False, True):
+            with self.subTest(delivered=delivered):
+                d = desk.Desk("host", self.store)
+                d.log.arrived(d.log.add("owner", "Review notes"))
+                note = d.log.add("owner", "Daily check")
+                with self.store.db(True) as db:
+                    db.execute("UPDATE seat_messages SET author='hub' WHERE id=?", (note,))
+                if delivered:
+                    d.log.arrived(note)
+                self.assertTrue(d.log.cancel(d.log.add("owner", "Later")))
+                d.interrupted()
+                d.interrupted()
+                rows = d.log.rows("m.role='agent' AND m.id>?", (note,), "ASC", 2)
+                self.assertEqual(len(rows), 1)
+                self.assertTrue(rows[0]["text"].endswith(desk.RESTARTED))
+                d.log.arrived(note)
+
     def test_restart_ignores_old_busy_signal(self):
         d = desk.Desk("host", self.store)
         d.log.add("agent", "Done")

@@ -345,6 +345,21 @@ class Checks(unittest.TestCase):
         self.assertEqual(len(self.a.wrong), 19)
         self.assertIn("503", self.output())
 
+    def test_the_second_look_reads_everything_again(self):
+        """It comes last, after the health of the sessions was compared."""
+        from hub import config
+        cfg = dict(config.DEFAULTS, project_root=str(self.home))
+        pages = {"overview": {"at": NOW, "agents": 0, "spaces": []}, "health/sessions": {"at": NOW, "sessions": []}}
+        page = SimpleNamespace(get=lambda name: (200, pages.get(name)), phone=lambda: (200, True), lane=lambda: (200, 2048, True))
+        with patch.object(targets.TARGETS, "table", return_value={}), patch.object(check, "units", return_value=({}, set())), \
+                patch.object(check, "probe", side_effect=lambda a, get, name: pages.get(name)), patch.object(check, "voice"), \
+                patch.object(check, "processes", return_value={}), patch.object(check, "claude", return_value={}) as claude, \
+                patch.object(check, "codex", return_value=({}, {})), patch.object(check, "stable", return_value={("workers", 1, 2): NOW}), \
+                patch.object(check.time, "sleep"):
+            check.check(self.a, cfg, self.db, page, self.home, self.home/"proc")
+        self.assertNotIn("worker confirmation", self.output())
+        self.assertEqual(claude.call_count, 2)
+
     def test_new_worker_unit_and_an_unreadable_service(self):
         def run(args):
             self.assertNotIn("ExecStart", " ".join(args))

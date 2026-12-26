@@ -1399,6 +1399,34 @@ console.log(JSON.stringify([sent,before,read("decide/1").choice]));
 ''')
         self.assertEqual(out, [[{"entry": 1, "question": "What time?"}], "", None])
 
+    def test_return_before_question_receipt_drops_only_the_sent_choice(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc,flush,now}=setup();
+const ask={id:1,space:"host",question:"When?",options:["Today"],notes:[],tasks:[],at:now()};
+globalThis.__API=async()=>({asked:[ask],boards:[],unread:[],decided:[],hold:20});
+const {asksPage}=await import("./asks.js"),{read}=await import("./drafts.js");
+let release;
+async function visit(){
+  const body=doc.createElement("div");doc.body.append(body);
+  await asksPage(body,{projects:{host:"Hub"},name:s=>s,agent:()=>"",native:()=>0,count(){},toast(){},
+    post:()=>new Promise(done=>release=done)});
+  return body;
+}
+function edit(body,v){
+  const t=body.querySelector("textarea");t.value=v;t.dispatchEvent(new Event("input"));
+}
+const first=await visit();
+first.querySelector("[data-choice]").click();edit(first,"What time?");
+first.querySelector(".dc-back").click();await flush();first.remove();
+const next=await visit();
+release();await flush();
+const before=next.querySelector("textarea").value;
+edit(next,"Tomorrow");
+console.log(JSON.stringify([before,read("decide/1").choice]));
+''')
+        self.assertEqual(out, ["", None])
+
     def test_return_to_open_card_before_undo_reply(self):
         out = self.run_node(r'''
 import {setup} from "./dom.js";
