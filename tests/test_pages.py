@@ -1621,13 +1621,15 @@ edit("First");
 
     def test_plan_search_across_title_and_tag(self):
         out = self.plan("""
-data.plans.push({...p,status:(await import("./ui.js")).statuses[0],tags:["Blue-green"]});
+const match={...p,status:(await import("./ui.js")).statuses[0],tags:["Blue-green"]};
+data.plans.push(match,{...match,id:8,title:"Two"},{...match,id:9,title:"One more",tags:[]});
 const search=$("#plan-search");
 search.value="green \uff2f\uff2e\uff25";
 search.oninput({target:search});
-console.log(JSON.stringify($("#plan-results").textContent.includes("One")));
+const results=$("#plan-results");
+console.log(JSON.stringify([results.textContent.includes("One"),[...results.querySelectorAll("[data-plan]")].map(el=>el.dataset.plan)]));
 """, create=True)
-        self.assertTrue(out)
+        self.assertEqual(out, [True, ["7"]])
 
     def test_plan_create_clears_restored_copy_after_return(self):
         out = self.plan('''

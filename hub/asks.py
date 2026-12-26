@@ -36,12 +36,22 @@ from .system import project_time
 from .targets import HUB, TARGETS, shown, workspaces
 
 HOLD, OPEN, BATCH, RECENT, NOTES = 20, 20, 10, 30, 20
-QUESTION, OPTION, WHY, LINE, WORDS = room(120), room(40), room(300), room(200), 16000  # An answer may be a whole report. The page has the same number.
+
+
+def limits(language):
+    return room(120, language), room(40, language), room(300, language), room(200, language)
+
+
+WHY = room(300)
+WORDS = 16000  # An answer may be a whole report. The page has the same number.
 RUN, RUNS = 1000, 5  # Commands that the owner copies into a terminal. The Hub only shows them.
 COMMAND_WORD = r"\b(?:commands|command(?! +(?:key|palette)\b| *\+ *(?:(?:shift|option|control) *\+ *)*[a-z0-9]\b))\b"
 COMMAND = re.compile(COMMAND_WORD + r"|\bsudo\b|\bin (?:a|the|your) terminal\b|\u547d\u4ee4|\u7ec8\u7aef", re.I)
 # A reason can describe past commands. Catch direct instructions to the owner.
-INSTRUCTION = re.compile(r"\bsudo\b|(?:^|[.!?]\s+)(?:please\s+)?run (?:the |these )?"
+INSTRUCTION = re.compile(r"(?:^|[\u3002\uff01\uff1f\uff1a]\s*)\u8bf7(?:\u4f60)?(?:\u5728\u7ec8\u7aef(?:\u4e2d)?)?"
+                         r"(?:\u6267\u884c|\u8fd0\u884c)(?:\u4ee5\u4e0b|\u4e0b\u9762|\u8fd9)?\u7684?"
+                         r"(?:[1-5\u4e00\u4e8c\u4e09\u56db\u4e94][\u6761\u884c\u4e2a])?\u547d\u4ee4|"
+                         r"\bsudo\b|(?:^|[.!?]\s+)(?:please\s+)?run (?:the |these )?"
                          r"(?:(?:[1-5]|one|two|three|four|five) )?" + COMMAND_WORD, re.I | re.M)
 WAITING = "decided IS NULL AND withdrawn IS NULL"
 DROPPED = 0  # The choice Never mind of a board decision. Options count from 1.
@@ -114,10 +124,12 @@ def add(store, cfg, actor, seat, question, options=(), recommend=None, why="", t
         waits="", costs="", public=False, runs=()):
     require(seat in TARGETS)
     now = time.time()
-    question, why = line(question, QUESTION, "the question", True), line(why, WHY, "the reason", breaks=True)
-    meanwhile, waits = line(meanwhile, LINE, "what happens without an answer"), line(waits, LINE, "what it holds up")
-    costs = line(costs, OPTION, "the cost")
-    options = [line(option, OPTION, "the option", True) for option in options]
+    space = workspace(seat)
+    heading, option_size, reason, detail = limits(extra(space).language)
+    question, why = line(question, heading, "the question", True), line(why, reason, "the reason", breaks=True)
+    meanwhile, waits = line(meanwhile, detail, "what happens without an answer"), line(waits, detail, "what it holds up")
+    costs = line(costs, option_size, "the cost")
+    options = [line(option, option_size, "the option", True) for option in options]
     require(not options or 2 <= len(options) <= 5 and len(set(options)) == len(options), "Give 2 to 5 different options, or none.")
     require(recommend is None or type(recommend) is int and 1 <= recommend <= len(options), "--recommend is the number of an option, counted from 1.")
     require(len(runs) <= RUNS, f"Give at most {RUNS} commands.")
@@ -127,8 +139,8 @@ def add(store, cfg, actor, seat, question, options=(), recommend=None, why="", t
             "This question speaks of a command. Put each one on the card with --run 'WHOLE LINE', so that the owner can copy it there. "
             "If nobody has to type anything, say it without that word.")
     until = deadline(until, now)
-    named = alignment.named(store, cfg, workspace(seat), tasks)
-    files = reports.gather(cfg, workspace(seat), pictures)
+    named = alignment.named(store, cfg, space, tasks)
+    files = reports.gather(cfg, space, pictures)
     with store.db(True) as db:
         waiting = db.execute(f"SELECT id,question FROM asks WHERE seat=? AND board IS NULL AND {WAITING}", (seat,)).fetchall()
         same = next((row["id"] for row in waiting if row["question"] == question), None)
@@ -194,9 +206,9 @@ def answered(store, seat, number, words):
     return {"answered": number}
 
 
-def chosen(row):
+def chosen(row, *, terminal=False):
     if row["choice"] == DROPPED:
-        return "Never mind"
+        return english("Never mind") if terminal else "Never mind"
     return json.loads(row["options"])[row["choice"]-1] if row["choice"] else ""
 
 
@@ -227,7 +239,7 @@ def listing(store, seat):
                          "overdue": bool(r["until"] and r["until"] < now), "later": str(r["id"]) in later,
                          "notes": [{"owner": note["owner"], "text": note["text"], "at": clock(note["at"])} for note in notes.get(str(r["id"]), ())]} for r in waiting],
             # An answer the owner can still take back is not an answer yet.
-            "answered": [{"id": r["id"], "question": r["question"], "choice": english(chosen(r)), "words": r["words"], "at": clock(r["decided"])}
+            "answered": [{"id": r["id"], "question": r["question"], "choice": chosen(r, terminal=True), "words": r["words"], "at": clock(r["decided"])}
                          for r in settled]}
 
 

@@ -118,6 +118,51 @@ class StandInTests(unittest.TestCase):
         self.assertFalse(stand.log.open())
         self.assertEqual(handover.unanswered(stand.log, time.time()+1), "")
 
+    def test_restart_after_stop_before_receipt_keeps_work_closed(self):
+        store = self.seated_codex(state="ending")
+        stand = self.make_stand_in(store)
+        number = stand.log.add("owner", "Stop this task")
+        stand.log.claim()
+        with patch.object(stand.log, "settle", return_value=False):
+            stand.log.arrived(number)
+        stand.say("Checking", False)
+        stand.tell(stand_in.STOPPED, author="hub")
+        turns = [{"status": "interrupted", "items": [
+            {"type": "userMessage", "clientId": f"message-{number}"},
+            {"type": "agentMessage", "phase": "commentary", "text": "Checking"}]}]
+        self.make_stand_in(store).begin({}, turns)
+        self.assertFalse(stand.log.open())
+        self.assertEqual(handover.unanswered(stand.log, time.time()+1), "")
+
+    def test_restart_after_answer_before_receipt_keeps_work_closed(self):
+        store = self.seated_codex(state="ending")
+        stand = self.make_stand_in(store)
+        number = stand.log.add("owner", "Check files")
+        stand.log.claim()
+        with patch.object(stand.log, "settle", return_value=False):
+            stand.log.arrived(number)
+        stand.say("Checked", True)
+        turns = [{"status": "completed", "items": [
+            {"type": "userMessage", "clientId": f"message-{number}"},
+            {"type": "agentMessage", "phase": "final_answer", "text": "Checked"}]}]
+        self.make_stand_in(store).begin({}, turns)
+        self.assertFalse(stand.log.open())
+        self.assertEqual(handover.unanswered(stand.log, time.time()+1), "")
+
+    def test_restart_after_steer_crossed_previous_answer_keeps_progress_open(self):
+        store = self.seated_codex(state="ending")
+        stand = self.make_stand_in(store)
+        number = stand.log.add("owner", "Review next")
+        stand.log.claim()
+        # The old turn finished while turn/steer was in flight. A new turn took the order.
+        stand.say("Previous done", True)
+        stand.say("Reading", False)
+        turns = [{"status": "interrupted", "items": [
+            {"type": "userMessage", "clientId": f"message-{number}"},
+            {"type": "agentMessage", "phase": "commentary", "text": "Reading"}]}]
+        self.make_stand_in(store).begin({}, turns)
+        self.assertEqual(handover.unanswered(stand.log, time.time()+1), "> Review next")
+
     def test_answer_and_return_brief_can_have_the_same_words(self):
         store = self.seated_codex(state="ending")
         stand = self.make_stand_in(store)
@@ -307,7 +352,7 @@ class StandInTests(unittest.TestCase):
         place = {"files": self.folder, "branch": "acting/host-1", "at": 30, "source": "", "tmp": self.folder, "added": 0}
         with patch.object(handover, "brief", return_value="One question is open."):
             note = handover.opening(store, "host", {"id": 1, "at": 20}, place)
-        self.assertIn("1 helper", note)
+        self.assertIn("1 helper still at work", note)
         self.assertNotIn("Private", note)
         self.assertIn("One question is open.", note)
 

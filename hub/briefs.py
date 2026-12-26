@@ -13,13 +13,14 @@ import time
 from . import asks, contexts, engines, health, overview, reports, repos, shifts, todos, usage
 from .config import english
 from .deliveries import fingerprint
+from .extras import extra
 from .names import room
 from .store import Problem, dump, require
 from .targets import HUB, TARGETS, workspace, workspaces
 from .words import many
 
 # Characters in a line, and lines in a section. The whole text stays within what one reader takes in at once.
-GOAL, LINE, ONWARD = room(160), room(120), room(240)
+GOAL, LINE, ONWARD = 160, 120, 240
 LISTS = {"state": (6, LINE), "next": (7, LINE), "decided": (12, LINE), "holds": (10, LINE), "onward": (16, ONWARD)}
 NAMES = {"goal": "Goal", "state": "Where things stand", "next": "Next steps", "decided": "What the owner decided",
          "holds": "Do not touch, and risks", "onward": "For whoever takes over"}
@@ -75,15 +76,16 @@ def versions(store, space):
 def write(store, actor, space, given):
     """Save a new version. A section that is not given keeps its text, so an update names only what changed."""
     workspace(space)
+    language = extra(space).language
     old = latest(store, space)
     new = {k: old[k] for k in NAMES} if old else {"goal": "", **{name: [] for name in LISTS}}
     if given.get("goal") is not None:
-        new["goal"] = line(given["goal"], GOAL, NAMES["goal"])
+        new["goal"] = line(given["goal"], room(GOAL, language), NAMES["goal"])
     for name, (most, limit) in LISTS.items():
         if given.get(name) is None:
             continue
         # One empty value clears the section.
-        rows = [row for value in given[name] if (row := line(value, limit, NAMES[name]))]
+        rows = [row for value in given[name] if (row := line(value, room(limit, language), NAMES[name]))]
         require(len(rows) <= most, f"“{NAMES[name]}”: at most {most} entries.")
         new[name] = [dated(row) for row in rows] if name == "decided" else rows
     require(new["goal"] and new["state"] and new["next"], "The first brief needs at least a goal, the current state and the next steps.")
@@ -121,7 +123,7 @@ def answers(store, space):
     for r in rows:
         choice = asks.chosen(r)
         answers.append({"seat": r["seat"], "question": r["question"], "at": r["decided"], "choice": choice,
-                        "words": r["words"], "said": r["said"], "answer": ". ".join(filter(None, (choice, r["words"])))})
+                        "words": r["words"], "said": r["said"], "answer": ". ".join(filter(None, (asks.chosen(r, terminal=True), r["words"])))})
     return answers
 
 
@@ -334,7 +336,7 @@ def markdown(data):
         rows.append(f"- Time worked: {duration}")
         return rows+([f"- Compactions: {least}{worn['compactions']}"] if worn.get("compactions") is not None else ["- Compactions: unknown"])
     given("Waiting for the owner’s answer", data["questions"], waiting)
-    given("The owner’s latest answers", data["answers"], lambda rows: [f"- {when(a['at'])}  {a['question']}  Answer: {english(' '.join(a['answer'].split()))}" for a in rows])
+    given("The owner’s latest answers", data["answers"], lambda rows: [f"- {when(a['at'])}  {a['question']}  Answer: {' '.join(a['answer'].split())}" for a in rows])
     given("Tasks", data["work"], tasks)
     given("Latest reports", data["reports"], lambda rows: [f"- {when(r['at'])}  {r['title']}" for r in rows])
     given("Version", data["git"], version)

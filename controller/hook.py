@@ -220,20 +220,30 @@ def short(event):
 def helpers(db, target, now, changed=(), named=None, live=None):
     """Keep who helps this session. `live` is everyone who runs. `named` only adds missing titles."""
     try:
+        # Events older than the last full list can fill a blank title but cannot change who runs.
+        key = "helpers/live/"+target
+        if db.execute("SELECT 1 FROM cache WHERE name=? AND at>?", (key, now)).fetchone():
+            named = (*changed, *(named or ()))
+            live, changed = None, ()
+        elif live is not None:
+            db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,'null')", (key, now))
         for h in live or ():
             begin(db, target, h, now)
+            if h["title"]:
+                db.execute("UPDATE helpers SET title=? WHERE seat=? AND ident=? AND started<=? AND ended IS NULL",
+                           (h["title"], target, h["id"], now))
         if live is not None:
             ids = [h["id"] for h in live]
-            db.execute(f"UPDATE helpers SET ended=? WHERE seat=? AND ended IS NULL AND ident NOT IN ({','.join('?'*len(ids))})", (now, target, *ids))
+            db.execute(f"UPDATE helpers SET ended=? WHERE seat=? AND ended IS NULL AND started<=? AND ident NOT IN ({','.join('?'*len(ids))})", (now, target, now, *ids))
             db.execute("DELETE FROM helpers WHERE ended<?", (now-30*86400,))
         for h in changed:
             if h["run"]:
                 begin(db, target, h, now, h.get("again"))
             else:
                 # Claude Code also reports internal agents here. They never began, so there is no row.
-                db.execute("UPDATE helpers SET ended=? WHERE seat=? AND ident=? AND ended IS NULL", (now, target, h["id"]))
-        for h in (*changed, *(named or ()), *(live or ())):
-            db.execute("UPDATE helpers SET title=? WHERE seat=? AND ident=? AND title=''", (h["title"], target, h["id"]))
+                db.execute("UPDATE helpers SET ended=? WHERE seat=? AND ident=? AND ended IS NULL AND started<=?", (now, target, h["id"], now))
+        for h in (*changed, *(named or ())):
+            db.execute("UPDATE helpers SET title=? WHERE seat=? AND ident=? AND title='' AND started<=?", (h["title"], target, h["id"], now))
     except sqlite3.OperationalError as exc:
         # After an update hooks run the new code before any process has added the table. Messages must not wait for that.
         if "no such table" not in str(exc):
@@ -244,7 +254,8 @@ def begin(db, target, h, now, again=True):
     """A helper runs. One that was finished and is asked again starts anew."""
     db.execute("INSERT OR IGNORE INTO helpers(seat,ident,kind,title,started) VALUES(?,?,?,?,?)", (target, h["id"], h["kind"], h["title"], now))
     if again:
-        db.execute("UPDATE helpers SET started=?,ended=NULL WHERE seat=? AND ident=? AND ended IS NOT NULL", (now, target, h["id"]))
+        db.execute("UPDATE helpers SET started=?,ended=NULL,title=? WHERE seat=? AND ident=? AND ended<=?",
+                   (now, h["title"], target, h["id"], now))
 
 
 def refusal(db, now, note, live):

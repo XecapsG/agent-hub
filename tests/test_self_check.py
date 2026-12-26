@@ -172,6 +172,31 @@ class Checks(unittest.TestCase):
         check.workers(self.a, "first", self.card, NOW, {}, [], [], False)
         self.output(0)
 
+    def test_task_helper_must_be_live_on_its_seat_at_card_time(self):
+        with self.store.db(True) as db:
+            db.execute("INSERT INTO todos(title,state,who,note,at,changed,actor) VALUES(?,'doing','maps','',?,?, 'me')",
+                       (PRIVATE, NOW-900, NOW-20))
+            db.execute("INSERT INTO helpers(seat,ident,kind,title,started,ended) VALUES('host','one','a','',?,?)",
+                       (NOW-100, NOW-1))
+        self.card["counts"] = {"working": 1}
+        row = dict(task="T1", helper=True, seat="host", since=NOW-100)
+        self.card["crew"]["rows"] = [row]
+        listed = dict(at=NOW, tasks=[dict(id="T1", group="working", at=NOW-20)])
+        check.tasks(self.a, self.db, "host", self.card, listed, [], {}, [], NOW-2)
+        self.output(0)
+        with self.store.db(True) as db:
+            db.execute("INSERT INTO helpers(seat,ident,kind,title,started) VALUES('first','two','a','',?)", (NOW-100,))
+        check.tasks(self.a, self.db, "host", self.card, listed, [], {}, [], NOW)
+        self.assertIn("no live match", self.output())
+
+    def test_sign_expires_after_the_page_was_read(self):
+        row = dict(key="help-0", ai="claude", model="opus", effort="high", helper=True, since=NOW-700, sign=NOW-601)
+        self.card["crew"].update(total=1, rows=[row], ais={"claude": 1})
+        check.workers(self.a, "first", self.card, NOW-2, {}, [], [], False)
+        self.output(0)
+        check.workers(self.a, "first", self.card, NOW, {}, [], [], False)
+        self.assertIn("stale", self.output())
+
     def test_task_left_in_progress_when_a_helper_ended(self):
         with self.store.db(True) as db:
             db.execute("INSERT INTO todos(title,state,who,note,at,changed,actor) VALUES(?,'doing','maps','',?,?, 'me')",
@@ -573,6 +598,15 @@ class Checks(unittest.TestCase):
         check.sessions(self.a, dict(at=NOW, sessions=[]), self.db, [turn], {})
         self.assertIn("missing", self.output())
 
+    def test_claude_changed_after_the_health_sample(self):
+        row = dict(id="a", provider="claude", sign=NOW-10, state="busy", since=None,
+                   level=None, worked=30, compactions=None)
+        live = {"a": dict(pid=41, busy=False, changed=NOW-1)}
+        check.sessions(self.a, dict(at=NOW-10, sessions=[row]), self.db, [], live)
+        self.assertFalse(self.a.wrong)
+        check.sessions(self.a, dict(at=NOW, sessions=[row]), self.db, [], live)
+        self.assertIn("Claude PID 41 health", self.output())
+
     def test_health_clock_is_the_thread_update(self):
         self.threads()
         with closing(sqlite3.connect(self.home/".codex/state_5.sqlite")) as db, db:
@@ -777,6 +811,19 @@ class Checks(unittest.TestCase):
         top["left"] = 70
         check.usage(self.a, self.db, data, {"claude": top}, ["codex", "gemini"])
         self.assertIn("bar percent", self.output())
+
+    def test_only_persistent_worker_mismatches_survive_refresh(self):
+        old = dict(key="21-10", ai="codex", model="gpt-6", effort="high")
+        job = dict(space="first", unit="run-T2.service", task="T2", ai=None)
+        card = dict(crew=dict(total=1, rows=[old], ais={"codex": 1}))
+
+        def sample(a, second):
+            check.workers(a, "first", self.card if second else card, a.now, {}, [], [job], False)
+
+        with patch.object(check.time, "sleep"):
+            check.lasting(self.a, sample, check.stable(self.a, sample))
+        self.assertEqual(len(self.a.wrong), 1)
+        self.assertIn("run-T2.service workers", self.output())
 
     def test_stopped_service_worker_and_new_job(self):
         old = dict(key="21-10", ai="codex", model="gpt-6", effort="high")

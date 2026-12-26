@@ -324,7 +324,15 @@ function session(initial="",{english=false,translate=s=>"EN:"+s}={}){
 const start=async s=>{await s.voice.start();if(!s.voice.listening())throw new Error("not listening: "+s.hints.join("; "));return nodes.at(-1);};
 const kind=process.argv[2];
 let out;
-if(kind==="trim_overflow"){
+if(kind==="mixed_review"){
+  const s=session(),node=await start(s);
+  await speak(node,s,"go ".repeat(16));
+  feed(node,6,.2);await flush();
+  s.audio.at(-1).resolve("read the report and stop there");await flush();
+  const done=s.voice.stop();await advance(250);
+  s.audio.at(-1).resolve("read");await flush();
+  out=[await done,s.report.reason,s.hints.at(-1)];
+}else if(kind==="trim_overflow"){
   const s=session(),node=await start(s);
   s.text.maxLength=5;
   feed(node,6,.2);await flush();
@@ -338,6 +346,19 @@ if(kind==="trim_overflow"){
   feed(node,3,.2);
   out=s.hints.at(-1);
   await s.voice.stop(true);
+}else if(kind==="edit_split"){
+  const s=session(),node=await start(s);
+  feed(node,150,.2);await flush();
+  s.audio[0].resolve("Read");await flush();
+  feed(node,7,.2);await flush();
+  s.audio[1].resolve("Read the report and stop there.");await flush();
+  s.text.setRangeText("edit",0,4,"end");
+  s.text.dispatchEvent(new Event("input"));
+  const done=s.voice.stop();await advance(250);
+  for(let i=2;i<s.audio.length;i++){
+    s.audio[i].resolve("Now.");await flush();
+  }
+  out=[await done,s.text.value,s.audio.at(-1).blocks];
 }else if(kind==="split_preview"){
   const s=session(),node=await start(s);
   const whole="Read the report and stop there.";
@@ -352,13 +373,13 @@ if(kind==="trim_overflow"){
     part.resolve(part.blocks>150?whole:"and stop there.");await flush();
   }
   out=[await done,s.text.value];
-}else if(kind==="half"||kind==="period"||kind==="fits"){
+}else if(kind==="half"||kind==="capital"||kind==="period"||kind==="fits"){
   const s=session(),node=await start(s);
   if(kind==="fits")s.text.maxLength=5;
   feed(node,6,.2);await flush();
   s.audio[0].resolve(kind==="fits"?"continue":"read the report and stop there");await flush();
   const done=s.voice.stop();await advance(250);
-  s.audio.at(-1).resolve(kind==="fits"?"stop":kind==="period"?"read the report.":"read the report");await flush();
+  s.audio.at(-1).resolve(kind==="fits"?"stop":kind==="capital"?"Read the report.":kind==="period"?"read the report.":"read the report");await flush();
   out=[await done,s.text.value,s.hints.at(-1)];
 }else if(kind==="half_stretch"){
   const s=session(),node=await start(s);
@@ -787,6 +808,11 @@ class DictationTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         return json.loads(run.stdout)
 
+    def test_partial_hint_and_loop_report_keep_their_own_priority(self):
+        sent, reason, hint = self.run_case("mixed_review")
+        self.assertEqual([sent, reason], [False, 4])
+        self.assertIn("Only part", hint)
+
     def test_editing_a_clipped_preview_still_needs_review(self):
         sent, text, hint = self.run_case("trim_overflow")
         self.assertEqual([sent, text], [False, "Start"])
@@ -809,8 +835,16 @@ class DictationTests(unittest.TestCase):
         self.assertEqual([sent, value], [False, "read the report and stop there"])
         self.assertIn("Review", hint)
 
+    def test_edit_across_timed_cut_only_reads_new_audio(self):
+        self.assertEqual(self.run_case("edit_split"), [True, "edit the report and stop there. Now.", 7])
+
     def test_split_preview_includes_audio_from_the_next_piece(self):
         self.assertEqual(self.run_case("split_preview"), [True, "Read the report and stop there."])
+
+    def test_capital_and_period_do_not_confirm_missing_words(self):
+        sent, value, hint = self.run_case("capital")
+        self.assertEqual([sent, value], [False, "read the report and stop there"])
+        self.assertIn("Review", hint)
 
     def test_period_does_not_confirm_missing_words(self):
         sent, value, hint = self.run_case("period")

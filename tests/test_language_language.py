@@ -52,6 +52,56 @@ class LanguageTests(unittest.TestCase):
             db.execute("INSERT INTO asks(seat,question,options,why,costs,tasks,at,actor) VALUES(?,?,?,?,?,'[]',?,?)",
                        (seat, question, json.dumps(list(options)), why, costs, time.time(), "test"))
 
+    def test_morning_uses_the_project_language(self):
+        from hub import extras
+        project = extras.Project(self.seats["work"])
+        project.language = "Simplified Chinese"
+        with patch.object(extras, "CODED", ("work",)), patch.object(extras, "private", return_value=project), \
+             patch.object(plugins, "spoken", return_value="English"), patch.dict(morning.SETTINGS, morning={"zone": "UTC"}):
+            self.assertIn("plain Simplified Chinese", morning.request(self.store, "work", 100))
+            self.assertIn("plain English", morning.request(self.store, "host", 100))
+
+    def test_chinese_workspace_limits(self):
+        from hub import extras, names, reports
+        from hub.store import Problem
+        self.enterContext(patch.object(names, "LANGUAGE", "English"))
+        project = extras.Project(self.seats["work"])
+        project.language = "Simplified Chinese"
+        self.enterContext(patch.object(extras, "CODED", ("work",)))
+        self.enterContext(patch.object(extras, "private", return_value=project))
+        args = self.store, {"project_root": str(self.root)}, "test"
+        word = ZH_LINE[0]
+        reports.add(*args, "work", word*60, word*600)
+        asks.add(*args, "plain", word*120, [word*40, word], why=word*300, meanwhile=word*200)
+        for title, summary in ((61, 1), (1, 601)):
+            with self.subTest(title=title), self.assertRaisesRegex(Problem, "at most"):
+                reports.add(*args, "work", word*title, word*summary)
+        for fields in (dict(question=word*121), dict(options=[word*41, word]), dict(why=word*301), dict(waits=word*201)):
+            name = next(iter(fields))
+            with self.subTest(field=name), self.assertRaisesRegex(Problem, "at most"):
+                asks.add(*args, "plain", **({"question": name} | fields))
+        for field, size in (("goal", 160), ("state", 120), ("onward", 240)):
+            value = word*(size+1)
+            with self.subTest(field=field), self.assertRaisesRegex(Problem, "at most"):
+                briefs.write(self.store, "test", "work", {"goal": word, "state": [word], "next": [word], field: value if field == "goal" else [value]})
+        reports.add(*args, "host", "a"*96, "b"*960)
+        asks.add(*args, "host", "a"*192, ["b"*64, "c"])
+
+    def test_command_in_chinese_reason_needs_copy_button(self):
+        from hub.store import Problem
+        args = self.store, {"project_root": str(self.root)}, "test", "work", "Ready?"
+        why = "\u8bf7\u8fd0\u884c\u4ee5\u4e0b\u547d\u4ee4"  # Please run the following command.
+        with self.assertRaisesRegex(Problem, "--run"):
+            asks.add(*args, why=why)
+        asks.add(*args, why=why, runs=["ls"])
+
+    def test_choice_is_not_a_page_label(self):
+        choice = "\u5173\u95ed"  # Close
+        self.add_ask("work", "Window?", [choice, "Keep"])
+        with self.store.db(True) as db:
+            db.execute("UPDATE asks SET choice=1,decided=1,decider=?", (asks.CHAT,))
+        self.assertEqual(asks.listing(self.store, "work")["answered"][0]["choice"], choice)
+
     def test_claude_error_is_never_a_translation(self):
         reply = subprocess.CompletedProcess([], 0, stdout=json.dumps({"subtype": "success", "is_error": True, "result": "Error"}))
         with patch.object(subprocess, "run", return_value=reply):
@@ -576,6 +626,33 @@ process.exit(0);
 
 @unittest.skipUnless(shutil.which("node"), "needs node")
 class FailureWords(unittest.TestCase):
+    def test_project_keeps_chinese_on_both_pages(self):
+        self.check_page(r"""
+            document.documentElement.dataset={hub:"test",prompts:"en",shown:"zh",asIs:"work"};
+            document.addEventListener=globalThis.addEventListener=()=>{};
+            globalThis.IntersectionObserver=class {};
+            const {targets}=await import("./targets.js");
+            targets.push({id:"child",parent:"work"});
+            const {tongue,promptSwitch}=await import("./prompts.js");
+            const {toRead,alsoCalled}=await import("./shown.js");
+            const {searchFor}=await import("./ui.js");
+            const value="\u4fdd\u7559 API and old files";
+            for(const about of ["work","child","other"]){
+              const text={value,maxLength:1000,addEventListener(){}};
+              const field=tongue({about,text,swap:{}});
+              assert.equal(field.wanted(value,true),about==="other");
+              if(about==="other")continue;
+              assert.deepEqual(promptSwitch(about),[]);
+              await field.ready();
+              assert.equal(field.words(),value);
+              assert.equal(field.said(),undefined);
+              assert.equal(toRead(value,about),value);
+              assert.equal(toRead(value,about,{kind:"gist"}),"");
+              assert.equal(alsoCalled(value,about,"\u4fdd"),"");
+              assert(searchFor("\u4fdd\u7559 api")([value]));
+            }
+        """)
+
     def test_voice_retry_does_not_guess_why_or_ask_for_more_after_stop(self):
         self.check_page("""
             const source=fs.readFileSync("dictation.js","utf8");
@@ -605,7 +682,7 @@ class FailureWords(unittest.TestCase):
     def check_page(self, code):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            for name in ("lang", "uploads", "dictation"):
+            for name in ("lang", "uploads", "dictation", "prompts", "shown", "ui"):
                 shutil.copy(STATIC/(name+".js"), root)
             (root/"targets.js").write_text("export const targets=[]")
             page_words(root)

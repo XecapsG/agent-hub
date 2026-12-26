@@ -406,6 +406,8 @@ def match(help, board, seen, now=None):
     for h in sorted(left, key=lambda h: (now is not None and not helping(h, now), -h["since"])):
         # A ticket has a number or a hyphen. A word like API in a title is none.
         named = [w for w in re.split(r"[^A-Za-z0-9_-]+", h["title"]) if w in tickets and re.search(r"[\d-]", w)]
+        # A ticket in the controller's label can arrive before its board entry.
+        named.extend(w for w in h["title"].split(BETWEEN) if w not in tickets and TICKET.fullmatch(w) and re.search(r"[\d-]", w))
         if not named:
             continue
         left.remove(h)  # It says itself what it works on, so its start says nothing about another task.
@@ -415,7 +417,7 @@ def match(help, board, seen, now=None):
             known.add(named[0])
             ticket = re.escape(named[0])
             h["tasks"] = [{"id": named[0], "title": free[named[0]]["title"]}]
-            h["title"] = re.sub(rf"^{ticket}\W+|\W+{ticket}$", "", h["title"])
+            h["title"] = re.sub(rf"^{ticket}[\s·:\uff1a-]+|[\s·:\uff1a-]+{ticket}$", "", h["title"])
     if not left:
         return
     fits = [(h, t) for h in help if h in left or h["ended"] is not None and not h["tasks"]
@@ -425,7 +427,7 @@ def match(help, board, seen, now=None):
     per_helper = Counter(id(helper) for helper, _ in fits)
     per_task = Counter(task["id"] for _, task in fits)
     for h, t in fits:
-        if h["ended"] is None and per_helper[id(h)] == per_task[t["id"]] == 1:
+        if h["ended"] is None and h["title"] and per_helper[id(h)] == per_task[t["id"]] == 1:
             h.update(tasks=[{"id": t["id"], "title": t["title"]}], matched=True)
 
 
@@ -519,7 +521,7 @@ def join(space, found, board, tasks, help, now):
         if not helping(h, now):
             worker["busy"] = None
         named = {t["id"] for t in h.get("tasks", ())}
-        mine = [t for t in working if t["id"] in named or not named and h["title"] and t["owner"] == h["title"]]
+        mine = [t for t in working if t["id"] in named or space != "host" and not named and h["title"] and t["owner"] == h["title"]]
         for task in mine:
             add(worker, task, helper=True, **({"matched": True} if h.get("matched") else {}))
         if not mine:

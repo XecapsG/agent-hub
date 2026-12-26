@@ -100,34 +100,48 @@ def running(row, load, seen):
     return ""
 
 
-def signs(space):
+def signs(space, batch=None):
     """Windows and services of a project (signs.py), and the tickets on which a thread of the Codex app server works (crew.py)."""
-    return part_time(space, {**workers.current().get(space, {}), "thread": threads(space)})
+    batch = crew.workers.current() if batch is None else batch
+    return part_time(space, {**workers.current().get(space, {}), "thread": threads(space, batch)}, batch)
 
 
-def threads(space):
-    return {p["task"] for p in crew.workers.current() if p.get("thread") and p["space"] == space and p["task"]}
+def threads(space, batch=None):
+    return {p["task"] for p in (crew.workers.current() if batch is None else batch) if p.get("thread") and p["space"] == space and p["task"]}
 
 
-def part_time(space, found):
+def part_time(space, found, batch=None):
     """The same with the tickets that a run of Gemini or DeepSeek works on. A first reading is no work on the ticket."""
-    busy = {p["task"] for p in crew.workers.current() if p.get("job") and p["space"] == space and p["task"] and not p.get("review")}
+    busy = {p["task"] for p in (crew.workers.current() if batch is None else batch) if p.get("job") and p["space"] == space and p["task"] and not p.get("review")}
     return {**found, "service": {*found.get("service", ()), *busy}} if busy else found
 
 
-def signals(store, space, help, now):
+def signals(store, space, help, now, batch=None):
     """The signs of running workers for one workspace."""
+    batch = crew.workers.current() if batch is None else batch
     if space != "host":
-        return signs(space)
-    seat, lead = contexts.live(store, "host", now), next((p for p in crew.workers.current() if p["chat"] == "host" and p["busy"]), {})
-    return part_time(space, {"agent": {h["title"] for h in help["rows"] if crew.helping(h, now) and h["title"]},
-                             "thread": threads(space), "seat": {"host"} if seat and seat["fresh"] and seat["busy"] else (), "turn": lead.get("turn")})
+        return signs(space, batch)
+    seat, lead = contexts.live(store, "host", now), next((p for p in batch if p["chat"] == "host" and p["busy"]), {})
+    names = Counter(h["title"] for h in help["rows"] if h["ended"] is None)
+    return part_time(space, {"agent": {h["title"] for h in help["rows"] if h["title"] and names[h["title"]] == 1 and crew.helping(h, now)},
+                             "thread": threads(space, batch), "seat": {"host"} if seat and seat["fresh"] and seat["busy"] else (), "turn": lead.get("turn")}, batch)
 
 
 def helped(store, cfg, space, seen, help, now, board=None):
     """The signs, and the tasks on which helpers of a project's controller work. Its board does not name them, see crew.match()."""
     if space == "host":
-        return seen  # Its own list names them.
+        # A task may have changed hands since the helper list was read.
+        if board is not None:
+            live = [h for h in help if h["ended"] is None and h.get("seat") == space]
+            names = Counter(h["title"] for h in live)
+            given = {}
+            for t in board:
+                owner = t["owner"]
+                if t["state"] == "active" and owner not in ("", "host") and names[owner] == 1:
+                    given.setdefault(owner, []).append({"id": t["id"], "title": t["title"]})
+            for h in live:
+                h["tasks"] = given.get(h["title"], [])
+        return seen
     if board is None:
         board = read(store, cfg, space)[0]
     ids = {r["id"] for r in board}
@@ -278,9 +292,11 @@ def team(store, space, now):
     return {t.id: helpers.view(store, t.id, now) for t in shown() if space in (t.id, t.parent)}
 
 
-def card(store, cfg, space, now, seen, help=None, *, asked=None, running=0, for_report=False):
+def card(store, cfg, space, now, seen, help=None, *, batch=None, asked=None, running=0, for_report=False):
     more = {"items": hub(store, now, latest=True)} if space == "host" else {}
-    workers = crew.workers.current() if help is not None else ()
+    workers = () if help is None else batch
+    if workers is None:
+        workers = crew.workers.current()
     board = read(store, cfg, space, now, workers)
     near = help if help is not None else [h for view in team(store, space, now).values() for h in view["rows"]]
     seen = helped(store, cfg, space, seen, near, now, board[0])
@@ -329,18 +345,19 @@ def summary(store, cfg, now=None, stamp=None, *, for_report=False):
         handled = {r["board"] for r in db.execute("SELECT board FROM asks WHERE board IS NOT NULL AND cleared IS NULL")}
         named = asks.naming(db, later=later)
     help = {t.id: helpers.view(store, t.id, now) for t in shown()}
+    batch = crew.workers.current()
     for chat, view in help.items():
-        crew.level(chat, crew.workers.current(), view["rows"])
+        crew.level(chat, batch, view["rows"])
     spaces = []
     for space in order:
         if space not in help:  # Closed between the two lists.
             continue
         views = [help[t.id] for t in shown() if (t.parent or t.id) == space and t.id in help]
         near = [h for view in views for h in view["rows"]]
-        found = guarded(card, store, cfg, space, now, signals(store, space, help[space], now), near,
+        found = guarded(card, store, cfg, space, now, signals(store, space, help[space], now, batch), near, batch=batch,
                         asked=(handled, later, named.get(space, {})), for_report=for_report)
         if "problem" in found:  # Without its board the workers are still known.
-            found["crew"] = crew.join(space, crew.workers.current(), (), (), near, now)
+            found["crew"] = crew.join(space, batch, (), (), near, now)
         found["crew"]["omitted"] = sum(view["running"] for view in views)-sum(h["ended"] is None for h in near)
         questions = found.get("board_questions", {}) if for_report else found.pop("board_questions", {})
         total = waiting[space]+len(questions.keys()-handled-later)

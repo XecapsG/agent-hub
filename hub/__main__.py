@@ -74,11 +74,15 @@ def run(argv, root):
     shift = subs.add_parser("shift", help="Who is on duty in a chat, or change it when the page cannot: shift WORKSPACE [codex|claude]")
     shift.add_argument("space", metavar="WORKSPACE")
     shift.add_argument("holder", nargs="?", choices=("codex", "claude"))
+
+    def limit(size):
+        return f"{size} characters" if room(size) == size else f"{room(size)} characters ({size} in Chinese projects)"
+
     report = subs.add_parser("report", help="Tell the owner about one finished big task or important version")
     # Added projects are known only after the database is open, so each command checks the id itself.
     report.add_argument("space", metavar="WORKSPACE", nargs="?", help="Not needed with --add")
-    report.add_argument("--title", help=f"One line, at most {room(60)} characters")
-    report.add_argument("--summary", help=f"Plain words, at most {room(600)} characters")
+    report.add_argument("--title", help=f"One line, at most {limit(60)}")
+    report.add_argument("--summary", help=f"Plain words, at most {limit(600)}")
     report.add_argument("--picture", nargs="+", action="extend", default=[], metavar="FILE",
                         help="At most 8 PNG, JPEG or WebP files, absolute or relative to the project folder")
     report.add_argument("--task", nargs="+", action="extend", default=[], metavar="ID")
@@ -122,16 +126,16 @@ def run(argv, root):
     todo.add_parser("list", help="Messages not sorted yet, and every open task").add_argument("--all", action="store_true", help="Include closed tasks and both helper labels")
     ask = subs.add_parser("ask", help="Ask the owner something, open or with options, and keep your questions up to date")
     ask.add_argument("space", metavar="CHAT", help="Your own id: "+", ".join(BUILT_IN)+" or an added project")
-    ask.add_argument("--question", metavar="TEXT", help=f"One line in plain words, at most {room(120)} characters")
+    ask.add_argument("--question", metavar="TEXT", help=f"One line in plain words, at most {limit(120)}")
     ask.add_argument("--option", action="append", default=[], metavar="TEXT", help="Two to five short answers, or none for a free answer")
     ask.add_argument("--recommend", type=int, metavar="N", help="Number of the option you recommend, from 1")
-    ask.add_argument("--why", default="", help=f"Why it matters, at most {room(300)} characters")
+    ask.add_argument("--why", default="", help=f"Why it matters, at most {limit(300)}")
     ask.add_argument("--run", action="append", default=[], metavar="COMMAND",
                      help="A command that the owner has to type in a terminal, one line. The card shows it with a copy button. Up to five times")
     ask.add_argument("--waiting", default="", metavar="TEXT", help="What stands still until the answer. Leave it out when nothing does")
     ask.add_argument("--costs", default="", metavar="TEXT", help="Money this would spend, such as 'about 10 USD'")
     ask.add_argument("--public", action="store_true", help="This would put something on the open internet")
-    ask.add_argument("--meanwhile", default="", help=f"What goes on without an answer, at most {room(200)} characters")
+    ask.add_argument("--meanwhile", default="", help=f"What goes on without an answer, at most {limit(200)}")
     ask.add_argument("--until", default="", metavar="'YYYY-MM-DD HH:MM'", help="Server time. Passing it is never a yes")
     ask.add_argument("--task", nargs="+", action="extend", default=[], metavar="ID")
     ask.add_argument("--picture", nargs="+", action="extend", default=[], metavar="FILE")

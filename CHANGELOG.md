@@ -13,10 +13,13 @@ The newest comes first, dates in UTC. Before updating, follow [the setup guide](
 - Search takes words in any order, and Back returns to your results.
 - An address on a decision card is a link. A question about a command must bring the command along.
 - When clocks go back, the page tells the two equal hours apart.
+- A project can work in its own language: with its id in `as_is` of `config/hub.json` nothing of it is translated. A project with its own `code` module can also set `language`, which its instructions and shifts then use.
 
 **Repaired**
 
 - **Stop:** a message you stopped no longer starts after a restart, and a second Stop does not free the first one.
+- **Send and Stop** were tried in every order of events, with crashes, restarts and a busy database. A message sent while a turn is being stopped goes into the next one.
+- **Tasks:** a task no longer names a helper that only started at the same time, and a renamed or reused helper takes its new task with it.
 - **Undo** stays when refreshing the page fails.
 - **Quota** is read by the server's time, even if the clock of your phone is wrong.
 - **Morning report:** it counts the work of its own hours and asks again only what is still open.

@@ -261,7 +261,8 @@ class BackupTests(unittest.TestCase):
         from datetime import date
         folder = self.root/"backups"
         folder.mkdir(mode=0o700, exist_ok=True)
-        part = folder/f"hub-{date.today().isoformat()}.part"
+        day = date(2026, 12, 25)
+        part = folder/f"hub-{day.isoformat()}.part"
         # Simulate a crashed backup leaving a valid WAL file from stale data beside .part.
         with self.store.db() as db, contextlib.closing(sqlite3.connect(part)) as seed:
             db.backup(seed)
@@ -274,7 +275,9 @@ class BackupTests(unittest.TestCase):
             stale_wal = part.with_name(part.name+"-wal").read_bytes()
         part.with_name(part.name+"-wal").write_bytes(stale_wal)
         self.store.cache_put("keep", 99.0, {"fresh": True})
-        copy = self.store.backup()
+        with patch("hub.store.date") as clock:
+            clock.today.return_value = day
+            copy = self.store.backup()
         self.assertEqual([p.name for p in folder.iterdir()], [copy.name])
         with contextlib.closing(sqlite3.connect(copy)) as check:
             self.assertEqual(check.execute("PRAGMA quick_check").fetchone()[0], "ok")

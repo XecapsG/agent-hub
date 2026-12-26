@@ -14,7 +14,7 @@ import struct
 import time
 from urllib.parse import quote, unquote, urlsplit
 
-from . import alignment, thumbnails
+from . import alignment, extras, thumbnails
 from .collaboration import root_for
 from .deliveries import fingerprint
 from .names import room
@@ -24,7 +24,14 @@ from .ultra import HOST as PAGES
 
 # Tables with the same picture columns, and the column that names the owner row.
 TABLES = {"report_pictures": "report", "ask_pictures": "ask"}
-TITLE, SUMMARY, PICTURES, TOTAL, PAGE = room(60), room(600), 8, 24*1024*1024, 30
+
+
+def limits(language):
+    return room(60, language), room(600, language)
+
+
+TITLE, SUMMARY = limits(None)
+PICTURES, TOTAL, PAGE = 8, 24*1024*1024, 30
 LINKS, NAME, WHO, ADDRESS = 5, 60, room(20), 1000
 # What gives access must not lie in a report: a named key or token, or a long mixed string that looks like one.
 KEYED = re.compile(r"(?i)(?:^|[?&#;/._-])(?:[a-z0-9_.-]*(?:key|token|secret|passw(?:or)?d|passphrase|credential|signature)(?:s|_?id)?"
@@ -273,9 +280,10 @@ def opened(store, cfg, number, position):
 def add(store, cfg, actor, space, title, summary, pictures=(), tasks=(), link="", links=()):
     workspace(space)
     title, summary = string(title, 1000, True).strip(), string(summary, 10000, True).replace("\r\n", "\n").replace("\r", "\n").strip()
-    require(len(title) <= TITLE and "\n" not in title and "\r" not in title, f"The title is one line of at most {TITLE} characters.")
+    heading, body = limits(extras.extra(space).language)
+    require(len(title) <= heading and "\n" not in title and "\r" not in title, f"The title is one line of at most {heading} characters.")
     require(title.isprintable())
-    require(len(summary) <= SUMMARY, f"The summary may have at most {SUMMARY} characters.")
+    require(len(summary) <= body, f"The summary may have at most {body} characters.")
     require(all(c.isprintable() or c in "\n\t" for c in summary))
     require(not link or leads(link), f"--link is a place in the workbench, such as task/{EXAMPLE}/T12 or pictures/{EXAMPLE}/head-1.")
     found = together([], [target(cfg, space, one) for one in links])

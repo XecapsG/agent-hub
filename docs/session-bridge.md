@@ -1,7 +1,7 @@
 # Connect a session of your project to the page
 
 A project can show a session that it runs itself, such as a reviewer, in the left list below its own controller. The
-owner can use files and the small window in chat. This release lacks speech recognition. You run the loop. The Hub reads the answer file and pictures you name. The loop fetches the owner's messages and brings the answers, on this machine and as this user.
+owner can use files and the small window in chat. The public edition lacks speech recognition. You run the loop. The Hub reads the answer file and pictures you name. The loop fetches the owner's messages and brings the answers, on this machine and as this user.
 
 `bin/hub session …` normally prints JSON and returns 0. An empty queue is the exception (see next below). On an error it returns 1 with one line on stderr, for a wrong option 2.
 
@@ -19,7 +19,7 @@ owner can use files and the small window in chat. This release lacks speech reco
   first time it carries `"again": true` and a `note` for the session. Keep the id before you work on it, and
   answer each id once. A `say` without `--to` answers nothing, for example a finished review that nobody asked for.
 - **`say` returns 0 only when the text is in the database.** Otherwise it returns non-zero with the reason on stderr.
-  If you did not hear the result, repeat it with the same `--key`: the same key and text are stored once
+  A broken output pipe can return 1 after saving. Check the chat first. If you retry, use the same `--key`: the same key and text are stored once
   (`"already": true`). Use a fresh key for each reply, one line of at most 100 characters. The same key with another text is an error.
 - For progress, use --note without --to. Naming the message with --to marks it delivered even on a note. The page keeps showing that the session works until a `say` without it.
 

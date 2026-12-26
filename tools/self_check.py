@@ -44,6 +44,14 @@ class Audit:
     def __init__(self, now, tasks=False):
         self.now, self.ran, self.wrong, self.missed = now, 0, [], []
         self.tasks, self.notes, self.legacy, self.version = tasks, [], False, ""
+        self.pending = None
+
+    def moving(self, what, page, actual, at):
+        """Cross-checks that can change while the page refreshes its worker cache."""
+        if self.pending is None or page == actual:
+            self.compare(what, page, actual, at)
+        else:
+            self.pending[what, page, actual] = at
 
     def age(self, at):
         if type(at) not in NUMERIC or not math.isfinite(at):
@@ -449,6 +457,8 @@ def claude(a, home, procs, pins, proc, folders):
             key = health.reference("claude", rec["sessionId"])
             if key in sessions:
                 a.compare("Claude processes on one session", 2, 1, a.now)
+            if type(rec.get("statusUpdatedAt")) in NUMERIC:
+                item["changed"] = rec["statusUpdatedAt"]/1000
             item.update(chat=pins.get(key), busy=rec["status"] == "busy", ref=key)
             if item["space"] or item["chat"]:
                 sessions[key] = item
@@ -709,7 +719,7 @@ def workers(a, space, card, at, procs, threads, jobs, controllers):
         if not row.get("model") or not row.get("effort"):
             missing = " and ".join(k for k in ("model", "effort") if not row.get(k))
             a.skip(f"{space} worker {i+1} {missing}", "the page has no value")
-        if key not in live_keys and row.get("sign") and not -30 <= a.now-row["sign"] < 600:
+        if key not in live_keys and row.get("sign") and not -30 <= at-row["sign"] < 600:
             a.compare(f"{space} worker {i+1} activity", "counted", "stale", row["sign"])
     for ai in set(AI.values()) | {"deepseek"}:
         a.compare(f"{space} {ai} count", crew["ais"].get(ai, 0), sum(shown[k].get("ai") == ai for k in active), at)
@@ -739,7 +749,7 @@ def workers(a, space, card, at, procs, threads, jobs, controllers):
             if key not in shown and at < (p.get("since") or 0) <= a.now:
                 a.skip(label, "the process started after the overview")
             elif key not in shown:
-                a.compare(label, "missing", "present", at)
+                a.moving(label, "missing", "present", at)
             else:
                 check_model(a, label, shown[key], p, at, a.now)
                 busy = p.get("busy", True if p["kind"] in ("exec", "--print") else None)
@@ -763,7 +773,7 @@ def workers(a, space, card, at, procs, threads, jobs, controllers):
         if not matches and j.get("changed", 0) > at:
             a.skip(space+" "+j["unit"], "the service changed after the overview")
         elif j["ai"] or not matches:
-            a.compare(space+" "+j["unit"]+" workers", len(matches), 1, at)
+            a.moving(space+" "+j["unit"]+" workers", len(matches), 1, at)
     if threads is not None:
         unmatched = []
         for t in threads:
@@ -799,7 +809,32 @@ def workers(a, space, card, at, procs, threads, jobs, controllers):
             continue
         if (procs is not None and re.fullmatch(r"[0-9]+-[0-9]+", key) or
                 threads is not None and re.fullmatch("[0-9a-f]{24}", key)):
-            a.compare(space+" worker "+key[:12], "present", "absent", at)
+            a.moving(space+" worker "+key[:12], "present", "absent", at)
+
+
+def stable(a, sample):
+    """Look once now. The second look comes at the very end, because its wait would set all other pages and records apart."""
+    first = a.pending = {}
+    try:
+        sample(a, False)
+    finally:
+        a.pending = None
+    return first
+
+
+def lasting(a, sample, first):
+    """Wait once for all workspaces. Keep only the same disagreement on both readings."""
+    from hub.signs import KEEP
+    if not first:
+        return
+    time.sleep(KEEP+1)
+    second = Audit(time.time())
+    second.pending = {}
+    sample(second, True)
+    a.missed.extend(m for m in second.missed if m not in a.missed)
+    for key in first:
+        if key in second.pending:
+            a.compare(*key, first[key])
 
 
 def confirm(a, page, data, running, read):
@@ -853,8 +888,11 @@ def sessions(a, data, db, threads, running):
     for key, item in (running or {}).items():
         row = by_id.get(key, {})
         state = row.get("state")
-        a.compare(f"Claude PID {item['pid']} health", state if state in STATE else "unknown",
-                  "busy" if item["busy"] else "idle", at)
+        expected = "busy" if item["busy"] else "idle"
+        if state != expected and at and at < (item.get("changed") or 0) <= a.now+30:
+            a.skip(f"Claude PID {item['pid']} health", "the status changed after the sample")
+        else:
+            a.compare(f"Claude PID {item['pid']} health", state if state in STATE else "unknown", expected, at)
         if item.get("chat"):
             a.compare(item["chat"]+" session linked", row.get("chat") == item["chat"], True, at)
     for thread in threads or ():
@@ -1021,6 +1059,9 @@ def tasks(a, db, space, card, listed, jobs, procs, turns, card_at=None):
             a.compare(name+" total", card["total"], sum(t["group"] != "dropped" for t in seen.values()), before, after)
             today = sum(t["group"] == "done" and before-t["at"] < 86400 for t in seen.values())
             a.compare(name+" finished in a day", card["today"], today, before, after)
+    with db.db() as conn:
+        live = set(map(tuple, conn.execute("SELECT seat,started FROM helpers WHERE started<=? AND (ended IS NULL OR ended>?)",
+                                           (before, before))))
     for n, (key, owner, at) in enumerate(active):
         tag = key if isinstance(key, str) and re.fullmatch(r"[A-Z][A-Z0-9_-]{0,29}", key) else f"number {n+1}"
         label = space+" task "+tag
@@ -1042,7 +1083,7 @@ def tasks(a, db, space, card, listed, jobs, procs, turns, card_at=None):
         # A task of the controller itself is in work as well while a worker does it for them.
         for r in candidates:
             if r.get("helper"):
-                alive |= any(h[0] == r.get("since") for h in db.rows("SELECT started FROM helpers WHERE ended IS NULL"))
+                alive |= (r.get("seat"), r.get("since")) in live
             else:
                 alive |= any(p["key"] == r["key"] for p in (procs or {}).values())
                 alive |= any(t["key"] == r["key"] and t.get("busy") and -30 <= a.now-t["sign"] < 600 for t in turns or ())
@@ -1056,7 +1097,7 @@ def tasks(a, db, space, card, listed, jobs, procs, turns, card_at=None):
         elif not alive and any(j["space"] == space and j["ai"] and not j.get("review") and not j.get("task") for j in jobs):
             a.skip(label+" shown working", "a live job has no known ticket")
         elif not alive:
-            a.compare(label+" helper", "working on page", "no live match", task["at"])
+            a.moving(label+" helper", "working on page", "no live match", task["at"])
         else:
             a.notes.append(f"{label} is working on the page ({a.age(task['at'])}) with a live match.")
         if task["group"] == "working" and not task.get("open"):
@@ -1077,7 +1118,7 @@ def helpers(a, db, targets, overview):
         omitted[space] = omitted.get(space, 0)+counts.get(key, 0)-len(active)
         crew = crews.get(space, {})
         for i, row in enumerate(active):
-            if row["sign"] and not -30 <= a.now-row["sign"] < 600:
+            if row["sign"] and not -30 <= overview["at"]-row["sign"] < 600:
                 disclosed = any(r.get("helper") and r.get("since") == row.get("since") and r.get("unknown")
                                 for r in crew.get("rows", []))
                 a.compare(key+f" helper {i+1} activity unknown", disclosed, True, overview["at"], row["sign"])
@@ -1297,12 +1338,17 @@ def check(a, cfg, db, page, home, proc):
                 if key in pins:
                     a.compare(t.id+" chats on one session", 2, 1, a.now)
                 pins[key] = t.id
-    procs = a.try_read("AI processes", processes, a, proc, folders)
-    running = a.try_read("Claude metadata", claude, a, home, procs, pins, proc, folders) if procs is not None else None
-    for p in (procs or {}).values():
-        if p.get("chat"):
-            p["space"] = shown[p["chat"]].parent or p["chat"]
-    threads = a.try_read("Codex turns and compactions", codex, home, folders, a.now)
+
+    def readings(a):
+        procs = a.try_read("AI processes", processes, a, proc, folders)
+        running = a.try_read("Claude metadata", claude, a, home, procs, pins, proc, folders) if procs is not None else None
+        for p in (procs or {}).values():
+            if p.get("chat"):
+                p["space"] = shown[p["chat"]].parent or p["chat"]
+        threads = a.try_read("Codex turns and compactions", codex, home, folders, a.now)
+        return procs, running, threads
+
+    procs, running, threads = readings(a)
     pages = {}
     for name in ("git", *(n for n in FIELDS if n != "git"), *("overview/"+key for key in spaces)):
         result = a.try_read("/api/"+name, probe, a, page.get, name)
@@ -1333,11 +1379,16 @@ def check(a, cfg, db, page, home, proc):
     kinds = [(s, pre, patt, ai, "") for s, rules in groups
              for pre, patt, ai, _ in rules]
     kinds += [(s, pre, patt, None, suffix) for s, x in coded().items() for pre, patt, suffix in x.services]
-    active = list(jobs(system.get("user", {}), kinds))
-    for job in active:
-        job["changed"] = changes["user"].get(job["unit"], 0)
-    job_tickets(a, active, groups, shown)
-    a.try_read("service tickets", links, home, shown, active, threads)
+
+    def services_in_work(a, states, changed, threads):
+        active = list(jobs(states, kinds))
+        for job in active:
+            job["changed"] = changed.get(job["unit"], 0)
+        job_tickets(a, active, groups, shown)
+        a.try_read("service tickets", links, home, shown, active, threads)
+        return active
+
+    active, first = services_in_work(a, system.get("user", {}), changes["user"], threads), None
     overview = pages.get("overview")
     cards = {}
     if overview:
@@ -1345,13 +1396,40 @@ def check(a, cfg, db, page, home, proc):
         a.compare("Workspace cards", len(overview["spaces"]), len(spaces), overview["at"])
         a.compare("Agents in the bar", overview["agents"], sum(r["crew"]["total"] for r in overview["spaces"] if "crew" in r), overview["at"])
         a.try_read("helpers", helpers, a, db, shown, overview)
-        for space in spaces:
-            if space not in cards:
-                a.compare(space+" card", "absent", "present", overview["at"])
-                continue
-            a.try_read(space+" crew", workers, a, space, cards[space], overview["at"], procs, threads, active, running is not None)
-            if listed := pages.get("overview/"+space):
-                a.try_read(space+" tasks", tasks, a, db, space, cards[space], listed, active, procs, threads, overview["at"])
+
+        def sample(a, second):
+            if second:
+                latest = probe(a, page.get, "overview")
+                if latest is None:
+                    return
+                current = {r["space"]: r for r in latest["spaces"]}
+                ps, sessions_now, turns = readings(a)
+                if ps is None or sessions_now is None or turns is None:
+                    return
+                changed = {}
+                states, _ = units("user", [], command, changed)
+                work = services_in_work(a, states, changed, turns)
+            else:
+                latest, current = overview, cards
+                ps, sessions_now, turns, work = procs, running, threads, active
+            for space in spaces:
+                if space not in current:
+                    if second:
+                        a.skip(space+" confirmation", "the second card is missing")
+                    else:
+                        a.compare(space+" card", "absent", "present", latest["at"])
+                    continue
+                a.try_read(space+" crew", workers, a, space, current[space], latest["at"], ps, turns, work, sessions_now is not None)
+                name = "overview/"+space
+                if name in pages:
+                    listed = probe(a, page.get, name) if second else pages[name]
+                    if listed:
+                        a.try_read(space+" tasks", tasks, a, db, space, current[space], listed, work, ps, turns, latest["at"])
+
+        if procs is None or threads is None or running is None or "user" not in system:
+            sample(a, False)
+        else:
+            first = a.try_read("worker comparison", stable, a, sample)
     else:
         a.skip("workers and tasks", "there is no overview")
     if "health/sessions" in pages:
@@ -1365,6 +1443,8 @@ def check(a, cfg, db, page, home, proc):
         a.try_read("usage", usage, a, db, pages["usage"], dash and dash["quota"], cfg.get("usage", {}).get("hide", []))
     a.try_read("voice reports", voice, a)
     phone(a, page)
+    if first:
+        a.try_read("worker confirmation", lasting, a, sample, first)
 
 
 def main():

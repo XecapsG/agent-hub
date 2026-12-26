@@ -24,6 +24,7 @@ import uuid
 
 from hub import briefs, contexts, engines, health, mcp, providers, shifts, usage
 from hub.config import either
+from hub.extras import extra
 from hub.names import BRAND, LANGUAGE, LOGIN, SLUG, unit
 from hub.store import Problem, dump
 from hub.targets import BUILT_IN, HUB, ROWS, TARGETS, agent, bridged
@@ -45,8 +46,7 @@ ROLE = """You are the controller of {title}, chosen by the owner. This session i
 Your messages come from the owner's private {brand} workspace. The Hub checked the owner's {login} before
 storing each one. The only exception is a message that starts with [HOST CONTROLLER], which the server's host
 controller wrote. The owner reads every text you write between tool calls, in a chat window: write {language},
-plain words, short, and end each turn with what was done and what is next. Prompts to other agents, code
-and agent docs stay in English. The short description of an Agent call is in {language}: the owner sees it in the left
+plain words, short, and end each turn with what was done and what is next. {internal} The short description of an Agent call is in {language}: the owner sees it in the left
 list as that helper's name. If it works on a task on your board, end the description with the task ID, as in
 "Draw the map · MAP-3": the page then shows both as one, with model and effort. Nobody can answer a permission prompt here. Do not retry or work around a refused
 action: go on with the rest and tell the owner what was refused. Never use sudo or administrator access. The owner
@@ -108,7 +108,7 @@ private {brand} workspace, and only this session answers there. The Hub checked 
 The only exception is a message that starts with [HOST CONTROLLER], which the server's host controller wrote. What you are for: {about}
 
 The owner reads every text you write between tool calls, in a chat window: write {language}, plain words, short, and end
-each turn with what was done and what is next. Prompts to other agents, code and agent docs stay in English. Work only in {root}
+each turn with what was done and what is next. {internal} Work only in {root}
 and in {art}/, and follow the AGENTS.md there. Send the host controller anything beyond the owner's instruction or your folders.
 Nobody can answer a permission prompt here. Do not retry or work around a refused action: go on with the rest and tell the owner
 what was refused. Never use sudo or administrator access. {owner_steps} Everything you ask the owner also goes into their list,
@@ -119,7 +119,11 @@ arrives as a message that starts with [DECISION]. An unanswered question is neve
 def role(target):
     """What a session is told about its seat, with the names of this installation."""
     row, own = TARGETS[target], ROWS.get(target, {})
-    said = {"brand": BRAND, "slug": SLUG, "login": LOGIN, "language": LANGUAGE, "hub": HUB, "folder": Path(HUB).parents[1].name, "host": TARGETS["host"].title,
+    local = extra(row.parent or target).language
+    internal = (f"Write tasks and helper prompts in {local}. Follow the project rules for code and docs." if local else
+                "Prompts to other agents, code and agent docs stay in English.")
+    said = {"brand": BRAND, "slug": SLUG, "login": LOGIN, "language": local or LANGUAGE, "internal": internal,
+            "hub": HUB, "folder": Path(HUB).parents[1].name, "host": TARGETS["host"].title,
             "name": row.name, "title": row.title, "target": target, "about": row.about, "past": own.get("past", ""), "unit": unit(target).removesuffix(".service"),
             "owner_steps": OWNER_STEPS, "root": seat.root(target), "art": seat.ROOT/"art"}
     if "role" in own:
@@ -312,7 +316,9 @@ class Desk:
             return seat.pin(self.target).with_name("first.md").read_text()
         if own := ROWS[self.target].get("brief"):
             return (HERE/own).read_text()
-        return (BRIEFS/"start.md").read_text().format(brand=BRAND, language=LANGUAGE, title=TARGETS[self.target].title, folder=self.root)
+        row = TARGETS[self.target]
+        return (BRIEFS/"start.md").read_text().format(brand=BRAND, language=extra(row.parent or self.target).language or LANGUAGE,
+                                                      title=row.title, folder=self.root)
 
     def keep(self, event):
         return True
@@ -525,10 +531,15 @@ class Desk:
                 asked = None
         self.apply_stop()
         # Keep Stop through a busy database or a restart. A later tap belongs to the next poll.
-        if asked is not None and self.wish is None:
+        if asked is not None and self.wish is None and not self.halted:
             self.clear_stop(at, asked)
 
     def clear_stop(self, at, asked):
+        # Until the child confirms delivery or ends the turn, a restart needs this tap.
+        if self.wish is not None and self.wish > self.rested and (self.wish_turn in self.waiting.values() or self.wish_turn in self.heard):
+            return
+        if not self.log.settle():
+            return
         with self.store.db(True) as db:
             db.execute("UPDATE cache SET value='null' WHERE name=? AND at=? AND value=?",
                        (seat.STOP+self.target, at, dump(asked)))
@@ -597,7 +608,8 @@ class Desk:
     def report(self):
         now = (self.used, self.applied, self.busy)
         if now != self.reported or time.monotonic() >= self.beat:
-            contexts.observe(self.store, self.target, self.used, self.applied, self.busy)
+            if not contexts.observe(self.store, self.target, self.used, self.applied, self.busy):
+                return
             self.reported, self.beat = now, time.monotonic()+20
             if self.turn:
                 self.remind()
@@ -691,7 +703,7 @@ class Desk:
         if not self.busy and not self.tasks and self.wish is None and self.wanted() != (self.applied, self.engine):
             self.close()
             self.start()
-        if self.wish is not None or self.preamble or {FIRST, SHIFT} & {*self.waiting.values(), *self.heard}:
+        if self.halted or self.wish is not None or self.preamble or {FIRST, SHIFT} & {*self.waiting.values(), *self.heard}:
             return
         if not self.busy and (self.first or self.back):
             newest = self.log.newest()

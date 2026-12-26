@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 from . import asks, overview, plugins, shifts, usage
 from .deliveries import fingerprint
+from .extras import extra
 from .names import SETTINGS
 from .store import dump, require
 from .targets import HUB, TARGETS, workspace, workspaces
@@ -270,7 +271,7 @@ def request(store, space, due):
     return ("[HUB]" if space == "host" else "[HOST CONTROLLER] [HUB]")+(
         f" Morning report. This comes from the Hub's program, not from the owner, and approves nothing.\nDue by {clock(due)} (owner time). "
         f"{target.title}: `{HUB} morning {space} --done \"...\" --tried \"...\" --stuck \"...\" --today \"...\"`. "
-        f"Repeat options as needed. One sentence each, up to {LINE} characters, plain {plugins.spoken(store)}, for a new reader.\n"
+        f"Repeat options as needed. One sentence each, up to {LINE} characters, plain {extra(space).language or plugins.spoken(store)}, for a new reader.\n"
         "done: verified results since last report with evidence. tried: all trials and reviews, even failures, with results and time, "
         "cost and quality figures. stuck: delays and causes. today: next steps. Hub adds open questions.\n"
         +("Still owed to the owner: "+"; ".join(rows)+f". Say what came out, or when it will. `{HUB} morning --paid ID` closes one ({', '.join(str(r['id']) for r in promises)}).\n" if rows else "")

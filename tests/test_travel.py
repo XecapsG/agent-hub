@@ -48,6 +48,16 @@ class Travel(unittest.TestCase):
                     self.assertEqual(datetime.fromisoformat(clock(at)).timestamp(), at)
                     self.assertIsNotNone(datetime.fromisoformat(clock(at)).tzinfo)
 
+    def test_question_times_distinguish_both_readings_of_one_hour(self):
+        self.zone(ZONES[0])
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        store = Store(root/"hub.sqlite3")
+        times = [datetime.fromisoformat("2027-11-07T01:30"+offset).timestamp() for offset in ("-07:00", "-08:00")]
+        with store.db(True) as db:
+            db.execute("INSERT INTO asks(seat,question,options,tasks,at,until,actor) VALUES('host','When?','[]','[]',?,?,'test')", times)
+        row, = asks.listing(store, "host")["waiting"]
+        self.assertEqual([datetime.fromisoformat(row[key]).timestamp() for key in ("asked", "until")], times)
+
     def test_question_deadline(self):
         self.zone(ZONES[0])
         for date in ("2027-11-07 01:30", "2027-03-14 02:30"):

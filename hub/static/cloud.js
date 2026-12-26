@@ -5,12 +5,13 @@ const errors={
   kind:tr`This app has the wrong type. Create it again and choose Web application.`,file:tr`This is not the file of a Google app. Choose the JSON file you just downloaded.`,address:tr`This app does not have the address above. Create it again and put the address into the redirect URIs.`,
   api:tr`The Google Drive API is not enabled for this app yet. Press Enable, and the cloud copy resumes automatically.`,
   login:tr`Connect Google again.`,denied:tr`Sign-in was denied.`,expired:tr`The code expired. Connect again.`,
-  google:tr`Google could not complete the request. Check your connection and client details.`,free:tr`Less than 20 GB is free in Google Drive.`,
+  google:tr`Google could not complete the request. Check your connection and client details.`,free:tr`Free up space in Google Drive so 20 GB stays free after the copy.`,
   daily:tr`Upload stopped by the 5 GB daily limit.`,large:tr`The cloud copy is over 25 GB. Check the list.`,
   large_history:tr`Old and new files exceed 25 GB. Press “Pause copy” and review retained copies with the host controller.`,
   source:tr`Check that the second copy and other files are complete and readable.`,disk:tr`Check the backup disk and local files.`,
   restic:tr`Encrypted backup failed locally. Check restic and the recovery key.`,verify:tr`Cloud and local files differ. Check the backup folder.`,
   delete:tr`Cleanup stopped because it would remove over a third of the files.`,settings:tr`Check cloud copy settings.`,
+  restore_key:tr`Restore the local key file from your saved key. Keep it private.`,
   key:tr`Save the recovery key and check the last group.`,paused:tr`Cloud copy is paused.`
 };
 // Google sends the owner back to the page with an answer in the address. ultra.js takes it out of there at once.

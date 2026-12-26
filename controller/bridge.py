@@ -1,6 +1,6 @@
 """Sessions that a project runs itself and only connects here, such as a reviewer with another AI.
 
-The Hub starts nothing for them and reads no folder of theirs. The project fetches the owner's messages and brings the
+The Hub starts nothing for them. It reads reply files and pictures they name. The project fetches the owner's messages and brings the
 answers with `bin/hub session`, and the page shows the chat like that of any other agent. docs/session-bridge.md tells a
 project how to use it.
 

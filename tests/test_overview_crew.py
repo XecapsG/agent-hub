@@ -86,6 +86,13 @@ class OverviewTests(unittest.TestCase):
         self.assertEqual(requests("A"), ["0"])
         self.assertEqual(requests("B"), [str(i) for i in range(101, 1, -1)])
 
+    def test_ticket_separator_keeps_the_helper_name(self):
+        board = [dict(id="T1", title="Build", owner="claude:build", state="active", held=False, dropped=False)]
+        for title, expected in (("Check C++ · T1", "Check C++"), ("T1 · (Draft)", "(Draft)")):
+            helper = dict(title=title, since=1, ended=None, tasks=[])
+            crew.match([helper], board, {})
+            self.assertEqual(helper["title"], expected)
+
     def test_helper_leading_ticket_id_matches_project_task(self):
         self.add_project("maptest", board={
             "tasks": [{"id": "MAP-3", "state": "active", "title": "Draw the map", "owner": "codex:maps", "updatedAt": self.now-900}],

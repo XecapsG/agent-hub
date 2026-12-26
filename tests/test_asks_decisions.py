@@ -2178,13 +2178,14 @@ globalThis.__HOOKS = {
 const t1 = {id: "T1", title: "Private feature", owner: "Claude", group: "yours", at: now(), ask: 196, waits: "open", note: "Approve private T1 change?", asker: "secret-agent"};
 const t2 = {id: "T2", title: "Board ask task", owner: "Claude", group: "yours", at: now(), ask: "a".repeat(64), waits: "open", note: "Approve board item?"};
 globalThis.__API = async path => {
-  if (path === "overview") return {at: now(), spaces: [{space: "alpha", questions: 1, counts: {done: 0, working: 0, quiet: 0, review: 0, queued: 0, yours: 2, blocked: 0, paused: 0}, total: 2, working: [], yours: 2, calls: [t1, t2], today: 0, finished: [], stuck: 0, stops: [], crew: {total: 1, ais: {claude: 1}, efforts: {"": 1}, rows: [{key:"a", idle:true, helper:true, seat:"secret-agent", name:"Read notes"}]}}], helpers: {alpha:{running:1,total:1,rows:[{title:"Check maps",tasks:[],since:now(),sign:now()}]}}, working: 0};
+  if (path === "overview") return {at: now(), spaces: [{space: "alpha", now:{text:"Ready",next:"\u5173\u95ed",at:now()}, questions: 1, counts: {done: 0, working: 0, quiet: 0, review: 0, queued: 0, yours: 2, blocked: 0, paused: 0}, total: 2, working: [], yours: 2, calls: [t1, t2], today: 0, finished: [], stuck: 0, stops: [], crew: {total: 1, ais: {claude: 1}, efforts: {"": 1}, rows: [{key:"a", idle:true, helper:true, seat:"secret-agent", name:"Read notes"}]}}], helpers: {alpha:{running:1,total:1,rows:[{title:"Check maps",tasks:[],since:now(),sign:now()}]}}, working: 0};
   return {space: "alpha", at: now(), stamp: "s1", tasks: [t1, t2]};
 };
 const {tasksPage,helpersBox} = await import("./overview.js");
 const root = tasksPage("alpha", () => "");
 doc.body.append(root);
 await flush();
+if(!toReadCalls.some(([t])=>t==="\u5173\u95ed"))throw Error("Next step changed");
 const worker = root.querySelector(".ov-task").textContent;
 if(root.querySelector(".ov-task .ov-face").dataset.state!=="quiet")throw Error("idle worker marked busy");
 const helper = toReadCalls.find(([t]) => t === "Read notes");

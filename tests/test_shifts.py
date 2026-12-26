@@ -122,6 +122,12 @@ class ShiftTests(unittest.TestCase):
             shifts.ask(self.store, "owner", "unknown", "claude", 0)
         self.assertEqual(told.exception.status, 400)
 
+    def test_shift_names_only_running_helpers_of_this_chat(self):
+        with self.store.db(True) as db:
+            db.executemany("INSERT INTO helpers(seat,ident,kind,title,started,ended) VALUES(?,?,'worker',?,10,?)",
+                           [("host", "one", "Files", None), ("host", "two", "Done", 25), ("other", "three", "Map", None)])
+        self.assertEqual(shifts.form(self.store, "host", True, True, 30)["stops"], ["Files"])
+
     def test_stand_in_form_checks_codex_cli_without_a_control_socket(self):
         for err in (FileNotFoundError, ConnectionRefusedError):
             with patch.object(accounts, "connect", side_effect=err), patch.object(accounts, "installed", return_value=Path("/fake/codex")) as find:

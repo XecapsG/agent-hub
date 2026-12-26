@@ -127,7 +127,7 @@ def opening(store, target, row, place):
     log, name = seat.Log(store, target), TARGETS[target].title
     left = unanswered(log, row["at"])
     return f"""[HUB] Since {clock(row['at'])} you are the acting controller of {name}. The owner asked for it, because Claude cannot
-go on. Claude's session in this chat has ended. Begin now with one short message in {LANGUAGE} to the owner: what you take over,
+go on. Claude's session in this chat has ended. Begin now with one short message in {extra(target).language or LANGUAGE} to the owner: what you take over,
 what you will not touch, and what you do next. Then go on.
 {stopped(store, target, row, time.time(), opening=True)}
 
@@ -184,7 +184,7 @@ changed. Check your own last step, then go on.{half}"""
     if len(spoken) > 4*ANSWERS:
         spoken = "(older messages left out)\n"+spoken[-4*ANSWERS:]
     return f"""You are on duty again. Codex stood in for you from {clock(former['began'])} to {clock(row['at'])}. Before you go on, compare what it says
-with the files. Tell the owner in one short message in {LANGUAGE} what you take over from it. {DATA}
+with the files. Tell the owner in one short message in {extra(target).language or LANGUAGE} what you take over from it. {DATA}
 
 # What Codex wrote for you
 

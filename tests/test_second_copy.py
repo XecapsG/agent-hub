@@ -111,6 +111,13 @@ class Disk(unittest.TestCase):
         with patch.object(Path, "is_mount", return_value=True), patch.object(self.copy, "drives", side_effect=parts):
             self.assertFalse(self.copy.mounted(self.root, self.disk))
 
+    def test_copy_needs_a_mount_other_than_root(self):
+        for mounted in (True, False):
+            with (self.subTest(mounted=mounted),
+                  patch.object(self.copy, "drives", side_effect=[{"backup"}, {"home"}, {"home"}]),
+                  patch.object(Path, "is_mount", autospec=True, side_effect=lambda p: p == Path("/") or mounted and p == self.disk)):
+                self.assertEqual(self.copy.mounted(self.root, self.disk), mounted)
+
     def test_shared_parent(self):
         mount = self.disk/"shared"
         mount.mkdir()
@@ -119,6 +126,12 @@ class Disk(unittest.TestCase):
         folder.mkdir(mode=0o700)
         with self.assertRaisesRegex(self.copy.Stop, "private"):
             self.copy.destination(self.root, folder, lambda *_: True)
+
+    def test_old_install_reads_the_destination_from_the_copy_command(self):
+        unit = self.root/"config/systemd/studio-copy.service"
+        unit.parent.mkdir()
+        unit.write_text("[Service]\nExecStart=/usr/bin/python3 -m ops.second_copy /srv/copy\n")
+        self.assertEqual(self.copy.configured(self.root, {"slug": "studio"}), "/srv/copy")
 
     def test_off_despite_old_status(self):
         from hub import config
@@ -184,6 +197,10 @@ class Disk(unittest.TestCase):
             with patch("time.time", return_value=int((self.disk/self.today.isoformat()/"manifest.json").stat().st_mtime)+7200):
                 setup.copy_check(setup.given())
             self.assertIn("2 h", str(say.call_args_list))
+            self.assertNotIn("Check the disk", say.call_args.args[0])
+            with patch.object(health, "copy_status", return_value={"error": "disk"}):
+                setup.copy_check(setup.given())
+                self.assertIn("Check the disk", say.call_args.args[0])
             with patch.object(setup.config, "spoken", "zh"):
                 setup.copy_check(setup.given())
                 self.assertTrue(any(ord(c) > 127 for c in say.call_args.args[0]))

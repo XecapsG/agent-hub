@@ -1,8 +1,7 @@
 """Token counts of Claude Code from its session files. The only code that may open files under ~/.claude/projects.
 
-It takes exactly this: the counts in message.usage, the model, the
-time, the ids that count each answer once, and the project folder. `keep` drops everything else while a line is decoded,
-so no text ever reaches a variable of this module, a table, a log or an error message. Ids are stored as one-way hashes.
+The decoder sees the whole line. `keep` drops message content during decoding. Only usage counts, model,
+time, a hash of the answer ids and the project folder leave answer(). Never store or log the line or a decoder error.
 
 An answer stands on several lines with the same counts. It counts once, under message id + request id, also when a
 resumed session repeats it in another file. What was counted stays counted when Claude Code deletes a file.

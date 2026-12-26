@@ -267,7 +267,7 @@ export function tasksPage(asked,icon){
       return last?`<p class="ov-now">${toRead(last.title,"host")}</p>${last.kind==="mark"?"":reportLinks(last,"host")}<p class="ov-by">${last.kind==="mark"?tr`Latest mark by the controller`:tr`Latest report`} · ${ago(last.at)}</p>`:`<p class="ov-now none">${tr`No reports or marks in the last 7 days.`}</p>`;
     }
     if(!s.now)return `<p class="ov-now none">${tr`The controller has written no update in the last day.`}</p>`;
-    return `<p class="ov-now">${toRead(starter(s.now.text)||say(s.now.next),s.space)}</p>${s.now.text&&s.now.next?`<p class="ov-next"><b>${tr`Next steps`}</b>${toRead(say(starter(s.now.next)),s.space)}</p>`:""}
+    return `<p class="ov-now">${toRead(starter(s.now.text)||starter(s.now.next),s.space)}</p>${s.now.text&&s.now.next?`<p class="ov-next"><b>${tr`Next steps`}</b>${toRead(starter(s.now.next),s.space)}</p>`:""}
       <p class="ov-by">${tr`Update from the controller`} · ${ago(s.now.at)}</p>`;
   }
   // The colour follows the state. Every number is written out below the bar.

@@ -13,6 +13,7 @@ from .targets import BUILT_IN, CODED, ROWS
 
 
 class Project:
+    language = ""  # A project that works in its own language also belongs in as_is.
     board, manager = SLUG+"/board.json", ""  # The task board in the folder of the project, and the card its controller reports on.
     # How a project shows that a worker runs while its board is silent. window: a tmux session whose windows are named exactly like
     # the workers. services: user services as (prefix, pattern of the ticket, what the ticket adds). Both end with the worker.

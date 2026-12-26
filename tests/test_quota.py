@@ -286,6 +286,8 @@ class QuotaTests(unittest.TestCase):
         usage.observe_claude(self.store, {"seven_day": (77, now+604800)}, now)
         usage.observe_claude(self.store, {"seven_day": (78, now+604799)}, now+400)  # The same week, one second off.
         self.assertEqual(left(now+400), 22)
+        # A partial reading after half an hour must not erase the week used for comparison.
+        usage.observe_claude(self.store, {"five_hour": (5, now+9000)}, now+2400)
         for later, share in ((21000, 22), (22400, 90)):
             usage.observe_claude(self.store, {"seven_day": (10, now+300000)}, now+later)
             self.assertEqual(left(now+later), share)

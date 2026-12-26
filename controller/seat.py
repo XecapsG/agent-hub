@@ -436,16 +436,17 @@ class Log:
 
     def state(self):
         """Busy means the owner still waits for a final answer, or the seat reports work."""
+        working = contexts.live(self.store, self.target)
+        busy = bool(working and working["fresh"] and working["busy"])
         with self.store.db() as db:
             row = db.execute("SELECT id,role,at,stopped FROM seat_messages WHERE seat=? AND (role='owner' OR final=1) ORDER BY id DESC LIMIT 1",
                              (self.target,)).fetchone()
             # A reply to the previous turn may have crossed a send that still waits in the queue.
             if row and (row["role"] == "agent" or row["stopped"] is not None):
                 row = db.execute("SELECT id,role,at,stopped FROM seat_messages INDEXED BY seat_waiting WHERE seat=? AND role='owner' AND delivered IS NULL "
-                                 "AND handed IS NULL AND stopped IS NULL AND author IS NULL ORDER BY id DESC LIMIT 1",
-                                 (self.target,)).fetchone() or row
-        working = contexts.live(self.store, self.target)
-        if (working and working["fresh"] and working["busy"] or
+                                 "AND (handed IS NULL OR ?) AND stopped IS NULL AND author IS NULL ORDER BY id DESC LIMIT 1",
+                                 (self.target, busy)).fetchone() or row
+        if (busy or
                 row and row["role"] == "owner" and row["stopped"] is None and -30 <= time.time()-row["at"] < WAIT):
             return {"state": "active", "activeTurn": "m"+str(row["id"]) if row else None,
                     "turnStartedAt": row["at"] if row else None}
@@ -476,11 +477,16 @@ class Log:
         with self.store.db(True) as db:
             row = db.execute("SELECT value FROM cache WHERE name=?", (key,)).fetchone()
             old = json.loads(row[0]) if row else None
+            # Two tabs can finish their checks in reverse order. Keep the later tap.
+            if (request and isinstance(old, dict) and "turn" in old and type(old.get("at")) in (int, float)
+                    and request["at"] < old["at"] <= time.clock_gettime(time.CLOCK_BOOTTIME)):
+                old, request = request, old
             if isinstance(old, dict) and (match := re.fullmatch(r"m([0-9]+)", str(old.get("turn")))):
-                # A restart would also resend a handed message with no acknowledgement.
+                # Once this tap is replaced, a restart has no other record of it.
+                replaced = request is None or request["turn"] != old["turn"]
                 db.execute("UPDATE seat_messages SET stopped=? WHERE seat=? AND id=? AND role='owner' "
                            "AND (handed IS NULL OR ?) AND delivered IS NULL AND stopped IS NULL",
-                           (time.time(), self.target, match[1], request is None))
+                           (time.time(), self.target, match[1], replaced))
             db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", (key, time.time(), dump(request)))
 
     def holds(self, seat):

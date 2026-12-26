@@ -126,10 +126,12 @@ class SetupTests(unittest.TestCase):
               patch.object(setup, "computer", return_value=True), patch.object(setup, "settings"),
               patch.object(setup, "stands", side_effect=fake_stands), patch.object(setup, "opened", return_value=(store, cfg)),
               patch.object(setup, "units", return_value="agents-hub.service"), patch.object(setup, "answers", return_value=True),
+              patch.object(setup, "copy_setup", wraps=setup.copy_setup) as offer,
               patch.object(setup, "yes", return_value=True), patch.object(workspaces, "systemctl", side_effect=systemctl),
               patch.object(workspaces, "quietly") as quietly, patch.object(setup, "entrance") as entrance,
               redirect_stdout(buf)):
             self.assertEqual(setup.main([]), 0)
+        offer.assert_called_once_with()
         quietly.assert_not_called()
         entrance.assert_called_once_with(store, cfg)
         self.assertIn(("enable", "--now", "agents-hub.service"), calls)
@@ -317,8 +319,10 @@ class SetupTests(unittest.TestCase):
 
         with patch.object(setup, "SETTINGS", settings), patch.object(setup, "stands", side_effect=fake_stands):
             buf_sys = io.StringIO()
-            with patch.object(setup, "computer", return_value=True), redirect_stdout(buf_sys):
+            with (patch.object(setup, "computer", return_value=True), redirect_stdout(buf_sys),
+                  patch.object(setup, "copy_check", wraps=setup.copy_check) as check):
                 setup.check()
+                check.assert_called_once_with(json.loads(settings.read_text()))
             self.assertNotIn("✓ Claude", buf_sys.getvalue())
             self.assertIn("not in the PATH of the services", buf_sys.getvalue())
             self.assertIn("link it into ~/.local/bin", buf_sys.getvalue())

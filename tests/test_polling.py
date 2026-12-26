@@ -1219,12 +1219,16 @@ class IdleAndTimerJsTests(unittest.TestCase):
           const minute=[ui.dashCalls.length-before,rails], repeatedLists=redraws;
           const replies=[],originalFetch=globalThis.fetch;
           globalThis.fetch=()=>new Promise(r=>replies.push(r));
+          // The phone is two days fast. The account reply gives the server time.
+          Date.now=()=>now+2*86400000;
           const first=checkProviders(),last=checkProviders();
-          replies[1](new Response(JSON.stringify({at:now/1000,providers:[{id:"claude",state:"Current"}]})));
+          replies[1](new Response(JSON.stringify({at:now/1000,providers:[{id:"claude",state:"Current"}]}),
+            {headers:{Date:new Date(now).toUTCString()}}));
           await last;
           replies[0](new Response("",{status:503}));
           await first;
           const latest=conn.children[0].title,changed=changes>firstWrites;
+          const heat=els["#hardware"].innerHTML;
           globalThis.fetch=originalFetch;
           const tries=[];
           globalThis.setTimeout=(fn,ms)=>{if(ms===4000)tries.push(fn);};
@@ -1252,7 +1256,7 @@ class IdleAndTimerJsTests(unittest.TestCase):
           await page.load("host");
           const warning=[initialLink,!!notice,link?.textContent,link?.href];
           console.log(JSON.stringify({repeatedLists,repeatBadge,saves,changed,firstWrites,repeatWrites,warning,title0,hiddenDelta,afterVisible,paintsAfterPulse,rewritesAfterPulse,
-            dashCalls:ui.dashCalls,minute,hiddenRetry,latest}));
+            dashCalls:ui.dashCalls,minute,hiddenRetry,latest,heat}));
           process.exit(0);
         """
         out = run_node(stubs, entry)
@@ -1263,6 +1267,8 @@ class IdleAndTimerJsTests(unittest.TestCase):
         self.assertEqual([out["firstWrites"], out["repeatWrites"]], [2, 0])
         self.assertIn("80% left, read 10 s ago", out["title0"])
         self.assertIn("Current", out["latest"])
+        self.assertIn("80% left", out["latest"])
+        self.assertIn("50°", out["heat"])
         self.assertEqual(out["warning"], [" ⚠ Low space", True, " ⚠ Low space", "#storage"])
         self.assertEqual(out["hiddenRetry"], 0)
         self.assertEqual(out["minute"], [1,1])
@@ -1834,7 +1840,7 @@ class OverviewAndDashboardTests(unittest.TestCase):
 
     def test_short_dashboard_skips_heavy_fields_preserves_blockers_and_checks_stamp(self):
         snap = {
-            "hardware": {"at": NOW, "gpus": [{"memory": 24576}], "boots": [],
+            "hardware": {"at": NOW, "gpus": [{"memory": 24576}, {"memory": 8192}], "boots": [],
                          "monitor": {"latest": {"at": NOW, "cpu_temp_c": 50, "gpu_temp_c": 45, "gpu_mem_mib": 4096},
                                      "history": [{"at": NOW-10, "cpu_temp_c": 49}]}, "uptime": 12345},
             "storage": {"at": NOW, "disks": [{"path": "/", "pct": 40, "at": NOW}]},
@@ -1862,6 +1868,7 @@ class OverviewAndDashboardTests(unittest.TestCase):
             code2, same = self.http("/api/ultra/host/dashboard", ["X-Short: 1", f"X-Have: {short['stamp']}"])
         self.assertEqual((code1, code2), (200, 200))
         self.assertEqual(set(short), {"at", "hardware", "issues", "quota", "payer", "build", "code", "revision", "opening", "reports", "asks", "spaces", "stamp"})
+        self.assertEqual(short["hardware"]["gpus"], snap["hardware"]["gpus"][:1])
         self.assertNotIn("uptime", short["hardware"])
         self.assertEqual(short["hardware"]["monitor"]["latest"], snap["hardware"]["monitor"]["latest"])
         self.assertNotIn("history", short["hardware"]["monitor"])
@@ -1872,6 +1879,7 @@ class OverviewAndDashboardTests(unittest.TestCase):
         with targets.TARGETS.attached(self.store, self.root), patch("hub.dashboard.time.time", return_value=NOW), patch("hub.usage.time.time", return_value=NOW):
             code3, full = self.http("/api/ultra/host/dashboard")
         self.assertEqual(code3, 200)
+        self.assertEqual(full["hardware"]["gpus"], snap["hardware"]["gpus"])
         self.assertEqual(full["hardware"]["uptime"], 12345)
         self.assertIn("projects", full)
         self.assertIn("history", full["hardware"]["monitor"])

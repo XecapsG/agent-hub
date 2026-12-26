@@ -58,6 +58,15 @@ class DeskTests(unittest.TestCase):
         self.enterContext(patch.object(desk, "folder", return_value=self.projects))
         self.enterContext(patch.object(seat, "LOCKS", self.tmp/"locks"))
 
+    def test_only_a_new_session_needs_the_workspace_brief_on_return(self):
+        d = desk.Desk("host", self.store)
+        with patch.object(desk.handover, "returning", return_value="Work done"), patch.object(desk.handover, "brief", return_value="Open work"):
+            self.assertEqual(d.return_note({}), "Work done")
+            d.counted(str(uuid.uuid4()), False)
+            self.assertIn("Open work", d.return_note({}))
+            d.counted(str(uuid.uuid4()), True)
+            self.assertEqual(d.return_note({}), "Work done")
+
     def test_quiet_seat_resumes_after_first_delivery(self):
         d = desk.Desk("host", self.store)
         sid, _ = d.session()
@@ -947,6 +956,39 @@ class DeskTests(unittest.TestCase):
         restarted.replace_stop(None)
         self.assertEqual(restarted.claim(check_stop=True)["id"], next_id)
         self.assertEqual(restarted.reached()[first]["step"], "stopped")
+
+    def test_second_stop_and_restart_keep_first_unconfirmed_message_stopped(self):
+        log = seat.Log(self.store)
+        self.store.cache_put(seat.STOPS+"host", time.time(), True)
+        first = log.add("owner", "First")
+        self.assertEqual(log.claim()["id"], first)
+        self.assertEqual(log.stop(f"m{first}"), {"stopped": True})
+        second = log.add("owner", "Second")
+        self.assertEqual(log.stop(f"m{second}"), {"stopped": True})
+        restarted = seat.Log(self.store)
+        restarted.replace_stop(None)
+        self.assertIsNone(restarted.waiting())
+
+    def test_slow_first_tab_cannot_replace_a_newer_stop(self):
+        d = desk.Desk("host", self.store)
+        other = seat.Log(self.store)
+        self.store.cache_put(seat.STOPS+"host", time.time(), True)
+        first = d.log.add("owner", "First")
+        d.log.arrived(first)
+
+        def crossed():
+            state = other.state()
+            d.ended(False)
+            second = other.add("owner", "Next")
+            other.arrived(second)
+            d.busy = d.turn = True
+            self.assertEqual(other.stop(f"m{second}"), {"stopped": True})
+            return state
+
+        with patch.object(d.log, "state", crossed), patch.object(d, "halt") as halt:
+            d.log.stop(f"m{first}")
+            d.asked_to_stop()
+            halt.assert_called_once()
 
     def test_stop_check_crosses_turn_end(self):
         d = desk.Desk("host", self.store)

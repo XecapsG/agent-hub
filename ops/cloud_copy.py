@@ -348,7 +348,7 @@ def staged(config, listing=False):
         fcntl.flock(lock, fcntl.LOCK_SH)
         today = utc().date()
         days = {day: path for day, path in second.days(DISK).items() if day <= today}
-        if not days:
+        if not days or (today-max(days)).days > 2:
             raise Stop("source")
         latest = days[max(days)]
         manifest = second.manifest(latest)
@@ -461,6 +461,13 @@ class Drive:
             if not self.token:
                 self.token = cloud.refresh(self.epoch)
             result = cloud.request(method, url, body, {"Authorization":"Bearer "+self.token, **(headers or {})}, before)
+            if result[0] == 403:
+                if b"storageQuotaExceeded" in result[2]:
+                    raise Stop("free")
+                if b"accessNotConfigured" in result[2] or b"SERVICE_DISABLED" in result[2]:
+                    raise Stop("api")
+                if b"insufficientFilePermissions" in result[2]:
+                    raise Stop("verify")
             if result[0] != 401:
                 return result
             self.token = None
@@ -471,8 +478,6 @@ class Drive:
                                   json.dumps(data).encode() if data else None, {"Content-Type":"application/json"})
         if code == 404 and path.startswith("files/"):
             raise Stop("verify")
-        if code == 403 and (b"accessNotConfigured" in body or b"SERVICE_DISABLED" in body):
-            raise Stop("api")
         if code != 200:
             raise Stop("google")
         return json.loads(body)
@@ -588,7 +593,7 @@ class Drive:
                         tries = 0
                     offset, probe = next_byte, False
                     continue
-                if code in (404, 410, 200, 201):
+                if code in (404, 410):
                     del sessions[path]
                     self.save_sessions(sessions)
                 if code not in (200, 201):
@@ -596,7 +601,12 @@ class Drive:
                 item = json.loads(data)
                 if [int(item["size"]), item["md5Checksum"]] != record:
                     raise Stop("verify")
-                return identifier(item["id"])
+                uid = identifier(item["id"])
+                self.owned[path] = uid
+                cloud.save("mirror", self.mirror)
+                del sessions[path]
+                self.save_sessions(sessions)
+                return uid
 
     def check_root(self, root):
         item = self.api("files/"+root, fields=FIELDS)
@@ -620,6 +630,22 @@ class Drive:
         missing = local.keys()-remote.keys()
         # A completed PUT may have lost its reply. Keep only resumable work.
         sessions = cloud.read("sessions")
+        # A listing alone cannot prove ownership. Ask the saved session for its final ID.
+        for name in sessions.keys() & remote.keys():
+            uid, size, digest = remote[name]
+            saved = sessions[name]
+            parent = self.folders.get(name.rpartition("/")[0])
+            if (not name.startswith(("data/", "index/", "snapshots/")) or self.owned.get(name) == uid
+                    or saved["key"] != [parent, size, digest]):
+                continue
+            code, _, data = self.send("PUT", saved["url"], b"", {"Content-Range":f"bytes */{size}"})
+            if code not in (200, 201, 404, 410, 308):
+                raise Stop("google")
+            if code in (200, 201) and json.loads(data)["id"] == uid:
+                self.owned[name] = uid
+                if name not in local:
+                    self.mirror["dropped"][name] = remote[name]
+                cloud.save("mirror", self.mirror)
         if sessions.keys()-missing:
             self.save_sessions({name: sessions[name] for name in sessions.keys() & missing})
         # Charge each PUT in send so a backlog can drain over several UTC days.
@@ -636,8 +662,7 @@ class Drive:
                 if folder not in self.folders:
                     self.folders[folder] = self.folder(part, self.folders[parent])
                 parent = folder
-            self.owned[name] = self.upload(name, self.folders[parent], local[name])
-            cloud.save("mirror", self.mirror)
+            self.upload(name, self.folders[parent], local[name])
         remote = self.scan(root)
         remove = removals(self.mirror, remote, local)
         # A DELETE may also have finished before the job stopped.
@@ -657,6 +682,8 @@ class Drive:
             code, _, data = self.send("GET", API+"files/"+uid+"?alt=media")
             if code != 200 or len(data) != size or hashlib.md5(data).hexdigest() != digest:
                 raise Stop("verify")
+        if self.available is not None and missing and not remove:
+            self.quota()
         # A long read can overlap a move or a trip to Trash.
         self.check_root(root)
         if self.scan(root) != remote:
@@ -670,9 +697,15 @@ class Drive:
                     or [int(current["size"]), current["md5Checksum"]] != [size, digest]):
                 raise Stop("verify")
             if self.send("DELETE", API+"files/"+uid)[0] != 204:
-                raise Stop("delete")
+                raise Stop("google")
             del self.owned[name], self.mirror["dropped"][name]
             cloud.save("mirror", self.mirror)
+        if remove:
+            if self.available is not None:
+                self.quota()
+            self.check_root(root)
+            if self.scan(root) != {n:remote[n] for n in remote.keys()-set(remove)}:
+                raise Stop("verify")
         self.guard()
         cloud.update(expected_epoch=self.epoch, good=int(time.time()), sample=today,
                      size=sum(v[0] for v in local.values()), error="")
@@ -688,9 +721,14 @@ def run():
         with cloud.lock("job", blocking=False):
             if not s["connected"]:
                 raise Stop("login")
-            if not s["confirmed"] or not (cloud.HOME/"key").is_file():
+            if not s["confirmed"]:
                 raise Stop("key")
-            cloud.recovery_key()
+            if not (cloud.HOME/"key").is_file():
+                raise Stop("restore_key")
+            try:
+                cloud.recovery_key()
+            except Stop:
+                raise Stop("restore_key") from None
             config = json.loads((ROOT/"config/cloud.json").read_text())
             drive = Drive(epoch, config.get("mb_per_second", 5))
             drive.quota()

@@ -12,9 +12,11 @@ from ops import cloud_copy as job
 
 class Cloud(unittest.TestCase):
     def test_disabled_api_on_scheduled_copy(self):
-        with patch.object(job.Drive, "send", return_value=(403, {}, b'{"error":{"details":[{"reason":"SERVICE_DISABLED"}]}}')):
+        drive = job.Drive("one", 5)
+        drive.token = "access"
+        with patch.object(cloud, "request", return_value=(403, {}, b'{"error":{"details":[{"reason":"SERVICE_DISABLED"}]}}')):
             with self.assertRaisesRegex(cloud.Stop, "^api$"):
-                job.Drive("one", 5).quota()
+                drive.quota()
 
     def test_incomplete_device_reply_keeps_web_app(self):
         cloud.action(dict(action="app", file=self.web()), self.back)
@@ -84,6 +86,14 @@ class Cloud(unittest.TestCase):
         for fields in (dict(redirect_uris=self.back), dict(redirect_uris=None), dict(client_secret="  ")):
             with self.subTest(fields=fields), self.assertRaisesRegex(cloud.Stop, "file"):
                 cloud.action(dict(action="app", file=self.web(**fields)), self.back)
+
+    def test_web_return_shows_space_before_the_first_copy(self):
+        cloud.action(dict(action="app", file=self.web()), self.back)
+        cloud.action(dict(action="connect"), self.back)
+        with (patch.object(cloud, "oauth", return_value=dict(access_token="a", refresh_token="r")),
+              patch.object(cloud, "request", return_value=(200, {}, b'{"storageQuota":{"usage":"12","limit":"80"}}'))):
+            answer = cloud.action(dict(action="return", state=cloud.read("pending")["state"], code="code"), self.back)
+        self.assertEqual((answer["usage"], answer["limit"]), (12, 80))
 
     def test_incomplete_exchange(self):
         cloud.action(dict(action="app", file=self.web()), self.back)
@@ -689,6 +699,165 @@ class CloudChecks(unittest.TestCase):
             local[name] = [4, hashlib.md5(b"abcd").hexdigest()]
         return server, local
 
+    def test_cloud_calendar(self):
+        self.play_days(21)
+
+    def play_days(self, count):
+        import hashlib
+        import zlib
+        from contextlib import contextmanager
+
+        server, _ = self.world([])
+        repo, source = self.root/"repo", self.root/"notes"
+        (self.root/"config").mkdir()
+        (self.root/"config/cloud.json").write_text("{}")
+        cloud.update(enabled=True, shown=True)
+        cloud.save("auth", {"ok":True})
+        key = "-".join(["aaaaaaaa"]*8)
+        cloud.save("key", key)
+        self.enterContext(patch.object(job, "ROOT", self.root))
+        self.enterContext(patch.object(job, "REPO", repo))
+        self.enterContext(patch.object(job.os, "umask"))
+        self.enterContext(patch.object(job, "CHUNK", 64))
+        clock = self.enterContext(patch.object(cloud, "datetime"))
+        server.page = 1000
+        server.files["other"] = dict(name="notes", parents=["root"])
+        server.content["other"] = b"personal"
+        history, days = {}, {}
+        start = datetime(2026, 1, 1, 13, tzinfo=timezone.utc)
+
+        @contextmanager
+        def stage(config):
+            with tempfile.TemporaryDirectory(dir=self.root) as folder:
+                job.stage(Path(folder), [dict(name="notes", path=str(source))])
+                yield Path(folder)
+
+        def write(name, data):
+            path = repo/name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+
+        def restic(op, *args, cwd=None):
+            if op == "init":
+                write("config", b"v2")
+                write("keys/"+64*"0", b"key")
+            elif op == "backup":
+                data = (cwd/"notes").read_bytes()
+                digest = hashlib.sha256(data).hexdigest()
+                ident = f"{i:064x}"
+                days[now.date()] = ident
+                write("data/aa/"+ident, data)
+                write("index/"+ident, digest.encode())
+                write("snapshots/"+ident, ident.encode())
+            elif op == "forget":
+                self.assertEqual(args[-6:], ("--keep-daily","14","--keep-weekly","8","--keep-monthly","12"))
+                for day in days.keys()-job.second.keep(days):
+                    ident = days.pop(day)
+                    for prefix in ("snapshots/", "index/", "data/aa/"):
+                        (repo/(prefix+ident)).unlink()
+
+        def files():
+            return {str(server.relative(k)):v for k,v in server.content.items()
+                    if server.files[k]["parents"] != ["root"] and not server.files[k].get("trashed")}
+
+        def restore(remote, day):
+            ident = f"{day:064x}"
+            self.assertEqual(remote["config"], b"v2")
+            self.assertEqual(remote["keys/"+64*"0"], b"key")
+            pack = remote["snapshots/"+ident].decode()
+            data = remote["data/aa/"+pack]
+            self.assertEqual(hashlib.sha256(data).hexdigest().encode(), remote["index/"+pack])
+            self.assertEqual(data, history[day])
+
+        def request(method, url, body, headers, guard):
+            if method == "DELETE":
+                restore(files(), i)
+            if (i, method) in {(29,"GET"), (32,"POST")}:
+                raise cloud.Stop("google")
+            if i == 105 and method == "PUT":
+                if body:
+                    server(method, url, body, headers, guard)
+                raise cloud.Stop("google")
+            result = server(method, url, body, headers, guard)
+            if i == 116 and method == "DELETE":
+                raise cloud.Stop("google")
+            if "alt=media" in url:
+                reads.append(str(server.relative(url.split("?")[0].split("/")[-1])))
+            return result
+
+        self.enterContext(patch.object(job, "staged", stage))
+        self.enterContext(patch.object(job, "restic", restic))
+        self.enterContext(patch.object(cloud, "request", request))
+        self.enterContext(patch.object(job, "utc", lambda:now))
+        self.enterContext(patch.object(job.time, "time", lambda:now.timestamp()))
+        good = size = last = 0
+        for i in range(count):
+            now = start+timedelta(days=i)
+            clock.now.return_value = now
+            history[i] = bytes([i%251])*(1+i*47%179)
+            source.write_bytes(history[i])
+            before, reads = files(), []
+            if i == 2:
+                source.unlink()
+            if i == 4:
+                (self.private/"key").unlink()
+            if i == 5:
+                cloud.save("key", key)
+            if i == 7:
+                server.usage = 30_000_000_000
+            if i == 8:
+                server.usage = 0
+            if i == 35:
+                cloud.action(dict(action="pause"))
+            if i == 65:
+                cloud.action(dict(action="resume"))
+            if i == 90:
+                cloud.update(connected=False)
+            if i == 97:
+                cloud.update(connected=True, epoch="two")
+            if i in (12, 145):
+                uid = cloud.read("mirror")["owned"]["data/aa/"+f"{last-1:064x}"]
+                server.files[uid]["trashed"] = True
+            if i == 210:
+                uid = cloud.read("mirror")["owned"]["index/"+f"{last-1:064x}"]
+                del server.files[uid], server.content[uid]
+            if i == 250:
+                uid = cloud.read("mirror")["owned"]["data/aa/"+f"{last-1:064x}"]
+                server.files[uid]["parents"] = ["root"]
+                moved = uid
+            old = files()
+            expected = {2:"source", 4:"restore_key", 7:"free", 10:"daily", 16:"large"}.get(i, "")
+            if 90 <= i < 97:
+                expected = "login"
+            if i in (29, 32, 105, 116):
+                expected = "google"
+            off = 22 <= i < 27
+            if not off:
+                with patch.object(job, "DAY", 64 if i == 10 else job.DAY), patch.object(job, "MAX", 1 if i == 16 else job.MAX):
+                    self.assertEqual(job.run(), int(bool(expected)), (i, cloud.status()["error"]))
+            remote = files()
+            if not expected and not off and not 35 <= i < 65:
+                due = {(start.toordinal()+d)%30 for d in range(last+1, i+1)}
+                self.assertCountEqual(reads, [n for n in remote if not good or zlib.crc32(n.encode())%30 in due])
+                last, good = i, int(now.timestamp())
+                size = sum(map(len, remote.values()))
+                self.assertEqual({n.split("/")[1] for n in remote if n.startswith("snapshots/")}, set(days.values()))
+                self.assertEqual(remote.keys(), job.inventory().keys())
+            elif off or 35 <= i < 65:
+                self.assertEqual(before, remote)
+            status = cloud.status()
+            self.assertEqual((status["good"],status["size"],status["error"]), (good,size,expected), i)
+            self.assertEqual(len(reads), len(set(reads)))
+            restore(remote, last)
+            self.assertEqual(server.content["other"], b"personal")
+            if i >= 250:
+                self.assertEqual(server.content[moved], history[248])
+            sent = cloud.read("sent")
+            if sent["day"] == now.date().isoformat():
+                self.assertLessEqual(sent["bytes"], sum(v[0] for n,v in job.inventory().items() if n not in old), i)
+                if i == 10:
+                    self.assertEqual(sent["bytes"], 64)
+
     def test_backlog_over_four_days(self):
         server, local = self.world(["config","data/aa/a","index/b","snapshots/c"])
         cloud.update(good=1)
@@ -728,6 +897,13 @@ class CloudChecks(unittest.TestCase):
                 job.Drive("one", 5).sync(local)
         self.assertFalse(server.removed)
         self.assertEqual(len(server.uploads), 3)
+
+    def test_report_after_upload(self):
+        server, local = self.world(["config"])
+        drive = job.Drive("one", 5)
+        drive.quota()
+        drive.sync(local)
+        self.assertEqual(cloud.status()["usage"], server.usage)
 
     def test_free_space_changes(self):
         server, local = self.world(["config","keys/a"])
@@ -849,6 +1025,65 @@ class CloudChecks(unittest.TestCase):
         self.assertTrue(cloud.status()["good"])
         self.assertEqual(server.uploads, ["config"])
         self.assertEqual(server.downloads, 1)
+
+    def test_lost_snapshot_reply_before_prune(self):
+        server, local = self.world(["config", "index/a", "data/aa/a", "snapshots/b", "snapshots/c"])
+        def lost(method, url, body, headers, guard):
+            if method == "PUT" and server.uploads[-1] == "c":
+                if body:
+                    server(method, url, body, headers, guard)
+                raise cloud.Stop("google")
+            return server(method, url, body, headers, guard)
+        with patch.object(cloud, "request", lost), self.assertRaisesRegex(cloud.Stop, "google"):
+            job.Drive("one", 5).sync(local)
+        job.Drive("one", 5).sync(local)
+        name = "snapshots/c"
+        mirror = cloud.read("mirror")
+        self.assertIn(name, mirror["owned"])
+        mirror["dropped"] = {name:[mirror["owned"][name], *local[name]]}
+        cloud.save("mirror", mirror)
+        del local[name]
+        job.Drive("one", 5).sync(local)
+        self.assertEqual(server.removed, ["c"])
+        self.assertEqual(server.uploads.count("c"), 1)
+
+    def test_failed_delete_is_not_a_mass_removal(self):
+        server, local = self.world(["config", "index/a", "snapshots/b", "snapshots/c"])
+        job.Drive("one", 5).sync(local)
+        mirror = cloud.read("mirror")
+        mirror["dropped"] = {"snapshots/b":[mirror["owned"]["snapshots/b"], *local.pop("snapshots/b")]}
+        cloud.save("mirror", mirror)
+        def refuse(method, *args):
+            return (403, {}, b"forbidden") if method == "DELETE" else server(method, *args)
+        with patch.object(cloud, "request", refuse), self.assertRaisesRegex(cloud.Stop, "google"):
+            job.Drive("one", 5).sync(local)
+        self.assertFalse(server.removed)
+
+    def test_move_during_cleanup(self):
+        server, local = self.world(["config", "index/a", "snapshots/b", "snapshots/c"])
+        job.Drive("one", 5).sync(local)
+        cloud.update(good=123)
+        mirror = cloud.read("mirror")
+        mirror["dropped"] = {"snapshots/b":[mirror["owned"]["snapshots/b"], *local.pop("snapshots/b")]}
+        cloud.save("mirror", mirror)
+        def move(method, *args):
+            result = server(method, *args)
+            if method == "DELETE":
+                server.files[mirror["owned"]["snapshots/c"]]["parents"] = ["elsewhere"]
+            return result
+        with patch.object(cloud, "request", move), self.assertRaisesRegex(cloud.Stop, "verify"):
+            job.Drive("one", 5).sync(local)
+        self.assertEqual(cloud.status()["good"], 123)
+
+    def test_drive_write_errors(self):
+        self.world([])
+        for method, code, body, reason in [
+                ("POST", 403, b'{"error":{"errors":[{"reason":"storageQuotaExceeded"}]}}', "free"),
+                ("PUT", 403, b'SERVICE_DISABLED', "api"),
+                ("DELETE", 403, b'insufficientFilePermissions', "verify")]:
+            with self.subTest(method=method), patch.object(cloud, "request", return_value=(code, {}, body)):
+                with self.assertRaisesRegex(cloud.Stop, reason):
+                    job.Drive("one", 5).send(method, job.API)
 
     def test_second_job(self):
         cloud.update(enabled=True, connected=True, confirmed=True, epoch="one")
@@ -1080,8 +1315,8 @@ class CloudChecks(unittest.TestCase):
         remote = {"old":["id",1,"md"], "a":["a",1,digest], "b":["b",1,digest]}
         root = dict(mimeType=job.FOLDER, appProperties=dict(cloudCopy=drive.tag))
         old = drive.metadata("old", "root") | dict(size=1, md5Checksum="md")
-        with patch.object(drive, "api", side_effect=[root, root, old]), patch.object(job, "utc") as clock, \
-                patch.object(drive, "scan", return_value=remote), patch.object(drive, "send", side_effect=[(200,{},b"x")]*2+[(204,{},b"")]) as send:
+        with patch.object(drive, "api", side_effect=[root, root, old, root]), patch.object(job, "utc") as clock, \
+                patch.object(drive, "scan", side_effect=[remote]*3+[{"a":remote["a"],"b":remote["b"]}]), patch.object(drive, "send", side_effect=[(200,{},b"x")]*2+[(204,{},b"")]) as send:
             clock.return_value = datetime(2026, 1, 1)
             drive.sync({"a":[1,digest], "b":[1,digest]})
         send.assert_called_with("DELETE", job.API+"files/id")
@@ -1160,6 +1395,9 @@ class CloudChecks(unittest.TestCase):
 class FakeDrive:
     def __init__(self):
         self.files = {}
+        self.page = 2
+        self.serial = 0
+        self.parts = {}
         self.removed = []
         self.content = {}
         self.uploads = []
@@ -1179,31 +1417,42 @@ class FakeDrive:
         query = parse_qs(parts.query)
         uid = parts.path.split("/")[-1]
         if method=="POST":
-            uid = str(len(self.files)+1)
+            self.serial += 1
+            uid = str(self.serial)
             data = json.loads(body)
             self.files[uid] = data | dict(id=uid)
             if url==job.UPLOAD:
                 self.uploads.append(data["name"])
                 return 200,{"Location":job.API+"session/"+uid},b""
             result = self.files[uid]
+        elif method=="PUT" and not body and uid in self.content:
+            result = self.files[uid]
         elif method=="PUT":
             self.usage += len(body)
+            part = self.parts.get(uid, b"")
+            if body:
+                assert headers["Content-Range"].startswith(f"bytes {len(part)}-")
+            body = part+body
+            if len(body) < int(headers["Content-Range"].split("/")[-1]):
+                self.parts[uid] = body
+                return 308, ({"Range":f"bytes=0-{len(body)-1}"} if body else {}), b""
+            self.parts.pop(uid, None)
             self.content[uid] = body
             self.files[uid].update(size=len(body),md5Checksum=hashlib.md5(body).hexdigest(),mimeType="application/octet-stream")
             result = self.files[uid]
         elif method=="DELETE":
             self.removed.append(self.files.pop(uid)["name"])
-            del self.content[uid]
+            self.usage -= len(self.content.pop(uid))
             return 204,{},b""
         elif uid=="about":
             result = dict(storageQuota=dict(limit=30_000_000_000, usage=self.usage))
         elif uid=="files":
             parent = query["q"][0].split("'")[1]
-            items = [item for item in self.files.values() if item["parents"]==[parent]]
+            items = [item for item in self.files.values() if item["parents"]==[parent] and not item.get("trashed") and "mimeType" in item]
             n = int(query.get("pageToken",["0"])[0])
-            result = dict(files=items[n:n+2])
-            if n+2<len(items):
-                result.update(nextPageToken=str(n+2))
+            result = dict(files=items[n:n+self.page])
+            if n+self.page<len(items):
+                result.update(nextPageToken=str(n+self.page))
         elif "alt" in query:
             self.downloads += 1
             return 200,{},self.content[uid]
@@ -1225,7 +1474,7 @@ class Sources(unittest.TestCase):
         self.enterContext(patch.object(job, "DISK", self.root/"disk"))
         self.enterContext(patch.object(job.second, "mounted", return_value=True))
         self.original_day = {name:getattr(job.second,name) for name in ("days","manifest","verify")}
-        self.enterContext(patch.object(job.second, "days", return_value={date.min:self.source}))
+        self.enterContext(patch.object(job.second, "days", return_value={job.utc().date():self.source}))
         self.enterContext(patch.object(job.second, "manifest", return_value={"files":{}}))
         self.enterContext(patch.object(job.second, "verify"))
         job.DISK.mkdir()
@@ -1456,6 +1705,7 @@ class Sources(unittest.TestCase):
         for name, fn in self.original_day.items():
             self.enterContext(patch.object(second_copy,name,fn))
         fixture.run_day()
+        self.enterContext(patch.object(job, "utc", return_value=datetime.fromisoformat(str(fixture.today))))
         stdout = io.StringIO()
         with patch.object(job,"DISK",fixture.disk), contextlib.redirect_stdout(stdout), patch.object(
                 subprocess,"run",wraps=subprocess.run) as run:
@@ -1539,6 +1789,7 @@ console.log(JSON.stringify([facts,shown,code.textContent]));
         self.enterContext(patch("os.fsync"))
         self.enterContext(patch("time.sleep"))
         day = fixture.run_day()
+        self.enterContext(patch.object(job, "utc", return_value=datetime.fromisoformat(day.name)))
         stage = job.stage
         def changed(*args, **kwargs):
             (day/"data/uploads/file").write_text("wrong")
@@ -1578,6 +1829,12 @@ console.log(JSON.stringify([facts,shown,code.textContent]));
         job.second.days.return_value = {date(2026,1,2):future, date(2026,1,1):self.source}
         with patch.object(job, "utc", return_value=datetime(2026,1,1)), job.staged({"sources":[]}) as out:
             self.assertEqual((out/"second/note").read_text(), "current")
+
+    def test_stalled_disk_job(self):
+        job.second.days.return_value = {date(2026,1,1):self.source}
+        with patch.object(job, "utc", return_value=datetime(2026,1,5)), self.assertRaisesRegex(cloud.Stop, "source"):
+            with job.staged({"sources":[]}):
+                pass
 
     def test_mounted_before_staging(self):
         job.second.mounted.return_value = False
