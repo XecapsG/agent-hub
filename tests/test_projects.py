@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -17,7 +18,7 @@ def git(cwd, *args, input=None):
     env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
            "GIT_AUTHOR_NAME": "A", "GIT_AUTHOR_EMAIL": "a@example.invalid",
            "GIT_COMMITTER_NAME": "A", "GIT_COMMITTER_EMAIL": "a@example.invalid"}
-    return subprocess.run(["git", *args], cwd=cwd, input=input, check=True, capture_output=True, text=True, env=env)
+    return subprocess.run(["git", *args], cwd=cwd, input=input, check=True, capture_output=True, text=input is None, env=env)
 
 
 class ProjectGitTests(unittest.TestCase):
@@ -65,25 +66,25 @@ class ProjectGitTests(unittest.TestCase):
                   "author A <a@example.invalid> 1700000000 +0000\n"
                   "committer A <a@example.invalid> 1700000000 +0000\n"
                   "gpgsig -----BEGIN PGP SIGNATURE-----\n \n AAAA\n -----END PGP SIGNATURE-----\n\nwith sub\n")
-        git(path, "update-ref", "HEAD", git(path, "hash-object", "-t", "commit", "-w", "--stdin", input=signed).stdout.strip())
+        git(path, "update-ref", "HEAD", git(path, "hash-object", "-t", "commit", "-w", "--stdin", input=signed.encode()).stdout.decode("ascii").strip())
 
         hooks = self.root/"hooks"
         hooks.mkdir()
         hook = hooks/"post-index-change"
-        hook.write_text(f"#!/bin/sh\ntouch {mark}\n")
+        hook.write_text(f"#!/bin/sh\ntouch {shlex.quote(mark.as_posix())}\n", newline="\n")
         hook.chmod(0o755)
         gpg_mark, gpg_hook = self.root/"gpg_started", self.root/"fake-gpg"
-        gpg_hook.write_text(f"#!/bin/sh\ntouch {gpg_mark}\ncat >/dev/null\n")
+        gpg_hook.write_text(f"#!/bin/sh\ntouch {shlex.quote(gpg_mark.as_posix())}\ncat >/dev/null\n", newline="\n")
         gpg_hook.chmod(0o755)
         for key in ("filter.lfs.clean", "filter.lfs.process", "filter.x.clean", "filter.a=b.clean", "filter.x.process",
                     "core.fsmonitor", "core.pager"):
-            git(path, "config", key, f"touch {mark}; cat")
-        git(path, "config", "gpg.program", str(gpg_hook))
+            git(path, "config", key, f"touch {shlex.quote(mark.as_posix())}; cat")
+        git(path, "config", "gpg.program", gpg_hook.as_posix())
         git(path, "config", "filter.lfs.required", "true")
         git(path, "config", "filter.x.required", "true")
         git(path, "config", "core.hooksPath", str(hooks))
         git(path, "config", "log.showSignature", "true")
-        git(sub, "config", "filter.subf.clean", f"touch {mark}; cat")
+        git(sub, "config", "filter.subf.clean", f"touch {shlex.quote(mark.as_posix())}; cat")
         git(sub, "config", "filter.subf.required", "true")
 
         # Same byte length forces git to read content if filters or submodule checks are active.

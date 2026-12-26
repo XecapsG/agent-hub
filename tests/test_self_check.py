@@ -96,7 +96,7 @@ class Checks(unittest.TestCase):
         (proc/"stat").write_text(f"btime {NOW-100}\n")
         (directory/"stat").write_text("123 (name) S 1 "+"0 "*17+"0")
         (directory/"comm").write_text("claude")
-        (directory/"cwd").symlink_to(self.project)
+        (directory/"cwd").symlink_to(self.project, target_is_directory=True)
         (directory/"cgroup").write_text("0::/user.slice/job.service")
         (directory/"cmdline").write_bytes(b"claude\0--model\0claude-opus-5-6\0--effort=xhigh\0--\0"+PRIVATE.encode())
         procs = check.processes(self.a, proc, {self.project: "first"})

@@ -1,5 +1,6 @@
 """hub/machine.py holds every difference between Linux and Windows. Here it is tried as Linux and, as far as that goes, as Windows."""
 import ast
+import base64
 import contextlib
 from datetime import datetime
 import errno
@@ -32,6 +33,21 @@ IMITATION = [sys.executable, "-B", "-X", "utf8", IMITATE]
 
 
 class Boundary(unittest.TestCase):
+    @unittest.skipIf(machine.WINDOWS, "Git Bash is exercised by the Windows service tests")
+    def test_git_bash_dispatch_before_linux_probe(self):
+        script = ROOT/"bin/hub"
+        source = script.read_text()
+        self.assertLess(source.index('exec "${COMSPEC:-cmd}"'), source.index("/proc/version"))
+        with tempfile.TemporaryDirectory() as folder:
+            cmd = Path(folder)/"cmd"
+            cmd.write_text('#!/bin/sh\nprintf "%s\\n" "$@" "$HUB_WORDS"\n')
+            cmd.chmod(0o700)
+            words = ["todo", "add", "Fish & chips", "a\nb"]
+            out = subprocess.check_output(["sh", script, *words], env={**os.environ, "OS": "Windows_NT", "COMSPEC": str(cmd)}, text=True)
+            *args, encoded = out.splitlines()
+            self.assertEqual(args, ["//d", "//c", r"bin\hub.cmd", "--words"])
+            self.assertEqual(base64.b64decode(encoded), ("\0".join(words)+"\0").encode())
+
     def sources(self):
         for folder in ("hub", "controller", "demo"):
             for path in sorted((ROOT/folder).glob("*.py")):
@@ -129,6 +145,24 @@ class Files(unittest.TestCase):
             self.assertTrue(machine.reserved(name), name)
         for name in ("null", "console.txt", "COM", "COM10", "a.nul", ".env", "a b.txt", "\u9879\u76ee.md"):
             self.assertFalse(machine.reserved(name), name)
+
+    def test_windows_clock_keeps_events_within_one_millisecond_in_order(self):
+        import ctypes
+        samples = iter((100000001, 100000002))
+
+        def tick(out):
+            out._obj.value = next(samples)
+        with (patch.object(machine, "WINDOWS", True), patch.object(machine, "ctypes", ctypes, create=True),
+              patch.object(machine, "TICKS", lambda: 5000, create=True), patch.object(machine, "FINE", tick, create=True)):
+            self.assertEqual((machine.up(), machine.up()), (10.0000001, 10.0000002))
+            with patch.object(machine, "FINE", None):
+                self.assertEqual(machine.up(), 5)
+
+    @unittest.skipUnless(machine.WINDOWS, "a clock of Windows")
+    def test_windows_has_the_fine_clock_and_both_agree(self):
+        self.assertIsNotNone(machine.FINE)
+        self.assertAlmostEqual(machine.up(), machine.TICKS()/1000, delta=1)
+        self.assertGreater(len({machine.up() for _ in range(200)}), 20)
 
     def test_the_clock_that_nobody_can_set(self):
         first = machine.up()

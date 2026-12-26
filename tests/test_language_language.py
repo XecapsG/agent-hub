@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from controller import chinese, deepseek, english
-from hub import asks, briefs, morning, plugins, targets
+from hub import machine, asks, briefs, morning, plugins, targets
 from hub.server import STATIC
 from hub.store import Store
 from hub.targets import Target
@@ -55,7 +55,10 @@ class LanguageTests(unittest.TestCase):
     def test_claude_can_translate_before_any_seat_starts(self):
         def run(line, *, cwd, **kwargs):
             self.assertTrue(cwd.is_dir())
-            self.assertEqual(cwd.stat().st_mode & 0o777, 0o700)
+            self.assertTrue(cwd.is_relative_to(self.root/"run"))
+            self.assertFalse(machine.led_away(cwd))
+            if not machine.WINDOWS:  # Windows inherits folder ACLs, not POSIX modes.
+                self.assertEqual(cwd.stat().st_mode & 0o777, 0o700)
             return subprocess.CompletedProcess(line, 0, stdout=json.dumps({"subtype": "success", "result": "done"}))
 
         with patch.object(subprocess, "run", run):

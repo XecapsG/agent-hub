@@ -144,10 +144,11 @@ class DecisionsTests(unittest.TestCase):
 
 class TargetsTests(unittest.TestCase):
     def test_loaded_and_resolve_paginate_next_cursor(self):
-        studio = {"demo": (Path("/srv/demo"), "Demo controller")}
+        root = Path(__file__).resolve().parent/"demo"
+        studio = {"demo": (root, "Demo controller")}
 
         def meta(ident):
-            return {"thread": {"id": ident, "cwd": "/srv/demo", "name": "Demo controller", "status": {"type": "idle"}}}
+            return {"thread": {"id": ident, "cwd": str(root), "name": "Demo controller", "status": {"type": "idle"}}}
 
         # Single match on page 2 is found.
         client = Mock()
@@ -156,7 +157,7 @@ class TargetsTests(unittest.TestCase):
             {"data": ["t2"], "nextCursor": None},
             meta("t2")]
         with patch.dict(targets.STUDIOS, studio, clear=True), \
-             patch.object(targets, "read_rows", return_value=[("t2", "/srv/demo")]):
+             patch.object(targets, "read_rows", return_value=[("t2", str(root))]):
             self.assertEqual(targets.resolve(client, "demo"), "t2")
         self.assertEqual([c.args for c in client.call.call_args_list[:2]], [
             ("thread/loaded/list", {"limit": 100}),
@@ -170,7 +171,7 @@ class TargetsTests(unittest.TestCase):
             meta("t1"),
             meta("t2")]
         with patch.dict(targets.STUDIOS, studio, clear=True), \
-             patch.object(targets, "read_rows", return_value=[("t1", "/srv/demo"), ("t2", "/srv/demo")]):
+             patch.object(targets, "read_rows", return_value=[("t1", str(root)), ("t2", str(root))]):
             self.assertIsNone(targets.resolve(client, "demo"))
 
         # session.current() also sees threads beyond page 1.

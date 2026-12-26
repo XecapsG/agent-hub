@@ -379,7 +379,7 @@ def processes(a, proc, folders):
             ai = AI.get((entry/"comm").read_text().strip())
             if not ai or fields[0] == "Z":
                 continue
-            cwd = os.readlink(entry/"cwd")
+            cwd = machine.process_folder(entry/"cwd")
             since = boot+int(fields[19])/tick
             unit = next((part for part in (entry/"cgroup").read_text().strip().split("/")[::-1] if part.endswith(".service")), "")
             with (entry/"cmdline").open("rb") as f:

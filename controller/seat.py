@@ -92,6 +92,8 @@ def shelf(target):
 
 def manual(target):
     """How the owner starts one chat in a terminal, without systemd."""
+    if machine.WINDOWS:
+        return machine.there(ROOT, Path.home(), f"python -X utf8 -B -m controller.desk {target}")
     return f"cd {shlex.quote(str(ROOT))} && /usr/bin/python3 -B -m controller.desk {target}"
 
 

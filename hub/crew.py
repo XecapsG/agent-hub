@@ -117,7 +117,7 @@ def processes(proc=Path("/proc")):
             if job:
                 job.update({k: told[k] for k in ("model", "effort") if told[k]})
             elif not told["server"]:
-                found.append({"pid": int(place.name), "ai": ai, "cwd": os.readlink(place/"cwd"), "unit": unit, "since": since, **told})
+                found.append({"pid": int(place.name), "ai": ai, "cwd": machine.process_folder(place/"cwd"), "unit": unit, "since": since, **told})
         except (OSError, ValueError, IndexError):
             continue  # It ended meanwhile.
     for p in found:

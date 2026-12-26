@@ -53,7 +53,8 @@ class DeskPermissionTests(unittest.TestCase):
         hooks = [h["command"] for entry in settings["hooks"]["PermissionRequest"] for h in entry["hooks"]]
         self.assertTrue(hooks)
         for command in hooks:
-            self.assertEqual(shlex.split(command)[-3:], [str(Path(hook.__file__).resolve()), str(self.store.path), "host"])
+            script, database, target = shlex.split(command)[-3:]
+            self.assertEqual((Path(script), Path(database), target), (Path(hook.__file__).resolve(), self.store.path, "host"))
 
     def test_hook_denies_permission_requests_without_touching_the_database(self):
         missing = self.folder/"no-such-dir"/"hub.sqlite3"

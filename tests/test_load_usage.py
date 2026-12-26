@@ -21,7 +21,7 @@ def put_proc(proc, pid, comm, ppid, utime, start, pages, cwd, cgroup, exe):
     for link, target in (("cwd", cwd), ("exe", exe)):
         path = folder/link
         if not path.is_symlink():
-            path.symlink_to(target)
+            path.symlink_to(target, target_is_directory=link == "cwd")
 
 
 class LoadTests(unittest.TestCase):

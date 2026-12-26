@@ -615,7 +615,9 @@ class GatewaySyncTests(unittest.TestCase):
                       patch.object(accounts.subprocess, "run", return_value=done) as run):
                     info = OwnerHandler.shift(handler, {"target": "host", "op": "form"})
                 self.assertEqual(info["signedIn"], "Signed in", error)
-                self.assertEqual(run.call_args.args[0], ["/srv/bin/codex", "login", "status"])
+                binary, *args = run.call_args.args[0]
+                self.assertEqual(Path(binary), Path("/srv/bin/codex"))
+                self.assertEqual(args, ["login", "status"])
 
     def test_call_stops_on_time_even_during_pings(self):
         stream = io.BytesIO(b"\x89\x00"*10)

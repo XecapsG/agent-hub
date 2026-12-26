@@ -88,7 +88,7 @@ def processes(projects, now, proc=Path("/proc")):
             if not kind:
                 continue
             try:
-                cwd = os.readlink(path/"cwd")
+                cwd = machine.process_folder(path/"cwd")
             except OSError:
                 cwd = ""
             stat = read_text(path/"stat").rsplit(")", 1)[-1].split()

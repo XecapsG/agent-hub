@@ -53,13 +53,16 @@ MISSING = {
         "setpriority setsid setuid statvfs sysconf wait3 wait4",
     time: "clock_gettime CLOCK_BOOTTIME CLOCK_MONOTONIC CLOCK_REALTIME",
     socket: "AF_UNIX SO_PEERCRED SO_REUSEPORT", socketserver: "UnixStreamServer UnixDatagramServer ThreadingUnixStreamServer",
-    signal: "SIGHUP SIGQUIT SIGUSR2 SIGSTOP SIGCONT SIGPIPE pidfd_send_signal pthread_kill alarm setitimer"}
+    signal: "SIGKILL SIGHUP SIGQUIT SIGUSR2 SIGSTOP SIGCONT SIGPIPE pidfd_send_signal pthread_kill alarm setitimer"}
 
 
 def library(name, **more):
     """A few functions of Windows itself, called through ctypes."""
     def ticks():
         return int(clock(BOOT)*1000)
+
+    def fine(out):
+        out._obj.value = int(clock(BOOT)*10_000_000)
 
     def token(handle, what, into, size, needed):
         into._obj.value = 3  # An ordinary terminal.
@@ -80,10 +83,15 @@ def library(name, **more):
         into._obj.value = os.path.expanduser("~/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup")
         return 0
     clock, BOOT = CLOCK
-    functions = {"GetTickCount64": ticks, "GetUserDefaultUILanguage": lambda: 0x409, "OpenProcessToken": lambda *_: 1, "GetTokenInformation": token,
-                 "GetCurrentProcess": lambda: -1, "CloseHandle": lambda handle: 1, "CreateJobObjectW": lambda *_: 1, "SetInformationJobObject": lambda *_: 1,
-                 "AssignProcessToJobObject": join, "SHGetKnownFolderPath": known, "CoTaskMemFree": lambda path: None}
-    return SimpleNamespace(**functions)
+    functions = {
+        "kernel32": {"GetTickCount64": ticks, "GetUserDefaultUILanguage": lambda: 0x409, "GetCurrentProcess": lambda: -1, "CloseHandle": lambda handle: 1,
+                     "CreateJobObjectW": lambda *_: 1, "SetInformationJobObject": lambda *_: 1, "AssignProcessToJobObject": join},
+        "api-ms-win-core-realtime-l1-1-1": {"QueryInterruptTimePrecise": fine},
+        "advapi32": {"OpenProcessToken": lambda *_: 1, "GetTokenInformation": token},
+        "shell32": {"SHGetKnownFolderPath": known}, "ole32": {"CoTaskMemFree": lambda path: None}}
+    if name not in functions:
+        raise OSError(f"like_windows.py knows no library {name}")
+    return SimpleNamespace(**functions[name])  # A function asked of the wrong library is missing, as on Windows.
 
 
 CLOCK = time.clock_gettime, time.CLOCK_BOOTTIME
@@ -177,6 +185,8 @@ def become():
     sys.modules["msvcrt"] = msvcrt
     for name in GONE:
         sys.modules[name] = None
+    # The host subprocess implementation still needs SIGKILL for timeouts.
+    subprocess.signal = SimpleNamespace(**vars(signal))
     for module, names in MISSING.items():
         for name in names.split():
             if hasattr(module, name):

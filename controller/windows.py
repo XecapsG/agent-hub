@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import time
 
+from hub import machine
 from hub.closed import node_program
 from hub.targets import BUILT_IN, ROWS, told
 from .targets import STUDIOS
@@ -122,6 +123,23 @@ def own_folder(root, folder, names=(), paths=()):
 
 def keys(root, folder, more=()):
     """Where keys lie in the project, by name. A look at a big project takes half a minute."""
+    if machine.WINDOWS:
+        # Windows find searches text. Walk the plan's tree without entering links or junctions.
+        ends = time.monotonic()+300
+        pending, closed = [root], []
+        while pending:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    if time.monotonic() >= ends:
+                        raise ValueError("the search for keys did not finish")
+                    path = Path(entry.path)
+                    if path == folder or entry.name == "node_modules":
+                        continue
+                    if any(fnmatchcase(entry.name.lower(), pattern.lower()) for pattern in (*KEYS, *more)):
+                        closed.append(path)
+                    elif entry.is_dir(follow_symlinks=False) and not machine.led_away(path):
+                        pending.append(path)
+        return closed
     names = [part for name in (*KEYS, *more) for part in ("-o", "-iname", name)][1:]
     found = subprocess.run(["find", str(root), "-mindepth", "1", "(", "-path", str(folder), "-o", "-name", "node_modules", ")", "-prune", "-o", "(", *names, ")", "-print0", "-prune"],
                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300, env={**os.environ, "LC_ALL": "C"})

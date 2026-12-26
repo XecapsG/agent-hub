@@ -408,7 +408,8 @@ class DemoTests(unittest.TestCase):
             "root, own = Path(sys.argv[1]), Path(sys.argv[2]); "
             "home = own/'home'; home.mkdir(); "
             "sys.path.insert(0, str(root)); "
-            "os.environ.update(HOME=str(home), TMPDIR=str(own)); os.chdir(own); "
+            "from hub import machine; import tempfile; "
+            "os.environ.update(machine.nest(home, own)); tempfile.tempdir = str(own); os.chdir(own); "
             "from demo import guard, words; "
             "closed = guard.Guard(own).close(); "
             "from hub import config, providers; "
@@ -422,12 +423,18 @@ class DemoTests(unittest.TestCase):
             "msg = seat.offline('host'); "
             "print(json.dumps({'msg': msg, 'refused': closed.refused}))"
         )
-        out = json.loads(subprocess.run(
+        child = subprocess.run(
             [*ground.PYTHON, "-s", "-E", "-B", "-c", code, str(ROOT), str(self.folder)],
-            capture_output=True, text=True, check=True, timeout=30).stdout)
+            capture_output=True, encoding="utf-8", timeout=30)
+        self.assertEqual(child.returncode, 0, child.stderr)
+        out = json.loads(child.stdout)
         self.assertEqual(out["refused"], [])
         self.assertNotIn("systemctl", out["msg"])
         self.assertIn("-m controller.desk host", out["msg"])
+        from hub import machine
+        if machine.WINDOWS:
+            self.assertIn("-X utf8", out["msg"])
+            self.assertNotIn("/usr/bin", out["msg"])
 
 
 if __name__ == "__main__":

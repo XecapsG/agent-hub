@@ -31,7 +31,7 @@ at the place that calls it now. "Tried" below means on Linux with `tests/like_wi
   and after opening. That refuses links, junctions, `SECRET~1.TXT`, a dot at the end and `name:stream`. Names of devices (`NUL`, `nul.txt`) are refused first.
 - **Private files.** The folder of the account keeps other accounts out. Modes do nothing. `setup` says so when the Hub lies elsewhere, because a
   folder like `C:\hub` can be read by every account of the computer.
-- **Codes to sign in.** Their age is counted by `GetTickCount64`, which nobody can set and which is the same for every process.
+- **Codes to sign in.** Their age is counted by `QueryInterruptTimePrecise` (or `GetTickCount64` where that is missing), which nobody can set and which is the same for every process.
 - **Running (`controller/services.py`).** One supervisor for each account and Hub, held to one by a lock. It starts the page and one process per chat, and
   starts what has ended again after 5 or 15 seconds, then twice as long each time up to two minutes. Before it starts anything it joins a job object
   that ends all its processes with it, and each `controller.desk` does the same for its AI program. So nothing outlives the one that started it, and

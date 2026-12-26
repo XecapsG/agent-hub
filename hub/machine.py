@@ -28,6 +28,12 @@ if WINDOWS:
         function.restype, function.argtypes = gives, takes
         return function
     TICKS = of("kernel32", "GetTickCount64", ctypes.c_ulonglong)
+    try:
+        # In steps of 100 ns. The old clock stands still for up to 16 ms, so two events can have the same time. Microsoft's own packages take
+        # it from this library, its page names kernel32: https://learn.microsoft.com/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryinterrupttimeprecise
+        FINE = of("api-ms-win-core-realtime-l1-1-1", "QueryInterruptTimePrecise", None, ctypes.POINTER(ctypes.c_ulonglong))
+    except (OSError, AttributeError):
+        FINE = None
     SPOKEN = of("kernel32", "GetUserDefaultUILanguage", ctypes.c_ushort)
 else:
     import fcntl
@@ -49,7 +55,13 @@ def started():
 
 def up():
     """Seconds since the computer started, with the time it slept. The same for every process, and nobody can set this clock."""
-    return TICKS()/1000 if WINDOWS else time.clock_gettime(getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC))
+    if WINDOWS:
+        if FINE is None:
+            return TICKS()/1000
+        ticks = ctypes.c_ulonglong()
+        FINE(ctypes.byref(ticks))
+        return ticks.value / 10_000_000
+    return time.clock_gettime(getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC))
 
 
 def tongue():
@@ -143,6 +155,11 @@ def savable(name):
         return name
     name = re.sub(r'[:*?"<>|]', "_", name).rstrip(". ")
     return "_"+name if name.partition(".")[0].rstrip(" ").upper() in DEVICES else name
+
+
+def process_folder(link):
+    """Windows readlink gives a device path. Resolve the directory link for comparison with project folders."""
+    return str(Path(link).resolve(strict=True)) if WINDOWS else os.readlink(link)
 
 
 def led_away(path):

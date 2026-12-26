@@ -29,6 +29,12 @@ class ServerCases(unittest.TestCase):
         connect.assert_not_called()
         self.assertEqual(json.loads(output.getvalue())["closed"], {"places": 1, "list": 1})
 
+    def test_worker_plan_prunes_the_task_and_node_modules(self):
+        for name in ("job", "node_modules", "nested"):
+            (self.root/name).mkdir()
+            (self.root/name/"fake.PEM").touch()
+        self.assertEqual(windows.keys(self.root, self.root/"job"), [self.root/"nested/fake.PEM"])
+
     def test_bad_gemini_workspace_keeps_other_projects_fresh(self):
         from hub import projects
         rows = [("a", '{"path":"old"}', 1), ("b", '["file://["]', 2), ("c", '["file:///srv/demo"]', 3)]

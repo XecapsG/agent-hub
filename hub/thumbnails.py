@@ -158,6 +158,8 @@ def preview_name(row):
 
 
 def encode(data):
+    if machine.WINDOWS:
+        raise ValueError("Host previews need Linux")
     if len(data) > MAX:
         raise ValueError()
     job = subprocess.run(["/usr/bin/nice", "-n", "15", "/usr/bin/ionice", "-c", "3",

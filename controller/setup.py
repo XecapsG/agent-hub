@@ -581,6 +581,13 @@ def by_hand(store, cfg, chats, unfinished):
     if chats or unfinished:
         rules(store, chats, unfinished)
     say("   "+"Open a terminal for each of these and keep it open:")
+    if machine.WINDOWS:
+        from . import seat
+        if not answers(cfg["address"]):
+            say("     "+machine.there(ROOT, Path.home(), machine.HUB+" serve"))
+        for ident in chats+[row["id"] for row in unfinished]:
+            say("     "+seat.manual(ident))
+        return
     here = shlex.quote(str(ROOT))
     if not answers(cfg["address"]):
         say(f"     cd {here} && bin/hub serve")

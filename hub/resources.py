@@ -198,7 +198,7 @@ class Reader:
         """What seldom changes: folder, unit and program."""
         base = f"{self.proc}/{p.pid}/"
         try:
-            p.place = self.place(os.readlink(base+"cwd"))
+            p.place = self.place(machine.process_folder(base+"cwd"))
         except OSError:
             p.place = None
         try:

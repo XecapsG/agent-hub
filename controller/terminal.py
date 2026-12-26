@@ -14,7 +14,7 @@ import signal
 import subprocess
 import time
 
-from hub import contexts, shifts
+from hub import contexts, machine, shifts
 from hub.names import BRAND, SEAT
 from hub.targets import TARGETS
 from . import accounts, handover, hook, media, seat
@@ -104,13 +104,13 @@ class Terminal(Desk):
                              timeout=20, check=check, env={**os.environ, **accounts.FILE_SIGN_IN, **QUIET})
 
     def hook(self):
-        return shlex.join([f"{HERE}/hook.py", str(self.store.path), self.target])
+        return shlex.join([str(HERE/"hook.py"), str(self.store.path), self.target])
 
     def settings(self):
         # With the number of the shift, so that a hook of a relieved session stores nothing, however late it runs.
         shift = f" {self.store.number}" if isinstance(self.store, shifts.Seated) else ""
         mirror = {"type": "command", "command": f"/usr/bin/python3 -B {self.hook()}{shift}"}
-        line = f"/usr/bin/python3 -B {shlex.join([f'{HERE}/statusline.py', str(self.applied), self.target, str(self.store.path)])}{shift}"
+        line = f"/usr/bin/python3 -B {shlex.join([str(HERE/'statusline.py'), str(self.applied), self.target, str(self.store.path)])}{shift}"
         # A helper never waits for its own entry, and a hook that hangs is given up.
         aside = [{**mirror, "async": True, "timeout": 20}]
         return {"hooks": {**{name: [{"hooks": [mirror]}] for name in EVENTS},
@@ -225,6 +225,8 @@ class Terminal(Desk):
         """Close the window and wait until its program is really gone. A tmux server that ends does not wait for that, and systemd
         keeps the window in a scope of its own, so it can also be left over from a seat that was killed."""
         self.close()
+        if machine.WINDOWS:
+            return  # No tmux process or Linux process table to drain.
         for stop in (None, signal.SIGTERM, signal.SIGKILL):
             if stop:
                 self.signal(stop)
