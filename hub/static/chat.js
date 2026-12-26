@@ -1,7 +1,7 @@
 import {english,say,tr} from "./lang.js";
 import {stream} from "./lane.js";
 import {api} from "./ui.js";
-import {agentFor,linkFor,observeSession,paintSessions} from "./rules.js";
+import {agentFor,linkFor,observeSession,paintSessions,standingIn} from "./rules.js";
 import {timeline} from "./timeline.js";
 import {dictation} from "./dictation.js";
 import * as prompts from "./prompts.js";
@@ -42,8 +42,8 @@ panel.innerHTML = `
     </div>
   </div>
   <button id="latest" type="button" hidden>${tr`Back to latest ↓`}</button>
-  <p class="chat-away" role="status" hidden></p>
-  <div class="chat-tip"><small class="voice-time" hidden></small><small class="chat-info" role="status"></small><button type="button" class="chat-swap" hidden></button><small class="chat-wait" role="status" hidden></small><button type="button" class="chat-back" hidden>${tr`Don’t send`}</button></div>
+  <p class="chat-away" role="status"></p>
+  <div class="chat-tip"><small class="voice-time" hidden></small><small class="chat-info" role="status"></small><button type="button" class="chat-swap" hidden></button><small class="chat-wait" role="status"></small><button type="button" class="chat-back" hidden>${tr`Don’t send`}</button></div>
   <form class="composer">
     <div class="choices">
       <label>${tr`Model`}<select id="model"><option value="">${tr`Keep as is`}</option></select></label>
@@ -96,32 +96,57 @@ const levels = {none:tr`Close`,minimal:tr`Minimal`,low:tr`Low`,medium:tr`Medium`
 let hintTimer;
 const hint = (msg,brief=false) => {
   clearTimeout(hintTimer);
-  $(".chat-info").textContent = msg;
-  if(brief)hintTimer=setTimeout(()=>{$(".chat-info").textContent="";},5000);
+  const info=$(".chat-info");
+  if(info.textContent!==msg)info.textContent = msg;
+  if(brief)hintTimer=setTimeout(()=>{if(info.textContent)info.textContent="";},5000);
 };
 // A session of the project itself may be away. Its messages wait, and the page says so.
 const away=()=>ai&&!linkFor(target).there;
 function presence(){
   if(!ai)return;
   const box=$(".chat-away"),{link}=linkFor(target);
-  box.hidden=!away()||!ticket;
-  box.textContent=link==="offline"?tr`It is offline. What you send is kept and delivered once it is back.`:tr`It may be offline. What you send is kept and delivered once it is back.`;
+  const text=!away()||!ticket?"":link==="offline"?tr`It is offline. What you send is kept and delivered once it is back.`:tr`It may be offline. What you send is kept and delivered once it is back.`;
+  if(box.textContent!==text)box.textContent=text;
 }
 document.addEventListener("workstatus",presence);
 const app=()=>agentFor(target)==="Claude"?tr`the Claude app`:tr`the Codex app`;
-// The Codex seat does not know a repeated send.
-const offline = agentFor(target)==="Claude"||ai?tr`No reply, so it is unclear whether it arrived. Just send again. It will not arrive twice.`:tr`Could not confirm that it was sent. Please check in ${app()}, so it is not sent twice.`;
+// Status arrives after this panel is built. Only the old Codex controller lacks a send log.
+const offline=()=>knows()?tr`No reply, so it is unclear whether it arrived. Just send again. It will not arrive twice.`:tr`Could not confirm that it was sent. Please check in ${app()}, so it is not sent twice.`;
 const earlier=$("#earlier"), small=thumbs(log,bring,(file,label)=>attachment(file,()=>openFile(file,[{file,label}]),label)), feed=timeline(log,earlier,openFile,by=>writer(by,name,duty.offered()),small,target,!agent);
 // Another controller has other models and another state, so the page asks for all of it again.
 const duty=dutyLine(target,$("form"),hint,()=>{models={};disconnect();check();},()=>feed.rename());
+let stand=false;
 function identify(){
-  const before=panel.dataset.agent;
+  const before=panel.dataset.agent,was=stand;
   panel.dataset.agent=agentFor(target);
-  if(before&&before!==panel.dataset.agent)document.dispatchEvent(new CustomEvent("holder",{detail:target}));
+  stand=standingIn(target);
+  if(before&&(before!==panel.dataset.agent||was!==stand))document.dispatchEvent(new CustomEvent("holder",{detail:target}));
 }
 identify();
-const images=picker($("form"),panel,hint,controls,sender(target,()=>ticket,renew),name);
-let supportsImages=false, lazy=false, hydrated=false, background=false, fetching=false;
+const images=picker($("form"),panel,hint,controls,sender(target,()=>ticket,renew,()=>stale),name);
+let supportsImages=false, lazy=false, hydrated=false, background=false, fetching=null, high=0, finalAt=0;
+const unsettled=new Map();
+function track(turnId,m){
+  if(turnId!=="m"+m.id || !/^[1-9]\d*$/.test(m.id))return;
+  const n=Number(m.id);
+  if(n>high)high=n;
+  if(m.role==="owner"){
+    if(m.step==="seen"||m.step==="stopped")unsettled.delete(n);
+    else if(m.step)unsettled.set(n,"owner");
+  }else if(m.role==="agent"){
+    if(m.final===true){
+      if(n>finalAt)finalAt=n;
+      unsettled.delete(n);
+      for(const [id,role] of unsettled)if(role==="agent" && id<finalAt)unsettled.delete(id);
+    }else if(m.final===false && n>finalAt)unsettled.set(n,"agent");
+  }
+}
+function cursor(){
+  let floor=high;
+  for(const n of unsettled.keys())floor=Math.min(floor,n-1);
+  return floor>0?String(floor):"";
+}
+function resetFeed(){fetching?.abort();fetching=null;feed.clear();hydrated=false;high=finalAt=0;unsettled.clear();}
 async function bring(file,signal,small){
   return ticket && !stale?post("asset",{ticket,key:file.key,...(small?{small}:{})},signal):null;
 }
@@ -181,7 +206,8 @@ function controls(){
   const draftReady=voice.current()?voice.listening():!!text.value.trim()||images.has();
   // A click during the short connection check counts: submit() waits for the result.
   send.disabled=images.undecided() || images.loading() || sending || queued || !draftReady || (!checking && !(gone && !stale) && (!ticket || (!ready && !busy)));
-  send.textContent=sending?tr`Sending…`:tr`Send ↑`;
+  const sendLabel=sending?tr`Sending…`:tr`Send ↑`;
+  if(send.textContent!==sendLabel)send.textContent=sendLabel;
   send.title=busy?tr`Add to the task in progress`:tr`Send message`;
   model.disabled=sending || !ready && !standing || !Object.keys(models).length;
   effort.disabled=model.disabled || !model.value || effort.options.length<2;
@@ -248,16 +274,19 @@ function state(given, turn){
   ready=value==="idle";
   const offline=!ready && value!=="active";
   if(offline)observeSession(target,{state:"offline"});
-  $("#presence").textContent=ready?linkFor(target)?.text||(tr`Connected`+" · "+tr`in sync with the app`):activeTurn?tr`Busy. You can add something any time`:value==="active"?tr`Checking the task. You can start a draft`:value;
-  $("#presence").dataset.state=offline?"offline":ready?"ready":"busy";
+  const here=$("#presence"),sayState=ready?linkFor(target)?.text||(tr`Connected`+" · "+tr`in sync with the app`):activeTurn?tr`Busy. You can add something any time`:value==="active"?tr`Checking the task. You can start a draft`:value;
+  if(here.textContent!==sayState)here.textContent=sayState;
+  here.dataset.state=offline?"offline":ready?"ready":"busy";
   line(offline);
   if(!welcome.hidden){
-    welcomeTitle.textContent=offline?tr`Could not connect to ${name}`:tr`Chat with ${name}`;
-    welcomeText.textContent=offline?value+(stale?"":(english?" ":"")+tr`It reconnects by itself.`):tr`Loading the chat…`;
+    const title=offline?tr`Could not connect to ${name}`:tr`Chat with ${name}`;
+    const body=offline?value+(stale?"":(english?" ":"")+tr`It reconnects by itself.`):tr`Loading the chat…`;
+    if(welcomeTitle.textContent!==title)welcomeTitle.textContent=title;
+    if(welcomeText.textContent!==body)welcomeText.textContent=body;
   }
   const tab=document.querySelector('[data-studio="'+target+'"]');
-  if(tab)tab.dataset.state=$("#presence").dataset.state;
-  if(ready || value==="active")feed.working(!ready);
+  if(tab)tab.dataset.state=here.dataset.state;
+  feed.working(value==="active");
   controls();
   resume();
 }
@@ -285,6 +314,8 @@ function disconnect(){
   clearTimeout(retry);
   observer?.abort();
   observer=null;
+  fetching?.abort();
+  fetching=null;
   decisionsForChat.reset();
 }
 async function watch(){
@@ -292,21 +323,28 @@ async function watch(){
   if(sending){recheck=true;return;}
   const active=observer=new AbortController();
   background=lazy && !panel.isConnected && !hydrated;
+  if(!background){fetching?.abort();fetching=null;}
   let delay=500;
   try{
-    const res=await post("watch",lazy?{ticket,mode:background?"background":"visible"}:{ticket},active.signal);
+    const since=!background && hydrated?cursor():"";
+    const res=await post("watch",lazy?{ticket,mode:background?"background":"visible",...(since?{since}:{})}:{ticket},active.signal);
     if(!res.ok)throw new Error(say((await res.json()).error) || tr`Could not sync`);
     for await(const data of events(res)){
       if(active!==observer)return;
       if(data.error)throw new Error(say(data.error));
       decisionsForChat.update(data);
-      if(data.state || data.syncedAt || data.contextStats)observeSession(target,data);
+      if(data.state || data.syncedAt || data.contextStats || data.duty)observeSession(target,data);
+      if(data.duty||data.agent)identify();
       if("newSince" in data)feed.began(data.newSince);
       if("canStop" in data)canStop=data.canStop;
       if(data.state)state(data.state,data.activeTurn);
       if(data.notice)hint(say(data.notice));
       if(data.turns || data.background){
-        if(data.turns){feed.page(data);hydrated=true;}
+        if(data.turns){
+          unsettled.clear();
+          for(const t of data.turns)for(const m of t.messages)track(t.id,m);
+          feed.page(data);hydrated=true;
+        }
         if(data.background && panel.isConnected)loadLatest();
         welcomeText.textContent=agent?about||tr`Just type or speak.`:agentFor(target)==="Claude"?tr`Type or speak to give ${name} work.`:tr`Chats from the desktop app and the web both show up here.`;
         if(!data.standing){
@@ -316,7 +354,10 @@ async function watch(){
         }
       }
       current(data);
-      if(data.turn)feed.live(data);
+      if(data.turn){
+        if(data.message)track(data.turn,data.message);
+        feed.live(data);
+      }
       if(data.catchup?.length && data.activeTurn){
         for(const message of data.catchup)feed.live({turn:data.activeTurn,message});
       }
@@ -344,34 +385,44 @@ function check(){
   controls();
   checked=status();
 }
+function replaced(){
+  stale=true;
+  ticket="";
+  gone=false;
+  images.forget();
+  disconnect();
+  voice.stop(true);
+  resetFeed();
+  document.dispatchEvent(new CustomEvent("replaced",{detail:target}));
+  return tr`The connection of ${name} has changed. Click “Retry” to reload the page and your saved drafts.`;
+}
 // A new ticket for the same conversation. While a message is on its way or the page is hidden, check() waits and only the ticket is asked for.
 async function renew(){
   if(stale)return;
   if(!sending && (visible() || voice.current())){check();return checked;}
   try{
     const res=await post("status",{renew:true},AbortSignal.timeout?.(15000)),data=await res.json();
+    if(stale)return;
     if(res.ok && data.binding===binding)ticket=data.ticket;
+    else if(res.ok && binding && data.binding && data.binding!==binding)state(replaced());
   }catch{/* The next try asks again. */}
 }
 async function status(){
   try{
     const res=await post("status",lazy && binding && Object.keys(models).length?{renew:true}:{},AbortSignal.timeout?.(15000)), data=await res.json();
+    if(stale)return;
     duty(data.duty);
-    if(!res.ok){if(res.status===403)feed.clear();throw new Error(say(data.error)||tr`${name} is not connected`);}
-    if(binding && binding!==data.binding){
-      stale=true;
-      images.forget();
-      disconnect();
-      voice.stop(true);
-      feed.clear();
-      document.dispatchEvent(new CustomEvent("replaced",{detail:target}));
-      throw new Error(tr`The connection of ${name} has changed. Click “Retry” to load the page again. Your draft is kept.`);
+    if(!res.ok){
+      if(res.status===403)resetFeed();
+      if(data.duty){observeSession(target,{...(data.duty.offered&&data.duty.name?{agent:data.duty.name}:{}),duty:data.duty});identify();}
+      throw new Error(say(data.error)||tr`${name} is not connected`);
     }
+    if(binding && binding!==data.binding)throw new Error(replaced());
     binding=data.binding;
     if(boot && boot!==data.boot){
       // The Hub restarted. The conversation is the same, but its old file keys and cursors are gone.
-      feed.clear();
-      hydrated=false;
+      disconnect();
+      resetFeed();
     }
     boot=data.boot;
     observeSession(target,data);
@@ -409,30 +460,43 @@ async function status(){
 }
 async function loadLatest(){
   if(!background || !ticket || stale || fetching || hydrated)return;
-  fetching=true;
+  const active=fetching=new AbortController();
   try{
-    const res=await post("history",{ticket,cursor:""});
+    const res=await post("history",{ticket,cursor:""},active.signal);
+    if(active!==fetching)return;
     if(!res.ok)throw new Error();
     for await(const data of events(res)){
+      if(active!==fetching)return;
       if(data.error)throw new Error();
-      if(data.turns && !stale){
+      if(data.turns && !stale && background && !hydrated){
+        unsettled.clear();
+        for(const t of data.turns)for(const m of t.messages)track(t.id,m);
         feed.page(data);
         hydrated=true;
       }
     }
-  }catch{hint(tr`The history did not load. It will try again by itself.`,true);setTimeout(loadLatest,5000);}
-  finally{fetching=false;}
+  }catch{
+    if(active!==fetching)return;
+    hint(tr`The history did not load. It will try again by itself.`,true);setTimeout(loadLatest,5000);
+  }finally{if(active===fetching)fetching=null;}
+  if(hydrated && background && !stale && (high || standing || ai)){
+    background=false;
+    if(observer){const old=observer;observer=null;old.abort();}
+    watch();
+  }
 }
 earlier.onclick=async()=>{
   earlier.disabled=true;
+  const cursor=earlier.dataset.cursor;
   try{
-    const res=await post("history",{ticket,cursor:earlier.dataset.cursor});
+    const res=await post("history",{ticket,cursor});
+    if(cursor!==earlier.dataset.cursor)return;
     // The Hub has restarted, for example. The same button would never work again, and the answer says what does.
     if(res.status===409)return hint(say((await res.json()).error));
     if(!res.ok)throw new Error();
     for await(const data of events(res)){
       if(data.error)throw new Error();
-      if(data.turns && !stale)feed.page(data,true);
+      if(data.turns && !stale && cursor===earlier.dataset.cursor)feed.page(data,true);
     }
   }catch{hint(tr`Could not get earlier messages. Please click again.`);}
   finally{earlier.disabled=false;}
@@ -462,8 +526,12 @@ async function* deliver(body){
         continue;
       }
       // The ticket was used by the try before, whose answer did not come.
-      if(res.status===409&&tried){yield {error:offline};return;}
-      if(!res.ok){yield {error:say((await res.json()).error)||offline};return;}
+      if(res.status===409&&tried){yield {uncertain:true};return;}
+      if(!res.ok){
+        const error=say((await res.json()).error);
+        yield error?{error}:{uncertain:true};
+        return;
+      }
       let heard=false;
       for await(const data of events(res)){
         clearTimeout(clock);
@@ -486,29 +554,30 @@ async function* deliver(body){
 // way with the number it has, so it cannot arrive twice. `tries`: how often it went out by itself. `sent`: an earlier try may have arrived.
 const TRIES=3;
 const written=()=>JSON.stringify([prompts.unturned(text.value,own.kept.pairs),images.list().map(f=>f.name+"/"+f.size).sort(),images.look()]);
-// Only a seat of Claude, or a session of the project itself, knows the number of a message again.
-const knows=()=>agentFor(target)==="Claude"||!!ai;
+// The seat keeps its log when Codex stands in for Claude.
+const knows=()=>standing||!!ai||agentFor(target)==="Claude";
 function hold(tries,sent=false){
-  if(tries>=TRIES || sent && !knows()){hint(sent?offline:tr`Not connected, so this has not been sent. Press send again once it is back.`);return;}
+  if(tries>=TRIES || sent && !knows()){hint(sent?offline():tr`Not connected, so this has not been sent. Press send again once it is back.`);return;}
   later={mark:written(),tries,sent};
   hint("");
   $(".chat-wait").textContent=sent?tr`No reply, so it is unclear whether it arrived. It tries again by itself once you are back online, and never arrives twice.`:tr`No network, so this has not been sent. It goes out by itself once you are back online.`;
-  $(".chat-wait").hidden=$(".chat-back").hidden=false;
+  $(".chat-back").hidden=false;
 }
 function forgo(){
   later=null;
-  $(".chat-wait").hidden=$(".chat-back").hidden=true;
+  $(".chat-wait").textContent="";
+  $(".chat-back").hidden=true;
 }
 $(".chat-back").onclick=()=>{
   const {sent}=later;
   forgo();
-  hint(sent?offline:tr`Not sent. It is still in the field.`);
+  hint(sent?offline():tr`Not sent. It is still in the field.`);
 };
 function resume(){
   if(!later || sending || checking || gone || !ticket || !visible() || voice.current() || send.disabled)return;
   const {tries,sent}=later;
   // Another AI may be on duty by now.
-  if(sent && !knows()){forgo();hint(offline);return;}
+  if(sent && !knows()){forgo();hint(offline());return;}
   submit(null,tries+1);
 }
 async function submit(e,tries=0){
@@ -568,7 +637,9 @@ async function submit(e,tries=0){
     let accepted=false, legacyTurn;
     for await(const data of deliver({text:message,ticket,said,images:attachments.length?attachments:undefined,files:files.length?files:undefined,expectedTurn:canSteer?expectedTurn:undefined,
       model:override?model.value:"",effort:override?effort.value:""})){
-      if(data.error===offline){hold(tries,true);return;}
+      if(data.uncertain){hold(tries,true);return;}
+      // The first version took the file IDs. Keep the files for the owner's next click.
+      if(data.already&&files.length){ticket="";images.reupload();}
       if(data.error){hint(say(data.error));return;}
       if(data.accepted){
         accepted=true;
@@ -627,7 +698,7 @@ for(const btn of panel.querySelectorAll(".suggestions button")){
 }
 // In the background nobody is listening any more, but what was said is still written down. Only leaving the page ends that.
 document.addEventListener("visibilitychange",()=>{if(visible())check();else{disconnect();voice.stop();}});
-window.addEventListener("pagehide",()=>{disconnect();voice.stop(true);feed.clear();});
+window.addEventListener("pagehide",()=>{disconnect();voice.stop(true);resetFeed();});
 // A phone knows at once that it has no network, and that it is out of the tunnel. A message on its way finds out by itself.
 window.addEventListener("offline",()=>{
   if(sending||stale)return;
@@ -642,7 +713,8 @@ window.addEventListener("offline",()=>{
 window.addEventListener("online",()=>{clearTimeout(retry);check();});
 window.addEventListener("pageshow",e=>{if(e.persisted)check();});
 unsent=chatDraft("chat/"+target,text,{images,number:{get:()=>number,set:value=>{number=value;}}});
-return {panel,check,scroll:()=>{feed.scroll();loadLatest();}};
+const blocksReload=allowSaved=>images.has()&&(!allowSaved||!images.canReload()||!unsent.filesKept());
+return {panel,check,blocksReload,scroll:()=>{feed.scroll();loadLatest();}};
 }
 
 function start(target){
@@ -655,6 +727,7 @@ export function startChats(){targets.forEach(start);}
 export const noteOf=target=>chats.get(target)?.panel.querySelector(".piece[data-state=busy] .piece-now")?.textContent||"";
 // The same without touching what the owner looks at.
 export const panelOf=target=>chats.get(target)?.panel;
+export const attachmentsBlock=allowSaved=>[...chats.values()].some(c=>c.blocksReload(allowSaved));
 export function chat(target="host"){
   const entry=chats.get(target);
   if(!entry)return document.createTextNode(tr`Unknown controller.`);

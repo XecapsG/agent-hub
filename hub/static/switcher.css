@@ -71,8 +71,9 @@ header .workspaces nav {justify-content:flex-start;gap:12px}
   #recent {gap:0}
   .sw-face {width:36px}
   #switch {--face:27px;height:40px;width:196px;gap:8px;padding:0 10px 0 6px;font-size:18px}
+  :lang(en) #switch {font-size:15px;gap:6px}
 }
-@media(min-width:731px) and (max-width:930px) {
+@media(min-width:731px) and (max-width:980px) {
   #switch {width:150px}
   :lang(en) #switch {gap:6px;padding:0 8px 0 6px;font-size:15px}
   #switch .full {display:none}

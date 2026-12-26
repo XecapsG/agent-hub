@@ -68,6 +68,11 @@ class Case(unittest.TestCase):
 
 
 class ListTests(Case):
+    def test_missing_git_reports_a_read_error(self):
+        path = self.make()
+        with mock.patch.object(repos.subprocess, "Popen", side_effect=FileNotFoundError):
+            self.assertEqual(files.names({"path": path, "private": False}), {"state": "error"})
+
     def test_only_what_git_names_is_listed(self):
         path = self.make()
         self.put(path, ".gitignore", "*.log\n")

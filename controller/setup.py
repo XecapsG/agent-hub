@@ -82,13 +82,26 @@ def translated(text):
 
 # ---- 1. this computer
 
-def managed():
+SYSTEMD = Path("/run/systemd/system")
+_MANAGED = None  # (monotonic time, result)
+
+
+def managed(fresh=False):
     """Whether user services work here."""
-    try:
-        return subprocess.run(["systemctl", "--user", "show-environment"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, timeout=10).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
+    global _MANAGED
+    now = time.monotonic()
+    if not fresh and _MANAGED is not None and now - _MANAGED[0] < 60:
+        return _MANAGED[1]
+    if not SYSTEMD.is_dir():
+        ok = False
+    else:
+        try:
+            ok = subprocess.run(["systemctl", "--user", "show-environment"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=3, env=os.environ).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            ok = False
+    _MANAGED = (now, ok)
+    return ok
 
 
 def lingers():
@@ -276,20 +289,39 @@ def stands(row):
     return accounts.phase(accounts.probe(row.id, program)), program
 
 
+def service_path():
+    """The PATH that the user services run with, from config/units/seat@.service."""
+    match = re.search(r'(?m)^Environment="PATH=([^"]+)"$', (TEMPLATES/"seat@.service").read_text())
+    return match[1].replace("%h", str(Path.home()))
+
+
+def service_issue(row, stand, program, services):
+    """Why a program that works here will not work in the user services, or nothing."""
+    if not services or not program or row.id == "deepseek":
+        return ""
+    if program.parent not in providers.folders(row):
+        return f"It is {program}, where the services do not look. Please link it into ~/.local/bin."
+    if row.status and stand != "unknown":
+        from . import accounts
+        if accounts.phase(accounts.probe(row.id, program, path=service_path())) != stand:
+            return f"{program} did not run with the PATH of the services. If it needs node, link node into ~/.local/bin or install the standalone binary."
+    return ""
+
+
 def tell(row, stand):
     say(f"   {'✓' if stand == 'ready' else '–'} {row.called} · {role(row)} · {words(stand)}")
 
 
 def sign_in(row, program):
     """The provider's own program with this terminal. Nothing of what it shows or reads passes through here."""
-    from .accounts import FILE_SIGN_IN
-    line = providers.typed(row, program)+" "+row.login
+    from . import accounts
+    line = accounts.command(row, program)
     if not yes(f"Sign in to {row.called} now? This runs {line}", row.role == providers.CONTROLLER):
         say("     "+"You can run it later: "+line)
         return
     say()
     try:
-        subprocess.run([str(program), *row.login.split()], env={**os.environ, **FILE_SIGN_IN})
+        subprocess.run([str(program), *row.login.split()], env={**os.environ, **accounts.FILE_SIGN_IN})
     except KeyboardInterrupt:
         pass
     except OSError as exc:
@@ -324,6 +356,11 @@ def deepseek_key():
 def connect(row, services=False, asked=False):
     """One provider as far as it goes now. Returns how it stands."""
     stand, program = stands(row)
+    note = service_issue(row, stand, program, services)
+    if note and program.parent in providers.folders(row):
+        say(f"   – {row.called} · {role(row)} · "+"not in the PATH of the services")
+        say("     "+note)
+        return "outside"
     tell(row, stand)
     if row.id == "deepseek":
         from . import deepseek
@@ -335,9 +372,15 @@ def connect(row, services=False, asked=False):
     elif stand == "out":
         sign_in(row, program)
         stand, program = stands(row)
+        note = service_issue(row, stand, program, services)
+        if note and program.parent in providers.folders(row):
+            say(f"   – {row.called} · {role(row)} · "+"not in the PATH of the services")
+            say("     "+note)
+            return "outside"
         tell(row, stand)
     elif stand == "unknown":
-        say("     "+"To sign in, run: "+providers.typed(row, program)+" "+row.login)
+        from . import accounts
+        say("     "+"To sign in, run: "+accounts.command(row, program))
     if program and program.parent not in providers.folders(row):
         say("     "+f"It is {program}, where the services do not look. Please link it into ~/.local/bin.")
         if services and stand in ("ready", "unknown"):
@@ -349,6 +392,8 @@ def connections(only=None, services=False):
     head(3, "Your AI accounts")
     say("   "+"You sign in with each provider's own program. The Hub sees no password and no code. Each has its own terms and costs. Signing in to the page of the Hub is something else.")
     scrub()
+    if services is None:
+        services = managed()
     rows = [only] if only else sorted(providers.PROVIDERS, key=lambda row: row.role != providers.CONTROLLER)
     return {row.id: connect(row, services, bool(only)) for row in rows}
 
@@ -613,13 +658,20 @@ def check():
     data = given()
     if data.get("page") in ("en", "zh"):
         config.spoken = data["page"]
-    computer()
+    services = computer()
     missing = [name for name in ("language", "owners", "sign_in", "address") if not data.get(name)]
     head(2, "Settings (config/hub.json)")
     say("   "+("– "+"missing: "+", ".join(missing) if missing else "✓ "+"complete"))
     head(3, "Your AI accounts")
     for row in providers.PROVIDERS:
-        tell(row, stands(row)[0])
+        stand, program = stands(row)
+        note = service_issue(row, stand, program, services)
+        if note and stand == "ready":
+            say(f"   – {row.called} · {role(row)} · "+"not in the PATH of the services")
+        else:
+            tell(row, stand)
+        if note:
+            say("     "+note)
 
 
 def main(argv=None):
@@ -637,7 +689,7 @@ def main(argv=None):
         if args.provider:
             if given().get("page") in ("en", "zh"):
                 config.spoken = given()["page"]
-            connections(providers.BY_ID.get(args.provider) or providers.BY_MAKER[args.provider])
+            connections(providers.BY_ID.get(args.provider) or providers.BY_MAKER[args.provider], services=None)
             return 0
         services = computer()
         settings()

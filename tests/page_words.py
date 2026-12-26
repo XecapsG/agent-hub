@@ -10,14 +10,18 @@ if(globalThis.document){document.createTreeWalker??=()=>({nextNode:()=>null});do
 
 
 def page_words(folder):
-    """A copy of lang.js in the folder gets the table of the other language, and here, where the keys are Chinese, the parts of a browser it reads at the start."""
+    """Supply the other language and the browser methods that lang.js reads at startup."""
     folder = Path(folder)
     for name in ("english.js", "chinese.js"):
         if (STATIC/name).exists():
             shutil.copy(STATIC/name, folder)
-    if not (STATIC/"english.js").exists():
-        return
-    if not (folder/"targets.js").exists():
+    # Chinese source needs the real translator even when the test supplies a stub.
+    # The public copy can keep its stubs, but its real lang.js needs the same browser.
+    translate = (STATIC/"english.js").exists()
+    if translate and not (folder/"targets.js").exists():
         (folder/"targets.js").write_text("export const targets=[];")
-    if (folder/"lang.js").exists():
-        (folder/"lang.js").write_text(BROWSER+(STATIC/"lang.js").read_text())
+    script = folder/"lang.js"
+    if script.is_file():
+        source = (STATIC/"lang.js").read_text()
+        if translate or script.read_text() == source:
+            script.write_text(BROWSER+source)

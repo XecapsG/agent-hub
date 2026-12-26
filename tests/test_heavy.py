@@ -26,6 +26,8 @@ class HeavyTests(unittest.TestCase):
         self.memory = Path(folder)
         for name in ("HEAVY_SLOT", "HEAVY_TMP", "TMPDIR"):
             self.env.pop(name, None)
+        # Wait for detached helpers before TemporaryDirectory removes the folder.
+        self.addCleanup(self.folders, 0)
 
     def folders(self, number):
         """Wait until so many folders of jobs are there."""
@@ -240,6 +242,27 @@ class HeavyTests(unittest.TestCase):
         self.assertTrue(said.stdout.startswith(str(self.memory/"heavy.")), said.stdout)
         self.folders(0)
 
+    def test_no_temporary_path_after_a_skipped_move(self):
+        move = self.memory/"mv"
+        move.write_text('#!/bin/sh\ncase "$*" in *"/.heavy."*) exit 0;; esac\nexec /bin/mv "$@"\n')
+        move.chmod(0o700)
+        env = {**self.env, "PATH": str(self.memory)+os.pathsep+self.env["PATH"]}
+        said = subprocess.run([TOOL, "sh", "-c", 'echo "${TMPDIR:-}"'], env=env, text=True, capture_output=True, check=True)
+        self.assertEqual(said.stdout.strip(), "")
+        self.assertEqual(list(self.memory.glob(".heavy.*")), [])
+
+    def test_job_mark_only_reads_the_revision(self):
+        git = self.memory/"git"
+        git.write_text('#!/bin/sh\necho "$*" >> "$HEAVY_DIR/calls"\n')
+        git.chmod(0o700)
+        env = {**self.env, "PATH": str(self.memory)+os.pathsep+self.env["PATH"]}
+        subprocess.run([TOOL, "true"], env=env, check=True)
+        self.folders(0)
+        line, = (Path(env["HEAVY_DIR"])/"calls").read_text().splitlines()
+        self.assertTrue(line.endswith("rev-parse HEAD"))
+        for flag in ("--no-optional-locks", "core.fsmonitor=false", "core.hooksPath=/dev/null"):
+            self.assertIn(flag, line.split())
+
     def test_the_folder_stays_while_a_child_works_and_goes_after_a_kill(self):
         ready = self.memory/"ready"
         job = subprocess.Popen([TOOL, "sh", "-c", f"sleep 60 & : >{ready}; wait"], env=self.env, start_new_session=True)
@@ -283,6 +306,24 @@ class HeavyTests(unittest.TestCase):
         self.assertNotIn("secret", jobs.read_text())
         self.assertEqual([line[4] for line in lines], [os.getcwd()]*3)
         self.assertEqual(len({line[3] for line in lines}), 2)
+
+    def test_a_finished_job_does_not_recreate_its_note_file(self):
+        ready, gate, slots = self.memory/"ready", self.memory/"gate", Path(self.env["HEAVY_DIR"])
+        job = subprocess.Popen([TOOL, "sh", "-c", f": >{ready}; while [ ! -e {gate} ]; do sleep .05; done"], env=self.env)
+        self.addCleanup(job.wait)
+        self.addCleanup(gate.touch)
+        end = time.monotonic()+20
+        while not ready.exists() and time.monotonic() < end:
+            time.sleep(.02)
+        self.assertTrue(ready.exists())
+        self.assertTrue((slots/"jobs").exists())
+        for path in (*slots.glob("slot-*"), slots/"jobs"):
+            path.unlink()
+        (slots/"line").rmdir()
+        gate.touch()
+        self.assertEqual(job.wait(20), 0)
+        self.folders(0)
+        self.assertEqual(list(slots.iterdir()), [])
 
 
 if __name__ == "__main__":

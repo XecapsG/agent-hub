@@ -22,9 +22,12 @@ TERMS = (", ".join(NAMES)+", Claude, Opus, Codex, Gemini, Agent, Tailscale, "
 # In front of the list of terms. For another spoken language write this sentence in that language.
 PROMPT = "This is a dictation with product names and technical terms, for example: "+TERMS+". Such terms keep their usual spelling."
 FRAME = [part for part in re.split("[,.:] ?", PROMPT.replace(TERMS, "")) if len(part) > 3]
+# The English prompt also contains a phrase people use in ordinary dictation.
+FRAME = [part for part in FRAME if part != "for example"]
 
 # Words that the recognizer keeps hearing wrong here, from `heard` in config/hub.json: a pattern and what was meant.
 MEANT = [(re.compile(heard), word) for heard, word in SETTINGS.get("heard", [])]
+AFTER = re.compile(r"[,;)\]}\uff0c\u3002\uff01\uff1f\uff1b\uff1a\u3001\uff09\u3011\u300b\u300d\u300f\u3009\u201d\u2019\u2026]|[.!?:](?![A-Za-z0-9_/=-])|'(?:(?![\w*/.$~-])|(?:s|t|re|ve|ll|d|m)(?!')\b)|$")
 
 
 # A hesitation in English speech comes back as a Chinese sound, with Chinese marks around it.
@@ -41,6 +44,40 @@ def english(text):
     return re.sub(r"\s+", " ", bare.translate(MARKS)).strip()
 
 
+def reword(heard, word, text):
+    """Replace one misheard pattern and drop only stray spaces at each match."""
+    out, at, gap = "", 0, False
+
+    def closes(tail):
+        return bool(AFTER.match(tail)) or tail.startswith('"') and out.count('"') % 2 == 1
+
+    def add(piece, end=False):
+        nonlocal out, gap
+        if gap:
+            if not out:
+                piece = piece[1:] if piece.startswith(" ") else piece
+            elif out.endswith(" "):
+                if piece.startswith(" "):
+                    piece = piece[1:]
+                elif (piece or end) and closes(piece):
+                    out = out[:-1]
+        out += piece
+        if piece:
+            gap = False
+
+    for m in heard.finditer(text):
+        add(text[at:m.start()])
+        put = m.expand(word)
+        if put.startswith(" ") and (not out or out.endswith(" ")):
+            put = put[1:]
+        if out.endswith(" ") and put and closes(put + text[m.end():m.end()+4]):
+            out = out[:-1]
+        out += put
+        at, gap = m.end(), not put or put.endswith(" ")
+    add(text[at:], True)
+    return out
+
+
 def spoken(text):
     """Drop the instruction when the recognizer repeats it. It does that for silence and for bare noise."""
     text = "".join(s for s in re.split(r"(?<=\.)(?= )", text) if not any(part in s for part in FRAME)).strip()
@@ -49,7 +86,7 @@ def spoken(text):
     if len(listed) >= 6 and len(listed) >= .8*len(found):
         return ""
     for heard, word in MEANT:
-        text = re.sub(r" (?=\W|$)", "", heard.sub(word, text)) if heard.search(text) else text
+        text = reword(heard, word, text) if heard.search(text) else text
     return english(text)
 
 

@@ -13,6 +13,8 @@ const isDuty=turn=>turn.message.duty===true;
 // Whether the session could know this message of the owner at that time. Sent alone is not enough, unless it was typed into the work.
 const knew=({message:{role,step,during,since}},at)=>role==="owner"&&(step==="seen"||during)&&since<=at;
 const isNote=turn=>turn.message.final===false,isAnswer=turn=>turn.message.final===true&&!isDuty(turn);
+const timed=new Set();
+document.addEventListener?.("visibilitychange",()=>{for(const sync of timed)sync();});
 
 function lasted(ms){
   const seconds=Math.max(1,Math.round(ms/1000)),minutes=Math.round(seconds/60);
@@ -30,7 +32,31 @@ function place(box,wanted,at){
 }
 
 export function pieces(log,about,translated){
-  let folds=new Set(),busy=false,running=null;
+  let folds=new Set(),busy=false,running=null,timer=0,due=0,pending=[];
+  function arm(){
+    clearTimeout(timer);timer=0;due=0;
+    const now=Date.now();
+    for(const {turn,during} of pending){
+      const {step}=turn.message;
+      const at=step==="stored"&&!during?turn.at+SOON+1:!busy&&step!=="stored"?turn.at+LONG+1:0;
+      if(at>now&&(!due||at<due))due=at;
+    }
+    if(due&&!document.hidden)timer=setTimeout(recheck,due-now);
+  }
+  function recheck(){
+    timer=0;
+    if(document.hidden||!pending.length)return;
+    const pinned=log.isConnected&&log.scrollHeight-log.scrollTop-log.clientHeight<80;
+    let changed=false;
+    for(const item of pending)if(mark(item.turn,item))changed=true;
+    if(changed&&pinned)log.scrollTop=log.scrollHeight;
+    arm();
+  }
+  timed.add(()=>{
+    clearTimeout(timer);timer=0;
+    if(document.hidden||!due)return;
+    if(Date.now()>=due)recheck();else timer=setTimeout(recheck,due-Date.now());
+  });
   // While the running fold is in view, the line over the conversation need not say the same.
   const said=on=>log.closest(".conversation")?.classList.toggle("shows-work",on);
   const watcher=new IntersectionObserver(rows=>said(rows.at(-1).isIntersecting),{root:log,threshold:.6});
@@ -81,22 +107,24 @@ export function pieces(log,about,translated){
   function mark(turn,{during,passed,answer,named}){
     const {step}=turn.message,age=Date.now()-turn.at;
     let text="";
-    if(answer)text=named?tr`See the answer ↓`:"";
+    if(step==="stopped")text=tr`Stopped by you.`;
+    else if(answer)text=named?tr`See the answer ↓`:"";
     else if(step==="stored")text=during||age>SOON?tr`Not delivered yet, saved`:"";
     else if(busy&&step==="seen"&&(passed||during&&turn.followed))text=(tr`Seen`+" · "+tr`Busy`);
     else if(busy)text=during?(step==="seen"?tr`Seen`:tr`Delivered`)+" · "+tr`will answer after the current work`:"";
     else if(age>LONG)text=((step==="seen"?tr`Seen`:tr`Delivered`)+" · "+tr`No answer yet`);
-    if(turn.said===text)return;
+    if(turn.said===text)return false;
     turn.said=text;
     turn.mark?.remove();
     turn.mark=null;
-    if(!text)return;
+    if(!text)return true;
     turn.mark=make(answer?"button":"span","said",text);
     if(answer){
       turn.mark.type="button";
       turn.mark.onclick=()=>show(turn.answer.el,turn.answer.quotes?.get(turn));
     }
     turn.el.append(turn.mark);
+    return true;
   }
   // Over an answer: the messages it came after. Without any, it is a report that the controller made by itself.
   function head(turn,asked,early,alone){
@@ -136,7 +164,7 @@ export function pieces(log,about,translated){
   // `since` has a line that stands before everything from its time on, once something older is there to see.
   function arrange(turns,held,since){
     const all=[...turns.values()].filter(t=>t.n).sort((a,b)=>a.n-b.n);
-    if(!all.length)return;
+    if(!all.length){pending=[];arm();return;}
     const line=[],used=new Set(),waiting=[];
     let piece=[],above=null,unsure=false;
     const close=(answer,over=false)=>{
@@ -179,11 +207,14 @@ export function pieces(log,about,translated){
           mark(q.turn,{answer:turn,named});
         }
         close(turn);
-      }else waiting.push({turn,during:turn.message.during||piece.length>1});
+      }else if(turn.message.step==="stopped")mark(turn,{});
+      else waiting.push({turn,during:turn.message.during||piece.length>1});
       above=turn;
     }
     if(piece.length)close(null);
     for(const {turn,during,passed} of waiting)mark(turn,{during,passed});
+    pending=waiting;
+    arm();
     if(since){
       const next=all.find(t=>t.at>=since.since),at=next?line.findIndex(el=>el===next.block||el.contains(next.el)):line.length;
       if(at>0)line.splice(at,0,since.line);else since.line.remove();
@@ -202,6 +233,7 @@ export function pieces(log,about,translated){
       turn.block.className="chat-item";
     },
     clear(){
+      pending=[];arm();
       for(const f of folds)f.el.remove();
       folds=new Set();
       watch(null);

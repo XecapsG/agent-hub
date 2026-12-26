@@ -7,6 +7,7 @@ project how to use it.
 An owner message counts as arrived once `say --to` has named it. Until then `next` gives the same one again, so a crash
 of the project's loop loses nothing.
 """
+from pathlib import Path
 import sqlite3
 import sys
 import time
@@ -45,19 +46,29 @@ def there(store, target):
     return link(find(store, target))["link"] in ("idle", "busy")
 
 
-def sign(store, ident):
+def sign(store, ident, opened):
     """The session was heard. One that had said goodbye is back."""
     with contexts.heartbeat(), store.db(True) as db:
-        db.execute("UPDATE bridges SET sign=?,state=CASE state WHEN 'offline' THEN 'idle' ELSE state END WHERE id=? AND closed IS NULL",
-                   (time.time(), ident))
+        db.execute("UPDATE bridges SET sign=?,state=CASE state WHEN 'offline' THEN 'idle' ELSE state END WHERE id=? AND closed IS NULL AND opened=?",
+                   (time.time(), ident, opened))
 
 
 # ---- the page
 
 class Log(seat.Log):
     """The chat of a connected session. It takes messages at any time and says whether somebody is there to read them."""
+    opened = None
+
     def row(self):
-        return find(self.store, self.target)
+        row = find(self.store, self.target)
+        if self.opened is not None and self.opened != row["opened"]:
+            raise Problem(409, self.gone())
+        self.opened = row["opened"]
+        return row
+
+    def check_session(self):
+        # Store.db reuses this transaction for the nested read.
+        self.row()
 
     def state(self):
         now, asked = link(self.row()), super().state()
@@ -157,12 +168,12 @@ def hand(log, item):
 def take(store, ident, wait=0, pause=time.sleep):
     """The owner's next message, or None when none came in time."""
     require(0 <= wait <= PATIENCE, f"--wait takes 0 to {PATIENCE} seconds.")
-    find(store, ident)
     log, end, beat = Log(store, ident), time.monotonic()+wait, 0
+    log.row()
     while True:
         if time.monotonic() >= beat:
-            sign(store, ident)
-            find(store, ident)
+            sign(store, ident, log.opened)
+            log.row()
             beat = time.monotonic()+BEAT
         item = log.claim()
         if item:
@@ -178,7 +189,8 @@ def take(store, ident, wait=0, pause=time.sleep):
 
 def say(store, cfg, ident, text, pictures=(), final=True, to=None, key=""):
     """Store one answer or note. Whoever gets an id back can rely on it: the text is in the database."""
-    row, log = find(store, ident), Log(store, ident)
+    log = Log(store, ident)
+    row = log.row()
     text = string(text, 10*LENGTH, True).strip()
     require(len(text) <= LENGTH, f"The text may have at most {LENGTH} characters. Nothing was saved.")
     require(not key or plain_name(key, 100), "--key is one line of at most 100 characters. Nothing was saved.")
@@ -188,7 +200,7 @@ def say(store, cfg, ident, text, pictures=(), final=True, to=None, key=""):
     require(to is None or log.rows("m.id=? AND m.role='owner'", (to,), "ASC", 1), "--to is not a message of the owner in this session. Nothing was saved.")
     files = reports.load(cfg, row["parent"], pictures)
     number = log.add("agent", text, [f["data"] for f in files], final=final, ref="say/"+key if key else None, answers=to)
-    sign(store, ident)
+    sign(store, ident, log.opened)
     return {"id": number, "pictures": len(files), "already": False}
 
 
@@ -197,7 +209,9 @@ def written(store, cfg, ident, name):
     try:
         if name == "-":
             return sys.stdin.read(10*LENGTH+1)
-        with open(reports.roots(cfg, find(store, ident)["parent"])[0]/name, encoding="utf-8") as file:
+        row = find(store, ident)
+        path = Path(name)
+        with open(path if path.is_absolute() else reports.home(cfg, row["parent"])/path, encoding="utf-8") as file:
             return file.read(10*LENGTH+1)
     except UnicodeDecodeError:
         raise Problem(400, "The text has to be UTF-8.") from None

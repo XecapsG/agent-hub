@@ -126,7 +126,10 @@ class Lanes:
         handler.send_header("Content-Length", "0")
         handler.end_headers()
         handler.wfile.flush()
-        handler.connection.shutdown(socket.SHUT_WR)
+        try:
+            handler.connection.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass  # It has read the answer and left at once. Its stream goes through the lane all the same.
         real = handler.wfile
         handler.wfile = Writer(lane, number)
         handler.send_response = lambda code, message=None: lane.put(number, status=code)

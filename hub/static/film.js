@@ -47,7 +47,7 @@ export function film(canvas,{watched,shown}){
   }
   function beat(){
     clearTimeout(timer);
-    timer=now?setTimeout(tick,watched()&&!document.hidden?1000/(index.fps||12):500):0;
+    timer=now&&!document.hidden?setTimeout(tick,watched()?1000/(index.fps||12):500):0;
   }
   function tick(){
     if(calm.matches)return sync();
@@ -92,7 +92,7 @@ export function film(canvas,{watched,shown}){
     }
     sync();
   }
-  document.addEventListener("visibilitychange",()=>{if(!document.hidden&&now)beat();});
+  document.addEventListener("visibilitychange",()=>{if(document.hidden){clearTimeout(timer);timer=0;}else if(now)beat();});
   calm.addEventListener("change",sync);
 
   const player={

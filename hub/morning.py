@@ -12,11 +12,11 @@ import re
 import time
 from zoneinfo import ZoneInfo
 
-from . import overview, plugins, usage
+from . import overview, plugins, shifts, usage
 from .deliveries import fingerprint
 from .names import SETTINGS
 from .store import dump, require
-from .targets import HUB, TARGETS, workspace, workspaces
+from .targets import HUB, TARGETS, shown, workspace, workspaces
 
 PARTS = {"done": "Finished and checked", "tried": "Tried, and what came out", "stuck": "Stuck or late, and why", "today": "Today", "waits": "Waits for you"}
 NEWS, OWED, QUOTA = "Reports of the last day", "Results you were promised and do not have yet", "Quota"
@@ -121,11 +121,13 @@ def told(store, since, until=None):
 def asked(store):
     """The questions that wait for the owner, by project."""
     from .asks import WAITING, workspace as home
+    chats = {t.id for t in shown()}
     with store.db() as db:
         rows = db.execute(f"SELECT id,seat,question FROM asks WHERE board IS NULL AND {WAITING} ORDER BY id").fetchall()
     found = {}
     for row in rows:
-        found.setdefault(home(row["seat"]), []).append(f"#{row['id']} {' '.join(row['question'].split())}")
+        if row["seat"] in chats:
+            found.setdefault(home(row["seat"]), []).append(f"#{row['id']} {' '.join(row['question'].split())}")
     return found
 
 
@@ -189,6 +191,7 @@ def rows(report, db=None):
     """A finished report line by line, so that the page says what this program wrote in its own language, and has the words of each AI
     translated only by those who may read that project (`space`). With `db` a question also names the chat that asked (`seat`): it may have a rule of its own.
     What it does not know is shown as it is."""
+    from .asks import workspace as home
     homes = {t.title: t.id for t in TARGETS.values() if t.kind == "controller"}
     space, part, found = None, "", []
     for line in filter(None, report.splitlines()):
@@ -208,8 +211,14 @@ def rows(report, db=None):
             words = line.removeprefix("- ")
             kind, m = next(((kind, m) for kind, form in AROUND.get(part, ()) if (m := re.fullmatch(form, words))), ("line", None))
             row = {"kind": kind, **({k: v for k, v in m.groupdict().items() if v} if m else {"words": words})}
-            asked = db.execute("SELECT seat FROM asks WHERE id=?", (int(row["number"]),)).fetchone() if db and kind == "ask" else None
-            found.append({**row, "space": homes.get(row["name"]) if kind == "owed" else space, **({"seat": asked["seat"]} if asked else {})})
+            if db is not None and kind == "ask":
+                # A controller's own line may also start with a task number. Only asked() names another chat.
+                ask = db.execute("SELECT seat,question FROM asks WHERE id=?", (row["number"],)).fetchone()
+                if ask and home(ask["seat"]) == space and " ".join(ask["question"].split()) == row.get("words"):
+                    row["seat"] = ask["seat"]
+                else:
+                    row = {"kind": "line", "words": words}
+            found.append({**row, "space": homes.get(row["name"]) if kind == "owed" else space})
     return found
 
 
@@ -249,7 +258,8 @@ def step(store, cfg, now=None):
         with store.db(True) as db:
             db.execute("INSERT INTO morning_days(day,asked) VALUES(?,?)", (day, now))
             for space, said in words:
-                db.execute("INSERT INTO seat_messages(seat,role,text,at,final,author) VALUES(?,'owner',?,?,1,'hub')", (space, said, now))
+                if shifts.current(db, space)["holder"] == "claude":
+                    db.execute("INSERT INTO seat_messages(seat,role,text,at,final,author) VALUES(?,'owner',?,?,1,'hub')", (space, said, now))
     elif now >= due and not (row and row["report"]):
         seen, title = facts(store, cfg, now), f"Morning report, {datetime.fromisoformat(day):%B %-d}"
         with store.db(True) as db:
@@ -263,7 +273,7 @@ def run(store, cfg, actor, args):
     given = {part: getattr(args, part) for part in PARTS if getattr(args, part)}
     require(bool(given)+bool(args.owe)+(args.paid is not None)+args.show == 1, "Give one of these: your lines, --owe, --paid or --show.")
     require(args.paid is not None or args.show or args.space, "Name the workspace.")
-    require(bool(SETTINGS["morning"]) or not given, "config/hub.json has no `morning`, so there is no morning report.")
+    require(bool(SETTINGS["morning"]) or not (given or args.show), "config/hub.json has no `morning`, so there is no morning report.")
     if args.show:
         now = time.time()
         return {"day": coming(now), "text": text(store, coming(now), now, facts(store, cfg, now)), "owed": owed(store)}

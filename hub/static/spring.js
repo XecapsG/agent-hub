@@ -22,14 +22,18 @@ export function findRoom(want,{girl:{w,h},top},walls,area){
   let best=null;
   for(const x of across){
     if(best&&(x-want.x)**2>=best.cost)break;
+    const hitX=walls.filter(wall=>wall.l<x+w&&wall.r>x);
     for(const y of down){
       let cost=(x-want.x)**2+(y-want.y)**2;
       if(best&&cost>=best.cost)break;
       const body=rect(x,y-top,w,h+top);
-      for(const wall of walls){
+      for(const wall of hitX){
         const hit=shared(body,wall);
         // Covering less of a long row frees nothing, so she does not shuffle about for it.
-        if(hit)cost+=wall.weight+(wall.weight<1e7?0:hit);
+        if(hit){
+          cost+=wall.weight+(wall.weight<1e7?0:hit);
+          if(best&&cost>=best.cost)break;
+        }
       }
       if(!best||cost<best.cost)best={x,y,cost};
     }

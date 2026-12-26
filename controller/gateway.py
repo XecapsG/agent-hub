@@ -108,6 +108,9 @@ class Gateway:
         self.quiet = {}
         self.lock = threading.Lock()
         self.grants = {}
+        self.consult_grants = {}
+        self.voice_grants = {}
+        self.target = target
         self.pages = {}
         self.files = {}
         self.handles = {}
@@ -127,6 +130,7 @@ class Gateway:
             thread = result.pop("thread")
             if self.thread != thread:
                 self.grants.clear()
+                self.consult_grants.clear()
                 self.pages.clear()
                 self.files.clear()
                 self.handles.clear()
@@ -142,7 +146,7 @@ class Gateway:
                 result["state"] = "active"
             self.grants[key] = (now + 300, actor, thread)
             result.setdefault("agent", "Codex")
-            return {**result, "renewed":renew, "ticket": key, "binding": self.binding, "boot": BOOT, "canSteer": True, "media": True, "lazy": True}
+            return {**result, "renewed": renew and not result.get("models"), "ticket": key, "binding": self.binding, "boot": BOOT, "canSteer": True, "media": True, "lazy": True}
 
     def add_files(self, actor, event):
         # Retain identifiers only. No image data, file path or chat text in the gateway.
@@ -164,6 +168,27 @@ class Gateway:
         if event.get("catchup"):
             register(event["activeTurn"],event["catchup"])
 
+    def consult_ticket(self, actor):
+        """A quick question and its translation need no live controller. This ticket grants no chat actions."""
+        key, now = secrets.token_hex(16), time.monotonic()
+        with self.lock:
+            self.consult_grants = {k: v for k, v in self.consult_grants.items() if v[0] > now}
+            if len(self.consult_grants) >= 64:
+                self.consult_grants.pop(next(iter(self.consult_grants)))
+            self.consult_grants[key] = (now+300, actor, self.thread)
+        return {"ticket": key}
+
+    def voice_ticket(self, actor, about):
+        """Drafts outside a chat need only local speech and translation for that field."""
+        require(isinstance(about, str) and 0 < len(about) <= 128)
+        key, now = secrets.token_hex(16), time.monotonic()
+        with self.lock:
+            self.voice_grants = {k: v for k, v in self.voice_grants.items() if v[0] > now}
+            if len(self.voice_grants) >= 64:
+                self.voice_grants.pop(next(iter(self.voice_grants)))
+            self.voice_grants[key] = (now+300, actor, about)
+        return {"ticket": key}
+
     def admit(self, actor, ticket):
         grant = self.grants.get(ticket)
         if not grant or grant[0] <= time.monotonic() or grant[1] != actor:
@@ -184,7 +209,12 @@ class Gateway:
             raise Problem(400, "The page did not say which chat these words are for, so they were not put into English. Refresh the page and try again.")
         require(set(body) in ({"ticket", "audio"}, {"ticket", "text", "about"}, {"ticket", "text", "about", "spoken"}) and all(isinstance(v, str) for v in body.values()))
         with self.lock:
-            self.admit(actor, body["ticket"])
+            ticket, now = body["ticket"], time.monotonic()
+            draft = self.voice_grants.get(ticket)
+            consult = self.consult_grants.get(ticket) if body.get("about") == self.target else None
+            if not (draft and draft[0] > now and draft[1] == actor and ("audio" in body or draft[2] == body["about"]) or
+                    consult and consult[0] > now and consult[1:] == (actor, self.thread)):
+                self.admit(actor, ticket)
         if "text" in body and (not offered or english.as_is(body["about"])):  # `offered`: an older page may still ask after the owner switched it off.
             return {"text": body["text"], "by": ""}
         if "text" in body:
@@ -194,9 +224,13 @@ class Gateway:
 
     def stream(self, actor, action, body):
         fields = {"history":{"cursor"}, "watch":set(), "asset":{"key"}}[action]
-        if action=="watch" and "mode" in body:
-            require(body["mode"] in ("visible","background"))
-            fields = {"mode"}
+        if action=="watch":
+            if "mode" in body:
+                require(body["mode"] in ("visible","background"))
+                fields = fields | {"mode"}
+            if "since" in body:
+                require(isinstance(body["since"], str) and bool(re.fullmatch(r"[1-9][0-9]{0,17}", body["since"])))
+                fields = fields | {"since"}
         require(set(body) == fields | {"ticket"} and all(isinstance(v, str) for v in body.values()))
         with self.lock:
             grant = self.admit(actor, body["ticket"])
@@ -206,8 +240,11 @@ class Gateway:
                 if not ref or ref[:2] != (actor,grant[2]):
                     raise Problem(409,"This link to the attachment has expired. Please refresh the chat.")
                 payload["reference"] = ref[2:]
-            if action=="watch" and "mode" in body:
-                payload["mode"]=body["mode"]
+            if action=="watch":
+                if "mode" in body:
+                    payload["mode"]=body["mode"]
+                if "since" in body:
+                    payload["since"]=int(body["since"])
             if action=="history" and body["cursor"]:
                 entry = self.pages.get(body["cursor"])
                 if not entry or entry[:2] != (actor, grant[2]):
@@ -505,13 +542,16 @@ class OwnerHandler(Handler):
             # An agent has no task board and no consultations.
             require(not agent(target) or self.path not in ("/controller/task", "/controller/consult"))
             if self.path == "/controller/consult":
+                if body == {"op": "ticket"}:
+                    require(not english.alone(target), "Only Claude may read this project, so quick questions are not available.")
+                    return self.reply(200, gateway.consult_ticket(self.actor))
                 if body.get("op") == "ask":
                     ticket = body.pop("ticket", None)
                     require(isinstance(ticket, str))
                     with gateway.lock:
-                        grant = gateway.grants.pop(ticket, None)
+                        grant = gateway.consult_grants.pop(ticket, None) or gateway.grants.pop(ticket, None)
                         if not grant or grant[0] <= time.monotonic() or grant[1:] != (self.actor, gateway.thread):
-                            raise Problem(409, "This quick question was already used or its connection changed. Nothing was sent")
+                            raise Problem(409, "This quick question was already used or its connection changed. Nothing was sent", uncertain=False, recorded=False)
                 return self.reply(200, self.consultations.call(self.actor, target, body, self.server.store))
             if self.path == "/controller/task":
                 if body.get("action") == "lookup":
@@ -549,6 +589,8 @@ class OwnerHandler(Handler):
             if self.path == "/controller/answer":
                 return self.reply(200,gateway.answer(self.actor,body))
             if self.path == "/controller/status":
+                if set(body) == {"voice"}:
+                    return self.reply(200, gateway.voice_ticket(self.actor, body["voice"]))
                 require(not body or set(body)=={"renew"} and body["renew"] is True)
                 try:
                     return self.reply(200, gateway.status(self.actor,bool(body)))
@@ -594,7 +636,7 @@ class OwnerHandler(Handler):
                 self.reply(503, {"error": "It is unclear whether it was sent. Please check in the Codex app."})
         except Problem as exc:
             if not started:
-                self.reply(exc.status, {"error": str(exc)})
+                self.reply(exc.status, {"error": str(exc), **exc.extra})
         except sqlite3.Error as exc:
             # 423 means one thing only: another writer held the database, nothing was stored, the same request may come again.
             waited, step = locked(exc, self.path), self.path.rsplit("/", 1)[1]
@@ -605,6 +647,8 @@ class OwnerHandler(Handler):
                                                              "this step was not saved. Your text is still here. Please click again."})
             elif waited and step == "send":
                 self.reply(423, {"error": seat.BUSY})
+            elif step == "consult":
+                self.reply(503, {"error": "The result cannot be confirmed right now. Please check in the chat.", "uncertain": False, "recorded": False})
             else:
                 self.reply(503, {"error": "The result cannot be confirmed right now. Please check in the chat."})
         except (ValueError, RecursionError):

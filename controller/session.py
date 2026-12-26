@@ -54,7 +54,7 @@ def check(meta, thread, target="host"):
 
 
 def current(client, thread, target="host", timing=None):
-    ids = client.call("thread/loaded/list", {"limit": 100})["data"]
+    ids = targets.loaded(client)
     if thread not in ids:
         raise Unavailable("The session on duty is not connected. No new session was opened.")
     info = client.call("thread/read", {"threadId": thread, "includeTurns": False})["thread"]
@@ -109,7 +109,7 @@ def reply(client, thread, turn):
     raise TimeoutError
 
 
-def exchange(request, *, observer_factory=None, recover=None, read_pin=None):
+def exchange(request, *, observer_factory=None, recover=None, read_pin=None, stdin=None):
     attempted = False
     action = request.get("action")
     try:
@@ -151,7 +151,7 @@ def exchange(request, *, observer_factory=None, recover=None, read_pin=None):
                     observer = observer_factory(target, thread) if observer_factory else None
                     yield from feed.follow(client, thread, lambda m,t: check(m,t,target), registered,
                                            interactive=request.get("interactive",False),
-                                           mode=request.get("mode",""), observer=observer, target=target)
+                                           mode=request.get("mode",""), observer=observer, target=target, stdin=stdin)
                 elif action == "stop":
                     # The daemon ends this turn only. One that has begun since then has another number.
                     if (inspect(client, thread, target, catalog=False, verified=verified.get(thread))["activeTurn"] != request["expectedTurn"]

@@ -183,7 +183,7 @@ def initial_status(client,thread,tail):
     return {"background":True,"activeTurn":active,"turnStartedAt":head.get("startedAt") if active else None,"questionDrafts":drafts}
 
 
-def follow(client, thread, verify, duty, interactive=False, mode="", observer=None, target="host"):
+def follow(client, thread, verify, duty, interactive=False, mode="", observer=None, target="host", stdin=None):
     client.capture = True
     info = client.call("thread/resume", resume_params(thread, target, "manager"))
     state = verify(info["thread"], thread)
@@ -195,7 +195,7 @@ def follow(client, thread, verify, duty, interactive=False, mode="", observer=No
     if observer is not None:
         observer.start(info.get("model"))
         snapshot["contextStats"] = observer.watch_turn(active, info)
-    prompts = Requests(thread,duty) if interactive else None
+    prompts = Requests(thread,duty,stdin=stdin) if interactive else None
     flags = info["thread"]["status"].get("activeFlags", [])
     waiting=any(k in flags for k in ("waitingOnApproval","waitingOnUserInput"))
     yield {**snapshot, "waitingForOwner": waiting, "state": state, "model": info.get("model"), "effort": info.get("reasoningEffort")}

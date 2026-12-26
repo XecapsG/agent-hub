@@ -21,6 +21,26 @@ class HookTests(unittest.TestCase):
         self.store = Store(self.root/"hub.sqlite3")
         self.enterContext(patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(self.root/"run")}))
 
+    def test_manual_seat_can_spool_without_a_runtime_directory(self):
+        users, memory = self.root/"users", self.root/"shared"
+        users.mkdir(mode=0o755)
+        memory.mkdir()
+        os.environ.pop("XDG_RUNTIME_DIR")
+        with patch.multiple(hook, USERS=users, SHM=memory):
+            with self.store.db(True):
+                hook.store(self.store.path, "host", {"hook_event_name": "Said", "ref": "one", "text": "hello", "final": True}, patience=0)
+            folder = hook.spool(self.store.path, "host")
+            self.assertTrue(folder.is_relative_to(memory))
+            self.assertEqual((memory/folder.relative_to(memory).parts[0]).stat().st_mode & 0o777, 0o700)
+            kept, = folder.glob("*.json")
+            self.assertEqual(kept.stat().st_mode & 0o777, 0o600)
+            (users/str(os.getuid())).mkdir(mode=0o700)
+            hook.catch_up(self.store.path, "host")
+            hook.catch_up(self.store.path, "host")
+            self.assertFalse(kept.exists())
+            with self.store.db() as db:
+                self.assertEqual([r[0] for r in db.execute("SELECT text FROM seat_messages")], ["hello"])
+
     def test_spool_catch_up_and_handle_do_not_grow_sys_path(self):
         health.opened(self.store, "sid-1", None, True, chat="host", now=1000.0)
         before = list(sys.path)

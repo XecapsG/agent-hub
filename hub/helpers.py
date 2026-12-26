@@ -46,7 +46,7 @@ def engine(place, ident):
 
 def rows(store, seat, now, running=False):
     with store.db() as db:
-        live = db.execute("SELECT * FROM helpers WHERE seat=? AND ended IS NULL ORDER BY started DESC, ident LIMIT ?", (seat, MANY)).fetchall()
+        live = db.execute("SELECT * FROM helpers WHERE seat=? AND ended IS NULL ORDER BY started DESC, ident LIMIT ?", (seat, -1 if running else MANY)).fetchall()
         if running:
             return live, len(live), len(live)
         left = MANY-len(live)
@@ -80,7 +80,7 @@ def view(store, seat, now=None, running=False):
         sign = touched(place, row["ident"]) if live else None
         title = row["name"] or plain(row["title"], room(60), strip_id=seat == "host")
         title = title if readable(title, language) else ""
-        found.append({"title": title, "since": row["started"], "sign": min(sign, now) if sign else None, "ended": row["ended"],
+        found.append({"title": title, "since": row["started"], "sign": sign, "ended": row["ended"],
                       "tasks": given.get(title, []) if live else [], **(engine(place, row["ident"]) if live and not running else {})})
     return {"running": up, "total": total, "rows": found}
 

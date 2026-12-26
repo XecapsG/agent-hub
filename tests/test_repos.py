@@ -69,6 +69,24 @@ class ReposTests(unittest.TestCase):
         self.assertEqual(row["last"]["subject"], "first")
         self.assertEqual(len(row["commits"]), 1)
 
+    def test_nested_links_in_refs_and_objects_close_the_repository(self):
+        path = self.make("links", commit=None)
+        for name in ("refs/heads/topic/next", "refs/tags/old", "refs/remotes/up/main",
+                     "objects/pack/test.pack", "objects/ab/loose", "objects/info/extra"):
+            with self.subTest(name=name):
+                link = path/".git"/name
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(self.root/"missing")
+                self.assertFalse(repos.own(path))
+                link.unlink()
+        loose = path/".git/objects/cd"
+        loose.symlink_to(self.root, target_is_directory=True)
+        self.assertFalse(repos.own(path))
+        loose.unlink()
+        self.assertTrue(repos.own(path))
+        with mock.patch.object(repos, "ENTRIES", 1):
+            self.assertFalse(repos.own(path))
+
     def test_a_key_in_a_subject_or_a_branch_is_covered(self):
         path = self.make("keys", "use sk-"+"Ab1"*8+" now")
         git(path, "checkout", "-q", "-b", "ghp_"+"Ab1"*8)

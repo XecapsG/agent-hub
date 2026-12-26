@@ -86,9 +86,14 @@ def read_rows(path, sql, params=(), columns=None):
     if before[0] is None:
         raise FileNotFoundError(path)
     if not any(sidecar and sidecar[1] for sidecar in before[1:]):
-        result = query(uri+"&immutable=1")
-        if state() == before:
-            return result
+        try:
+            result = query(uri+"&immutable=1")
+            if state() == before:
+                return result
+        except sqlite3.Error as exc:
+            code = (getattr(exc, "sqlite_errorcode", 0) or 0) & 255
+            if state() == before and code not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_IOERR):
+                raise
 
     with ThreadPoolExecutor(max_workers=1) as reader:
         return reader.submit(active_read).result()

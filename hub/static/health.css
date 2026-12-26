@@ -10,14 +10,14 @@
 .hs-part h2 i {font-style:normal;font-weight:400;color:var(--muted);margin-left:4px}
 .hs-part>p {margin:0 0 9px;font-size:var(--t-2);color:var(--soft)}
 .hs-row {display:grid;grid-template-columns:auto minmax(120px,1fr) auto 176px;align-items:center;gap:4px 14px;padding:8px 16px}
-.hs-who b {display:block;font-size:var(--t-4);color:var(--ink);overflow-wrap:anywhere}
+.hs-who b {display:flex;flex-wrap:wrap;align-items:center;gap:2px 8px;font-size:var(--t-4);color:var(--ink);overflow-wrap:anywhere}
 /* Who runs a chat and who does one job must differ at one look: filled for the first, an outline for the second. */
-.hs-role {display:inline-block;margin-left:8px;padding:1px 9px;border-radius:99px;font-style:normal;font-size:var(--t-1);font-weight:650;white-space:nowrap;vertical-align:2px;color:var(--soft);box-shadow:inset 0 0 0 1px color-mix(in srgb,currentColor 55%,transparent)}
+.hs-role {padding:1px 9px;border-radius:99px;font-style:normal;font-size:var(--t-1);font-weight:650;white-space:nowrap;color:var(--soft);box-shadow:inset 0 0 0 1px color-mix(in srgb,currentColor 55%,transparent)}
 :is([data-role=controller],[data-role=agent]) .hs-role {background:var(--space);color:#14121c;box-shadow:none;text-shadow:none}
 .hs-page button.hs-task {display:inline;padding:0 2px;min-height:0;background:none;color:var(--space);font-size:inherit}
-.hs-row dl {display:grid;grid-template-columns:96px 100px 84px 106px 92px;gap:4px 12px;margin:0}
-.hs-row dt {font-size:var(--t-1);color:var(--muted)}
-.hs-row dd {margin:0;font-size:var(--t-3);color:var(--ink);white-space:nowrap;font-variant-numeric:tabular-nums}
+.hs-row dl {display:grid;grid-template-columns:minmax(108px,auto) minmax(68px,auto) minmax(84px,auto) minmax(100px,auto) minmax(88px,auto);gap:4px 16px;margin:0}
+.hs-row dt {margin:0;font-size:var(--t-1);color:var(--muted)}
+.hs-row dd {margin:0;font-size:var(--t-3);line-height:1.4;color:var(--ink);white-space:nowrap;font-variant-numeric:tabular-nums}
 .hs-row meter {width:46px;height:9px;margin-right:7px;vertical-align:middle}
 .hs-none {font-style:normal;color:var(--muted)}
 .hs-end {display:grid;justify-items:end;gap:6px}
@@ -30,10 +30,11 @@
 .hs-more .hs-row {opacity:.75}
 @container(max-width:1020px) {
   .hs-row {grid-template-columns:auto minmax(0,1fr) auto}
-  .hs-row dl {grid-column:2/-1;grid-row:2;grid-template-columns:repeat(5,minmax(0,max-content));gap:4px 26px}
+  .hs-row dl {grid-column:2/-1;grid-row:2;display:flex;flex-wrap:wrap;gap:6px 24px}
 }
 @container(max-width:520px) {
   .hs-row {padding:11px 13px;gap:6px 11px}
-  .hs-row dl {grid-column:1/-1;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .hs-row dd {white-space:normal;overflow-wrap:anywhere}
+  .hs-row dl {grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px}
   .hs-page .hs-row>p {grid-column:1/-1}
 }

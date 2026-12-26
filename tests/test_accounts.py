@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from controller import accounts, deepseek, setup
+from controller import accounts, deepseek, seat, setup
 from hub import providers, usage
 
 
@@ -138,6 +138,107 @@ class AccountTests(unittest.TestCase):
         self.assertTrue(asked)
         self.assertIn("not signed in", out.getvalue())
         self.assertIn("ANTHROPIC_API_KEY", out.getvalue())
+
+    def test_gemini_sign_in_command_forces_file_token_storage(self):
+        neon = providers.BY_ID["neon"]
+        want = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy login --no-browser"
+        self.assertEqual(accounts.command(neon, None), want)
+        self.assertEqual(accounts.command(neon, Path("/usr/local/bin/agy")), want)
+        self.assertEqual(accounts.command(neon, Path("/opt/agy/agy")), "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 /opt/agy/agy login --no-browser")
+        self.assertEqual(accounts.command(providers.BY_ID["claude"], Path("/usr/bin/claude")), "claude auth login")
+        with patch.object(accounts, "installed", return_value=None), patch.object(setup, "managed", return_value=True):
+            card = next(r for r in accounts.catalog(verify=False)["providers"] if r["id"] == "neon")
+        self.assertEqual(card["command"], want)
+
+        asked, buf = [], io.StringIO()
+        with patch.object(setup, "yes", side_effect=lambda q, default=True: (asked.append(q), False)[1]), redirect_stdout(buf):
+            setup.sign_in(neon, Path("/usr/local/bin/agy"))
+        self.assertTrue(asked and want in asked[0])
+        self.assertIn("You can run it later: "+want, buf.getvalue())
+
+        buf = io.StringIO()
+        with patch.object(setup, "stands", return_value=("unknown", Path("/usr/local/bin/agy"))), redirect_stdout(buf):
+            setup.connect(neon, services=False)
+        self.assertIn("To sign in, run: "+want, buf.getvalue())
+
+        root = Path(__file__).resolve().parents[1]
+        docs = ["README.md", "docs/providers.md"]
+        # The private tree has one Chinese README. The public tree must ship both.
+        if not (root/"hub/static/english.js").is_file() or (root/"README.zh.md").is_file():
+            docs.append("README.zh.md")
+        for doc in docs:
+            self.assertIn(f"`{want}`", (root/doc).read_text(), doc)
+
+    def test_accounts_start_and_seat_offline_use_manual_command_without_systemd(self):
+        self.enterContext(patch.object(seat, "OPUS_HUB", Path(self.enterContext(tempfile.TemporaryDirectory()))/"none", create=True))
+        spaced = Path("/srv/My Hub/agent-hub")
+        want_host = "cd '/srv/My Hub/agent-hub' && /usr/bin/python3 -B -m controller.desk host"
+        with patch.object(setup, "managed", return_value=False), patch.object(seat, "ROOT", spaced):
+            starts = accounts.start()
+            self.assertTrue(starts)
+            self.assertTrue(all("systemctl" not in line for line in starts), starts)
+            self.assertIn(want_host, starts)
+            msg = seat.offline("host")
+            self.assertNotIn("systemctl", msg)
+            self.assertIn(f"If that does not help, run {want_host} in a terminal on the server.", msg)
+            self.assertIn(f"If that does not help, run {want_host} in a terminal on the server.", setup.config.english(msg))
+
+        with patch.object(setup, "managed", return_value=True):
+            starts = accounts.start()
+            self.assertTrue(starts and all(line.startswith("systemctl --user enable --now ") for line in starts), starts)
+            self.assertIn("systemctl --user enable --now ", seat.offline("host"))
+
+    def test_managed_caches_checks_systemd_dir_and_catalog_runs_start_in_pool(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        # Without /run/systemd/system, managed() returns False without running systemctl.
+        with (patch.object(setup, "_MANAGED", None),
+              patch.object(setup, "SYSTEMD", tmp/"no-systemd"),
+              patch.object(setup.subprocess, "run", side_effect=AssertionError("called systemctl"))):
+            self.assertFalse(setup.managed())
+
+        # With /run/systemd/system present, managed() uses a short timeout and caches for 60s.
+        boot = tmp/"systemd"
+        boot.mkdir()
+        clock, timeouts, codes = [100.0], [], iter([0, 1])
+
+        def fake_run(cmd, **kwargs):
+            timeouts.append(kwargs["timeout"])
+            return subprocess.CompletedProcess(cmd, next(codes))
+
+        with (patch.object(setup, "_MANAGED", None),
+              patch.object(setup, "SYSTEMD", boot),
+              patch.object(setup.time, "monotonic", side_effect=lambda: clock[0]),
+              patch.object(setup.subprocess, "run", side_effect=fake_run)):
+            self.assertTrue(setup.managed())
+            self.assertEqual(len(timeouts), 1)
+            self.assertLessEqual(timeouts[0], 3)
+            clock[0] = 130.0
+            self.assertTrue(setup.managed())
+            self.assertEqual(len(timeouts), 1)
+            clock[0] = 161.0
+            self.assertFalse(setup.managed())
+            self.assertEqual(len(timeouts), 2)
+
+        # accounts.catalog() runs start() inside its ThreadPoolExecutor rather than serially afterward.
+        active, in_pool = [False], []
+        real_pool = accounts.ThreadPoolExecutor
+
+        class TrackedPool(real_pool):
+            def __enter__(self):
+                active[0] = True
+                return super().__enter__()
+
+            def __exit__(self, *exc):
+                active[0] = False
+                return super().__exit__(*exc)
+
+        with (patch.object(accounts, "ThreadPoolExecutor", TrackedPool),
+              patch.object(accounts, "installed", return_value=Path("/bin/true")),
+              patch.object(accounts, "probe", return_value="Signed in"),
+              patch.object(accounts, "start", side_effect=lambda: (in_pool.append(active[0]), ["ok"])[1])):
+            result = accounts.catalog(verify=True)
+        self.assertEqual(in_pool, [True])
+        self.assertEqual(result["start"], ["ok"])
 
 
 if __name__ == "__main__":

@@ -5,10 +5,9 @@ import subprocess
 import time
 
 from hub import usage
-from hub.names import unit
 from hub.providers import CONTROLLER, PROVIDERS, BY_ID, find, typed
 from hub.targets import shown
-from . import deepseek
+from . import deepseek, seat, setup
 from .transport import connect
 
 # agy 1.6.1 signs in to a file on a machine without a keyring, but looks for the keyring session unless told so.
@@ -21,9 +20,9 @@ def installed(key):
     return find(BY_ID[key])
 
 
-def probe(key, binary):
+def probe(key, binary, path=None):
     try:
-        if key=="codex":
+        if key=="codex" and path is None:
             try:
                 with connect() as client:
                     account=client.call("account/read",{"refreshToken":False}).get("account")
@@ -44,9 +43,12 @@ def probe(key, binary):
         flags=BY_ID[key].status
         if not flags:
             return "Check in the client" if binary else "Not confirmed"
+        if not binary:
+            return "Not confirmed"
         # Use only documented status exit codes. Never capture output.
+        env={**os.environ,**FILE_SIGN_IN,**({"PATH":path} if path is not None else {})}
         result=subprocess.run([str(binary),*flags],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL,timeout=5,env={**os.environ,**FILE_SIGN_IN})
+                              stderr=subprocess.DEVNULL,timeout=5,env=env)
         if result.returncode==0:
             return "Signed in"
         if result.returncode==1:
@@ -66,7 +68,10 @@ def phase(state):
 
 def command(row, binary):
     """The official sign-in, to be typed on the server."""
-    return row.login if row.id=="deepseek" else typed(row,binary)+" "+row.login
+    if row.id=="deepseek":
+        return row.login
+    prefix=" ".join(f"{k}={v}" for k,v in FILE_SIGN_IN.items())+" " if row.id=="neon" else ""
+    return prefix+typed(row,binary)+" "+row.login
 
 
 def card(row, binary, state, stands, there=True, until=None):
@@ -77,7 +82,8 @@ def card(row, binary, state, stands, there=True, until=None):
 
 def start():
     """The command for each chat, for somebody who sets the Hub up. Nothing here runs it."""
-    return ["systemctl --user enable --now "+unit(t.id).removesuffix(".service") for t in shown() if t.kind=="controller"]
+    services=setup.managed()
+    return [seat.start_command(t.id,services) for t in shown() if t.kind=="controller"]
 
 
 def catalog(verify=False, store=None):
@@ -95,7 +101,10 @@ def catalog(verify=False, store=None):
             stands=EMPTY
         return card(row,binary,state,stands,there,empty.get(row.maker))
     with ThreadPoolExecutor(max_workers=len(PROVIDERS)) as pool:
-        rows=list(pool.map(item,PROVIDERS))
+        pending=[pool.submit(item,row) for row in PROVIDERS]
+        commands=pool.submit(start)
+        rows=[job.result() for job in pending]
+        starts=commands.result()
     # Without one of these no chat can answer. When nobody can tell, the page does not claim that something is missing.
     lead=[r for r in rows if r["role"]==CONTROLLER]
-    return {"providers":rows,"at":time.time(),"checked":verify,"start":start(),"alone":verify and all(r["phase"] in (MISSING,OUT) for r in lead)}
+    return {"providers":rows,"at":time.time(),"checked":verify,"start":starts,"alone":verify and all(r["phase"] in (MISSING,OUT) for r in lead)}

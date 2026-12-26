@@ -2,6 +2,7 @@
 import base64
 import json
 from pathlib import Path
+import re
 import shutil
 import socket
 import struct
@@ -52,6 +53,82 @@ class SpeechTests(unittest.TestCase):
         self.assertEqual(speech.spoken(f"{speech.PROMPT} Put the temperature into the top bar."), "Put the temperature into the top bar.")
         for said in ("Show Claude, Gemini and Codex.", "Take out the words Claude, Opus, Codex, Gemini, Agent and add the temperature.", "GPU"):
             self.assertEqual(speech.spoken(said), said)
+
+    def test_sentence_with_for_example_is_kept(self):
+        for said in ("Add a test, for example for empty input. Then check the logs.", "Use a short name, for example foo."):
+            self.assertEqual(speech.spoken(said), said)
+        self.assertEqual(speech.spoken(f"{speech.PROMPT} Add a test, for example for empty input."), "Add a test, for example for empty input.")
+        self.assertEqual(speech.spoken(speech.PROMPT[:60]), "")
+        first, _, last = speech.PROMPT.partition(speech.TERMS)
+        self.assertEqual(speech.spoken(first.partition(", ")[0].partition(chr(0xff0c))[0]+"."), "")
+        mixed = first.replace(", ", chr(0xff0c))
+        self.assertEqual(speech.spoken(mixed+"Agent Hub, Claude."), "")
+        self.assertEqual(speech.spoken(mixed+speech.TERMS+last+" Put the temperature into the top bar."),
+                         "Put the temperature into the top bar.")
+
+    def test_heard_replacements_keep_spaces_before_symbols(self):
+        with patch.object(speech, "MEANT", [(re.compile("offers"), "Opus")]):
+            for text, want in (
+                ('Ask offers to run --check on /tmp/log and compare (a) with "b" for $5.',
+                 'Ask Opus to run --check on /tmp/log and compare (a) with "b" for $5.'),
+                ("Ask offers to check .env, ./bin/hub, :8080, !flag and a != 0.",
+                 "Ask Opus to check .env, ./bin/hub, :8080, !flag and a != 0."),
+                ("Ask offers to run git add . and check [ -f /tmp/log ]",
+                 "Ask Opus to run git add . and check [ -f /tmp/log ]"),
+                ("Ask offers to run find . -name '*.py'",
+                 "Ask Opus to run find . -name '*.py'"),
+                ("Ask offers to run { echo ok; }",
+                 "Ask Opus to run { echo ok; }"),
+                ("Ask offers to check a ? b : c and if ! grep foo bar",
+                 "Ask Opus to check a ? b : c and if ! grep foo bar"),
+            ):
+                self.assertEqual(speech.spoken(text), want)
+        with patch.object(speech, "MEANT", [(re.compile(r"\bum\b"), "")]):
+            for text, want in (
+                ("um Ask um to run --check, please um, on (a um) and um.", "Ask to run --check, please, on (a) and."),
+                ("Ask um to run git add . and check [ -f /tmp/log ]", "Ask to run git add . and check [ -f /tmp/log ]"),
+                ("Ask um", "Ask"),
+                ("um hi", "hi"),
+                ("Wait um...", "Wait..."),
+                ("Really um?!", "Really?!"),
+                ("Stop um!!", "Stop!!"),
+                ("What um??", "What??"),
+                ("\uff08Ask um.\uff09", "\uff08Ask.\uff09"),
+                ("\u300cAsk um.\u300d", "\u300cAsk.\u300d"),
+                ("\u2018Ask um.\u2019", "\u2018Ask.\u2019"),
+                ('Search for "foo um" in the logs', 'Search for "foo" in the logs'),
+                ("He said 'hello um'", "He said 'hello'"),
+                ('Ask um "b"', 'Ask "b"'),
+            ):
+                self.assertEqual(speech.spoken(text), want)
+        with patch.object(speech, "MEANT", [(re.compile("\u6e29\u5ea6"), "Opus ")]):
+            for text, want in (
+                ("\u628a\u6e29\u5ea6\uff0c\u52a0\u5230 /tmp/log\u3002", "\u628aOpus\uff0c\u52a0\u5230 /tmp/log\u3002"),
+                ("\u628a\u6e29\u5ea6\u52a0\u5230", "\u628aOpus \u52a0\u5230"),
+                ("\u628a\u6e29\u5ea6", "\u628aOpus"),
+                ("\u7528\u6e29\u5ea6:\u68c0\u67e5\u65e5\u5fd7", "\u7528Opus:\u68c0\u67e5\u65e5\u5fd7"),
+                ("\u7528\u6e29\u5ea6?\u8fd8\u662fSonnet", "\u7528Opus?\u8fd8\u662fSonnet"),
+                ("\u628a\u6e29\u5ea6\u2026\u2026", "\u628aOpus\u2026\u2026"),
+                ("\u300e\u6e29\u5ea6\u300f", "\u300eOpus\u300f"),
+                ('\u628a"\u6e29\u5ea6"\u52a0\u5230\u65e5\u5fd7', '\u628a"Opus"\u52a0\u5230\u65e5\u5fd7'),
+                ("\u6e29\u5ea6's log", "Opus's log"),
+                ("\u628a\u6e29\u5ea6'*.py'", "\u628aOpus '*.py'"),
+                ('\u628a\u6e29\u5ea6"foo"', '\u628aOpus "foo"'),
+                ("\u628a\u6e29\u5ea6's'", "\u628aOpus 's'"),
+                ("\u628a\u6e29\u5ea6'\u65e5\u5fd7'", "\u628aOpus '\u65e5\u5fd7'"),
+            ):
+                self.assertEqual(speech.spoken(text), want)
+        with patch.object(speech, "MEANT", [(re.compile(r"\bcomma\b"), ","), (re.compile(r"\bperiod\b"), "."),
+                                            (re.compile("\u6e29\u5ea6"), "Opus "), (re.compile("\u53e5\u53f7"), chr(0x3002)),
+                                            (re.compile("dotenv"), ".env")]):
+            for text, want in (
+                ("Ask Opus comma then check", "Ask Opus, then check"),
+                ("Ask Opus period Then check", "Ask Opus. Then check"),
+                ("\u68c0\u67e5\u65e5\u5fd7 \u53e5\u53f7", "\u68c0\u67e5\u65e5\u5fd7\u3002"),
+                ("\u7528\u6e29\u5ea6\u53e5\u53f7", "\u7528Opus\u3002"),
+                ("Ask Opus to check dotenv", "Ask Opus to check .env"),
+            ):
+                self.assertEqual(speech.spoken(text), want)
 
     def test_stopped_or_broken_recognizer_is_explained(self):
         with self.assertRaisesRegex(Problem, "does not respond"):
@@ -240,7 +317,17 @@ function session(initial="",{english=false,translate=s=>"EN:"+s}={}){
 const start=async s=>{await s.voice.start();if(!s.voice.listening())throw new Error("not listening: "+s.hints.join("; "));return nodes.at(-1);};
 const kind=process.argv[2];
 let out;
-if(kind==="stop_during_preview"){
+if(kind==="offline_draft"){
+  const calls=[];
+  globalThis.fetch=async(url,options)=>{
+    const body=JSON.parse(options.body);
+    calls.push([url,body]);
+    return ok({ticket:"draft"});
+  };
+  const way=prompts.gate("new project");
+  await way.renew();
+  out={calls,ticket:way.ticket()};
+}else if(kind==="stop_during_preview"){
   const s=session(),node=await start(s);
   feed(node,6,.2);await flush();
   feed(node,3,.2);
@@ -327,6 +414,10 @@ class DictationTests(unittest.TestCase):
             run = subprocess.run([shutil.which("node"), "run.js", kind], cwd=folder, capture_output=True, text=True, timeout=60)
         self.assertEqual(run.returncode, 0, run.stderr)
         return json.loads(run.stdout)
+
+    def test_draft_asks_for_a_voice_ticket(self):
+        self.assertEqual(self.run_case("offline_draft"), {
+            "calls": [["/controller/status", {"target": "host", "voice": "new project"}]], "ticket": "draft"})
 
     def test_stopping_while_recognition_finishes_keeps_the_last_words(self):
         seen = self.run_case("stop_during_preview")

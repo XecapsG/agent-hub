@@ -1,5 +1,12 @@
 """Bound history and live synchronization."""
+import io
 import json
+import os
+import runpy
+import select
+import socket
+import sys
+from types import SimpleNamespace
 from pathlib import Path
 import shutil
 import subprocess
@@ -7,10 +14,13 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from controller import feed, session
-from controller.gateway import Gateway
-from hub.store import Problem
+from controller import accounts, decisions, feed, seat, session, transport
+from controller.gateway import Gateway, OwnerHandler
+from hub import shifts
+from hub.store import Problem, Store
 from page_words import page_words
+
+ROOT = Path(__file__).resolve().parents[1]
 
 THREAD = "owner"
 META = {"id":THREAD, "cwd":str(session.ROOT), "status":{"type":"idle"}}
@@ -21,6 +31,181 @@ AGENT = {"id":"a", "type":"agentMessage","text":"Answer","memoryCitation":"exclu
 
 def event(method, thread=THREAD, **kwargs):
     return {"method":method,"params":{"threadId":thread,**kwargs}}
+
+
+class ModelTests(unittest.TestCase):
+    def test_renew_updates_models_when_controller_supplies_them(self):
+        claude = {"claude-opus": {"label": "Opus", "levels": ["high"]}}
+        codex = {"codex": {"label": "codex", "levels": []}}
+        holder = [codex]
+        def seat_run(payload):
+            yield {"thread": THREAD, "state": "idle", "models": holder[0]}
+        g = Gateway(seat_run)
+        first = g.status("owner")
+        self.assertEqual((first["renewed"], first["models"]), (False, codex))
+        holder[0] = claude
+        second = g.status("owner", renew=True)
+        self.assertEqual((second["renewed"], second["models"]), (False, claude))
+        # Legacy Codex sessions omit models on renew, so the page keeps its cached list.
+        def legacy_run(payload):
+            yield {"thread": THREAD, "state": "idle", "models": {} if payload.get("renew") else codex}
+        legacy = Gateway(legacy_run)
+        self.assertEqual(legacy.status("owner")["renewed"], False)
+        renewed = legacy.status("owner", renew=True)
+        self.assertEqual((renewed["renewed"], renewed["models"]), (True, {}))
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_chat_refreshes_models_when_standing_model_changes(self):
+        static = ROOT/"hub/static"
+        stubs = {
+            "lang.js": "export const english=true,say=s=>s,tr=(s,...v)=>String.raw({raw:s},...v),formats={day:{format:()=>''}};",
+            "lane.js": "export const stream=(...a)=>globalThis.__stream(...a);",
+            "ui.js": "export const api=async()=>{},ago=()=>'',answer=async()=>{},esc=s=>s,reading=s=>s;",
+            "rules.js": "export const agentFor=()=>'Codex',linkFor=()=>({there:true,link:'idle',text:''}),observeSession=()=>{},paintSessions=()=>{},standingIn=()=>false;",
+            "timeline.js": "export const timeline=()=>({page(){},live(){},working(){},clear(){},nearEnd:()=>true,scroll(){},rename(){},began(){}});",
+            "dictation.js": "export const dictation=()=>({current:()=>false,listening:()=>false,stop(){}});",
+            "prompts.js": "export const tongue=()=>({turned:()=>false,wanted:()=>false}),unturned=s=>s;",
+            "media.js": "export const attachment=()=>{},preview=()=>{},picker=()=>({update(){},undecided:()=>false,loading:()=>false,has:()=>false,forget(){},pending:()=>false,list:()=>[],look:()=>''});",
+            "thumbs.js": "export const showPictures=()=>{},thumbs=()=>({known(){}});",
+            "uploads.js": "export const sender=()=>()=>{};",
+            "attention.js": "export const decisions=()=>({update(){},reset(){}});",
+            "targets.js": "export const targets=[{id:'host',name:'Host',kind:'controller',about:'',ai:''}];",
+            "floating.js": "export const onlyNames=()=>false;",
+            "drafts.js": "export const chatDraft=()=>({save(){},sent(){}});",
+            "stop.js": "export const stopButton=()=>()=>{};",
+        }
+        driver = r"""
+          const leaf=()=>({textContent:"",disabled:false,onclick:null});
+          const node=()=>{
+            const map=new Map();
+            return {dataset:{},classList:{toggle(){}},options:[],value:"",textContent:"",hidden:false,disabled:false,readOnly:false,isConnected:true,
+              children:[leaf(),leaf(),leaf()],before(){},setAttribute(){},remove(){},querySelectorAll:()=>[],
+              querySelector(s){if(!map.has(s))map.set(s,node());return map.get(s);},
+              replaceChildren(...a){this.options=a;this.value=a.some(o=>o.value===this.value)?this.value:a[0]?.value??"";}};
+          };
+          const created=[];
+          globalThis.document={hidden:false,addEventListener(){},dispatchEvent(){},querySelector:()=>null,createElement:()=>{const n=node();created.push(n);return n;}};
+          globalThis.window={addEventListener(){}};
+          globalThis.ResizeObserver=class{observe(){}};
+          globalThis.Option=class{constructor(text,value=""){this.text=text;this.value=value;}};
+          globalThis.setTimeout=()=>0;
+          globalThis.clearTimeout=()=>{};
+          AbortSignal.timeout=()=>undefined;
+          const statuses=[
+            {state:"idle",standing:true,agent:"Codex",model:"codex",effort:"",waiting:false,models:{codex:{label:"codex",levels:[]}},renewed:false,duty:{holder:"codex",state:"asked",number:1,offered:true},ticket:"t1",binding:"b1",boot:"x",canSteer:true,canStop:true,media:true,lazy:true},
+            {state:"idle",standing:true,agent:"Codex",model:"gpt-5.4",effort:"high",waiting:false,models:{"gpt-5.4":{label:"gpt-5.4",levels:["high"]}},renewed:false,duty:{holder:"codex",state:"on",number:1,offered:true},ticket:"t2",binding:"b1",boot:"x",canSteer:true,canStop:true,media:true,lazy:true},
+          ];
+          const bodies=[];
+          globalThis.fetch=async(url,opts)=>{
+            bodies.push([url,JSON.parse(opts.body)]);
+            return new Response(JSON.stringify(statuses[Math.min(bodies.length-1,statuses.length-1)]),{status:200,headers:{"Content-Type":"application/json"}});
+          };
+          let pulled=0,doneWatch;
+          const watched=new Promise(r=>{doneWatch=r;}),enc=new TextEncoder();
+          globalThis.__stream=async()=>new Response(new ReadableStream({
+            pull(c){
+              if(pulled++===0)c.enqueue(enc.encode(JSON.stringify({state:"idle",standing:true,agent:"Codex",model:"gpt-5.4",effort:"high",waiting:false,duty:{holder:"codex",state:"on",number:1,offered:true}})+"\n"));
+              else{doneWatch();return new Promise(()=>{});}
+            }
+          }));
+          const {startChats}=await import("./chat.js");
+          startChats();
+          await watched;
+          for(let i=0;i<10;i++)await new Promise(r=>setImmediate(r));
+          const panel=created[0],model=panel.querySelector("#model"),effort=panel.querySelector("#effort");
+          const out={calls:bodies.length,renewedSecond:bodies[1]?.[1]?.renew===true,model:model.value,effort:effort.value,options:model.options.map(o=>o.value)};
+          await new Promise((d,f)=>process.stdout.write(JSON.stringify(out)+"\n",e=>e?f(e):d()));
+          process.exit(0);
+        """
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            (base/"package.json").write_text('{"type":"module"}')
+            page_words(base)
+            for name in ("chat.js", "shift.js"):
+                shutil.copy(static/name, base/name)
+            for name, body in stubs.items():
+                (base/name).write_text(body)
+            (base/"run.mjs").write_text(driver)
+            run = subprocess.run([shutil.which("node"), "run.mjs"], cwd=base, capture_output=True, text=True, timeout=20)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(json.loads(run.stdout), {"calls": 2, "renewedSecond": True, "model": "gpt-5.4", "effort": "high", "options": ["gpt-5.4"]})
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_exported_demo_renew_updates_models(self):
+        script = r"""
+          import fs from "node:fs";
+          import vm from "node:vm";
+          const source=fs.readFileSync(process.argv[1],"utf8").replace("%FILES%","[]").replace("%WORDS%","{}");
+          const data={
+            docs:{
+              targets:[],
+              "chat/journal":{about:{models:{"claude-opus":{label:"Opus",levels:["high"]}}},turns:[]},
+              "chat/guest":{about:{models:{}},turns:[]}
+            },
+            waves:[],assets:{},following:{},known:{},targets:[],say:{},defaults:{},
+            zero:"2026-12-25 08:00",busy:[],story:{steps:[{t:0}],last:{}}
+          };
+          const store=()=>{const k={};return {getItem:n=>k[n]??null,setItem(n,v){k[n]=String(v);},removeItem(n){delete k[n];}};};
+          class Thing{get src(){return "";}set src(_){}get innerHTML(){return "";}set innerHTML(_){}}
+          const world={
+            console,URL,Response,ReadableStream,TextEncoder,TextDecoder,DOMException,AbortSignal,atob,Uint8Array,Date,setTimeout,Intl,WeakMap,
+            setInterval(){},history:{pushState(){},replaceState(){}},localStorage:store(),sessionStorage:store(),name:"",
+            HTMLImageElement:class extends Thing{},Element:class extends Thing{},HTMLFormElement:class{},
+            CanvasRenderingContext2D:class{getImageData(){}},location:{reload(){}},
+            document:{documentElement:{lang:"en"},addEventListener(){}},
+            fetch:async()=>new Response(JSON.stringify(data))
+          };
+          world.globalThis=world.self=world;
+          world.origin="http://demo";
+          vm.createContext(world);
+          vm.runInContext(source,world);
+          await world.ALONE.open();
+          const ask=async target=>(await world.fetch("/controller/status",{method:"POST",body:JSON.stringify({target,renew:true})})).json();
+          const a=await ask("journal"),b=await ask("guest");
+          await new Promise((d,f)=>process.stdout.write(JSON.stringify({journal:a.renewed,models:a.models,guest:b.renewed})+"\n",e=>e?f(e):d()));
+          process.exit(0);
+        """
+        run = subprocess.run([shutil.which("node"), "--input-type=module", "-e", script, str(ROOT/"demo/page/alone.js")],
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(json.loads(run.stdout), {"journal": False, "models": {"claude-opus": {"label": "Opus", "levels": ["high"]}}, "guest": True})
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_exported_demo_markdown_links_stay_linear(self):
+        script = r"""
+          import fs from "node:fs";
+          import vm from "node:vm";
+          const source=fs.readFileSync(process.argv[1],"utf8").replace("%FILES%","[]").replace("%WORDS%","{}");
+          const data={
+            docs:{targets:[],"ultra/host/dashboard":{plans:[]}},
+            waves:[],assets:{},following:{},known:{},targets:[],say:{},
+            defaults:{plan:{title:"",body:"",status:"Idea",priority:"Normal",project:"",target:"",tags:[]}},
+            zero:"2026-12-25 08:00",busy:[],story:{steps:[{t:0}],last:{}}
+          };
+          const store=()=>{const k={};return {getItem:n=>k[n]??null,setItem(n,v){k[n]=String(v);},removeItem(n){delete k[n];}};};
+          class Thing{get src(){return "";}set src(_){}get innerHTML(){return "";}set innerHTML(_){}}
+          const world={
+            console,URL,Response,ReadableStream,TextEncoder,TextDecoder,DOMException,AbortSignal,atob,Uint8Array,Date,setTimeout,Intl,WeakMap,
+            setInterval(){},history:{pushState(){},replaceState(){}},localStorage:store(),sessionStorage:store(),name:"",
+            HTMLImageElement:class extends Thing{},Element:class extends Thing{},HTMLFormElement:class{},
+            CanvasRenderingContext2D:class{getImageData(){}},location:{reload(){}},
+            document:{documentElement:{lang:"en"},addEventListener(){}},
+            fetch:async url=>new Response(JSON.stringify(String(url).includes("-more")?{actions:{}}:data))
+          };
+          world.globalThis=world.self=world;
+          world.origin="http://demo";
+          vm.createContext(world);
+          vm.runInContext(source,world);
+          await world.ALONE.open();
+          await world.fetch("/api/plans",{method:"POST",body:JSON.stringify({key:"k",fields:{title:"T",body:"[a [Guide](https://example.org)"}})});
+          const detail=await (await world.fetch("/api/plans/1")).json();
+          await new Promise((d,f)=>process.stdout.write(JSON.stringify(detail.html)+"\n",e=>e?f(e):d()));
+          process.exit(0);
+        """
+        run = subprocess.run([shutil.which("node"), "--input-type=module", "-e", script, str(ROOT/"demo/page/alone.js")],
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(json.loads(run.stdout), '<p>[a <a href="https://example.org" rel="noreferrer">Guide</a></p>')
 
 
 class HistoryTests(unittest.TestCase):
@@ -416,6 +601,211 @@ class GatewaySyncTests(unittest.TestCase):
                 next(self.gateway.stream("owner","history",bad))
         with self.assertRaises(Problem):
             next(self.gateway.stream("other","history",params))
+
+    def test_shift_form_probes_installed_codex_without_app_server(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder)/"hub.sqlite3")
+            handler = SimpleNamespace(server=SimpleNamespace(store=store))
+            done = subprocess.CompletedProcess([], 0)
+            for error in (FileNotFoundError, ConnectionRefusedError):
+                with (patch.object(shifts, "offered", return_value=True),
+                      patch.object(seat, "alive", return_value=True),
+                      patch.object(accounts, "connect", side_effect=error),
+                      patch.object(accounts, "find", return_value=Path("/srv/bin/codex")),
+                      patch.object(accounts.subprocess, "run", return_value=done) as run):
+                    info = OwnerHandler.shift(handler, {"target": "host", "op": "form"})
+                self.assertEqual(info["signedIn"], "Signed in", error)
+                self.assertEqual(run.call_args.args[0], ["/srv/bin/codex", "login", "status"])
+
+    def test_call_stops_on_time_even_during_pings(self):
+        stream = io.BytesIO(b"\x89\x00"*10)
+        sock = Mock()
+        sock.gettimeout.return_value = 5
+        client = transport.Client(sock, stream)
+        clock = [10]
+        def sent(frame):
+            if frame[0] == 0x8a:
+                clock[0] += 4
+        sock.sendall.side_effect = sent
+        with patch.object(transport.time, "monotonic", lambda: clock[0]), self.assertRaises(TimeoutError):
+            client.call("test", {})
+        self.assertEqual(stream.tell(), 4)
+        sock.settimeout.assert_called_with(5)
+
+    def test_call_uses_one_budget_across_notifications_and_short_reads(self):
+        for patience in (None, 60):
+            with self.subTest(patience=patience):
+                budget = patience or 8
+                sock = Mock()
+                sock.gettimeout.return_value = 5
+                clock, waits = [100], []
+                note, reply = b'{"method":"update"}', b'{"id":1,"result":{"ok":true}}'
+                frames = io.BytesIO(bytes([129, len(note)])+note+bytes([129, len(reply)])+reply)
+                def read(size):
+                    waits.append(sock.settimeout.call_args.args[0] if sock.settimeout.called else 5)
+                    if len(waits) == 2:
+                        clock[0] += budget-3
+                    if len(waits) == 4:
+                        clock[0] += 2
+                        size = 1
+                    return frames.read(size)
+                client = transport.Client(sock, Mock(read=read))
+                client.capture, client.patience = True, patience
+                with patch.object(transport.time, "monotonic", lambda: clock[0]):
+                    self.assertEqual(client.call("test", {}), {"ok": True})
+                self.assertEqual(waits, [budget, budget, 3, 3, 1])
+                sock.settimeout.assert_called_with(5)
+                self.assertEqual(client.next_event(0), {"method": "update"})
+
+    def test_only_a_rejection_means_nothing_started(self):
+        for fields, error in (({}, ValueError), ({"result": None}, ValueError), ({"result": []}, ValueError),
+                              ({"error": None}, ValueError), ({"error": {}, "result": {}}, ValueError),
+                              ({"error": {"code": -1, "message": "no"}}, transport.Refused)):
+            data = json.dumps({"id": 1, **fields}).encode()
+            client = transport.Client(Mock(), io.BytesIO(bytes([129, len(data)])+data))
+            with self.subTest(fields=fields), self.assertRaises(error):
+                client.call("thread/start", {})
+
+    def test_control_frames_share_the_original_wait_deadline(self):
+        stream = io.BytesIO(b"\x89\x02hi\x8a\x00")
+        client = transport.Client(Mock(), stream)
+        with patch.object(transport.time, "monotonic", side_effect=[10, 10, 11, 11, 12, 12]), \
+                patch.object(transport.select, "select", side_effect=[([client.sock], [], []), ([client.sock], [], []), ([], [], [])]) as wait:
+            self.assertIsNone(client.next_event(4))
+        self.assertEqual([call.args[-1] for call in wait.call_args_list], [4, 3, 2])
+        client.sock.sendall.assert_called_once()
+        pong = client.sock.sendall.call_args.args[0]
+        self.assertEqual(pong[:2], b"\x8a\x82")
+        self.assertEqual(bytes(a ^ b for a, b in zip(pong[2:4], pong[6:])), b"hi")
+
+    def test_next_event_handles_ping_and_pong_without_blocking(self):
+        a, b = socket.socketpair()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        a.settimeout(0.1)
+        reader, peer = a.makefile("rb", buffering=0), b.makefile("rb", buffering=0)
+        self.addCleanup(reader.close)
+        self.addCleanup(peer.close)
+        client = transport.Client(a, reader)
+        b.sendall(bytes([0x89, 2]) + b"hi")
+        self.assertIsNone(client.next_event(0))
+        pong = peer.read(8)
+        self.assertEqual(pong[:2], b"\x8a\x82")
+        self.assertEqual(bytes(x ^ pong[2 + i % 4] for i, x in enumerate(pong[6:])), b"hi")
+        b.sendall(b"\x8a\x00")
+        self.assertIsNone(client.next_event(0))
+        b.sendall(bytes([0x89, 1]) + b"x")
+        waits, ticks = [], iter([10.0, 10.0, 11.5, 11.5])
+        def fake_select(r, w, x, timeout=None):
+            waits.append(timeout)
+            return ([a], [], []) if len(waits) == 1 else ([], [], [])
+        with patch.object(transport.time, "monotonic", side_effect=ticks), patch.object(transport.select, "select", side_effect=fake_select):
+            got = client.next_event(4)
+        self.assertIsNone(got)
+        self.assertEqual(waits, [4.0, 2.5])
+        self.assertEqual(peer.read(7)[:2], b"\x8a\x81")
+        raw = json.dumps({"method": "ok"}).encode()
+        b.sendall(bytes([0x89, 0]) + bytes([0x81, len(raw)]) + raw)
+        with patch.object(transport.time, "monotonic", side_effect=iter([20.0, 20.0, 20.1, 20.1])):
+            got = client.next_event(4)
+        self.assertEqual(got, {"method": "ok"})
+        self.assertEqual(peer.read(6)[:2], b"\x8a\x80")
+        p1, p2 = b'{"method":', b'"frag"}'
+        b.sendall(bytes([0x01, len(p1)]) + p1 + bytes([0x89, 0]) + bytes([0x80, len(p2)]) + p2)
+        self.assertEqual(client.next_event(0), {"method": "frag"})
+        self.assertEqual(peer.read(6)[:2], b"\x8a\x80")
+
+    def test_buffered_stdin_does_not_strand_second_approval_answer(self):
+        r, w = os.pipe()
+        writer = os.fdopen(w, "wb", 0)
+        self.addCleanup(writer.close)
+        stdin = io.TextIOWrapper(io.BufferedReader(io.FileIO(r, "rb")))
+        self.addCleanup(stdin.close)
+        sock, peer = socket.socketpair()
+        self.addCleanup(sock.close)
+        self.addCleanup(peer.close)
+        client = Mock(sock=sock, pending=[])
+        req = decisions.Requests(THREAD, lambda: THREAD)
+        def permit(ident, cmd):
+            return req.add({"id": ident, "method": "item/commandExecution/requestApproval",
+                            "params": {"threadId": THREAD, "turnId": "t1", "command": cmd, "cwd": "/tmp"}})["request"]["key"]
+        k1, k2 = permit(1, "echo one"), permit(2, "echo two")
+        writer.write((json.dumps({"key": k1, "value": "accept"}) + "\n" + json.dumps({"key": k2, "value": "decline"}) + "\n").encode())
+        real_select = select.select
+        with patch.object(decisions.sys, "stdin", stdin), patch.object(decisions.select, "select", lambda *a: real_select(*a[:3], 0)):
+            self.assertEqual(req.next(client, "t1"), {"answerResult": {"submitted": k1}})
+            self.assertEqual(req.next(client, "t1"), {"answerResult": {"submitted": k2}})
+            k3 = permit(3, "echo three")
+            part = (json.dumps({"key": k3, "value": "accept"}) + "\n").encode()
+            writer.write(part[:10])
+            self.assertIsNone(req.next(client, "t1"))
+            writer.write(part[10:])
+            self.assertEqual(req.next(client, "t1"), {"answerResult": {"submitted": k3}})
+            self.assertIsNone(req.next(client, "t1"))
+            writer.close()
+            self.assertEqual(req.next(client, "t1"), {"method": "thread/closed", "params": {"threadId": THREAD}})
+        self.assertEqual([c.args[0] for c in client.send.call_args_list],
+                         [{"id": 1, "result": {"decision": "accept"}}, {"id": 2, "result": {"decision": "decline"}},
+                          {"id": 3, "result": {"decision": "accept"}}])
+        oversized = decisions.Requests(THREAD, lambda: THREAD)
+        oversized.stdin.buf.extend(b"x" * 4097)
+        with self.assertRaises(ValueError):
+            oversized.next(client, "t1")
+
+    def test_worker_initial_read_is_chunked_and_keeps_queued_answers(self):
+        r, w = os.pipe()
+        writer = os.fdopen(w, "wb", 0)
+        self.addCleanup(writer.close)
+        stdin = io.TextIOWrapper(io.BufferedReader(io.FileIO(r, "rb")))
+        self.addCleanup(stdin.close)
+        stdout = io.TextIOWrapper(io.BytesIO())
+        self.addCleanup(stdout.close)
+        sock, peer = socket.socketpair()
+        self.addCleanup(sock.close)
+        self.addCleanup(peer.close)
+        client = Mock(sock=sock, pending=[])
+        req = decisions.Requests(THREAD, lambda: THREAD)
+        k1 = req.add({"id": 1, "method": "item/commandExecution/requestApproval",
+                      "params": {"threadId": THREAD, "turnId": "t1", "command": "echo one", "cwd": "/tmp"}})["request"]["key"]
+        k2 = req.add({"id": 2, "method": "item/commandExecution/requestApproval",
+                      "params": {"threadId": THREAD, "turnId": "t1", "command": "echo two", "cwd": "/tmp"}})["request"]["key"]
+        writer.write((json.dumps({"action": "watch"}) + "\n" + json.dumps({"key": k1, "value": "accept"}) + "\n").encode())
+        seen, real_select = [], select.select
+        def fake_exchange(payload, **kwargs):
+            self.assertIs(decisions.Requests(THREAD, lambda: THREAD, kwargs["stdin"]).stdin, kwargs["stdin"])
+            req.stdin = kwargs["stdin"]
+            self.assertIn(k1.encode(), req.stdin.buf)
+            writer.write((json.dumps({"key": k2, "value": "decline"}) + "\n").encode())
+            with patch.object(decisions.select, "select", lambda *a: real_select(*a[:3], 0)):
+                seen.append((payload, req.next(client, "t1"), req.next(client, "t1")))
+            return iter(())
+        with (patch.object(session, "exchange", fake_exchange), patch.object(sys, "stdin", stdin),
+              patch.object(sys, "stdout", stdout), patch("signal.signal")):
+            runpy.run_module("controller", run_name="__main__")
+        self.assertEqual(seen, [({"action": "watch"}, {"answerResult": {"submitted": k1}}, {"answerResult": {"submitted": k2}})])
+        class CountingRaw(io.RawIOBase):
+            def __init__(self, data):
+                self.data, self.pos, self.reads = data, 0, 0
+            def readable(self):
+                return True
+            def readinto(self, b):
+                self.reads += 1
+                n = min(len(b), len(self.data) - self.pos)
+                b[:n] = self.data[self.pos:self.pos+n]
+                self.pos += n
+                return n
+        raw = CountingRaw(json.dumps({"text": "x" * 200000}).encode() + b"\n")
+        big_in = io.TextIOWrapper(io.BufferedReader(raw))
+        self.addCleanup(big_in.close)
+        got = []
+        def capture(payload, **kwargs):
+            got.append((len(payload["text"]), bytes(kwargs["stdin"].buf)))
+            return iter(())
+        with (patch.object(session, "exchange", capture), patch.object(sys, "stdin", big_in),
+              patch.object(sys, "stdout", stdout), patch("signal.signal")):
+            runpy.run_module("controller", run_name="__main__")
+        self.assertEqual(got, [(200000, b"")])
+        self.assertLessEqual(raw.reads, 10)
 
 
 if __name__ == "__main__":

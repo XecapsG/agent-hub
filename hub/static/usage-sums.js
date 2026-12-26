@@ -53,6 +53,7 @@ function channel(data,maker,key,marks){
   const source=data.sources[maker],full=key==="all",from=marks[0],now=data.now,earlier=from-(now-from),last=marks.length-2;
   // Read at least twice and since then: only so a project without use is a true 0.
   if(!source?.at||!full&&!(source.samples>=2&&source.at>from))return null;
+  const stopped=!!source.unavailable||source.at>now+30||!source.manual&&now-source.at>600;
   const split=!!source.again,projects=new Map();
   const project=name=>{
     if(!projects.has(name))projects.set(name,{name,title:data.spaces?.[name]?.title||(name===LOOSE?tr`No project`:name),space:data.spaces?.[name]?.id||"",...empty(),columns:Array(last+1).fill(0)});
@@ -75,21 +76,21 @@ function channel(data,maker,key,marks){
   const sum=name=>list.map(p=>p[name]).reduce(plus,0);
   return {maker,split,projects:list,value:sum("value"),again:sum("again"),calls:sum("calls"),context:sum("context"),was:sum("was"),
     // The time before is only compared when all of it was recorded.
-    compared:!full&&!source.manual&&!source.filling&&source.since<=earlier&&sum("was")>0,
+    compared:!full&&!stopped&&!source.manual&&!source.filling&&!(source.gap>earlier)&&source.since<=earlier&&sum("was")>0,
     late:!full&&!source.manual&&source.since>from,
-    stopped:!!source.unavailable||!source.manual&&now-source.at>600};
+    stopped,incomplete:stopped||!!source.filling||source.gap>from};
 }
 export function period(data,key){
   const starts=Object.values(data.hours||{}).flatMap(v=>Object.values(v)).flatMap(rows=>rows.length?[rows[0][0]]:[]);
   const marks=edges(key,data.now,Math.min(data.now,...starts)),all=makers.map(k=>channel(data,k,key,marks));
   return {key,marks,from:marks[0],now:data.now,channels:all.filter(c=>c?.value),
-    idle:all.filter(c=>c&&!c.value).map(c=>c.maker),unknown:makers.filter((k,i)=>!all[i])};
+    idle:all.filter(c=>c&&!c.value&&!c.incomplete).map(c=>c.maker),unknown:makers.filter((k,i)=>!all[i]||!all[i].value&&all[i].incomplete)};
 }
 
 // How long the rest of an account lasts at the speed seen since the last fixed point. Percentages of the maker, no Token.
 export function forecast(limit,now){
   const w=limit?.windows?.find(w=>w.label==="7 days");
-  if(!w||limit.unavailable||limit.manual||now-limit.at>600||!(w.reset>now))return null;
+  if(!w||limit.unavailable||limit.manual||limit.at>now+30||now-limit.at>600||!(w.reset>now))return null;
   const seen=limit.at-w.baseAt,grown=w.used-w.baseUsed,left=100-w.used;
   const lasts=seen>=2*HOUR&&grown>=3?left/grown*seen:null;
   return {left,seen,reset:w.reset-now,lasts,short:lasts!=null&&lasts<w.reset-now};

@@ -172,7 +172,7 @@ def api(store, cfg, actor, method, path, body):
         return alignment.route(store, cfg, method, path)
     if path.startswith("/api/overview"):
         from . import overview
-        return overview.route(store, cfg, method, path)
+        return overview.route(store, cfg, method, path, body.get("have"))
     if path == "/api/pet" and method == "GET":
         return client.status(store)
     if path == "/api/client" and method == "GET":
@@ -503,11 +503,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.stream(file, mime)
                 return
             if self.command == "GET" and path in client.FILES:
-                name, mime = client.FILES[path]
                 try:
-                    self.stream((client.folder(self.server.store)/name).open("rb"), mime)
-                except FileNotFoundError:
+                    file, mime = client.download(self.server.store, path)
+                except OSError:
                     raise Problem(404, "The installer is not here yet.") from None
+                self.stream(file, mime)
                 return
             if self.command == "GET" and path == "/api/health/sessions":
                 query = parse_qsl(urlsplit(self.path).query, keep_blank_values=True, max_num_fields=5)

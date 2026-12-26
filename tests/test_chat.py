@@ -24,7 +24,7 @@ STUBS = {
     "ui.js": 'export const api=async()=>({}),ago=()=>"",answer=async p=>(await p).json(),esc=s=>s,reading=()=>"";',
     "targets.js": "export const targets=globalThis.__targets;",
     "rules.js": 'export const agentFor=id=>globalThis.__agent[id]||"Claude",linkFor=()=>({there:true,link:"idle",text:""}),'
-                "observeSession=(id,d)=>{if(d?.agent)globalThis.__agent[id]=d.agent;},paintSessions=()=>{};",
+                "observeSession=(id,d)=>{if(d?.agent)globalThis.__agent[id]=d.agent;},paintSessions=()=>{},standingIn=()=>false;",
     "timeline.js": "export const timeline=()=>({rename(){},working(){},began(){},page(){},live(){},nearEnd:()=>true,clear(){},scroll(){},accepted(){}});",
     "thumbs.js": "export const showPictures=()=>{},thumbs=()=>({known:new Set()});",
     "attention.js": "export const decisions=()=>({reset(){},update(){}});",
@@ -41,7 +41,7 @@ export function picker(form,panel,hint,controls,transfer){
   return {
     update(){},has:()=>state.has,undecided:()=>false,loading:()=>false,forget(){},
     list:()=>state.list,look:()=>({raw:false,edge:512}),pending:()=>false,settled:async()=>"",
-    whole:()=>true,references:()=>[],values:()=>state.values,files:()=>state.files,
+    canReload:()=>!state.pending,whole:()=>true,references:()=>[],values:()=>state.values,files:()=>state.files,
     accepted(){state.has=false;state.values=[];state.files=[];state.list=[];controls();}
   };
 }""",
@@ -56,7 +56,7 @@ export function picker(form,panel,hint,controls,transfer){
       Promise.resolve().then(()=>images.restore(before.files,[]));
     }
   }
-  return {save(){log.saved.push(number.get());},sent(){log.saved.push("sent:"+number.get());}};
+  return {filesKept:()=>globalThis.__pickers[place.slice(5)]?.safe,save(){log.saved.push(number.get());},sent(){log.saved.push("sent:"+number.get());}};
 }""",
     "lane.js": "export const stream=(route,opts)=>globalThis.__watch(route,opts);",
 }
@@ -119,6 +119,7 @@ HARNESS = """export function setup(targets){
   const fire=map=>(type,ev={type})=>{for(const fn of map.get(type)||[])fn(ev);};
   const bar=mkEl("div");bar.hidden=true;
   globalThis.document={
+    documentElement:{lang:"zh",dataset:{}},
     hidden:false,
     addEventListener:listen(docListeners),
     dispatchEvent:ev=>fire(docListeners)(ev.type,ev),
@@ -209,17 +210,138 @@ class ChatPageTests(unittest.TestCase):
             for name in ("chat.js", "shift.js", "uploads.js", *(("media.js",) if real_media else ())):
                 shutil.copy(STATIC/name, base/name)
             (base/"package.json").write_text('{"type":"module"}')
-            page_words(base)
             for name, content in STUBS.items():
                 if real_media and name == "media.js":
                     continue
                 (base/name).write_text(content)
+            page_words(base)
             (base/"harness.mjs").write_text(HARNESS)
             (base/"run.mjs").write_text(script)
             run = subprocess.run([shutil.which("node"), "run.mjs", json.dumps(targets or [{"id": "host", "name": "Host", "kind": "controller", "about": "", "ai": ""}])],
                                  cwd=base, capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stderr)
             return json.loads(run.stdout)
+
+    def test_retry_advice_follows_the_seat_that_answered_status(self):
+        out = self.run_chat("""
+import {setup} from "./harness.mjs";
+const env=setup(JSON.parse(process.argv[2]));
+document.documentElement.lang="en";
+env.autoMs.add(500);
+let standing=false,seq=0;
+const sends=[];
+globalThis.fetch=async(url,opts)=>{
+  if(url.endsWith("/status"))return env.json({agent:"Codex",standing,binding:"one",boot:"a",state:"idle",
+    ticket:"t"+(++seq),models:{},canSteer:true});
+  const {ticket,request}=JSON.parse(opts.body);
+  sends.push({ticket,request});
+  if(sends.length===5)return env.ndjson({accepted:true,turn:"m7"});
+  if(sends.length%2)return env.ndjson();
+  return new Response("",{status:409});
+};
+const {startChats,chat}=await import("./chat.js");
+startChats();await env.flush();
+const panel=chat(),text=panel.querySelector("textarea"),form=panel.querySelector("form");
+text.value="first";text.oninput();
+await form.onsubmit();await env.flush();
+const warning=panel.querySelector(".chat-info").textContent;
+const attempts=new Set(sends.map(s=>s.ticket)).size;
+// A stand-in on the seat that logs requests can confirm the same send on a new ticket.
+standing=true;env.fireWin("online");await env.flush();
+text.value="";text.oninput();text.value="second";text.oninput();
+await form.onsubmit();await env.flush();
+console.log(JSON.stringify({warning,attempts,second:sends.slice(2),left:text.value}));
+""")
+        self.assertIn("check in the codex app", out["warning"].lower())
+        self.assertEqual(out["attempts"], 1)
+        self.assertEqual(len({s["request"] for s in out["second"]}), 1)
+        self.assertEqual(len({s["ticket"] for s in out["second"]}), 2)
+        self.assertEqual(out["left"], "")
+
+    def test_boot_change_reopens_a_watch_even_before_the_old_stream_ends(self):
+        out = self.run_chat("""
+import {setup} from "./harness.mjs";
+const env=setup(JSON.parse(process.argv[2]));
+let boot="a";
+globalThis.fetch=async()=>env.json({agent:"Claude",binding:"one",boot,state:"idle",ticket:boot,models:{}});
+const {startChats}=await import("./chat.js");
+startChats();await env.flush();
+env.fireWin("online");await env.flush();
+boot="b";env.fireWin("online");await env.flush();
+console.log(JSON.stringify(env.watches.map(w=>[w.body.ticket,w.aborted])));
+""")
+        self.assertEqual(out, [["a", True], ["b", False]])
+
+    def test_disjoint_watch_page_resets_links_and_earlier_cursor(self):
+        with patch.dict(STUBS, {
+            "timeline.js": (STATIC/"timeline.js").read_text(),
+            "pieces.js": "export const pieces=log=>({arrange:m=>log.ids=[...m.keys()].sort(),clear(){}});",
+            "ui.js": STUBS["ui.js"]+"export const explainTerms=()=>null;",
+            "media.js": STUBS["media.js"]+"export const words=s=>s,richText=()=>{};",
+            "shown.js": "export const other=()=>'',ownFirst=s=>s,ownRest=s=>s,whenShown=()=>{};",
+        }):
+            out = self.run_chat("""
+import {setup} from "./harness.mjs";
+setup(JSON.parse(process.argv[2]));
+globalThis.cancelAnimationFrame=()=>{};
+const {timeline}=await import("./timeline.js");
+const log=document.createElement("div"),older={dataset:{}};
+Object.assign(log,{scrollTop:0,clientHeight:200,scrollHeight:200,getBoundingClientRect:()=>({top:0}),insertBefore(){}});
+const feed=timeline(log,older);
+const page=(ids,cursor,prepend=false)=>{
+  feed.page({turns:ids.map(id=>({id,messages:[]})),cursor},prepend);
+  return [log.ids,older.dataset.cursor,!!log.dataset.paged];
+};
+page([3,4],"c3");
+page([1,2],"c1",true);
+const overlap=page([4,5],"c4");
+const wake=page([8,9],"c8");
+const earlier=page([6,7],"c6",true);
+console.log(JSON.stringify({overlap,wake,earlier}));
+""")
+        self.assertEqual(out, {"overlap": [[1, 2, 3, 4, 5], "c1", True], "wake": [[8, 9], "c8", False],
+                               "earlier": [[6, 7, 8, 9], "c6", True]})
+
+    def test_changed_send_uploads_a_fresh_copy_only_after_already(self):
+        out = self.run_chat("""
+import {setup} from "./harness.mjs";
+const env=setup(JSON.parse(process.argv[2]));
+env.autoMs.add(1000);
+let ticket=0;
+const sent=[],uploaded=[];
+globalThis.fetch=async(url,opts)=>{
+  if(url.endsWith("/status"))return env.json({agent:"Claude",binding:"one",boot:"a",state:"idle",media:true,
+    ticket:"t"+(++ticket),models:{},canSteer:true});
+  sent.push(JSON.parse(opts.body));
+  return sent.length===1?env.ndjson({already:true,error:"First sent"}):env.ndjson({accepted:true,turn:"m1"});
+};
+globalThis.XMLHttpRequest=class{
+  constructor(){this.upload={};}
+  open(){} setRequestHeader(){}
+  send(file){
+    uploaded.push(file.name);
+    this.responseText=JSON.stringify({name:file.name,id:"upload"+uploaded.length});
+    this.status=200;this.onload();this.onloadend();
+  }
+};
+const {startChats,chat}=await import("./chat.js");
+startChats();await env.flush();
+const panel=chat(),form=panel.querySelector("form"),input=form.querySelector("input[type=file]"),text=panel.querySelector("textarea");
+input.files=[{name:"doc.pdf",type:"application/pdf",size:3,lastModified:1}];
+await input.onchange();await env.flush();
+text.value="edited";text.oninput();
+globalThis.__drafts["chat/host"].number.set("first");
+await form.onsubmit();await env.flush();
+const before=[sent.length,text.value];
+await form.onsubmit();await env.flush();
+console.log(JSON.stringify({uploaded,before,files:sent.map(b=>b.files),numbers:sent.map(b=>b.request),left:text.value}));
+""", real_media=True)
+        self.assertEqual(out["before"], [1, "edited"])
+        self.assertEqual(out["uploaded"], ["doc.pdf", "doc.pdf"])
+        self.assertEqual(out["files"], [["upload1"], ["upload2"]])
+        self.assertEqual(out["numbers"][0], "first")
+        self.assertNotEqual(out["numbers"][1], "first")
+        self.assertEqual(out["left"], "")
 
     def test_clearing_composer_resets_request_id(self):
         out = self.run_chat("""
@@ -605,6 +727,240 @@ console.log(JSON.stringify({asked,started,statusAfterRepeat:statusCount}));
         self.assertEqual(out["asked"], {"models": ["codex"], "model": "codex", "efforts": [], "effort": "", "statusCount": 2})
         self.assertEqual(out["started"], {"models": ["gpt-5.4"], "model": "gpt-5.4", "efforts": ["high"], "effort": "high", "statusCount": 3})
         self.assertEqual(out["statusAfterRepeat"], 3)
+
+    def test_replaced_chat_can_reload_with_saved_attachments_only(self):
+        page = (STATIC/"ultra.js").read_text()
+        blocked = page[page.index("function blocked("):page.index("// Unsent words are stored")]
+        out = self.run_chat("""
+import {setup} from "./harness.mjs";
+const env=setup(JSON.parse(process.argv[2]));
+let binding="one";
+globalThis.fetch=async()=>env.json({state:"idle",binding,agent:"Claude",boot:"a",ticket:"t",models:{},media:true});
+const chat=await import("./chat.js"), {attachmentsBlock}=chat;
+const replaced=new Set(), view={querySelector:()=>null}, tr=()=>"wait", lower=s=>s.toLowerCase();
+document.addEventListener("replaced",e=>replaced.add(e.detail));
+chat.startChats();await env.flush();
+const panel=chat.chat(),unsent=()=>[panel],picker=globalThis.__pickers.host;
+panel.querySelector("#mic").getAttribute=()=>"false";
+panel.querySelector(".attachment-tray").childElementCount=1;
+picker.has=true;picker.safe=true;picker.controls();
+""" + blocked + """
+const answers=[!!blocked()];
+binding="two";env.fireWin("online");await env.flush();
+answers.push(!!blocked());
+picker.safe=false;answers.push(!!blocked());
+picker.safe=true;picker.pending=true;answers.push(!!blocked());
+console.log(JSON.stringify(answers));
+""")
+        self.assertEqual(out, [True, False, True, True])
+
+    def test_replaced_session_cancels_waiting_and_inflight_uploads(self):
+        out = self.run_chat("""
+import {setup} from "./harness.mjs";
+const env=setup(JSON.parse(process.argv[2]));
+document.documentElement.lang="en";
+const origCreate=document.createElement;
+document.createElement=tag=>{
+  const el=origCreate(tag);
+  el.append=function(...a){this.children.push(...a);};
+  el.replaceChildren=function(...a){this.children=a;};
+  return el;
+};
+let tSeq=0;
+const bindings={wait:"b1",flight:"b1",conflict:"b1",hidden:"b1"};
+globalThis.fetch=async(url,opts)=>{
+  const body=JSON.parse(opts.body);
+  if(url==="/controller/status"){
+    return env.json({state:"idle",binding:bindings[body.target],boot:"1",ticket:"t"+(++tSeq),agent:"Claude",
+      models:{"claude-opus-5-6":{label:"Opus",levels:["high"]}},standing:true,model:"claude-opus-5-6",effort:"high",
+      waiting:false,canSteer:true,canStop:true,media:true,lazy:true});
+  }
+  throw new Error(url);
+};
+const xhrs=[];
+globalThis.XMLHttpRequest=class{
+  constructor(){this.headers={};this.upload={};this.aborted=false;}
+  open(){}
+  setRequestHeader(k,v){this.headers[k]=v;}
+  abort(){this.aborted=true;this.onloadend?.();this.onabort?.();}
+  send(){xhrs.push(this);}
+  respond(status,body){
+    if(this.aborted)return;
+    this.status=status;this.responseText=JSON.stringify(body);
+    this.onloadend?.();this.onload?.();
+  }
+};
+const {startChats,chat}=await import("./chat.js");
+startChats();
+await env.flush();
+
+const wire=id=>{
+  const form=chat(id).querySelector("form");
+  const tray=form.querySelector(".attachment-tray"),input=form.querySelector("input[type=file]");
+  tray.append=function(...a){this.children.push(...a);};
+  tray.replaceChildren=function(...a){this.children=a;};
+  return {tray,input,row:()=>tray.children[0]};
+};
+const wWait=wire("wait"),wFlight=wire("flight"),wConflict=wire("conflict"),wHidden=wire("hidden");
+
+// 1. Offline upload waiting for a ticket cancels immediately when the session is replaced.
+env.fireWin("offline");
+await env.flush();
+wWait.input.files=[{name:"wait.pdf",type:"application/pdf",size:100,lastModified:1}];
+await wWait.input.onchange();
+await env.flush();
+const waitingHadTimer=env.hasTimer(1000);
+bindings.wait="b2";
+env.fireTimer(3000);
+await env.flush();
+const waitRow=wWait.row();
+const waitAfter={
+  waitingHadTimer,
+  hasTimer1000:env.hasTimer(1000),
+  failed:"failed" in waitRow.dataset,
+  barHidden:waitRow.children.find(c=>c.tag==="progress").hidden,
+  name:waitRow.children.find(c=>c.tag==="b").textContent,
+};
+// Clicking Retry on a failed upload after replacement must not re-enter the wait loop.
+waitRow.children.find(c=>c.tag==="button"&&c.textContent==="Retry").onclick();
+await env.flush();
+const waitAfterRetry={
+  hasTimer1000:env.hasTimer(1000),
+  failed:"failed" in wWait.row().dataset,
+  barHidden:wWait.row().children.find(c=>c.tag==="progress").hidden,
+};
+
+// 2. XHR in flight is aborted when status() observes a replaced binding.
+wFlight.input.files=[{name:"flight.pdf",type:"application/pdf",size:200,lastModified:2}];
+await wFlight.input.onchange();
+await env.flush();
+const flightXhr=xhrs.find(x=>x.headers["X-Target"]==="flight");
+bindings.flight="b2";
+env.fireTimer(120000);
+await env.flush();
+const flightRow=wFlight.row();
+const flightAfter={
+  xhrAborted:flightXhr.aborted,
+  hasTimer1000:env.hasTimer(1000),
+  failed:"failed" in flightRow.dataset,
+  barHidden:flightRow.children.find(c=>c.tag==="progress").hidden,
+  name:flightRow.children.find(c=>c.tag==="b").textContent,
+};
+
+// 3. XHR failing with 409 triggers renew(), discovers the replaced binding, and stops without looping.
+wConflict.input.files=[{name:"conflict.pdf",type:"application/pdf",size:300,lastModified:3}];
+await wConflict.input.onchange();
+await env.flush();
+const conflictXhr=xhrs.find(x=>x.headers["X-Target"]==="conflict");
+bindings.conflict="b2";
+conflictXhr.respond(409,{error:"Please connect again."});
+await env.flush();
+const conflictRow=wConflict.row();
+const conflictAfter={
+  hasTimer1000:env.hasTimer(1000),
+  failed:"failed" in conflictRow.dataset,
+  barHidden:conflictRow.children.find(c=>c.tag==="progress").hidden,
+  name:conflictRow.children.find(c=>c.tag==="b").textContent,
+};
+
+// 4. Hidden tab: XHR failing with 409 calls renew() directly, sees binding changed, marks stale and stops without retrying.
+wHidden.input.files=[{name:"hidden.pdf",type:"application/pdf",size:400,lastModified:4}];
+await wHidden.input.onchange();
+await env.flush();
+const hiddenXhr=xhrs.find(x=>x.headers["X-Target"]==="hidden");
+document.hidden=true;
+env.fireDoc("visibilitychange");
+await env.flush();
+bindings.hidden="b2";
+hiddenXhr.respond(409,{error:"Please connect again."});
+await env.flush();
+const hiddenRow=wHidden.row();
+const hiddenAfter={
+  xhrCount:xhrs.filter(x=>x.headers["X-Target"]==="hidden").length,
+  hasTimer1000:env.hasTimer(1000),
+  failed:"failed" in hiddenRow.dataset,
+  barHidden:hiddenRow.children.find(c=>c.tag==="progress").hidden,
+  name:hiddenRow.children.find(c=>c.tag==="b").textContent,
+  presenceState:chat("hidden").querySelector("#presence").dataset.state,
+};
+console.log(JSON.stringify({waitAfter,waitAfterRetry,flightAfter,conflictAfter,hiddenAfter}));
+""", targets=[{"id": t, "name": t, "kind": "controller", "about": "", "ai": ""} for t in ("wait", "flight", "conflict", "hidden")], real_media=True)
+        self.assertEqual(out["waitAfter"], {"waitingHadTimer": True, "hasTimer1000": False, "failed": True, "barHidden": True, "name": "wait.pdf"})
+        self.assertEqual(out["waitAfterRetry"], {"hasTimer1000": False, "failed": True, "barHidden": True})
+        self.assertEqual(out["flightAfter"], {"xhrAborted": True, "hasTimer1000": False, "failed": True, "barHidden": True, "name": "flight.pdf"})
+        self.assertEqual(out["conflictAfter"], {"hasTimer1000": False, "failed": True, "barHidden": True, "name": "conflict.pdf"})
+        self.assertEqual(out["hiddenAfter"], {"xhrCount": 1, "hasTimer1000": False, "failed": True, "barHidden": True, "name": "hidden.pdf", "presenceState": "offline"})
+
+    def test_upload_renews_expired_ticket_after_connection_reset(self):
+        out = self.run_chat("""
+import {setup} from "./harness.mjs";
+const env=setup(JSON.parse(process.argv[2]));
+let tSeq=0,statusCount=0;
+globalThis.fetch=async url=>{
+  if(url==="/controller/status"){
+    statusCount++;
+    return env.json({state:"idle",binding:"b1",boot:"1",ticket:"t"+(++tSeq),agent:"Claude",
+      models:{"claude-opus-5-6":{label:"Opus",levels:["high"]}},standing:true,model:"claude-opus-5-6",effort:"high",
+      waiting:false,canSteer:true,canStop:true,media:true,lazy:true});
+  }
+  throw new Error(url);
+};
+const xhrTickets=[];
+globalThis.XMLHttpRequest=class{
+  constructor(){this.headers={};this.upload={};}
+  open(){}
+  setRequestHeader(k,v){this.headers[k]=v;}
+  abort(){this.aborted=true;this.onloadend?.();this.onabort?.();}
+  send(){
+    const ticket=this.headers["X-Ticket"];
+    xhrTickets.push(ticket);
+    queueMicrotask(()=>{
+      if(this.aborted)return;
+      if(ticket==="t2"){
+        this.status=200;this.responseText='{"id":"abcdef0123456789","name":"big.bin"}';
+        this.onloadend?.();this.onload?.();
+      }else{
+        this.onloadend?.();this.onerror?.();
+      }
+    });
+  }
+};
+const {startChats}=await import("./chat.js");
+startChats();
+await env.flush();
+let res=null,err="";
+const pending=globalThis.__pickers.host.transfer({name:"big.bin",size:50_000_000},new AbortController().signal,()=>{})
+  .then(r=>{res=r;},e=>{err=e.message;});
+await env.flush();
+const hadBackoff=env.hasTimer(2000);
+for(const ms of [2000,4000,6000]){env.fireTimer(ms);await env.flush();}
+await pending;
+
+// Aborting during the err.lost backoff cancels immediately without calling renew().
+const {sender}=await import("./uploads.js");
+let renewed=0;
+globalThis.XMLHttpRequest=class{
+  constructor(){this.headers={};this.upload={};}
+  open(){}
+  setRequestHeader(k,v){this.headers[k]=v;}
+  abort(){this.aborted=true;this.onloadend?.();this.onabort?.();}
+  send(){queueMicrotask(()=>{if(!this.aborted){this.onloadend?.();this.onerror?.();}});}
+};
+const ac=new AbortController();
+let cancelErr="";
+const abortRun=sender("host",()=>"stale",async()=>{renewed++;})({name:"big.bin",size:50_000_000},ac.signal,()=>{})
+  .catch(e=>{cancelErr=e.message;});
+await env.flush();
+const backoffBeforeAbort=env.hasTimer(2000);
+ac.abort();
+await abortRun;
+const backoffAfterAbort=env.hasTimer(2000);
+console.log(JSON.stringify({id:res?.id||null,err,xhrTickets,statusCount,hadBackoff,cancelErr,renewed,backoffBeforeAbort,backoffAfterAbort}));
+""")
+        self.assertEqual(out, {
+            "id": "abcdef0123456789", "err": "", "xhrTickets": ["t1", "t2"], "statusCount": 2, "hadBackoff": True,
+            "cancelErr": "Cancelled", "renewed": 0, "backoffBeforeAbort": True, "backoffAfterAbort": False,
+        })
 
 
 if __name__ == "__main__":

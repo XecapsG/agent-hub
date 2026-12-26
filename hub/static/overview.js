@@ -1,6 +1,6 @@
 // Tasks: where every project stands. One card per workspace, and its task list one tap further. Read-only.
 import {many,say,starter,tr} from "./lang.js";
-import {api,age,esc,when} from "./ui.js";
+import {api,age,esc,scrollStrip,when} from "./ui.js";
 import {decisionCounts} from "./attention.js";
 import {face} from "./faces.js";
 import {sayThis} from "./floating.js";
@@ -27,6 +27,8 @@ const makers=Object.fromEntries(providers.flatMap(p=>[[p.maker,p.name],[p.id,p.n
 
 const lists={},opened=new Set(),drawn=new WeakMap();
 let summary=null,failed="",query="",page=null,open=()=>{};
+// A lost connection keeps the last numbers for ten minutes, then they leave the button and the left list.
+const fresh=()=>!!summary&&seconds()-summary.at>=-30&&seconds()-summary.at<OLD;
 
 const seconds=()=>Date.now()/1000;
 const past=at=>{const n=seconds()-at;return n>=-30&&n<60?tr`just now`:age(at);};
@@ -50,12 +52,14 @@ const effort=(r,word=tr`Effort:`+" ")=>`<i class="ov-effort" data-level="${esc(r
 const tally=c=>{
   const levels={};
   for(const [k,n] of Object.entries(c.efforts)){const word=efforts[k]||tr`not stated`;levels[word]=(levels[word]||0)+n;}
-  return [c.total?tr`${c.total} working`:tr`Nobody is working`,...Object.entries(c.ais).map(([k,n])=>(makers[k]||tr`Other`)+" "+n),
+  const gaps=[c.partial&&tr`The worker list is incomplete`,c.unknown&&tr`Activity unknown for ${c.unknown}`,
+    c.other&&tr`${c.other} other active Codex ${many(c.other,"turn has","turns have")} no worker match`,c.omitted&&tr`${c.omitted} more ${many(c.omitted,"agent","agents")} omitted`].filter(Boolean);
+  return [c.total?tr`${c.total} working`:!gaps.length&&!c.told&&tr`Nobody is working`,...gaps,...Object.entries(c.ais).map(([k,n])=>(makers[k]||tr`Other`)+" "+n),
     c.total&&tr`Effort:`+" "+Object.entries(levels).map(([k,n])=>k+" "+n).join(tr`, `),c.told&&tr`${c.told} seen only on the task board`,c.idle&&tr`${c.idle} open but idle`].filter(Boolean).join(" · ");
 };
 // One line in the left list. It leads to the page of the workspace.
 export function crewLine(space,icon){
-  const c=summary&&seconds()-summary.at<OLD?summary.spaces.find(s=>s.space===space)?.crew:null;
+  const c=fresh()?summary.spaces.find(s=>s.space===space)?.crew:null;
   // When the helpers listed right below are all of them, the number says nothing new.
   return c&&c.total>helping(space)?`<button type="button" class="side-action" data-crew data-go="tasks/${esc(space)}" title="${esc(tally(c))}">${icon("list")}${tr`Working now`}<span class="push">${c.total}</span></button>`:"";
 }
@@ -66,9 +70,9 @@ const about={working:signs("sign"),quiet:signs("was"),done:t=>[ago(t.at,"done")]
 // Agents helping now: who a controller has opened in its own session. On its card, and below it in the left list.
 const SETTLED=1800;
 const HELPERS=document.documentElement.dataset.hub+"-helpers",folds=new Set((()=>{try{return JSON.parse(localStorage.getItem(HELPERS))||[];}catch{return [];}})());
-const help=seat=>summary&&seconds()-summary.at<OLD?summary.helpers?.[seat]:null;
+const help=seat=>fresh()?summary.helpers?.[seat]:null;
 const helpHead=h=>h.running?[tr`Agents helping now`,h.running]:[tr`Agents that helped today`,h.total];
-const helpState=r=>r.ended?["done",tr`Ended`]:r.sign&&seconds()-r.sign<OLD?["working",tr`Busy`]:["quiet",tr`Quiet`];
+const helpState=r=>r.ended?["done",tr`Ended`]:r.sign&&seconds()-r.sign>=-30&&seconds()-r.sign<OLD?["working",tr`Busy`]:["quiet",tr`Quiet`];
 const spaceOf=seat=>targets.find(t=>t.id===seat)?.parent||seat;
 // First what the helper works on, then who it is. One with several tasks opens the list.
 function helper(seat,r,time){
@@ -77,9 +81,10 @@ function helper(seat,r,time){
   const html=`<span class="ov-what"><b>${first?toRead(first.title,seat)+(others.length?tr`, ${others.length+1} tasks in all`:""):name}</b><small>${facts.map(f=>`<span>${f}</span>`).join("")}</small></span><i class="ov-state" data-state="${state}">${word}</i>`;
   return first?go(others.length?"tasks/"+space:`task/${space}/${first.id}`,html,"ov-helper"):`<div class="ov-helper">${html}</div>`;
 }
+const omitted=n=>n>0?`<p class="ov-rest">${tr`${n} more ${many(n,"agent","agents")} omitted`}</p>`:"";
 function helperRows(seat,h,time,all){
   const old=h.rows.filter(r=>r.ended&&seconds()-r.ended>SETTLED),now=h.rows.filter(r=>!old.includes(r));
-  return (now.map(r=>helper(seat,r,time)).join("")+(old.length?`<button type="button" class="ov-older" data-older="${esc(seat)}" aria-expanded="${all}">${all?tr`Show less`:tr`${old.length+h.total-h.rows.length} that ended earlier`}</button>`:"")+(all?old.map(r=>helper(seat,r,time)).join(""):""))+'<p class="ov-rest">'+tr`They only answer to the controller, so you cannot talk to them here. Tell the controller instead.`+"</p>";
+  return (now.map(r=>helper(seat,r,time)).join("")+(old.length?`<button type="button" class="ov-older" data-older="${esc(seat)}" aria-expanded="${all}">${all?tr`Show less`:tr`${old.length} that ended earlier`}</button>`:"")+(all?old.map(r=>helper(seat,r,time)).join(""):""))+omitted(h.total-h.rows.length)+'<p class="ov-rest">'+tr`They only answer to the controller, so you cannot talk to them here. Tell the controller instead.`+"</p>";
 }
 // In the left list each one that works is a small card: who, how it goes, and below that its task. The rest is in the tooltip.
 // Whoever has gone quiet stands first. The finished ones lie behind one line.
@@ -102,20 +107,20 @@ export function helpersBox(seat,icon){
   const on=!folds.has(seat),all=opened.has("older/"+seat);
   const line=(what,name,count,open,cls)=>`<button type="button" class="side-action folder ${cls}" ${what}="${esc(seat)}" aria-expanded="${open}" title="${tr`They only answer to the controller, so you cannot talk to them here. Tell the controller instead.`}">${name}<span class="push">${count}</span>${icon(open?"down":"right")}</button>`;
   const ended=gone?line("data-older",now.length?tr`Ended`:icon("agent")+tr`Agents that helped today`,gone,all,now.length?"aide-ended":"ov-helpers")+
-    (all?`<div class="aides ended" data-aides="older/${esc(seat)}">${h.rows.filter(r=>r.ended).map(r=>aide(seat,r)).join("")}</div>`:""):"";
+    (all?`<div class="aides ended" data-aides="older/${esc(seat)}">${h.rows.filter(r=>r.ended).map(r=>aide(seat,r)).join("")}${omitted(gone-h.rows.length+now.length)}</div>`:""):"";
   if(!now.length)return ended;
-  return line("data-helpers",icon("agent")+tr`Agents helping now`,h.running,on,"ov-helpers")+(on?`<div class="aides" data-aides="${esc(seat)}">${now.map(r=>aide(seat,r)).join("")}</div>${ended}`:"");
+  return line("data-helpers",icon("agent")+tr`Agents helping now`,h.running,on,"ov-helpers")+(on?`<div class="aides" data-aides="${esc(seat)}">${now.map(r=>aide(seat,r)).join("")}${omitted(h.running-now.length)}</div>${ended}`:"");
 }
 
 function mark(){
   const count=document.querySelector("#tasksCount"),button=document.querySelector("#tasksButton");
-  const fresh=summary&&seconds()-summary.at<OLD;
-  count.textContent=fresh?summary.working||"":"–";
-  button.title=fresh?`${tr`Tasks`} · ${tr`${summary.working} in progress`}`:(tr`Tasks`+" · "+tr`Cannot be read right now`);
+  // The number is the agents at work, the same as below each workspace in the left list. Two of them can share a task.
+  count.textContent=fresh()?summary.agents||"":"–";
+  button.title=fresh()?`${tr`Tasks`} · ${tr`${summary.agents} agents at work`} · ${tr`${summary.working} in progress`}`:(tr`Tasks`+" · "+tr`Cannot be read right now`);
   button.setAttribute("aria-label",button.title);
 }
 
-let turn=0;
+let turn=0,received=0;
 let asked=0;
 const answered={};
 async function list(space){
@@ -129,16 +134,24 @@ async function list(space){
   if(n<answered[space])return;
   answered[space]=n;lists[space]=next;
 }
+const side=()=>JSON.stringify(fresh()?[summary.helpers,summary.spaces.map(s=>s.crew&&tally(s.crew))]:null);
+let sided="null";  // What the left list shows.
 async function refresh(){
   if(document.hidden)return;
-  const n=++turn;
-  const side=()=>JSON.stringify([summary?.helpers,summary?.spaces.map(s=>s.crew&&tally(s.crew))]),before=side();
-  try{summary=await api("overview");failed="";}
-  catch(err){failed=err.message||tr`Could not load`;}
-  if(side()!==before)document.dispatchEvent(new Event("helpers"));
+  // A poll can take more than PERIOD. Only a newer answer can make this answer too late.
+  const n=++turn,base=summary;
+  try{
+    const next=await api("overview","GET",null,base?.stamp?{"X-Have":base.stamp}:{});
+    if(n<received)return;
+    summary=next.same?{...base,at:next.at}:next;
+    failed="";
+  }catch(err){if(n<received)return;failed=err.message||tr`Could not load`;}
+  received=n;
+  const now=side();
+  if(now!==sided){sided=now;document.dispatchEvent(new Event("helpers"));}
   if(page?.root.isConnected)await Promise.all(page.wanted().map(list));
   mark();
-  if(n===turn&&page?.root.isConnected)page.draw();
+  if(page?.root.isConnected)page.draw();
 }
 export function startOverview(go){
   open=go;
@@ -181,7 +194,7 @@ function patch(body,parts){
     const text=after[t.dataset.after](past(Number(t.dataset.ago)));
     if(t.textContent!==text)t.textContent=text;
   }
-  for(const part of body.querySelectorAll(".ov-bar [data-n]"))part.style.flexGrow=part.dataset.n;
+  for(const part of body.querySelectorAll(".ov-bar [data-n]"))if(part.style.flexGrow!==part.dataset.n)part.style.flexGrow=part.dataset.n;
   const find=key=>key&&[...body.querySelectorAll("[data-key]")].find(n=>n.dataset.key===key);
   if(held&&!body.contains(document.activeElement))find(held)?.focus({preventScroll:true});
   const same=first&&find(first.dataset.key),moved=same?same.getBoundingClientRect().top-at:0;
@@ -199,6 +212,8 @@ export function tasksPage(asked,icon){
     <div class="ov-body"></div>`;
   const body=root.querySelector(".ov-body"),find=root.querySelector("input");
   find.value=query;
+  let search={};  // Keep this search independent of the sidebar.
+  scrollStrip(root.querySelector(".ov-filter"));
 
   // Both kinds of row: a picture, what it is, who and when, and one quoted line where it matters. That line can be answered at once.
   const row=(path,key,picture,title,facts,quote="",state="")=>go(path,`${picture}<span class="ov-what"><b>${title}</b><small>${
@@ -216,12 +231,12 @@ export function tasksPage(asked,icon){
     "note" in t?reason(s,t):"",`<i class="ov-state" data-state="${t.group}">${named(s,t.group)}</i>`);
   // One worker. The number leads to the task, the dot tells whether there was a sign in the last ten minutes.
   function hand(s,r,part){
-    const quiet=r.idle||r.sign&&seconds()-r.sign>OLD,name=r.helper?r.name?toRead(r.name,s):tr`Unnamed agent`:esc(r.name?who(r.name):makers[r.ai]||"");
+    const quiet=r.idle||r.unknown||r.sign&&seconds()-r.sign>=OLD,name=r.helper?r.name?toRead(r.name,s):tr`Unnamed agent`:esc(r.name?who(r.name):makers[r.ai]||"");
     const title=r.task?`${r.review?tr`Review: `:""}${r.about||r.title?toRead(r.about||r.title,s):`<i class="ov-hidden">${tr`The title seems to contain a file path, so it is hidden`}</i>`}`:
       r.several?tr`Has ${r.several} tasks, unclear which one is in progress`:r.about?toRead(r.about,s):r.helper||r.name?name:tr`No matching task on the board`;
     const facts=[r.task&&`<b>${esc(r.task)}</b>`,(r.task||r.several||r.about||!r.name&&!r.helper)&&name,r.model&&esc((r.usual?.includes("model")?tr`Default`+" ":"")+r.model),r.since&&ago(r.since,"start"),
-      r.told&&tr`known only from the task board`,r.matched&&tr`matched by the time it started`,r.idle?tr`open, idle`:quiet&&ago(r.sign,"sign"),!r.task&&!r.several&&(r.helper||r.name)&&tr`no matching task`].filter(Boolean);
-    const key=[part,s,r.task||r.key,r.about&&r.key].filter(Boolean).join("/"),html=`<span class="ov-face" data-state="${quiet?"quiet":"working"}">${face(r.name?.includes(":")?r.name:makers[r.ai]||"",r.task?`task/${s}/${r.task}`:key)}</span>
+      r.told&&tr`known only from the task board`,r.matched&&tr`matched by the time it started`,r.idle?tr`open, idle`:r.unknown&&tr`Activity unknown`,quiet&&r.sign&&ago(r.sign,"sign"),!r.task&&!r.several&&(r.helper||r.name)&&tr`no matching task`].filter(Boolean);
+    const key=[part,s,r.task,r.key].filter(Boolean).join("/"),html=`<span class="ov-face" data-state="${quiet?"quiet":"working"}">${face(r.name?.includes(":")?r.name:makers[r.ai]||"",r.task?`task/${s}/${r.task}`:key)}</span>
       <span class="ov-what"><b>${title}</b><small>${facts.map(f=>`<span>${f}</span>`).join("")}</small></span>${effort(r)}`;
     return r.task?go(`task/${s}/${r.task}`,html,"ov-task",key):`<div class="ov-task" data-key="${esc(key)}">${html}</div>`;
   }
@@ -278,7 +293,7 @@ export function tasksPage(asked,icon){
       part(tr`Waiting for you`,s.yours,s.calls,tr`Nothing for you to do.`)}${part(tr`Blocked`,s.stuck,s.stops,tr`None.`)}${part(tr`Finished in 24 hours`,s.today,s.finished,tr`None.`,"wide")}</div>${helpers(s.space)}`;
   }
 
-  const hit=(s,t)=>!query||[t.id,t.title,t.owner,who(t.owner),named(s,t.group),titles[s],t.note,alsoCalled(t.title,s,query),alsoCalled(t.note,t.asker||s)].join(" ").toLowerCase().includes(query.toLowerCase());
+  const hit=(s,t)=>!query||[t.id,t.title,t.owner,who(t.owner),named(s,t.group),titles[s],t.note,alsoCalled(t.title,s,query,search),alsoCalled(t.note,t.asker||s)].join(" ").toLowerCase().includes(query.toLowerCase());
   function section(key,name,rows,extra=""){
     const id=(space||"all")+"/"+key,all=opened.has(id),shown=all?rows:rows.slice(0,FEW);
     return {key:id,cls:"ov-group",html:`<h2 data-group="${key}">${name}<i>${rows.length}</i></h2>${extra}<div class="ov-rows">${shown.map(r=>r[1]).join("")}</div>${
@@ -298,11 +313,11 @@ export function tasksPage(asked,icon){
         continue;
       }
       if(data.failed)parts.push({key:name+"/failed",cls:"ov-group",html:`<p class="gold">${tr`${esc(titles[name]||name)} cannot be read right now. This is the list from ${ago(data.at)}.`}</p>`});
-      if(data.problem&&!space)parts.push({key:name+"/problem",cls:"ov-group",html:`<p class="gold">${tr`${esc(titles[name]||name)}: ${esc(say(data.problem))}`}</p>`});
+      if(data.problem&&(!space||query||!s?.problem))parts.push({key:name+"/problem",cls:"ov-group",html:`<p class="gold">${tr`${esc(titles[name]||name)}: ${esc(say(data.problem))}`}</p>`});
       for(const t of data.tasks||[])if(hit(name,t))rows[inGroup(t)].push([t,task(name,t,"list",space?"":name)]);
-      for(const i of data.items||[])if(!query||(i.title+(i.note||"")+alsoCalled(i.title,"host",query)).toLowerCase().includes(query.toLowerCase()))(i.kind==="mark"?marks:reports).push([i,item(i,"list")]);
+      for(const i of data.items||[])if(!query||(i.title+(i.note||"")+alsoCalled(i.title,"host",query,search)).toLowerCase().includes(query.toLowerCase()))(i.kind==="mark"?marks:reports).push([i,item(i,"list")]);
     }
-    const ready=spaces.every(name=>lists[name]?.stamp),found=[...Object.values(rows),reports,marks].some(g=>g.length);
+    const ready=spaces.every(name=>lists[name]?.stamp&&!lists[name].problem&&!lists[name].failed),found=[...Object.values(rows),reports,marks].some(g=>g.length);
     for(const [key,name] of groups){
       const group=rows[key];
       if(key==="working"&&crewed)continue;
@@ -324,7 +339,7 @@ export function tasksPage(asked,icon){
   }
   const current=page={root,draw,wanted:()=>space?[space]:query?[...boards(),"host"]:[]};
   find.oninput=()=>{
-    query=find.value.trim();draw();
+    query=find.value.trim();search={};draw();
     const missing=current.wanted().filter(s=>!lists[s]?.stamp);
     if(missing.length)Promise.all(missing.map(list)).then(()=>{if(root.isConnected)draw();});
   };

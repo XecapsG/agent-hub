@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 from . import projects as agents
-from . import resources, work
+from . import repos, resources, work
 from . import system
 from .config import english
 from .markdown import progress
@@ -15,14 +15,14 @@ from .store import dump, require, string
 from .words import many
 
 
-def collect(cfg, now):
+def collect(cfg, now, git=None):
     home = Path(cfg.get("home") or cfg["project_root"])
     projects = system.discover(cfg)
     hardware = system.hardware(cfg, now)
     disks = system.disks(cfg, now)
     services, associations, units_ok = system.services(cfg, now)
     queues, spool = system.queues(cfg, now)
-    unmatched = agents.collect_projects(projects, associations, now, home)
+    unmatched = agents.collect_projects(projects, associations, now, home, git=git)
     return {"work": work.collect(cfg, now), "hardware": hardware, "storage": disks, "services": services, "user_units_ok": units_ok,
             "queues": queues, "spool": spool, "projects": projects, "unmatched": unmatched}
 
@@ -35,7 +35,8 @@ class Sampler:
 
     def sample(self):
         at = time.time()
-        self.store.cache_put("overview", at, self.collect_fn(self.cfg, at))
+        data = self.collect_fn(self.cfg, at, git=repos.view(self.store)) if self.collect_fn is collect else self.collect_fn(self.cfg, at)
+        self.store.cache_put("overview", at, data)
 
     def size_pass(self):
         for p in system.discover(self.cfg):
@@ -116,6 +117,7 @@ class Sampler:
         from .versions import Proof
         from .repos import EVERY as REPOS_EVERY
         proof = Proof(self.store.path.parent.parent)
+        self.store.loaded_revision = proof.commit  # Proof forgets it after the first good run.
         for fn, interval in ((self.answers_pass, 2), (self.sample, 30), (self.size_pass, 300), (self.usage_pass, INTERVAL),
                              (self.claude_pass, INTERVAL), (self.preview_pass, 300), (self.briefs_pass, 600), (self.morning_pass, 60), (self.shown_pass, 10), (self.backup_pass, 3600),
                              (self.health_pass, 20), (self.load_pass, resources.EVERY), (self.repos_pass, REPOS_EVERY), (proof.step, 60)):
@@ -157,17 +159,20 @@ def blockers(data, cfg, now, boots_seen=0):
                 if v is not None and v >= t[k+"_warn"]:
                     add(k, f"{k.upper()} is too hot", "Continued load may slow it down", "Check the cooling and heavy jobs", f"{v:g} °C",
                         sample["at"], level="Critical" if v >= t[k+"_crit"] else "Warning")
-        if live or not watched:
-            for row in hw.get("sensors") or ():
-                says, value, unit = row.get("says", {}), row["value"], "rpm" if row["unit"] == "rpm" else row["unit"]
-                key, evidence = says.get("key", "sensor/"+row["label"]), None if value is None else f"{value:g} {unit}"
-                if "min" in row and (value is None or not system.fresh(row["at"], now, t["sensor_stale_seconds"])):
-                    add(says.get("lost", key+"/lost"), says.get("lost_title", f"No reading from {row['label']}"), says.get("lost_impact", "The present state is unknown"),
-                        says.get("lost_action", "Check the sensor and the job that reads it"), says.get("lost_last", "Last reading") if row["at"] else says.get("lost_none", "Nothing was read"), row["at"] or (sample or hw)["at"])
-                elif value is not None and (value >= row.get("warn", float("inf")) or value < row.get("min", float("-inf"))):
-                    add(key, says.get("title", f"{row['label']} too low" if value < row.get("min", float("-inf")) else f"{row['label']} too high"),
-                        says.get("impact", "Parts may overheat or slow down"), says.get("action", "Check the cooling and heavy jobs"), evidence, row["at"],
-                        level="Critical" if "min" in row or value >= row.get("crit", float("inf")) else "Warning")
+        for row in hw.get("sensors") or ():
+            if watched and not live and row.get("source") != "hwmon":
+                continue
+            says, value, unit = row.get("says", {}), row["value"], "rpm" if row["unit"] == "rpm" else row["unit"]
+            key, evidence = says.get("key", "sensor/"+row["label"]), None if value is None else f"{value:g} {unit}"
+            fresh = system.fresh(row["at"], now, t["sensor_stale_seconds"])
+            if "min" in row and (value is None or not fresh):
+                add(says.get("lost", key+"/lost"), says.get("lost_title", f"No reading from {row['label']}"), says.get("lost_impact", "The present state is unknown"),
+                    says.get("lost_action", "Check the sensor and the job that reads it"), says.get("lost_last", "Last reading") if row["at"] else says.get("lost_none", "Nothing was read"),
+                    row["at"] or (hw if row.get("source") == "hwmon" else sample or hw)["at"])
+            elif value is not None and fresh and ((low := value < row.get("min", float("-inf"))) or value >= row.get("warn", float("inf"))):
+                add(key, says.get("title", f"{row['label']} too low" if low else f"{row['label']} too high"),
+                    says.get("impact", "Parts may overheat or slow down"), says.get("action", "Check the cooling and heavy jobs"), evidence, row["at"],
+                    level="Critical" if low or value >= row.get("crit", float("inf")) else "Warning")
         unseen = [e["at"] for e in hw["boots"]
                   if e["unclean"] and now-30*86400 <= e["at"] <= now and e["at"] > boots_seen]
         if unseen:
@@ -208,18 +213,34 @@ def blockers(data, cfg, now, boots_seen=0):
     return sorted(rows, key=lambda r: ("Critical", "Warning", "Notice").index(r["level"]))
 
 
-def dashboard(store, cfg, now=None, *, boots_seen=0):
+def dashboard(store, cfg, now=None, *, boots_seen=0, short=False):
     now = time.time() if now is None else now
     at, snapshot = store.cache("overview")
     data = dict(snapshot or {"projects": [], "unmatched": [], "services": [], "queues": []}, at=at)
+    seconds = min(600, cfg["thresholds"]["activity_seconds"])
+    if short:
+        for p in data["projects"]:
+            for c in [*p["panes"], *p["units"]]:
+                c["state"] = agents.session_state(p, c, now, seconds)
+        with store.db() as db:
+            data["plans"] = [dict(r) for r in db.execute(
+                "SELECT id,archived,updated,json_extract(fields,'$.title') AS title,json_extract(fields,'$.status') AS status,"
+                "json_extract(fields,'$.target') AS target,json_extract(fields,'$.project') AS project FROM plans "
+                "WHERE archived=0 ORDER BY updated DESC,id DESC")]
+        issues = blockers(data, cfg, now, boots_seen)
+        hw = data.get("hardware")
+        if hw and "monitor" in hw:
+            hw = {**hw, "monitor": {k: v for k, v in hw["monitor"].items() if k != "history"}}
+        return {"at": at, **({"hardware": hw} if "hardware" in data else {}), "issues": issues}
     _, load = store.cache("load")
     data["resources"] = load and {k: load[k] for k in ("at", "threads", "projects")}
     sizes = store.sizes()
     attempts = store.size_attempts()
-    seconds = min(600, cfg["thresholds"]["activity_seconds"])
     for p in data["projects"]:
         p["state"], p["state_at"] = agents.state(p, now, seconds)
         p["activity_limit"] = seconds
+        if "git" in p:
+            p["git"] = repos.summary(p["name"], p["git"])
         for c in [*p["panes"], *p["units"]]:
             c["state"] = agents.session_state(p, c, now, seconds)
         p["size"] = sizes.get(p["name"])
@@ -244,11 +265,12 @@ def waiting(store):
         return [dict(r) for r in db.execute("SELECT id,title,state,note FROM projects WHERE state IN ('submitted','opening','failed') ORDER BY changed")]
 
 
-def web_dashboard(store, cfg, actor):
+def web_dashboard(store, cfg, actor, short=False):
     _, seen = store.cache(boot_cursor(actor))
     from .server import build, code
     from .usage import PAID, quota
-    return {**dashboard(store, cfg, boots_seen=seen or 0), "quota": quota(store), "payer": PAID["payer"], "build": build(), "code": code(), "opening": waiting(store)}
+    return {**dashboard(store, cfg, boots_seen=seen or 0, short=short), "quota": quota(store), "payer": PAID["payer"], "build": build(), "code": code(),
+            "revision": getattr(store, "loaded_revision", None), "opening": waiting(store)}
 
 
 def mark_boot(store, actor, until):

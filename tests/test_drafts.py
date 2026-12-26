@@ -1,11 +1,14 @@
 """Unsent drafts across reloaded, closed, slow and duplicated tabs: drafts.js, newproject.js and ultra.js."""
 import base64
 import json
+from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 import unittest
 
 from hub.server import STATIC
+from page_words import page_words
 
 HARNESS = r"""
 const put = (name, value) => Object.defineProperty(globalThis, name, {value, configurable: true, writable: true});
@@ -484,6 +487,80 @@ class DraftTests(unittest.TestCase):
         return json.loads(run.stdout)
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_upgrade_with_copied_tab_and_full_browser_storage(self):
+        script = r"""
+const DRAFTS = __DRAFTS__;
+__HARNESS__
+held.add("agents-unsent/first");
+local.setItem("agents-unsent/first/chat/host",JSON.stringify({at:1,value:{text:"First window"}}));
+const s=makeStorage({"agents-window":"first","agents-draft-host":"Earlier draft",
+  "agents-draft-host-own":'{"pairs":[]}',"agents-new-project":'{"name":"Test project"}',
+  "agents-decide":JSON.stringify([["1",{words:"One"}],["2",{words:"Two"}]])});
+const putItem=local.setItem;
+local.setItem=function(k,v){
+  if(!k.startsWith("agents-unsent/first/")&&!k.endsWith("/decide/1"))throw new DOMException("full","QuotaExceededError");
+  putItem.call(this,k,v);
+};
+const {mod}=await loadDrafts("upgrade",s);
+await advance(500);
+await mod.ready;
+const c=makeComposer(), draft=mod.chatDraft("chat/host",c.text,c);
+c.bind(draft);
+await drain();
+const result={first:stored("first").text,shown:c.text.value,backup:s.getItem("agents-draft-host"),
+  project:mod.read("new-project")?.name,second:mod.read("decide/2")?.words,
+  pending:JSON.parse(s.getItem("agents-decide")),full:!mod.kept()};
+local.setItem=putItem;
+result.saved=mod.kept();
+result.restored=stored(s.getItem("agents-window"))?.text;
+result.left=Object.keys(s).filter(k=>k!=="agents-window");
+console.log(JSON.stringify(result));
+"""
+        result = self._run_node(script.replace("__HARNESS__", HARNESS).replace("__DRAFTS__", json.dumps(_drafts_source())))
+        self.assertEqual(result, dict(first="First window", shown="Earlier draft", backup="Earlier draft",
+                                      project="Test project", second="Two", pending=[["2", {"words":"Two"}]],
+                                      full=True, saved=True, restored="Earlier draft", left=[]))
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_only_fully_saved_files_in_this_window_can_survive_retry(self):
+        script = r"""
+const DRAFTS = __DRAFTS__;
+__HARNESS__
+const s=makeStorage(), {mod}=await loadDrafts("retry",s), c=makeComposer();
+const draft=mod.chatDraft("chat/host",c.text,c);
+c.bind(draft);
+await mod.ready;await drain();
+const photo=()=>new File(["png"],"p.png",{lastModified:1});
+const safe=()=>draft.filesKept(),check={};
+c.images.set([photo()]);
+check.pending=safe();
+await drain();
+check.saved=safe();
+const next=photo();
+c.images.set([next]);
+check.replacing=safe();
+await drain();
+const win=s.getItem("agents-window");
+check.replaced=safe()&&idb.get(stored(win).box)[0]===next;
+s.setItem("agents-window","other");check.other=safe();
+s.setItem("agents-window",win);
+const huge=new File(["pdf"],"huge.pdf");
+Object.defineProperty(huge,"size",{value:64*1024*1024});
+c.images.set([next,huge]);await drain();check.partial=safe();
+c.images.set([next]);await drain();check.fits=safe();
+const putFile=idb.set;
+idb.set=()=>{throw new DOMException("full","QuotaExceededError");};
+c.images.set([photo()]);await drain();check.full=safe();
+idb.set=putFile;
+draft.save(true);await drain();check.retry=safe();
+local.removeItem("agents-unsent/"+win+"/chat/host");check.missing=safe();
+console.log(JSON.stringify(check));
+"""
+        result = self._run_node(script.replace("__HARNESS__", HARNESS).replace("__DRAFTS__", json.dumps(_drafts_source())))
+        self.assertEqual(result, dict(pending=False, saved=True, replacing=False, replaced=True, other=False,
+                                      partial=False, fits=True, full=False, retry=True, missing=False))
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_a_copied_tab_does_not_steal_or_delete_the_first_tabs_draft(self):
         code = DUPLICATE_SCRIPT.replace("__HARNESS__", HARNESS).replace("__DRAFTS__", json.dumps(_drafts_source()))
         out = self._run_node(code)
@@ -544,6 +621,478 @@ class DraftTests(unittest.TestCase):
         self.assertEqual(out["afterReady"], {
             "sameWindow": False, "npRendered": True, "npInitialInTab2": {"title": "", "purpose": ""},
             "tab1Np": np1, "tab2NpTitle": "Tab 2 project", "tab1Consult": consult1, "tab2ConsultDraft": "",
+        })
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_readding_missing_attachment_with_same_size_saves_to_indexeddb(self):
+        script = r"""
+        const put = (name, value) => Object.defineProperty(globalThis, name, {value, configurable: true, writable: true});
+        if (!globalThis.crypto?.randomUUID) put("crypto", {randomUUID: (await import("node:crypto")).randomUUID});
+        if (!globalThis.File) put("File", class File {
+          constructor(parts, name, opts = {}) {
+            this.name = name; this.type = opts.type || ""; this.lastModified = opts.lastModified || 0;
+            this._data = parts.join(""); this.size = this._data.length;
+          }
+          async arrayBuffer() { return new TextEncoder().encode(this._data).buffer; }
+        });
+        put("setTimeout", () => 1);
+        put("clearTimeout", () => {});
+        const mem = (init = {}) => Object.assign(Object.create({
+          getItem(k) { return Object.hasOwn(this, k) ? this[k] : null; },
+          setItem(k, v) { this[k] = String(v); },
+          removeItem(k) { delete this[k]; },
+        }), init);
+        const local = mem(), session = mem(), idb = new Map();
+        put("localStorage", local);
+        put("sessionStorage", session);
+        put("navigator", {});
+        put("addEventListener", () => {});
+        const elem = (tag = "") => {
+          const el = {tag, className: "", type: "", title: "", alt: "", src: "", textContent: "", hidden: false, disabled: false,
+            checked: false, value: "", max: 0, dataset: {}, children: [],
+            append(...a) { this.children.push(...a); }, replaceChildren(...a) { this.children = a; },
+            setAttribute() {}, addEventListener() {}, contains() { return false; }, querySelectorAll() { return []; }, click() {}};
+          if (tag === "canvas") {
+            el.width = 0; el.height = 0;
+            el.getContext = () => ({imageSmoothingQuality: "", drawImage() {}, fillRect() {}});
+            el.toBlob = (cb, fmt) => cb({type: fmt, size: 100, data: "data:image/png;base64,iVBOR"});
+          }
+          return el;
+        };
+        let seq = 0;
+        put("document", {documentElement: {dataset: {hub: "agents"}, lang: "en", classList: {remove() {}}}, createElement: elem});
+        URL.createObjectURL = () => "blob:" + ++seq;
+        URL.revokeObjectURL = () => {};
+        put("Image", class { constructor() { this.naturalWidth = 64; this.naturalHeight = 64; } decode() { return Promise.resolve(); } });
+        put("FileReader", class { readAsDataURL(b) { this.result = b.data; this.onload(); } });
+        put("indexedDB", {
+          open() {
+            const store = {
+              get(k) { return {result: idb.get(k)}; },
+              put(v, k) { idb.set(k, v); return {result: k}; },
+              delete(k) { idb.delete(k); return {result: undefined}; },
+            };
+            const db = {
+              createObjectStore() {},
+              close() {},
+              transaction() {
+                const work = {objectStore: () => store, oncomplete: null, onerror: null, onabort: null};
+                queueMicrotask(() => work.oncomplete?.());
+                return work;
+              },
+            };
+            const ask = {result: db, onupgradeneeded: null, onsuccess: null, onerror: null, onblocked: null};
+            queueMicrotask(() => { ask.onupgradeneeded?.(); ask.onsuccess?.(); });
+            return ask;
+          },
+        });
+        const drain = async () => { for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r)); };
+        const {picker} = await import("./media.js");
+        const makeTab = async tag => {
+          const {chatDraft, read, ready} = await import("./drafts.js?" + tag);
+          const choose = elem("button"), input = elem("input"), tray = elem("div"), original = elem("input"), scale = elem("select"), mode = elem("div");
+          scale.value = "512"; input.files = [];
+          const form = {...elem("form"), querySelector: s => ({".choose-image": choose, "input[type=file]": input, ".attachment-tray": tray, ".original input": original, ".review-scale": scale, ".review-mode": mode})[s]};
+          let draft = null, p = null;
+          p = picker(form, elem("div"), () => {}, () => { draft?.save(); p?.update(true, false); }, async f => ({id: "u1", name: f.name}));
+          p.update(true, false);
+          let num = "";
+          const text = {value: "", dispatchEvent(e) { if (e.type === "input") draft?.save(); }};
+          draft = chatDraft("chat/host", text, {images: p, number: {get: () => num, set: v => { num = v; }}});
+          await ready;
+          await p.settled();
+          await drain();
+          return {p, input, tray, draft, read};
+        };
+
+        const bytes = "x".repeat(50);
+        const t1 = await makeTab("1");
+        t1.input.files = [new File([bytes], "photo.png", {type: "image/png", lastModified: 100})];
+        await t1.input.onchange();
+        await drain();
+        const box1 = t1.read("chat/host")?.box;
+        const savedFirst = idb.get(box1)?.map(f => f.name) ?? null;
+        idb.clear();
+
+        // Reload after IndexedDB eviction puts a plain {name,size} placeholder in media.js gone.
+        const t2 = await makeTab("2");
+        const box2 = t2.read("chat/host")?.box;
+        const afterEvict = {
+          sameBox: box2 === box1,
+          idbHas: idb.has(box2),
+          goneListed: t2.p.list().map(f => ({name: f.name, size: f.size, isFile: f instanceof File})),
+        };
+
+        // Re-adding photo.png with the same name and size without clicking remove first must save to IndexedDB.
+        t2.input.files = [new File([bytes], "photo.png", {type: "image/png", lastModified: 100})];
+        await t2.input.onchange();
+        await drain();
+        const afterReadd = {
+          idbNames: idb.get(box2)?.map(f => f.name) ?? null,
+          idbIsFile: idb.get(box2)?.every(f => f instanceof File) ?? false,
+        };
+
+        // Second reload restores the real File from IndexedDB with nothing missing.
+        const t3 = await makeTab("3");
+        const afterSecondReload = {
+          restored: t3.p.list().map(f => ({name: f.name, size: f.size, isFile: f instanceof File})),
+          whole: t3.p.whole(),
+        };
+        console.log(JSON.stringify({savedFirst, afterEvict, afterReadd, afterSecondReload}));
+        """
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root/"package.json").write_text('{"type":"module"}')
+            for name in ("drafts.js", "media.js", "uploads.js"):
+                shutil.copy(STATIC/name, root/name)
+            (root/"lang.js").write_text('export const english=true,called=s=>s,many=(n,a,b)=>n===1?a:b,say=s=>s,tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b),formats={exact:{format:()=>""}};')
+            page_words(root)
+            (root/"prompts.js").write_text("export const tongueOf=()=>null;")
+            (root/"run.mjs").write_text(script)
+            run = subprocess.run([shutil.which("node"), "run.mjs"], cwd=root, capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            out = json.loads(run.stdout)
+        self.assertEqual(out["savedFirst"], ["photo.png"])
+        self.assertEqual(out["afterEvict"], {"sameBox": True, "idbHas": False, "goneListed": [{"name": "photo.png", "size": 50, "isFile": False}]})
+        self.assertEqual(out["afterReadd"], {"idbNames": ["photo.png"], "idbIsFile": True})
+        self.assertEqual(out["afterSecondReload"], {"restored": [{"name": "photo.png", "size": 50, "isFile": True}], "whole": True})
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_indexeddb_recovers_from_hung_blocked_and_aborted_connections(self):
+        script = r"""
+        const DRAFTS = __DRAFTS__;
+        __HARNESS__
+
+        let opens = 0, puts = 0, deletes = 0, mode = "ok", currentDb = null, lateReq = null, blockedReq = null;
+        const makeDb = () => ({
+          closed: false, failAbort: null,
+          createObjectStore() {},
+          close() { this.closed = true; },
+          transaction() {
+            const modeErr = this.failAbort;
+            const store = {
+              get(k) { return {result: idb.get(k), error: null}; },
+              put(v, k) { puts++; if (!modeErr) idb.set(k, v); return {result: k, error: null}; },
+              delete(k) { deletes++; if (!modeErr) idb.delete(k); return {result: undefined, error: null}; },
+            };
+            const work = {objectStore: () => store, error: null, oncomplete: null, onerror: null, onabort: null};
+            if (modeErr === "hung") return work;
+            queueMicrotask(() => {
+              if (modeErr) {
+                work.error = modeErr === "null" ? null : modeErr;
+                work.onabort?.();
+              } else {
+                work.oncomplete?.();
+              }
+            });
+            return work;
+          },
+        });
+        put("indexedDB", {
+          open() {
+            opens++;
+            const req = {result: null, error: null, onupgradeneeded: null, onsuccess: null, onerror: null, onblocked: null};
+            if (mode === "hang") { lateReq = req; return req; }
+            if (mode === "blocked") { blockedReq = req; queueMicrotask(() => req.onblocked?.()); return req; }
+            queueMicrotask(() => {
+              const db = makeDb();
+              currentDb = db;
+              req.result = db;
+              req.onupgradeneeded?.();
+              req.onsuccess?.();
+            });
+            return req;
+          },
+        });
+
+        // Like media.js, keep missing placeholders in list() on restore so save() sees them.
+        const makeGoneComposer = () => {
+          const c = makeComposer();
+          c.images.restore = function(found, missing) {
+            this.restored = found;
+            this.missing = missing;
+            this.set([...found, ...missing]);
+          };
+          return c;
+        };
+
+        const s1 = makeStorage();
+        const {mod: tab1} = await loadDrafts("idb-tab1", s1);
+        await tab1.ready;
+        await drain();
+        const c1 = makeGoneComposer(), d1 = tab1.chatDraft("chat/host", c1.text, c1);
+        c1.bind(d1);
+        await drain();
+        c1.images.set([new File(["photo"], "photo.png")]);
+        await drain();
+        const w1 = s1.getItem("agents-window");
+        const b1 = stored(w1)?.box;
+
+        // 1. A slow open finishing at 20 s (within the 30 s limit) still restores the intact attachment.
+        held.delete("agents-unsent/" + w1);
+        mode = "hang";
+        const sSlow = makeStorage({"agents-window": w1});
+        const {mod: tabSlow} = await loadDrafts("idb-slow", sSlow);
+        const cSlow = makeGoneComposer(), dSlow = tabSlow.chatDraft("chat/host", cSlow.text, cSlow);
+        cSlow.bind(dSlow);
+        await tabSlow.ready;
+        await drain();
+        await advance(20000);
+        const slowDb = makeDb();
+        currentDb = slowDb;
+        lateReq.result = slowDb;
+        lateReq.onsuccess?.();
+        await drain();
+        const afterSlow = {
+          closed: slowDb.closed,
+          restored: cSlow.images.restored?.map(f => f.name) ?? null,
+          missing: cSlow.images.missing,
+          deletes,
+          names: boxNames(b1),
+        };
+
+        // 2. An onblocked open during restore does not delete the intact saved attachment, so a later reload recovers it.
+        held.delete("agents-unsent/" + w1);
+        mode = "blocked";
+        const sBlk = makeStorage({"agents-window": w1});
+        const {mod: tabBlk} = await loadDrafts("idb-blk", sBlk);
+        const cBlk = makeGoneComposer(), dBlk = tabBlk.chatDraft("chat/host", cBlk.text, cBlk);
+        cBlk.bind(dBlk);
+        await tabBlk.ready;
+        await drain();
+        const afterBlockedRestore = {deletes, names: boxNames(b1), missing: cBlk.images.missing};
+        held.delete("agents-unsent/" + w1);
+        mode = "ok";
+        const sRec = makeStorage({"agents-window": w1});
+        const {mod: tabRec} = await loadDrafts("idb-rec", sRec);
+        const cRec = makeGoneComposer(), dRec = tabRec.chatDraft("chat/host", cRec.text, cRec);
+        cRec.bind(dRec);
+        await tabRec.ready;
+        await drain();
+        const afterRecoverReload = {restored: cRec.images.restored?.map(f => f.name) ?? null, missing: cRec.images.missing, deletes};
+
+        // 3. Hung open past 30 s times out without deleting intact photo.png, closes late onsuccess, and allows later saves.
+        held.delete("agents-unsent/" + w1);
+        mode = "hang";
+        const s2 = makeStorage({"agents-window": w1}), l2 = [];
+        const {mod: tab2} = await loadDrafts("idb-tab2", s2, l2);
+        const c2 = makeGoneComposer(), d2 = tab2.chatDraft("chat/host", c2.text, c2);
+        c2.bind(d2);
+        await tab2.ready;
+        await drain();
+        const opensDuringHang = opens;
+        mode = "ok";
+        await advance(30000);
+        const opensAfterTimeout = opens, intactAfterTimeout = boxNames(b1), deletesAfterTimeout = deletes;
+        const lateDb = makeDb();
+        lateReq.result = lateDb;
+        lateReq.onsuccess?.();
+        await drain();
+        c2.images.set([new File(["after-hang"], "fresh.png")]);
+        await drain();
+        const afterHang = {
+          opensDuringHang, opensAfterTimeout, opensAfterSave: opens, intactAfterTimeout, deletesAfterTimeout,
+          lateClosed: lateDb.closed, missing: c2.images.missing, names: boxNames(b1),
+        };
+
+        // 4. onblocked during save clears shelf, closes late handle, throttles retries, then saves the same file after recovery.
+        currentDb.onclose?.();
+        mode = "blocked";
+        c2.images.set([new File(["blocked-try"], "blocked.png")]);
+        await drain();
+        const blockedDb = makeDb();
+        blockedReq.result = blockedDb;
+        blockedReq.onsuccess?.();
+        mode = "ok";
+        const opensAtBlocked = opens;
+        await advance(1000);
+        c2.text.value = "typing during cooldown";
+        d2.save();
+        await drain();
+        const opensDuringCooldown = opens, namesDuringCooldown = boxNames(b1);
+        await advance(4000);
+        c2.text.value = "typing after cooldown";
+        d2.save();
+        await drain();
+        const afterBlocked = {
+          blockedClosed: blockedDb.closed, opensAtBlocked, opensDuringCooldown, namesDuringCooldown,
+          opensAfterCooldown: opens, names: boxNames(b1),
+        };
+
+        // 5. work.onabort with null work.error and null ask.error closes db, clears shelf, and retries once.
+        const nullDb = currentDb;
+        nullDb.failAbort = "null";
+        c2.images.set([new File(["null-abort"], "null.png")]);
+        await drain();
+        const afterNullAbort = {closed: nullDb.closed, names: boxNames(b1)};
+
+        // 6. work.onabort with another error name (e.g. NotFoundError) also resets and retries once.
+        const nfDb = currentDb;
+        nfDb.failAbort = new DOMException("store missing", "NotFoundError");
+        c2.images.set([new File(["not-found"], "nf.png")]);
+        await drain();
+        const afterNotFound = {closed: nfDb.closed, names: boxNames(b1)};
+
+        // 7. QuotaExceededError keeps healthy db open; once room returns, pagehide saves the failed file without repeating.
+        const quotaDb = currentDb, opensBeforeQuota = opens;
+        quotaDb.failAbort = new DOMException("quota", "QuotaExceededError");
+        c2.images.set([new File(["too-big"], "quota.png")]);
+        await drain();
+        const afterQuota = {closed: quotaDb.closed, opensDelta: opens - opensBeforeQuota, names: boxNames(b1)};
+        quotaDb.failAbort = null;
+        for (const [type, fn] of l2) if (type === "pagehide") fn();
+        await drain();
+        const putsAfterFirstHide = puts;
+        for (const [type, fn] of l2) if (type === "pagehide") fn();
+        await drain();
+        const afterQuotaPagehide = {
+          opensDelta: opens - opensBeforeQuota, names: boxNames(b1), extraPuts: puts - putsAfterFirstHide,
+        };
+
+        // Even an open database can stop answering a transaction. The queue must move again.
+        currentDb.failAbort = "hung";
+        c2.images.set([new File(["later"], "later.png")]);
+        await drain();
+        await advance(30000);
+        await drain();
+        const afterHungWrite = {closed: quotaDb.closed, names: boxNames(b1)};
+
+        // A quota failure leaves older bytes in the box. Never attach them in place of the missing file.
+        currentDb.failAbort = new DOMException("quota", "QuotaExceededError");
+        c2.images.set([new File(["next"], "next.png")]);
+        await drain();
+        held.delete("agents-unsent/" + w1);
+        const {mod: tab3} = await loadDrafts("idb-stale", makeStorage({"agents-window": w1}));
+        const c3 = makeGoneComposer(), d3 = tab3.chatDraft("chat/host", c3.text, c3);
+        c3.bind(d3);
+        await tab3.ready;
+        await drain();
+        const afterStale = {restored: c3.images.restored, missing: c3.images.missing};
+
+        console.log(JSON.stringify({
+          afterHungWrite, afterStale,
+          afterSlow, afterBlockedRestore, afterRecoverReload, afterHang, afterBlocked, afterNullAbort, afterNotFound, afterQuota, afterQuotaPagehide,
+        }));
+        """
+        out = self._run_node(script.replace("__HARNESS__", HARNESS).replace("__DRAFTS__", json.dumps(_drafts_source())))
+        self.assertEqual(out["afterSlow"], {"closed": False, "restored": ["photo.png"], "missing": [], "deletes": 0, "names": ["photo.png"]})
+        self.assertEqual(out["afterBlockedRestore"], {"deletes": 0, "names": ["photo.png"], "missing": [{"name": "photo.png", "size": 5}]})
+        self.assertEqual(out["afterRecoverReload"], {"restored": ["photo.png"], "missing": [], "deletes": 0})
+        self.assertEqual(out["afterHang"], {
+            "opensDuringHang": 5, "opensAfterTimeout": 5, "opensAfterSave": 6, "intactAfterTimeout": ["photo.png"],
+            "deletesAfterTimeout": 0, "lateClosed": True, "missing": [{"name": "photo.png", "size": 5}], "names": ["fresh.png"],
+        })
+        self.assertEqual(out["afterBlocked"], {
+            "blockedClosed": True, "opensAtBlocked": 7, "opensDuringCooldown": 7, "namesDuringCooldown": ["fresh.png"],
+            "opensAfterCooldown": 8, "names": ["blocked.png"],
+        })
+        self.assertEqual(out["afterNullAbort"], {"closed": True, "names": ["null.png"]})
+        self.assertEqual(out["afterNotFound"], {"closed": True, "names": ["nf.png"]})
+        self.assertEqual(out["afterQuota"], {"closed": False, "opensDelta": 0, "names": ["nf.png"]})
+        self.assertEqual(out["afterQuotaPagehide"], {"opensDelta": 0, "names": ["quota.png"], "extraPuts": 0})
+        self.assertEqual(out["afterHungWrite"], {"closed": True, "names": ["later.png"]})
+        self.assertEqual(out["afterStale"], {"restored": [], "missing": [{"name": "next.png", "size": 4}]})
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_pagehide_rewrites_cleared_draft_and_retries_after_quota_error(self):
+        script = r"""
+        const DRAFTS = __DRAFTS__;
+        __HARNESS__
+
+        let failQuota = () => false, writes = 0;
+        const origSet = local.setItem;
+        Object.defineProperty(local, "setItem", {
+          configurable: true, writable: true,
+          value(k, v) {
+            writes++;
+            if (failQuota(k)) throw new DOMException("quota", "QuotaExceededError");
+            return origSet.call(this, k, v);
+          },
+        });
+
+        const s1 = makeStorage(), l1 = [];
+        const {mod: tab1} = await loadDrafts("ph-tab1", s1, l1);
+        await tab1.ready;
+        await drain();
+        const c1 = makeComposer(), d1 = tab1.chatDraft("chat/host", c1.text, c1);
+        c1.bind(d1);
+        const c2 = makeComposer(), d2 = tab1.chatDraft("chat/other", c2.text, c2);
+        c2.bind(d2);
+        const c3 = makeComposer(), d3 = tab1.chatDraft("chat/third", c3.text, c3);
+        c3.bind(d3);
+        const c4 = makeComposer(), d4 = tab1.chatDraft("chat/fourth", c4.text, c4);
+        c4.bind(d4);
+        await drain();
+        const w1 = s1.getItem("agents-window");
+
+        // 1. Wipe localStorage externally while the draft stays visible; pagehide must rewrite it.
+        c1.text.value = "still visible in textarea";
+        d1.save();
+        const writesBeforeRepeat = writes;
+        d1.save();
+        const redundantWrite = writes - writesBeforeRepeat;
+        for (const k of Object.keys(local)) local.removeItem(k);
+        const afterWipe = {stored: stored(w1), kept: tab1.kept()};
+        for (const [type, fn] of l1) if (type === "pagehide") fn();
+        const afterPagehide = {stored: stored(w1), kept: tab1.kept()};
+
+        // 2. QuotaExceededError on Chat A, then Chat B frees space: kept() retries Chat A without Chat A calling save(),
+        //    and reverting Chat A back to its pre-quota text must still update localStorage.
+        c2.text.value = "big draft in chat B";
+        d2.save();
+        failQuota = () => true;
+        c1.text.value = "written while full";
+        d1.save();
+        const whileFull = {stored: stored(w1), kept: tab1.kept()};
+        c2.text.value = "";
+        d2.sent();
+        failQuota = () => false;
+        const afterOtherFreed = {kept: tab1.kept(), storedA: stored(w1, "chat/host"), storedB: stored(w1, "chat/other")};
+        c1.text.value = "still visible in textarea";
+        d1.save();
+        const afterRevert = stored(w1, "chat/host");
+
+        // 3. Initially empty Chat C fails quota, kept() saves C while Chat D still fails; clearing Chat C must delete it.
+        failQuota = () => true;
+        c3.text.value = "draft in C";
+        d3.save();
+        c4.text.value = "huge draft in D";
+        d4.save();
+        failQuota = k => k.endsWith("/chat/fourth");
+        const partialKept = tab1.kept();
+        const storedCAfterPartial = stored(w1, "chat/third");
+        c3.text.value = "";
+        d3.save();
+        failQuota = () => false;
+        const afterClearC = {partialKept, storedCAfterPartial, storedCAfterClear: stored(w1, "chat/third"), keptAfterAllFree: tab1.kept()};
+
+        // 4. QuotaExceededError must not advance saved state; same-chat save() with identical text retries once space is free.
+        failQuota = () => true;
+        c1.text.value = "second full write";
+        d1.save();
+        failQuota = () => false;
+        d1.save();
+        const afterSameChatRetry = {storedA: stored(w1, "chat/host"), kept: tab1.kept()};
+
+        console.log(JSON.stringify({redundantWrite, afterWipe, afterPagehide, whileFull, afterOtherFreed, afterRevert, afterClearC, afterSameChatRetry}));
+        """
+        out = self._run_node(script.replace("__HARNESS__", HARNESS).replace("__DRAFTS__", json.dumps(_drafts_source())))
+        self.assertEqual(out["redundantWrite"], 0)
+        self.assertEqual(out["afterWipe"], {"stored": None, "kept": True})
+        self.assertEqual(out["afterPagehide"], {"stored": {"text": "still visible in textarea", "number": "", "files": []}, "kept": True})
+        self.assertEqual(out["whileFull"], {"stored": {"text": "still visible in textarea", "number": "", "files": []}, "kept": False})
+        self.assertEqual(out["afterOtherFreed"], {
+            "kept": True, "storedA": {"text": "written while full", "number": "", "files": []}, "storedB": None,
+        })
+        self.assertEqual(out["afterRevert"], {"text": "still visible in textarea", "number": "", "files": []})
+        self.assertEqual(out["afterClearC"], {
+            "partialKept": False,
+            "storedCAfterPartial": {"text": "draft in C", "number": "", "files": []},
+            "storedCAfterClear": None,
+            "keptAfterAllFree": True,
+        })
+        self.assertEqual(out["afterSameChatRetry"], {
+            "storedA": {"text": "second full write", "number": "", "files": []}, "kept": True,
         })
 
 

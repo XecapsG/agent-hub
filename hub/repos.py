@@ -21,6 +21,7 @@ MAX = 1 << 20  # One megabyte of output at most.
 WORKERS = 4  # Repositories read at the same time.
 EVERY = 60  # Seconds between two passes.
 FILES = 200  # Changed file names shown in a card.
+ENTRIES = 200000  # Bound the check of loose objects, packs and refs.
 
 GIT = ("git", "--no-optional-locks", "--no-pager", "-c", "core.fsmonitor=false",
        "-c", "core.hooksPath=/dev/null", "-c", "core.untrackedCache=false", "-c", "log.showSignature=false",
@@ -124,25 +125,49 @@ def first(path):
         return os.fsdecode(file.read(4096)).partition("\n")[0]
 
 
+def local_entries(places):
+    """Check the trees Git reads, without following a link at any depth."""
+    left = ENTRIES
+
+    def check(name, parent=None):
+        nonlocal left
+        fd = os.open(name, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        try:
+            with os.scandir(fd) as entries:
+                for item in entries:
+                    left -= 1
+                    if left < 0 or item.is_symlink():
+                        return False
+                    if item.is_dir(follow_symlinks=False) and not check(item.name, fd):
+                        return False
+            return True
+        finally:
+            os.close(fd)
+
+    return all(check(place/name) for place in set(places) for name in ("refs", "objects") if (place/name).exists())
+
+
 def own(path):
     """Does the Git folder lie in this project? If not, this page would tell of another one. Only a real worktree of the same project may
-    have it there, and never one that only Claude may read."""
+    have it there, and never one that only Claude may read. None if Git could not answer."""
     out = run(path, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
-    places = [Path(os.fsdecode(line)).resolve() for line in (out or b"").splitlines()]
-    if len(places) != 2 or any((place/name).is_symlink() for place in places for name in ("HEAD", "config", "index", "logs", "objects", "packed-refs", "refs", "refs/heads", "refs/tags", "refs/remotes")):
-        return False
-    if any((places[1]/"objects/info"/name).exists() for name in ("alternates", "http-alternates")):
-        return False  # Its commits lie in another repository.
-    home, (git, common) = Path(path).resolve(), places
-    if git.is_relative_to(home) and common.is_relative_to(home):
-        return True
-    other = common.parent
-    if not (common == other/".git" and other.parent == home.parent and git.parent == common/"worktrees" and
-            not targets.private(other.name) and not targets.whose(other.name).isdisjoint(targets.whose(home.name))):
-        return False
+    if out is None:
+        return None
     try:
-        return Path(first(git/"gitdir")) == home/".git"
-    except (OSError, ValueError):
+        places = [Path(os.fsdecode(line)).resolve() for line in out.splitlines()]
+        if len(places) != 2 or any((place/name).is_symlink() for place in places for name in ("HEAD", "config", "index", "logs", "objects", "packed-refs", "refs", "refs/heads", "refs/tags", "refs/remotes")):
+            return False
+        home, (git, common) = Path(path).resolve(), places
+        if not (git.is_relative_to(home) and common.is_relative_to(home)):
+            other = common.parent
+            if not (common == other/".git" and other.parent == home.parent and git.parent == common/"worktrees" and
+                    not targets.private(other.name) and not targets.whose(other.name).isdisjoint(targets.whose(home.name)) and
+                    Path(first(git/"gitdir")) == home/".git"):
+                return False
+        if not local_entries(places):
+            return False
+        return not any((common/"objects/info"/name).exists() for name in ("alternates", "http-alternates"))
+    except (OSError, ValueError, RuntimeError):
         return False
 
 
@@ -170,8 +195,10 @@ def read(path, now):
     calm = unfiltered(path)
     # A new folder counts as one. Git does not look into a submodule, which has settings of its own.
     status_out = None if calm is None else run(path, "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=dirty", more=calm)
+    if status_out is None:  # Never "0 changes" for something that was not read.
+        return {"at": now, "error": True}
     up_out = run(path, "rev-list", "--left-right", "--count", "HEAD...@{upstream}")
-    if status_out is None or not own(path):  # Never "0 changes" for something that was not read, or that was exchanged meanwhile.
+    if not own(path):  # Or that was exchanged meanwhile.
         return {"at": now, "error": True}
     kinds, names, hidden = changes(status_out, rules.hides)
     found = commits(log_out)
@@ -186,6 +213,19 @@ def read(path, now):
             "changed": kinds["changed"], "new": kinds["new"], "deleted": kinds["deleted"],
             "files": names[:FILES], "more": max(0, len(names)-FILES), "hidden": hidden,
             "ahead": ahead, "behind": behind, "last": found[0] if found else None, "commits": found}
+
+
+def hide_names(row):
+    """Keep counts and times, even if this reading already hid the names."""
+    row.update(commit_at=(row.get("last") or {}).get("at", row.get("commit_at")), branch=None,
+               hidden=len(row.get("files", []))+row.get("more", 0)+row.get("hidden", 0), files=[], more=0, last=None, commits=[])
+
+
+def summary(name, git):
+    """An overview saved before a privacy change may still hold words."""
+    if git and (git.get("branch") or git.get("subject")) and targets.private(name):
+        return {**git, "branch": None, "subject": None}
+    return git
 
 
 class Watch:
@@ -205,7 +245,7 @@ class Watch:
             else:
                 if targets.private(project["name"]) and not item.get("error"):
                     # The database keeps numbers of such a project, no names and no words.
-                    item.update(branch=None, hidden=len(item["files"])+item["more"]+item["hidden"], files=[], more=0, last=None, commits=[])
+                    hide_names(item)
                 rows.append({"name": project["name"], "title": project["title"], **item})
         self.store.cache_put("git", now, {"at": now, "every": EVERY, "rows": rows, "rest": rest})
 
@@ -213,4 +253,7 @@ class Watch:
 def view(store):
     """Everything the page draws, from the last background pass."""
     _, data = store.cache("git")
+    for row in (data or {}).get("rows", ()):
+        if not row.get("error") and targets.private(row["name"]):
+            hide_names(row)
     return data or {"at": None, "rows": [], "rest": []}

@@ -1,6 +1,6 @@
 // The page Files: one button for each project, its files as folders that open, and one file beside them. hub/files.py
 import {many,tr} from "./lang.js";
-import {api,esc,empty,ago,bytes,when} from "./ui.js";
+import {api,esc,empty,ago,bytes,scrollStrip,when} from "./ui.js";
 
 const MOST=200;
 // Stays while the page is open, so that coming back shows the same place.
@@ -62,6 +62,7 @@ export async function filesPage(focus,toast){
       <div class="fl-view" role="region" aria-label="${tr`File`}" tabindex="-1"></div></div>
     ${rest.length?`<p class="meta fl-rest">${tr`Not a repository: ${esc(rest.map(p=>p.title).join(tr`, `))}`}</p>`:""}`;
   const $=name=>root.querySelector(name),body=$(".fl-body"),list=$(".fl-list"),pane=$(".fl-view"),search=$("input");
+  scrollStrip($(".fl-projects"));
   let data=null,folders=null,turn=0,file=0,chosen=null,before=[0,0];
   search.value=kept.query;
 

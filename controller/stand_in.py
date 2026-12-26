@@ -27,18 +27,18 @@ import time
 import tomllib
 
 from hub import asks, contexts, health, providers, reports, shifts
-from hub.closed import closed, secret_words
+from hub.closed import closed, node_program, secret_words
 from hub.config import PRIVATE_LINKS, load_config
 from hub.names import BRAND, LANGUAGE, SLUG
 from hub.store import Problem
 from hub.targets import TARGETS
 from . import decisions, handover, hook, media, seat
-from .desk import TIED, Desk
+from .desk import TIED, Desk, STOPPED
 
 CODEX = providers.place("codex")
 ACTING = seat.ROOT/".work/acting"
 PROFILE = "standin"
-EFFORT = "high"  # Without this the step in the owner's own Codex settings would count here too.
+EFFORT = "medium"  # The owner's default for Astra since 2026-12-26. Without this the step in the owner's own Codex settings would count here too.
 LARGEST, NAMED, ALL = 10**6, 10**7, 10**9  # Bytes of one file, of one that config/stand-in.json names, and of the whole copy.
 BULKY = ("node_modules", ".venv", "__pycache__")
 READY, BRIEF, TRIES = 60, 180, 3  # Seconds to begin and to write the return brief, and starts of the seat before giving up.
@@ -66,7 +66,7 @@ restart services and coordinate other controllers. They belong to Claude and not
 cannot reach the other controllers: never write or promise a message to them, prepare the text for Claude instead. You see neither
 this server nor its services, the database, the task list or other projects, only your copy: say so when the owner asks about them,
 and never guess a state. Your change of the Hub is only a proposal, tests included, until Claude has read it."""
-ENDS = ("completed", "failed")  # Any other state of a stored turn means that it was cut off.
+ENDS = ("completed", "failed")  # "interrupted" is a turn that the owner stopped, or one whose program died: see stopped().
 NOTICES = frozenset(("turn/started", "item/started", "item/completed", "thread/tokenUsage/updated", "turn/completed"))
 CONTINUE = "[HUB] Your program was restarted in the middle of your work. Check your last step, then go on."
 LAST = f"""[HUB] The owner takes Claude back. Stop here and start nothing new. Write the return brief for Claude now, as one message in
@@ -127,6 +127,9 @@ def lying(folder, repo):
 def prepare(target, number):
     """A repository of its own with one commit: the project's files as they are now, without what is closed (hub/closed.py) and
     without large ones. No history comes along, because it may hold what was closed or removed later. The project is only read."""
+    # A seat can restart with a copy made before the project became Claude-only.
+    if shifts.kept(TARGETS[target]):
+        raise Refused("Codex cannot stand in for this chat yet.")
     place = workplace(target, number)
     home, folder, repo, done = place["home"], TARGETS[target].folder.resolve(), place["repo"], place["home"]/"ready"
     if not done.exists():
@@ -178,7 +181,7 @@ def prepare(target, number):
         if words and not clean_commit(repo, held, words):
             # A file that changed while it was copied.
             raise Refused("the copy for Codex still has files it must not see")
-        (home/"index").unlink()
+        (home/"index").unlink(missing_ok=True)
         added = git("-C", repo, "worktree", "add", "-q", "-b", place["branch"], place["files"], commit,
                     GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null")
         if added.returncode:
@@ -287,6 +290,54 @@ def writable(place):
     return [str(path) for path in (repo/"objects", repo/"worktrees/files", repo/"refs/heads/acting", repo/"logs/refs/heads/acting", place["tmp"])]
 
 
+def fixed(place):
+    """Worktree pointers that git only reads. Writing them could aim git at another config or hooks folder."""
+    return (place["files"]/".git", place["repo"]/"worktrees/files/commondir", place["repo"]/"worktrees/files/gitdir")
+
+
+def intact(place):
+    """Whether the working copy's git pointers still aim at this shift's own read-only repository."""
+    dot, meta = place["files"]/".git", place["repo"]/"worktrees/files"
+    want = ((dot, f"gitdir: {place['repo'].resolve()/'worktrees/files'}\n"),
+            (meta/"commondir", "../..\n"), (meta/"gitdir", f"{place['files'].resolve()/'.git'}\n"))
+    clean = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
+
+    def fail(exc):
+        raise exc
+    try:
+        if place["files"].is_symlink() or not place["files"].is_dir() or meta.is_symlink() or not meta.is_dir():
+            return False
+        for path, expected in want:
+            facts = path.lstat()
+            if not stat.S_ISREG(facts.st_mode) or facts.st_size > 4096 or path.read_text() != expected:
+                return False
+        if any(os.path.lexists(meta/name) for name in ("config", "config.worktree", "hooks")):
+            return False
+        root = place["files"].resolve()
+        for folder, inner, names in os.walk(str(root), onerror=fail):
+            if folder != str(root) and (".git" in inner or ".git" in names):
+                return False
+            for name in (*inner, *names):
+                entry = Path(folder, name)
+                if entry.is_symlink() and not entry.resolve().is_relative_to(root):
+                    return False
+        if os.path.lexists(meta/"index"):
+            if not stat.S_ISREG((meta/"index").lstat().st_mode):
+                return False
+            staged = git("ls-files", "--stage", "-z", GIT_DIR=str(place["repo"]), GIT_WORK_TREE=str(root),
+                         GIT_INDEX_FILE=str(meta/"index"), **clean)
+            if staged.returncode or any(row.startswith("160000 ") for row in staged.stdout.split("\0") if row):
+                return False
+        for args, env in ((("-C", place["repo"], "ls-tree", "-r", "-z", place["branch"]), clean),
+                          (("ls-tree", "-r", "-z", "HEAD"), {"GIT_DIR": str(meta), **clean})):
+            tree = git(*args, **env)
+            if tree.returncode or any(row.startswith("160000 ") for row in tree.stdout.split("\0") if row):
+                return False
+        return True
+    except (OSError, RuntimeError, UnicodeDecodeError, subprocess.SubprocessError):
+        return False
+
+
 def beside(folder, home):
     """What of the project must not be readable: the folder itself. The copy of this Hub lies inside its own project, so there the
     folders on the way to it do exist in the sandbox, and everything beside that way is tried instead."""
@@ -325,17 +376,18 @@ def rights(place):
     program = CODEX.resolve()
     programs = [program.parents[1] if program.parents[1].name == "codex" else program]
     if (node := shutil.which("node")) and not (node := Path(node).resolve()).is_relative_to("/usr"):
-        programs.append(node.parents[1])
+        programs.append(node_program(node))
     return {":minimal": "read", **{str(p): "read" for p in (*programs, place["repo"])},
-            **{path: "write" for path in (str(place["files"]), *writable(place))}, **{path: "deny" for path in reserved()}}
+            **{path: "write" for path in (str(place["files"]), *writable(place))},
+            **{str(p): "read" for p in fixed(place)}, **{path: "deny" for path in reserved()}}
 
 
 def table(rows):
     return "{"+",".join(f"{json.dumps(k, ensure_ascii=False)}={json.dumps(v, ensure_ascii=False)}" for k, v in rows.items())+"}"
 
 
-# Reads the first byte of every path it is given and names those that it could read.
-TRY = """for path; do if [ -d "$path" ]; then ls -A "$path"; else head -c1 "$path"; fi >/dev/null 2>&1 && printf '%s\\n' "$path"; done; echo tried"""
+# Reads the first byte of every path before "--" and opens every path after "--" for appending; names any that succeeded.
+TRY = """w=0; for path; do case "$path" in --) w=1; continue;; esac; if [ "$w" = 0 ]; then if [ -d "$path" ]; then ls -A "$path"; else head -c1 "$path"; fi; else (: >>"$path"); fi >/dev/null 2>&1 && printf '%s\\n' "$path"; done; echo tried"""
 
 
 SYSTEM_SETTINGS = (Path("/etc/codex/config.toml"), Path("/etc/codex/managed_config.toml"))
@@ -374,9 +426,9 @@ class StandIn(Desk):
         super().__init__(target, store, spawn)
         self.log.apart = True
         self.serial, self.later = 0, []
-        self.thread = self.active = self.limit = self.row = None
+        self.thread = self.active = self.limit = self.row = self.halting = None
         self.into = {}  # The turn each waiting message went into.
-        self.final = None  # The text of the return brief while it is written.
+        self.final, self.briefed = None, False  # The text of the return brief while it is written, and whether asking for it is done.
 
     # ---- the program
 
@@ -404,9 +456,9 @@ class StandIn(Desk):
         paths = (place["files"], *beside(TARGETS[self.target].folder, place["home"]), place["home"]/"ready", home/"config.toml",
                  Path.home()/".claude", Path.home()/".ssh", seat.ROOT/"data", *reserved())
         done = subprocess.run([str(CODEX), "sandbox", "-P", PROFILE, "-C", str(place["files"]), *flags, "--", "bash", "-c", TRY, "try",
-                               *map(str, paths)], cwd=place["files"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               *map(str, paths), "--", *map(str, fixed(place))], cwd=place["files"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, text=True, timeout=60, env={**os.environ, "CODEX_HOME": str(home)})
-        if done.stdout.splitlines() != [str(place["files"]), "tried"]:
+        if done.returncode or done.stdout.splitlines() != [str(place["files"]), "tried"]:
             raise Refused("the reading limits for Codex did not take effect")
 
     def keep(self, event):
@@ -440,6 +492,7 @@ class StandIn(Desk):
             if empty or child is not self.child:
                 continue
             if event is None:
+                self.eof = True
                 raise ConnectionError("session ended")
             if event.get("id") == self.serial and "method" not in event:
                 if "error" in event:
@@ -450,21 +503,30 @@ class StandIn(Desk):
     # ---- taking over
 
     def start(self):
+        if self.stopping:
+            return
         self.row = self.store.duty()
-        asked = self.row["state"] == "asked"
+        asked, counted = self.row["state"] == "asked", False
         try:
             if asked:
                 if self.row["tries"] >= TRIES:
                     raise Refused("it did not start after several tries")
                 self.store.note(tries=self.row["tries"]+1)
+                counted = True
+            self.child, self.eof = None, False
             self.tasks, self.waiting, self.heard, self.turn, self.later = [], {}, [], False, []
-            self.into, self.active, self.begun, self.halted = {}, None, False, False
+            self.into, self.active, self.begun, self.halted, self.halting = {}, None, False, False, None
+            self.final, self.briefed = None, False
             self.help([])  # Claude's helpers ended with its session.
             self.log.held.clear()
             self.engine, self.applied = ("codex", ""), None
             place = prepare(self.target, self.row["id"])
+            if self.stopping:
+                return
             command = self.command(place)
             self.proof(place, command[len(TIED)+2:])
+            if self.stopping:
+                return
             if asked:
                 self.limit = time.monotonic()+READY  # Copying and looking through a large project does not count.
             self.child = self.spawn(command, cwd=place["files"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -475,12 +537,21 @@ class StandIn(Desk):
             self.post(method="initialized")
             self.check_account()
             self.check_connectors()
-            self.begin(place, self.open(place))
+            turns = self.open(place)
+            if self.stopping:
+                return
+            self.begin(place, turns)
         except (Refused, OSError, subprocess.SubprocessError) as exc:
+            if self.stopping:
+                return
             if self.row["state"] == "on":
                 raise ConnectionError("Codex does not start") from exc
             # Not begun yet, or about to go back anyway.
             self.give_back(str(exc) if isinstance(exc, (Refused, TimeoutError)) else "Codex did not start")
+        finally:
+            if counted and self.stopping:
+                with contexts.heartbeat():
+                    self.store.note(tries=self.row["tries"])
 
     def check_account(self):
         account = self.call("account/read")
@@ -517,7 +588,16 @@ class StandIn(Desk):
             return []
         return self.call("thread/read", 40, threadId=self.thread, includeTurns=True)["thread"].get("turns") or []
 
-    def recover(self, turns):
+    def stopped(self, turns):
+        """Whether the owner stopped the last stored turn. Codex uses the same word for one that was cut off by a crash,
+        so only the Hub's own note after the newest message in the conversation tells."""
+        items = [i for t in turns if isinstance(t, dict) and isinstance(t.get("items"), (list, tuple)) for i in t["items"] if isinstance(i, dict)]
+        newest = max((int(ident[8:]) for i in items if isinstance(ident := i.get("clientId"), str)
+                      and ident.startswith("message-") and ident[8:].isdigit()), default=0)
+        return bool(turns) and isinstance(turns[-1], dict) and turns[-1].get("status") == "interrupted" and bool(
+            self.log.rows("m.role='agent' AND m.author='hub' AND m.text=? AND m.at>=? AND m.id>?", (STOPPED, self.row["at"], newest), "DESC", 1))
+
+    def recover(self, turns, stopped=False):
         """Put on the page what Codex said while no seat was there to hear it. By text: the ids of a stored turn are not those
         of the live one."""
         rows = self.log.rows("m.role='agent' AND m.author='codex' AND m.at>=?", (self.row["at"],), "DESC", 500)
@@ -540,7 +620,7 @@ class StandIn(Desk):
         for turn, said in reversed(missing):
             for text in said:
                 self.heed(text)
-            if turn.get("status") in ENDS:
+            if (turn.get("status") in ENDS or stopped and turn is turns[-1]) and not (self.limit is not None and turn.get("status") == "failed"):
                 self.completed(turn)
             elif self.pending:
                 self.say(self.pending, False)
@@ -550,8 +630,9 @@ class StandIn(Desk):
         arrived = {item.get("clientId") for turn in turns if isinstance(turn, dict)
                    for item in (turn.get("items") if isinstance(turn.get("items"), (list, tuple)) else ())
                    if isinstance(item, dict) and item.get("type") == "userMessage"}
-        cut = bool(turns) and isinstance(turns[-1], dict) and turns[-1].get("status") not in ENDS
-        self.recover(turns)
+        stopped = self.stopped(turns)
+        cut = bool(turns) and isinstance(turns[-1], dict) and turns[-1].get("status") not in ENDS and not stopped
+        self.recover(turns, stopped)
         if self.row["state"] != "ending":
             if opening not in arrived:
                 self.say_to(handover.opening(self.store, self.target, self.row, place), opening)
@@ -591,14 +672,18 @@ class StandIn(Desk):
         """Into the running turn, or as a new one. Returns that turn. The id shows later whether the conversation has it."""
         content = [{"type": "image", "url": f"data:{media.mime(data)};base64,{base64.b64encode(data).decode()}"} for _, data in files]
         fields = {"threadId": self.thread, "clientUserMessageId": ident, "input": [*content, {"type": "text", "text": text}]}
-        self.busy = True
+        old, self.busy = None, True
         if self.active:
             try:
                 self.call("turn/steer", expectedTurnId=self.active, **fields)
                 return self.active
             except Refused:
-                pass  # That turn has just ended.
+                while self.later:
+                    self.handle(self.later.pop(0))
+                old, self.busy = self.active, True  # That turn has just ended.
         self.active = self.call("turn/start", **fields)["turn"]["id"]
+        if old and old != self.active:
+            self.rested, self.rested_wall = time.clock_gettime(time.CLOCK_BOOTTIME), time.time()
         return self.active
 
     def send(self, item):
@@ -615,7 +700,8 @@ class StandIn(Desk):
         return self.applied, self.engine
 
     def claimable(self):
-        return self.limit is None  # Not while it takes over: if Codex fails, Claude must still get the message.
+        # Not while taking over (Claude must still get the message on failure) or waiting for a halted or finished turn to settle.
+        return self.limit is None and not self.halted and not self.later and self.events.empty()
 
     def remind(self):
         """Never here. Codex cannot edit the brief or run hub commands, and its stdin speaks JSON-RPC."""
@@ -624,10 +710,11 @@ class StandIn(Desk):
         return self.active and self.limit is None  # Not while it takes over: without a sign of work it would be sent away.
 
     def halt(self):
+        self.halting = self.active
         try:
             self.call("turn/interrupt", threadId=self.thread, turnId=self.active)
         except (Refused, TimeoutError):
-            self.halted = False  # That turn has just ended, or did not answer so the owner can tap Stop again.
+            self.halted, self.halting = False, None  # That turn has just ended, or did not answer so the owner can tap Stop again.
 
     def handle(self, event):
         try:
@@ -651,6 +738,7 @@ class StandIn(Desk):
                 kind = item.get("type")
                 if kind == "userMessage":
                     if isinstance(cid := item.get("clientId"), str) and cid in self.waiting:
+                        self.into.pop(cid, None)
                         self.heard.append(self.waiting.pop(cid))
                         self.arrive()
                 elif kind == "agentMessage" and isinstance(text := item.get("text"), str) and text.strip():
@@ -679,8 +767,10 @@ class StandIn(Desk):
             code = why.get("codexErrorInfo")
             reason = WRONG.get(code if isinstance(code, str) else "", "Codex had an error in this turn")
             if self.limit is not None:
-                self.give_back(reason)
-            text = "\n\n".join(filter(None, (text, f"{hook.BROKEN}{reason}. You can press “Bring Claude back”, or write again later.")))
+                if not self.stopping:
+                    self.give_back(reason)
+            elif self.final is None:
+                text = "\n\n".join(filter(None, (text, f"{hook.BROKEN}{reason}. You can press “Bring Claude back”, or write again later.")))
         if text:
             self.say(text, True)
         elif self.shown:
@@ -688,14 +778,23 @@ class StandIn(Desk):
         if self.final is not None:
             self.final = text or ""
         # Codex accepted these into the turn and it ended without confirming them. They go out again, with the note that they may
-        # have arrived already.
+        # have arrived already, unless the owner stopped this turn.
         tid = turn.get("id")
+        halted = tid is not None and tid == (self.halting or self.active) and self.halted and turn.get("status") == "interrupted"
         for ident in [i for i in self.waiting if tid is not None and self.into.get(i) == tid]:
-            self.log.release({"id": self.waiting.pop(ident), "again": True})
+            number = self.waiting.pop(ident)
+            self.into.pop(ident, None)
+            if halted:
+                self.log.stopped(number)
+            else:
+                self.log.release({"id": number, "again": True})
         self.shown = None
         if tid is not None and self.active == tid:
-            self.active, self.turn, self.busy = None, False, False
-            self.ended(self.halted and turn.get("status") == "interrupted")
+            self.active, self.turn, self.busy, self.halting = None, False, False, None
+            self.ended(halted)
+        elif tid is not None and self.halting == tid:
+            self.halting = None
+            self.ended(halted)
 
     # ---- what Codex asks its client
 
@@ -758,12 +857,19 @@ class StandIn(Desk):
             event = self.later.pop(0)
             if "id" not in event:
                 self.handle(event)
-        try:
-            while (entry := self.events.get(timeout=2))[1] is not None:
-                if entry[0] is self.child and "id" not in entry[1]:
-                    self.handle(entry[1])
-        except queue.Empty:
-            pass
+        if self.child and not self.eof:
+            try:
+                while True:
+                    child, event = self.events.get(timeout=2)
+                    if child is not self.child:
+                        continue
+                    if event is None:
+                        self.eof = True
+                        break
+                    if "id" not in event:
+                        self.handle(event)
+            except queue.Empty:
+                pass
         if self.pending:
             self.say(self.pending, False)
 
@@ -780,6 +886,7 @@ class StandIn(Desk):
                 return
             if child is self.child:
                 if event is None:
+                    self.eof = True
                     if reply:
                         raise ConnectionError("session ended")
                     return
@@ -789,41 +896,57 @@ class StandIn(Desk):
     def finish(self):
         """The owner wants Claude back. Codex writes down where it stands, if it still can."""
         self.row = self.store.duty()
-        self.final = None
-        try:
-            self.catch()
-            if self.active and not self.stopping:
-                try:
-                    self.call("turn/interrupt", threadId=self.thread, turnId=self.active)
-                except Refused:
-                    pass  # That turn may have just ended; its completion is waiting in self.later.
-                self.listen(10, lambda: not self.active)
-            if self.stopping:
-                return
-            if not self.active:
-                self.say_to(LAST, f"shift-{self.row['id']}-brief-{time.time_ns()}")
-                self.final = ""
-                self.listen(BRIEF, lambda: not self.active)
-        except (Refused, OSError):
-            self.catch(reply=False)
-            if self.pending and self.final is None:
-                self.say(self.pending, False)
+        if not self.briefed:
+            try:
+                if self.final is None:
+                    self.catch()
+                    if self.active and not self.stopping:
+                        try:
+                            self.call("turn/interrupt", threadId=self.thread, turnId=self.active)
+                        except Refused:
+                            pass  # That turn may have just ended; its completion is waiting in self.later.
+                        self.listen(10, lambda: not self.active)
+                    if self.stopping:
+                        return
+                    if not self.active:
+                        self.say_to(LAST, f"shift-{self.row['id']}-brief-{time.time_ns()}")
+                        self.final = ""
+                if self.final is not None:
+                    self.listen(BRIEF, lambda: not self.active)
+            except (Refused, OSError):
+                self.catch(reply=False)
+                if self.pending and self.final is None:
+                    self.say(self.pending, False)
+            if not self.stopping:
+                self.briefed = True
         if not self.stopping:
             self.give_back(brief=self.final or None)
 
     def listen(self, patience, done):
         """Go on hearing Codex, and stop at once when the owner does not want to wait."""
-        end = time.monotonic()+patience
-        while not self.stopping and not done() and time.monotonic() < end:
-            self.store.duty()
+        now = time.monotonic()
+        end, check = now+patience, now+1
+        while not self.stopping and not done():
             if self.later:
                 self.handle(self.later.pop(0))
                 continue
+            if now >= check:
+                with contexts.heartbeat():
+                    self.store.duty()
+                now = time.monotonic()
+                check = now+1
+            if self.stopping or now >= end:
+                break
             try:
-                child, event = self.events.get(timeout=.5)
+                child, event = self.events.get(timeout=min(.5, end-now))
             except queue.Empty:
+                now = time.monotonic()
                 continue
+            now = time.monotonic()
             if child is self.child:
                 if event is None:
+                    self.eof = True
                     raise ConnectionError("session ended")
                 self.handle(event)
+        if not self.stopping and not done():
+            self.catch()

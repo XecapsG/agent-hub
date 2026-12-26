@@ -146,6 +146,115 @@ class WorkspaceTests(unittest.TestCase):
               self.assertRaises(setup.Stop)):
             setup.begin(self.store, self.cfg, services=False, ready=True)
 
+    def test_quietly_rolls_back_when_service_exits_after_acquiring_lock(self):
+        # Briefly holds the lock during start, then exits before the stability check finishes.
+        calls, sleeps = [], []
+        run = lambda *args: (calls.append(args), 0)[1]
+        states = iter([False, True, False, False])
+        with (patch.object(seat, "alive", side_effect=lambda _: next(states, False)),
+              patch.object(workspaces, "waits"),
+              patch.object(workspaces.time, "sleep", side_effect=sleeps.append)):
+            with self.assertRaises(Problem):
+                workspaces.quietly("host", lambda _: None, run, patience=5, settle=1)
+        self.assertEqual(sleeps, [1])
+        self.assertIn(("disable", "--now", workspaces.unit("host")), calls)
+
+        # Lock stays held, but systemd says the unit is not active.
+        calls2 = []
+        run2 = lambda *args: (calls2.append(args), 3 if args[:1] == ("is-active",) else 0)[1]
+        states2 = iter([False, True, True, False])
+        with (patch.object(seat, "alive", side_effect=lambda _: next(states2, False)),
+              patch.object(workspaces, "waits"),
+              patch.object(workspaces.time, "sleep")):
+            with self.assertRaises(Problem):
+                workspaces.quietly("host", lambda _: None, run2, patience=5, settle=1)
+        self.assertIn(("is-active", "--quiet", workspaces.unit("host")), calls2)
+        self.assertIn(("disable", "--now", workspaces.unit("host")), calls2)
+
+        # Stays alive and active: succeeds without disabling.
+        calls3 = []
+        run3 = lambda *args: (calls3.append(args), 0)[1]
+        states3 = iter([False, True, True])
+        with (patch.object(seat, "alive", side_effect=lambda _: next(states3, True)),
+              patch.object(workspaces, "waits"),
+              patch.object(workspaces.time, "sleep")):
+            workspaces.quietly("host", lambda _: None, run3, patience=5, settle=1)
+        self.assertIn(("is-active", "--quiet", workspaces.unit("host")), calls3)
+        self.assertNotIn(("disable", "--now", workspaces.unit("host")), calls3)
+
+        # open_project(quiet=True) marks the project failed instead of open when the service dies right after lock acquisition.
+        ident = self.submit("Swift", "swift-ws")
+        proj_calls = []
+        proj_run = lambda *args: (proj_calls.append(args), 0)[1]
+        proj_states = iter([False, False, True])
+        with (patch.object(seat, "alive", side_effect=lambda _: next(proj_states, False)),
+              patch.object(workspaces.time, "sleep")):
+            with self.assertRaises(Problem):
+                workspaces.open_project(self.store, self.cfg, ident, say=lambda _: None, run=proj_run, quiet=True)
+        self.assertEqual(workspaces.find(self.store, ident)["state"], "failed")
+        self.assertIn(("disable", "--now", workspaces.unit(ident)), proj_calls)
+
+    def test_open_and_close_project_without_systemd(self):
+        def missing(*args):
+            raise FileNotFoundError("systemctl")
+
+        for label, no_systemd in (("missing", missing), ("inactive", lambda *args: 1)):
+            with self.subTest(mode=label):
+                ident = self.submit(f"NoSys {label}", f"nosys-{label}")
+                notes = []
+                workspaces.open_project(self.store, self.cfg, ident, say=notes.append, run=no_systemd)
+                self.assertEqual(workspaces.find(self.store, ident)["state"], "open")
+                self.assertTrue((self.projects/f"nosys-{label}"/collaboration.BOARD).is_file())
+                self.assertTrue(seat.pin(ident).is_file())
+                self.assertFalse(seat.pin(ident).with_name("quiet").exists())
+                self.assertTrue(any(f"-m controller.desk {ident}" in line for line in notes), notes)
+                self.assertFalse(any("Stopped, and no longer starts with the computer" in line for line in notes), notes)
+
+                # While the manual controller.desk process holds the lock, close refuses and stop returns False immediately.
+                with patch.object(seat, "alive", return_value=True), patch.object(workspaces.time, "sleep", side_effect=AssertionError("slept")):
+                    self.assertFalse(workspaces.stop(ident, no_systemd))
+                    with self.assertRaises(Problem) as exc:
+                        workspaces.close_project(self.store, ident, say=lambda _: None, run=no_systemd)
+                self.assertIn("controller.desk", str(exc.exception))
+                self.assertEqual(workspaces.find(self.store, ident)["state"], "open")
+
+                # Once the manual process is stopped, stop and close succeed cleanly.
+                self.assertTrue(workspaces.stop(ident, no_systemd))
+                closed = []
+                workspaces.close_project(self.store, ident, say=closed.append, run=no_systemd)
+                self.assertEqual(workspaces.find(self.store, ident)["state"], "closed")
+                self.assertFalse(any("Stopped, and no longer starts with the computer" in line for line in closed), closed)
+
+                # A failed project can also be closed without systemd.
+                workspaces.mark(self.store, ident, state="failed", note="earlier error")
+                workspaces.close_project(self.store, ident, say=lambda _: None, run=no_systemd)
+                self.assertEqual(workspaces.find(self.store, ident)["state"], "closed")
+
+                # Quiet open without systemd sets the quiet marker and prints the manual command.
+                qid = self.submit(f"Quiet {label}", f"quiet-{label}")
+                qnotes = []
+                workspaces.open_project(self.store, self.cfg, qid, say=qnotes.append, run=no_systemd, quiet=True)
+                self.assertEqual(workspaces.find(self.store, qid)["state"], "open")
+                self.assertTrue(seat.pin(qid).with_name("quiet").exists())
+                self.assertTrue(any(f"-m controller.desk {qid}" in line for line in qnotes), qnotes)
+
+        # Losing the service connection after the first probe is not a successful close.
+        probes = iter([0, 1])
+        def lost(*args):
+            return next(probes) if args == ("show-environment",) else 1
+        with self.assertRaises(Problem):
+            workspaces.close_project(self.store, qid, say=qnotes.append, run=lost)
+        self.assertEqual(workspaces.find(self.store, qid)["state"], "open")
+
+        # With systemd available, a failed stop rollback does not print a false "Stopped" line.
+        fid = self.submit("Broken Unit", "broken-unit")
+        fnotes = []
+        broken_systemd = lambda *args: 0 if args == ("show-environment",) else 1
+        with self.assertRaises(Problem):
+            workspaces.open_project(self.store, self.cfg, fid, say=fnotes.append, run=broken_systemd)
+        self.assertEqual(workspaces.find(self.store, fid)["state"], "failed")
+        self.assertFalse(any("Stopped, and no longer starts with the computer" in line for line in fnotes), fnotes)
+
 
 if __name__ == "__main__":
     unittest.main()

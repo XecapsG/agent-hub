@@ -52,6 +52,17 @@ class LanguageTests(unittest.TestCase):
             db.execute("INSERT INTO asks(seat,question,options,why,costs,tasks,at,actor) VALUES(?,?,?,?,?,'[]',?,?)",
                        (seat, question, json.dumps(list(options)), why, costs, time.time(), "test"))
 
+    def test_claude_can_translate_before_any_seat_starts(self):
+        def run(line, *, cwd, **kwargs):
+            self.assertTrue(cwd.is_dir())
+            self.assertEqual(cwd.stat().st_mode & 0o777, 0o700)
+            return subprocess.CompletedProcess(line, 0, stdout=json.dumps({"subtype": "success", "result": "done"}))
+
+        with patch.object(subprocess, "run", run):
+            for module, args in ((english, (ZH_LINE, 9)), (chinese, ("text", "Hello"))):
+                with self.subTest(module=module), patch.object(module, "RUN", self.root/"run"/module.__name__):
+                    self.assertEqual(module.by_claude(*args)[0], "done")
+
     def test_private_and_as_is_agent_cards_respect_seat_rules(self):
         self.add_ask("secret", "Delete secret archive now?", ("Yes, go ahead", "Wait for later"),
                      why="Claude keeps this reason private", costs="$5 a run")
@@ -138,14 +149,48 @@ class LanguageTests(unittest.TestCase):
                 ("We cannot use it before noon", "We are unable to use it before noon.", False)):
             self.assertEqual(english.turned_round(said, answer, polish=True), lost, (said, answer))
 
+    def test_report_number_is_not_permission_to_change_chats(self):
+        self.add_ask("host", "Private work")
+        self.add_ask("secret", "Other words")
+        with self.store.db() as db:
+            for number in ("1", "2", "3"*300):
+                words = f"#{number} Private work"
+                with self.subTest(number=number):
+                    row = morning.rows("## Work\n**Waits for you**\n- "+words, db)[-1]
+                    self.assertEqual(row, {"kind": "line", "words": words, "space": "work"})
+
+    def test_closed_chat_keeps_the_workspace_language(self):
+        with self.store.db(True) as db:
+            db.execute("INSERT INTO bridges VALUES('retired','work','Past','','claude','closed',NULL,1,2,2,'test')")
+        with targets.TARGETS.attached(self.store, self.root), patch.dict(english.SETTINGS, as_is=["work"]), \
+             patch.object(chinese, "by_claude", side_effect=fake_card_reply) as call:
+            self.assertEqual(chinese.shown(self.store, "retired", "text", ["Words from yesterday"]), [None])
+            call.assert_not_called()
+
+    def test_broken_private_prompt_response_preserves_the_draft(self):
+        result = subprocess.CompletedProcess([], 0, stdout="[]")
+        with patch.object(english, "RUN", self.root/"run"), patch.object(subprocess, "run", return_value=result), \
+             self.assertRaises(english.Problem) as error:
+            english.prompt(ZH_LINE, private=True)
+        self.assertEqual(error.exception.status, 503)
+
+    def test_empty_provider_result_waits_before_another_try(self):
+        with patch.object(deepseek, "kept", return_value=True), \
+             patch.object(chinese, "by_deepseek", return_value=(None, (0, 1, 1))) as call:
+            for _ in range(2):
+                self.assertEqual(chinese.shown(self.store, "work", "text", ["One short note"]), [None])
+            self.assertEqual(call.call_count, len(chinese.WAYS))
+
     def test_questions_carry_the_chat_that_asked(self):
         self.add_ask("secret", "Delete  secret archive now?", ("Yes", "No"))
         with self.store.db(True) as db:
             db.execute("UPDATE asks SET tasks=?", (json.dumps([{"id": "T1"}]),))
             self.assertEqual([r.get("seat") for r in morning.rows("## Work\n**Waits for you**\n- #1 Delete secret archive now?", db) if r["kind"] == "ask"], ["secret"])
             self.assertEqual(asks.naming(db, "work")["T1"]["seat"], "secret")
-            db.execute("UPDATE asks SET choice=1,decided=?,decider=?", (time.time()-3600, asks.CHAT))
+            db.execute("UPDATE asks SET choice=1,words='My reply',said='Original words',decided=?,decider=?", (time.time()-3600, asks.CHAT))
         self.assertEqual([a["seat"] for a in briefs.answers(self.store, "work")], ["secret"])
+        answer, = briefs.answers(self.store, "work")
+        self.assertEqual((answer["choice"], answer["words"], answer["said"]), ("Yes", "My reply", "Original words"))
 
     def test_finished_titles_do_not_wait_for_a_slow_one(self):
         fast, slow, release, put = "First short title", "Second short title", threading.Event(), []
@@ -324,9 +369,9 @@ const parse=html=>{
   }
   return found;
 };
-const open={set innerHTML(v){articles=parse(v);}};
-const later={hidden:true,open:false,firstElementChild:{},lastElementChild:{innerHTML:""},contains:()=>false};
-const done={hidden:true,open:false,querySelector:()=>({}),lastElementChild:{innerHTML:""},addEventListener(){}};
+const open={contains:()=>false,set innerHTML(v){articles=parse(v);}};
+const later={hidden:true,open:false,firstElementChild:{},lastElementChild:{innerHTML:"",contains:()=>false},contains:()=>false};
+const done={hidden:true,open:false,querySelector:()=>({}),lastElementChild:{innerHTML:"",contains:()=>false},addEventListener(){}};
 const bar={hidden:true,firstElementChild:{},lastElementChild:{}};
 const permits={hidden:true,textContent:""};
 const listeners={};
@@ -443,7 +488,7 @@ process.exit(0);
             (base/"try.js").write_text(r'''
 globalThis.document={documentElement:{dataset:{hub:"test",prompts:"en"}}};
 globalThis.addEventListener=()=>{};
-const {tongue}=await import("./prompts.js");
+const {tongue,unturned}=await import("./prompts.js");
 const box=()=>{
   const listeners=[];
   return {
@@ -483,7 +528,12 @@ const {text:text3,swap:swap3}=box();
 const field3=tongue({text:text3,swap:swap3,post:async()=>{throw new Error("asked again");},ticket:()=>"t1",renew:async()=>{},about:"host"});
 text3.value=Long;text3.dispatchEvent();field3.turned(Long,Short);
 await field3.ready();
-console.log(JSON.stringify({inside:{words:field3.words(),said:field3.said()},Long,Short,S,W,W1,W2,S1,S2,afterSwap,afterReady,backValue,mixed:{calls:calls2.length,words:field2.words(),said:field2.said()}}));
+// A translated digit must never match the index of a longer phrase.
+const digits=["\u4e00","1"], phrase=[S1,W1], fourth=box();
+fourth.text.value=digits[0]+" "+S1;
+const pairs=[digits,phrase], field4=tongue({...fourth,kept:{pairs}});
+const numbers=[field4.words(),unturned("1 "+W1,pairs),field4.said()];
+console.log(JSON.stringify({numbers,inside:{words:field3.words(),said:field3.said()},Long,Short,S,W,W1,W2,S1,S2,afterSwap,afterReady,backValue,mixed:{calls:calls2.length,words:field2.words(),said:field2.said()}}));
 process.exit(0);
 ''')
             run = subprocess.run([shutil.which("node"), "try.js"], cwd=base, capture_output=True, text=True, timeout=30)
@@ -494,6 +544,8 @@ process.exit(0);
             self.assertEqual(out["backValue"], out["S"])
             self.assertEqual(out["mixed"], {"calls": 0, "words": out["W1"]+" "+out["W2"], "said": out["S1"]+" "+out["S2"]})
             self.assertEqual(out["inside"], {"words": out["Short"], "said": out["Long"]})
+            original = "\u4e00 "+out["S1"]
+            self.assertEqual(out["numbers"], ["1 "+out["W1"], original, original])
 
 
 if __name__ == "__main__":

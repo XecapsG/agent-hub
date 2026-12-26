@@ -163,6 +163,7 @@ def request(text, wait, ask=ASK, name="DeepSeek"):
 
 def by_claude(text, wait, polish=False):
     line = [str(providers.place("claude")), "--print", "--model", SPARE, "--output-format", "json", "--tools", "", "--safe-mode", "--no-session-persistence", "--system-prompt", POLISH if polish else ASK]
+    RUN.mkdir(mode=0o700, parents=True, exist_ok=True)
     done = subprocess.run(line, input=text, capture_output=True, text=True, timeout=wait, cwd=RUN, check=True, env={**os.environ, "DISABLE_AUTOUPDATER": "1"})
     answer = json.loads(done.stdout)
     if answer.get("is_error") or answer.get("subtype") != "success":
@@ -347,7 +348,7 @@ def turned(said, private, dictated, count):
                 own = "".join(s for s in re.split(r"(?<=[\u3002\uff01\uff1f\n])", marked) if lacks(s, answer, False, kind == "polish") or not dictated and unheard(s, answer)) or marked if gone else ""
                 flawed = english, name, MARK.sub(lambda m: kept[int(m[1])], own)
             print("english:", name, "left some Chinese" if english and not gone else "left something out", flush=True)
-        except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError, Problem) as exc:
+        except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, subprocess.SubprocessError, Problem) as exc:
             print("english:", name, type(exc).__name__, flush=True)  # The kind only, never the words.
     if flawed:
         return flawed
@@ -356,8 +357,9 @@ def turned(said, private, dictated, count):
 
 def as_is(target):
     """Is this a chat whose people keep their own language? Nothing is translated there, neither what goes in nor what comes out."""
-    chat = TARGETS.get(target)
-    return not {target, chat.parent if chat else None}.isdisjoint(SETTINGS["as_is"])
+    from hub.asks import workspace
+    keep = SETTINGS["as_is"]
+    return target in keep or bool(keep) and workspace(target) in keep
 
 
 def alone(target):

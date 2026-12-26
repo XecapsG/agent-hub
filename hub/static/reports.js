@@ -167,22 +167,26 @@ function reports(body,page,{projects,name,toast,count,space,issues}){
   const timers=new Map();
   let marks=Promise.resolve();
   const watch=new IntersectionObserver(entries=>{
-    for(const {target,isIntersecting} of entries){
+    for(const {target,isIntersecting,intersectionRatio} of entries){
       clearTimeout(timers.get(target));
-      if(isIntersecting)timers.set(target,setTimeout(()=>read(target),1000));
+      if(isIntersecting&&intersectionRatio>=.9)timers.set(target,setTimeout(()=>read(target),1000));
     }
   },{threshold:.9});
   async function read(title){
     if(!title.isConnected)return;
     if(document.hidden){timers.set(title,setTimeout(()=>read(title),1000));return;}
-    watch.unobserve(title);
     const item=items.find(i=>i.id===Number(title.closest("[data-report]").dataset.report));
-    if(item.read)return;
-    item.read=true;
+    if(item.read)return watch.unobserve(title);  // Redrawn while the mark was on its way.
+    if(item.marking)return;
+    item.marking=true;
     // One after the other, so that the last answer has the last number.
     marks=marks.then(async()=>{
-      try{count((await api("reports/"+item.id,"POST",{seen:true})).unread);}
-      catch{item.read=false;}
+      try{
+        count((await api("reports/"+item.id,"POST",{seen:true})).unread);
+        item.read=true;
+        watch.unobserve(title);
+      }catch{/* Leave the title under watch for the next visit. */}
+      finally{item.marking=false;}
     });
   }
   // The body stays as it was written, so that a picture of the screen can go to others. The morning report is for the owner alone.

@@ -1,16 +1,25 @@
 """Short-lived owner consultations. Never adopt, resume or stop an existing thread."""
+from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 import json
+import os
+import queue
 import re
 import sqlite3
+import subprocess
 import threading
 import time
 
 from hub.deliveries import fingerprint
+from hub.names import SLUG
 from hub.store import Problem, require, string
 from hub.targets import TARGETS
-from . import english, windows
-from .transport import connect
+from . import english, stand_in, windows
+from .transport import Refused, connect
+
+PROFILE = "consult"
+DISABLED = ("shell_tool", "apps", "plugins", "browser_use", "browser_use_external", "computer_use")
 
 
 @dataclass
@@ -53,10 +62,167 @@ def subscribed(client):
     return bool(account and account.get("type") == "chatgpt")
 
 
+def no_connectors(client):
+    listed = client.call("mcpServerStatus/list", {})
+    rows = listed.get("data")
+    return (isinstance(rows, list) and not listed.get("nextCursor") and not any(
+        not isinstance(row, dict) or not isinstance(row.get("name"), str) or not row["name"]
+        or any(row.get(k) for k in ("serverInfo", "serverCapabilities", "tools", "toolsError", "resources", "resourceTemplates"))
+        for row in rows))
+
+
+def flags(root, target, servers, rows):
+    pairs = {**windows.settings(target if target in windows.TARGETS else "host", "worker"),
+             "default_permissions": PROFILE, "approval_policy": "never",
+             "check_for_update_on_startup": False, "web_search": "disabled", "project_doc_max_bytes": 0,
+             "shell_environment_policy.inherit": "core",
+             **{f"features.{name}": False for name in DISABLED}}
+    args = [f"{k}={json.dumps(v)}" for k, v in pairs.items()]
+    if servers:
+        args.append("mcp_servers={"+",".join(f"{json.dumps(name, ensure_ascii=False)}={{enabled=false}}" for name in servers)+"}")
+    args += [f"permissions.{PROFILE}.filesystem={stand_in.table(rows)}",
+             f"permissions.{PROFILE}.network={{enabled=false}}",
+             "projects={"+json.dumps(str(root), ensure_ascii=False)+'={trust_level="untrusted"}}']
+    return [part for row in args for part in ("-c", row)]
+
+
+class PipeClient:
+    """JSON-RPC client over one dedicated Codex app-server subprocess."""
+    def __init__(self, child, patience=20):
+        self.child, self.patience = child, patience
+        self.serial, self.capture = 0, False
+        self.pending = deque(maxlen=1024)
+        self.lines = queue.Queue()
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        try:
+            for line in self.child.stdout:
+                if line.strip():
+                    try:
+                        obj = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(obj, dict):
+                        self.lines.put(obj)
+        except (OSError, ValueError):
+            pass
+        finally:
+            self.lines.put(None)
+
+    def send(self, obj):
+        self.child.stdin.write(json.dumps(obj, ensure_ascii=False)+"\n")
+        self.child.stdin.flush()
+
+    def call(self, method, params):
+        self.serial += 1
+        self.send({"method": method, "id": self.serial, "params": params})
+        deadline = time.monotonic()+self.patience
+        while True:
+            left = deadline-time.monotonic()
+            if left <= 0:
+                raise TimeoutError()
+            try:
+                msg = self.lines.get(timeout=left)
+            except queue.Empty:
+                raise TimeoutError() from None
+            if msg is None:
+                raise OSError("disconnected")
+            if msg.get("id") == self.serial and "method" not in msg:
+                if isinstance(msg.get("error"), dict) and "result" not in msg:
+                    raise Refused("request rejected")
+                if "error" in msg or not isinstance(msg.get("result"), dict):
+                    raise ValueError("invalid response")
+                return msg["result"]
+            if self.capture and "method" in msg:
+                self.pending.append(msg)
+
+    def next_event(self, timeout):
+        if self.pending:
+            return self.pending.popleft()
+        try:
+            msg = self.lines.get(timeout=timeout)
+        except queue.Empty:
+            return None
+        if msg is None:
+            raise OSError("disconnected")
+        return msg
+
+    def close(self):
+        try:
+            if hasattr(self.child.stdin, "close"):
+                self.child.stdin.close()
+        except OSError:
+            pass
+        try:
+            if self.child.poll() is None:
+                self.child.terminate()
+            self.child.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.child.kill()
+            try:
+                self.child.wait(timeout=5)
+            except OSError:
+                pass
+        except OSError:
+            pass
+        try:
+            if hasattr(self.child.stdout, "close"):
+                self.child.stdout.close()
+        except OSError:
+            pass
+
+
+_spawner_lock = threading.Lock()
+_spawner_queue = None
+
+
+def _spawn_loop(inbox):
+    while True:
+        fn, args, kwargs, done = inbox.get()
+        try:
+            done.put((True, fn(*args, **kwargs)))
+        except BaseException as exc:
+            done.put((False, exc))
+
+
+def _spawn(fn, *args, **kwargs):
+    global _spawner_queue
+    with _spawner_lock:
+        if _spawner_queue is None:
+            _spawner_queue = queue.Queue()
+            threading.Thread(target=_spawn_loop, args=(_spawner_queue,), daemon=True).start()
+        inbox = _spawner_queue
+    done = queue.Queue(1)
+    inbox.put((fn, args, kwargs, done))
+    ok, value = done.get()
+    if not ok:
+        raise value
+    return value
+
+
+@contextmanager
+def launch(root, cli_flags, spawn=subprocess.Popen):
+    # Spawn from a persistent daemon thread so Linux PR_SET_PDEATHSIG (setpriv) tracks the server, not one HTTP request thread.
+    child = _spawn(spawn, [*stand_in.TIED, str(stand_in.CODEX), "app-server", *cli_flags],
+                   cwd=str(root), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                   text=True, encoding="utf-8", errors="replace", bufsize=1,
+                   env={**os.environ, "CODEX_HOME": str(stand_in.codex_home())})
+    client = PipeClient(child)
+    try:
+        client.call("initialize", {"clientInfo": {"name": SLUG+"_consult", "version": "1"},
+                                   "capabilities": {"experimentalApi": True}})
+        client.send({"method": "initialized"})
+        yield client
+    finally:
+        client.close()
+
+
 class Consultations:
     """All identifiers, active subscriptions and replay guards are process-local."""
-    def __init__(self, factory=connect, clock=time.monotonic, timeout=1800):
+    def __init__(self, factory=connect, clock=time.monotonic, timeout=1800, runner=None):
         self.factory, self.clock, self.timeout = factory, clock, timeout
+        self.runner = runner or (launch if factory is connect else lambda root, cli_flags: factory(experimental=True, flags=cli_flags))
         self.rooms = {}
         self.requests = {}
         self.lock = threading.Lock()
@@ -173,25 +339,44 @@ class Consultations:
     def start(self, room, target):
         if room.model not in self.available():
             raise Problem(409, "The current subscription does not confirm this model. No other assistant was used.")
-        channel = self.factory(experimental=True)
+        try:
+            servers = stand_in.connectors()
+        except stand_in.Refused:
+            raise Problem(409, "The model or the read-only limit of the quick question was not confirmed. Nothing was sent.") from None
+        root = TARGETS[target].folder
+        rows = {":minimal": "read", **dict.fromkeys(stand_in.reserved(), "deny")}
+        # Run a dedicated short-lived app-server with connectors and tools disabled at startup.
+        channel = self.runner(root, flags(root, target, servers, rows))
         client = channel.__enter__()
         try:
-            root = TARGETS[target].folder
-            # Consultation has no assignment, no approval surface and no write authority.
+            if not no_connectors(client):
+                raise Problem(409, "The model or the read-only limit of the quick question was not confirmed. Nothing was sent.")
+            # Consultation has no assignment, no approval surface, no file access beyond :minimal and no write authority.
+            config = {**windows.settings(target if target in windows.TARGETS else "host", "worker"),
+                      "default_permissions": PROFILE,
+                      "permissions": {PROFILE: {"filesystem": rows, "network": {"enabled": False}}},
+                      "projects": {str(root): {"trust_level": "untrusted"}},
+                      "web_search": "disabled",
+                      **{f"features.{name}": False for name in DISABLED},
+                      **({"mcp_servers": {name: {"enabled": False} for name in servers}} if servers else {})}
             client.capture = True
             result = client.call("thread/start", {
-                "cwd": str(root), "model": room.model, "ephemeral": True, "sandbox": "read-only",
-                "approvalPolicy": "on-request", "approvalsReviewer": "auto_review",
-                "config": {**windows.settings(target if target in windows.TARGETS else "host", "worker"), "web_search": "disabled",
-                           "features.shell_tool": False, "features.apps": False},
+                "cwd": str(root), "model": room.model, "ephemeral": True,
+                "permissions": PROFILE, "approvalPolicy": "never", "config": config,
                 "developerInstructions": "Text-only consultation. No tools, filesystem, shell, network, "
                                          "dispatch, approval, spending, writes or project actions."})
-            meta = result["thread"]
+            meta, box = result["thread"], result.get("sandbox")
+            profile = result.get("activePermissionProfile")
+            access = box.get("access") if isinstance(box, dict) else None
             if (not meta.get("id") or meta.get("ephemeral") is not True or meta.get("archived")
                     or meta.get("parentThreadId") or meta.get("cwd") != str(root)
                     or meta["status"]["type"] != "idle" or result.get("model") != room.model
-                    or result.get("approvalsReviewer") != "auto_review" or result.get("approvalPolicy") != "on-request"
-                    or result["sandbox"]["type"] != "readOnly" or result["sandbox"].get("networkAccess") is not False):
+                    or not isinstance(profile, dict) or profile.get("id") != PROFILE
+                    or result.get("approvalPolicy") != "never" or not isinstance(box, dict)
+                    or box.get("type") != "readOnly" or box.get("networkAccess") is not False
+                    or box.get("writableRoots") or box.get("readableRoots")
+                    or access is not None and (not isinstance(access, dict) or access.get("type") != "restricted"
+                                               or access.get("readableRoots"))):
                 raise Problem(409, "The model or the read-only limit of the quick question was not confirmed. Nothing was sent.")
             room.thread, room.client, room.channel = meta["id"], client, channel
         except Exception:
@@ -205,8 +390,13 @@ class Consultations:
         if not subscribed(client):
             raise Problem(409, "The subscription needs checking. Nothing was sent")
         room.uncertain = True
-        result = client.call("turn/start", {"threadId": room.thread, "model": room.model,
-                                            "input": [{"type": "text", "text": text}]})
+        try:
+            result = client.call("turn/start", {"threadId": room.thread, "model": room.model,
+                                                "input": [{"type": "text", "text": text}]})
+        except Refused:
+            # Only an explicit rejection proves no turn began. Keep the request number spent.
+            room.uncertain = False
+            raise
         turn = result["turn"]["id"]
         received = []
         deadline = self.clock()+180
@@ -306,9 +496,11 @@ class Consultations:
         with self.lock:
             room = self.rooms.get(key)
             if key in self.requests and body["request"] in self.requests[key]:
-                raise Problem(409, "This was already sent. See first whether there is an answer, and do not send it twice")
+                raise Problem(409, "This was already sent. See first whether there is an answer, and do not send it twice",
+                              uncertain=bool(room and (room.uncertain or room.busy)), recorded=bool(room))
             if room and (not room.client or room.busy or room.uncertain or room.promoted):
-                raise Problem(409, "The earlier quick question is closed, busy or not confirmed. Please do not send it twice.")
+                raise Problem(409, "The earlier quick question is closed, busy or not confirmed. Please do not send it twice.",
+                              uncertain=room.uncertain or room.busy, recorded=True)
             fresh = room is None
             if fresh:
                 require(sum(1 for r in self.rooms.values() if r.client or r.busy) < 8,
@@ -335,7 +527,8 @@ class Consultations:
             try:
                 if fresh:
                     if saved[0].claim_index(saved[1], saved[3]) is not None:
-                        raise Problem(409, "This quick question is already on record. No second assistant was started")
+                        raise Problem(409, "This quick question is already on record. No second assistant was started",
+                                      uncertain=False, recorded=False)
                 else:
                     saved[0].cache_put(*saved[1:])
                     with self.lock:
@@ -351,18 +544,25 @@ class Consultations:
                             del self.requests[key]
                     room.busy = False
                 raise
+        failed = True
         try:
-            return {"text": self.ask(room, target, text), "state": "answered", "model": room.model}
-        except (OSError, TypeError, ValueError, KeyError, AttributeError):
-            raise Problem(503, "The connection or the result could not be confirmed. No other assistant was used. Please do not send it twice.") from None
+            answer = self.ask(room, target, text)
+            failed = False
+            return {"text": answer, "state": "answered", "model": room.model}
+        except Problem as exc:
+            raise Problem(exc.status, str(exc), uncertain=room.uncertain, recorded=True) from None
+        except (OSError, sqlite3.Error, subprocess.SubprocessError, TypeError, ValueError, KeyError, AttributeError):
+            raise Problem(503, "The connection or the result could not be confirmed. No other assistant was used. Please do not send it twice.",
+                          uncertain=room.uncertain, recorded=True) from None
         finally:
             channel = None
             with self.lock:
-                if room.uncertain:
+                if room.uncertain or (failed and room.client is not None):
                     channel = room.channel
                     room.client = room.channel = None
                     room.thread = ""
-                saved = snapshot(room, "unknown" if room.uncertain else "answered" if room.client else "failed")
+                state = "unknown" if room.uncertain else ("failed" if fresh else "released") if failed else "answered"
+                saved = snapshot(room, state)
             if channel is not None:
                 try:
                     channel.__exit__(None, None, None)
@@ -370,6 +570,8 @@ class Consultations:
                     pass
             try:
                 self.persist(room, saved)
+            except (sqlite3.Error, OSError):
+                pass
             finally:
                 with self.lock:
                     room.busy = False

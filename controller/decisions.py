@@ -12,7 +12,7 @@ from hub.targets import BUILT_IN, told
 from .windows import TARGETS
 
 # Native review handles complex grants and potentially sensitive details.
-PRIVATE = re.compile(r"(?i)(?:\.ssh|\.env\b|password|passwd|private.key|bearer |cookie|secret|"
+PRIVATE = re.compile(r"(?ai)(?:\.ssh|\.env\b|password|passwd|private.key|bearer |cookie|secret|"
                      r"token|api.key|credential|authorization:|\$[\w{]|\b\w+=\S|[\w-]{40,})")
 
 
@@ -141,9 +141,53 @@ def answer(card, params, value):
     return None
 
 
+class Pipe:
+    """Line reader over raw stdin that reads in chunks without stranding buffered lines behind select()."""
+    def __init__(self, stream=None):
+        self.stream = stream
+        self.buf = bytearray()
+        self.eof = False
+
+    def raw(self):
+        stream = sys.stdin.buffer if self.stream is None else self.stream
+        return getattr(stream, "raw", stream)
+
+    def ready(self, limit=None):
+        return b"\n" in self.buf or (limit is not None and len(self.buf) >= limit) or self.eof
+
+    def pull(self, size=65536):
+        chunk = self.raw().read(size)
+        if chunk == b"":
+            self.eof = True
+        elif chunk:
+            self.buf.extend(chunk)
+
+    def take(self, limit=None):
+        end = self.buf.find(b"\n")
+        if limit is not None and (end >= limit or end < 0 and len(self.buf) >= limit):
+            raise ValueError("answer too long")
+        if end >= 0:
+            line = bytes(self.buf[:end+1])
+            del self.buf[:end+1]
+            return line
+        if self.eof:
+            line = bytes(self.buf)
+            self.buf.clear()
+            return line
+        return None
+
+    def readline(self):
+        pos = 0
+        while self.buf.find(b"\n", pos) < 0 and not self.eof:
+            pos = len(self.buf)
+            self.pull()
+        return self.take()
+
+
 class Requests:
-    def __init__(self, thread, duty):
+    def __init__(self, thread, duty, stdin=None):
         self.thread, self.duty = thread, duty
+        self.stdin = stdin or Pipe()
         self.pending = {}
         self.submitted = set()
         self.absent = set()
@@ -236,12 +280,20 @@ class Requests:
     def next(self,client,turn):
         if client.pending:
             return client.next_event(0)
-        readable = select.select([client.sock,sys.stdin.buffer],[],[],1 if self.watching else 5)[0]
-        if client.sock in readable:
-            return client.next_event(0)
-        if sys.stdin.buffer in readable:
-            line = sys.stdin.buffer.readline(4097)
-            if not line:
-                return {"method":"thread/closed","params":{"threadId":self.thread}}
-            return {"answerResult":self.respond(client,json.loads(line),turn)}
-        return None
+        if self.stdin.ready(4097):
+            if select.select([client.sock],[],[],0)[0]:
+                return client.next_event(0)
+        else:
+            raw = self.stdin.raw()
+            readable = select.select([client.sock,raw],[],[],1 if self.watching else 5)[0]
+            if client.sock in readable:
+                return client.next_event(0)
+            if raw not in readable:
+                return None
+            self.stdin.pull()
+        line = self.stdin.take(4097)
+        if line is None:
+            return None
+        if not line:
+            return {"method":"thread/closed","params":{"threadId":self.thread}}
+        return {"answerResult":self.respond(client,json.loads(line),turn)}

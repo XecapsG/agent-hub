@@ -33,6 +33,7 @@ MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9.\[\]-]{0,59}")
 # How a controller names a thread it starts: "Weather Site · codex:maps · MAP-3". The first part is the title of its workspace.
 SEAT, TICKET, BETWEEN = re.compile(r"codex:[A-Za-z0-9_-]{1,30}"), re.compile(r"[A-Z][A-Za-z0-9_-]{0,47}"), " · "
 NAMED = {"threads": {"id", "name", "model", "reasoning_effort", "updated_at", "archived"}}
+BARE = {"threads": NAMED["threads"] | {"cwd", "source"}}
 THREAD = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 NEAR = 120  # Seconds from the start of a helper until its task on the board says that somebody has begun.
 SILENT = 600  # Seconds without a sign after which an open turn no longer counts. One that was cut off stays open for ever.
@@ -169,12 +170,30 @@ def panes(run):
     return {int(r[0]): (r[1], r[2]) for r in rows if len(r) == 3 and r[0].isdigit()}
 
 
-def called(row, parents, windows):
+def begun_by(row, parents, proc, programs):
+    """Name and ticket of a worker from the line of the program that started it. Nothing else of that line is kept."""
+    for pid in above(row["pid"], parents)[:8]:
+        try:
+            words = [w.decode(errors="replace") for w in (proc/str(pid)/"cmdline").read_bytes().split(b"\0")]
+        except OSError:
+            continue
+        at = next((n for n, w in enumerate(words) if w.rsplit("/", 1)[-1] in programs), None)
+        for name, ident in zip(words[at+1:], words[at+2:]) if at is not None else ():
+            maker, colon, _ = name.partition(":")
+            if colon and MAKERS.get(maker) == row["ai"] and HANDLE.fullmatch(name) and TICKET.fullmatch(ident):
+                return name, ident
+    return None
+
+
+def called(row, parents, windows, proc=Path("/proc")):
     """Workspace, name and ticket of a worker whose project started it by its rules."""
     for space, extra in coded().items():
         for prefix, ticket, more in extra.services:
             if match := re.fullmatch(f"{re.escape(prefix)}({ticket})\\.service", row["unit"]):
                 return space, None, match[1]+more
+    for space, extra in coded().items():
+        if extra.starters and health.place(row["cwd"]) == space and (known := begun_by(row, parents, proc, extra.starters)):
+            return space, *known
     session, window = next((windows[pid] for pid in (row["pid"], *above(row["pid"], parents)) if pid in windows), ("", ""))
     space = next((s for s, extra in coded().items() if session and extra.window == session), None)
     return space, window if space and HANDLE.fullmatch(window) else None, None
@@ -192,25 +211,50 @@ def pins():
     return found
 
 
+class Reading(list):
+    """Visible workers plus gaps in the reading. Empty and unreadable have different meanings."""
+    def __init__(self, rows=(), partial=False):
+        super().__init__(rows)
+        self.partial, self.other = partial, Counter()
+
+
 def threads(home, now):
     """Codex threads that work on a ticket right now: a turn is open and something was entered in the last ten minutes.
 
     Codex's table of threads gives the name, its table of turns and entries the times, both through a list of columns. A name
     may repeat what the owner wrote. Only names that begin with a workspace are asked for, and one that does not have
-    exactly the form above is dropped here."""
-    spaces, rows = {t.title: t.id for t in TARGETS.values() if t.kind == "controller"}, []
+    exactly the form above is dropped here. A thread that nobody has named shows as well, without a name: only its folder
+    says where it belongs. Other open turns may be personal. Count them without reading their titles."""
+    spaces, rows = {t.title: t.id for t in TARGETS.values() if t.kind == "controller"}, Reading()
     if not spaces:
         return rows
     begin = " OR ".join("name>=? AND name<?" for _ in spaces)
+    named, other = [], {}
+    try:
+        # Threads of the app server alone. Any other kind has a process of its own or belongs to one.
+        folders = {str(t.folder): t.id for t in TARGETS.values() if t.kind == "controller"}
+        bare = read_rows(home/".codex/state_5.sqlite", "SELECT id,cwd,model,reasoning_effort,updated_at,(name IS NULL OR name='') "
+                         "FROM threads WHERE archived=0 AND source='vscode' AND updated_at>?", (now-health.KEEP,), BARE)
+        for ident, cwd, model, effort, updated, unnamed in bare:
+            if unnamed and cwd in folders:
+                named.append((ident, folders[cwd], None, None, model, effort, updated))
+            elif isinstance(cwd, str) and (space := health.place(cwd)):
+                other[ident] = (ident, space, None, None, None, None, updated)
+    except (OSError, sqlite3.Error, TypeError, KeyError):
+        rows.partial = True
     try:
         found = read_rows(home/".codex/state_5.sqlite", "SELECT id,name,model,reasoning_effort,updated_at FROM threads WHERE archived=0 "
-                          f"AND updated_at>? AND ({begin})", (now-health.KEEP, *(v for t in spaces for v in (t+BETWEEN, t+BETWEEN[:-1]+"!"))), NAMED)
-        named = []
+                          f"AND source='vscode' AND updated_at>? AND ({begin})", (now-health.KEEP, *(v for t in spaces for v in (t+BETWEEN, t+BETWEEN[:-1]+"!"))), BARE)
         for ident, name, model, effort, updated in found:
             title, seat, ticket = parts if len(parts := name.split(BETWEEN)) == 3 else ("", "", "")
             if title in spaces and SEAT.fullmatch(seat) and TICKET.fullmatch(ticket):
                 named.append((ident, spaces[title], seat, ticket, model, effort, updated))
-        turns = health.history(home, [n[0] for n in named])
+                other.pop(ident, None)
+    except (OSError, sqlite3.Error, TypeError, AttributeError):
+        rows.partial = True
+    named.extend(other.values())
+    try:
+        turns = health.history(home, [n[0] for n in named], strict=True)
         for ident, space, seat, ticket, model, effort, updated in named:
             began = turns.get(ident, {}).get("busy")
             if not began:
@@ -219,11 +263,14 @@ def threads(home, now):
                              (ident,), health.NUMBERS)[0][0]
             sign = max(began, updated or 0, (last or 0)/1000)
             if -30 <= now-sign < SILENT:
+                if ident in other:
+                    rows.other[space] += 1
+                    continue
                 rows.append({"key": health.reference("codex", ident), "space": space, "chat": None, "ai": "codex", "name": seat, "task": ticket,
                              "model": model if isinstance(model, str) and MODEL.fullmatch(model) else None,
                              "effort": effort if effort in EFFORTS else None, "since": began, "sign": sign, "busy": True, "thread": True})
     except (OSError, sqlite3.Error, TypeError, AttributeError):
-        return []  # Missing, busy or of a newer kind.
+        rows.partial = True  # Keep workers already seen.
     return rows
 
 
@@ -232,14 +279,15 @@ def look(proc=Path("/proc"), home=None, run=command, sessions=None, chats=pins):
     home = home or Path.home()
     found, parents, services = processes(proc)
     windows, usual, chats = panes(run) if found else {}, defaults(home), chats()
-    open_ = {s["pid"]: s for s in (sessions or health.running)(home) or ()}
-    rows = []
+    live = (sessions or health.running)(home)
+    open_ = {s["pid"]: s for s in live or ()}
+    rows, resumed = [], {}
     for p in found:
         session = open_.get(p["pid"]) if p["ai"] == "claude" else None
         if p["inner"] and not session:
             continue  # A part of the worker above it, such as a tool that is just starting.
         chat = chats.get(session["session"]) if session else None
-        space, name, task = called(p, parents, windows)
+        space, name, task = called(p, parents, windows, proc)
         space = (TARGETS[chat].parent or chat) if chat else space or health.place(p["cwd"])
         if not space:
             continue
@@ -247,6 +295,8 @@ def look(proc=Path("/proc"), home=None, run=command, sessions=None, chats=pins):
                "model": p["model"], "effort": p["effort"], "since": p["since"], "sign": None,
                # Codex does not tell. A run without a person at the keyboard works until it ends.
                "busy": session["busy"] if session else True if p["ai"] != "claude" and p["exec"] else None}
+        if name and task and row["busy"] is not False:
+            row.update(busy=True, thread=True)  # A run for one task: it works until it ends, see overview.signs().
         if session:
             row["sign"] = max(filter(None, (load.written(home, session["cwd"], session["session"]), session["changed"])))
             row["turn"] = session["changed"] if session["busy"] else None  # Since then it has been busy.
@@ -255,10 +305,20 @@ def look(proc=Path("/proc"), home=None, run=command, sessions=None, chats=pins):
             row.update({k: usual[k] for k in row["usual"]})
         elif p["thread"] and not (row["model"] and row["effort"]):
             row.update({k: v for k, v in begun(home, p["thread"]).items() if v and not row[k]})
+        if p["thread"]:
+            resumed[health.reference("codex", p["thread"])] = row
         rows.append(row)
     rows += jobs(services)
-    seen = {(r["space"], r["ai"], r["task"]) for r in rows}
-    return rows+[t for t in threads(home, time.time()) if (t["space"], t["ai"], t["task"]) not in seen]
+    batch = threads(home, time.time())
+    # Two workers can share a ticket. Only a resume with the very same thread id proves a repeat.
+    for turn in batch:
+        if worker := resumed.get(turn["key"]):
+            worker.update(busy=True, sign=turn["sign"], task=worker["task"] or turn["task"])
+        else:
+            rows.append(turn)
+    batch[:] = rows
+    batch.partial |= live is None
+    return batch
 
 
 class Crew(Signs):
@@ -268,14 +328,17 @@ class Crew(Signs):
         self.look = look
 
     def read(self):
-        at, rows = time.monotonic(), ()
+        at, rows = time.monotonic(), Reading(partial=True)
         try:
             rows = self.look()
+        except (OSError, sqlite3.Error):
+            pass
         finally:
             self.last = at, rows
 
     def current(self):
-        return super().current() or ()
+        rows = super().current()
+        return Reading(partial=True) if isinstance(rows, dict) else rows
 
 
 workers = Crew()
@@ -328,6 +391,19 @@ def match(help, board, seen):
             h.update(tasks=[{"id": t["id"], "title": t["title"]}], matched=True)
 
 
+def helping(row, now):
+    """An open helper with a stale or invalid activity time cannot keep a task active."""
+    return row["ended"] is None and (row["sign"] is None or -30 <= now-row["sign"] < SILENT)
+
+
+def ticket(ident, board):
+    """A lane can work on one part of a numbered ticket. A real sub-ticket always takes priority."""
+    if not ident or ident in board:
+        return ident
+    base = re.sub(r"(?<=\d)[A-Za-z]+$", "", ident)
+    return base if base in board else ident
+
+
 def join(space, found, board, tasks, help, now):
     """One line for each worker and task of a workspace. Nobody is dropped: a worker without a task has a line, and so has a
     task in work whose worker cannot be seen.
@@ -349,9 +425,12 @@ def join(space, found, board, tasks, help, now):
                 same = MAKERS.get(task["owner"].split(":")[0].lower(), row["ai"]) == row["ai"]
                 row["name"] = worker.get("name") or (task["owner"] if same else None)
                 event = task["at"] if task.get("group") == "working" and "silent" not in task else None
+                if event and (worker.get("busy") and now-event >= SILENT or event < (worker.get("since") or 0)):
+                    event = None  # It runs. What the board heard long ago, or before its start, would make it look quiet.
                 row["sign"], row["since"] = max(filter(None, (row["sign"], event)), default=None), row["since"] or task.get("started")
         row.update(more, model=MODELS.get(row["model"], row["model"]))
-        row["sign"] = min(row["sign"], now) if row["sign"] else None
+        if row["sign"] and row["sign"] > now+30:
+            row["sign"] = None
         rows.append({k: v for k, v in row.items() if v is not None and v != []})
     shown = {t["id"]: t for t in tasks}
     for p in found:
@@ -363,21 +442,23 @@ def join(space, found, board, tasks, help, now):
         ident, name, does = p["task"], p["name"], {"about": p["title"]} if p.get("title") else {}
         if ident:
             # The review of a ticket may have none of its own.
-            first = ident if ident in titles else ident.removesuffix("R")
+            first = ticket(ident, titles)
             review = {"review": True} if p.get("review") or re.fullmatch(r".*\dR", ident) else {}
             if first in titles:
                 task = shown.get(first) or {k: titles[first][k] for k in ("id", "title", "owner")}
                 # Gemini or DeepSeek often does one part of somebody else's ticket.
-                own = not review and MAKERS.get(task["owner"].split(":")[0].lower()) == p["ai"] if p.get("job") else first == ident
+                own = first == ident or not review
+                if p.get("job"):
+                    own = not review and MAKERS.get(task["owner"].split(":")[0].lower()) == p["ai"]
                 if p.get("job") and not p.get("review"):
-                    jobbed.add(ident)
+                    jobbed.add(first)
                 add(p, task, own, **review, **does)
             elif p.get("job"):
                 add(p, **review, **does)
             else:
                 add({**p, "name": ident if HANDLE.fullmatch(ident) else None}, **review)
         elif p["chat"]:
-            if p["busy"]:
+            if p["busy"] is not False:
                 add({**p, "name": TARGETS[p["chat"]].title})
         else:
             mine = [t for t in working if name and t["owner"] == name]
@@ -388,6 +469,8 @@ def join(space, found, board, tasks, help, now):
     for number, h in enumerate(h for h in help if h["ended"] is None):
         worker = {"key": f"help-{number}", "ai": "claude", "name": h["title"], "since": h["since"], "sign": h["sign"], "busy": True,
                   "model": h.get("model"), "effort": h.get("effort"), "usual": h.get("usual"), "helper": True}
+        if not helping(h, now):
+            worker["busy"] = None
         named = {t["id"] for t in h.get("tasks", ())}
         mine = [t for t in working if t["id"] in named or h["title"] and t["owner"] == h["title"]]
         for task in mine:
@@ -407,15 +490,21 @@ def join(space, found, board, tasks, help, now):
             add({"key": "board-"+task["owner"], "ai": "claude" if own else MAKERS.get(task["owner"].split(":")[0].lower()), "busy": True,
                  "model": told.get("model"), "effort": told.get("effort")}, task, **({} if own else {"told": True}))
     # A worker that is open and does nothing comes last and is not counted.
-    rows = [{**r, "idle": True} if r.get("busy") is not True and not (r.get("busy") is None and "task" in r) else r for r in rows]
+    for r in rows:
+        if r.get("busy") is False:
+            r["idle"] = True
+        elif r.get("busy") is None and ("task" not in r or r.get("helper")):
+            r["unknown"] = True
     rows.sort(key=lambda r: ("idle" in r, "told" in r, -(r.get("since") or 0), r["key"], r.get("task", "")))
     people = {r["key"]: r for r in rows}.values()
     # Only a record on the board: perhaps an AI whose program is not looked for, perhaps somebody who has just finished.
     told = sum("told" in r for r in people)
-    active = [r for r in people if "idle" not in r and "told" not in r]
+    unknown = sum("unknown" in r for r in people)
+    active = [r for r in people if not r.keys() & {"idle", "told", "unknown"}]
     for r in rows:
         r.pop("busy", None)
-    return {"rows": rows, "total": len(active), "idle": len(people)-len(active)-told, "told": told,
+    return {"rows": rows, "total": len(active), "idle": len(people)-len(active)-told-unknown, "told": told,
+            "unknown": unknown, "partial": getattr(found, "partial", False), "other": getattr(found, "other", {}).get(space, 0),
             "ais": dict(Counter(r.get("ai", "") for r in active).most_common()),
             "efforts": dict(sorted(Counter(r.get("effort", "") for r in active).items(), key=lambda e: EFFORTS.index(e[0]) if e[0] else 99)),
             "lead": lead and {k: MODELS.get(lead[k], lead[k]) for k in ("ai", "model", "effort")}}

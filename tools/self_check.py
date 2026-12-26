@@ -1,0 +1,1213 @@
+"""Check the running Hub. Run with python3 -B tools/self_check.py as the Hub user.
+
+No changes, external requests, transcripts, chat history or provider calls. Only
+the private local socket, metadata and read-only databases. Some views can clear
+records or pin reviews even on GET. Run those handlers locally with writes
+refused. An incomplete check also exits 1. See the tests for offline examples.
+"""
+
+import argparse
+from contextlib import closing, contextmanager
+import http.client
+import json
+import math
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import sqlite3
+import stat
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+if __name__ == "__main__":
+    sys.path.insert(0, str(ROOT))
+
+from hub import health, readonly
+from hub.engines import MODELS
+from hub.store import Store
+
+FAST = 2   # seconds for one local page request
+LIMIT = 55
+AI = {"codex": "codex", "claude": "claude", "agy": "gemini", "gemini": "gemini"}
+EFFORT = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+MODEL = re.compile(r"(?:claude-|gemini-|gpt-|opus|sonnet|haiku|deepseek-)[a-zA-Z0-9.\[\]-]{0,48}")
+STATE = ("active", "inactive", "failed", "reloading", "activating", "deactivating",
+         "running", "dead", "busy", "idle", "offline", "gone", "unknown", "working", "quiet")
+NUMERIC = (int, float)
+
+
+class Audit:
+    def __init__(self, now, tasks=False):
+        self.now, self.ran, self.wrong, self.missed = now, 0, [], []
+        self.tasks, self.notes, self.legacy, self.version = tasks, [], False, ""
+
+    def age(self, at):
+        if type(at) not in NUMERIC or not math.isfinite(at):
+            return "age unknown"
+        age = round(self.now-at)
+        try:
+            clock = time.strftime("%H:%M:%S UTC", time.gmtime(at))
+        except (OverflowError, ValueError, OSError):
+            return "invalid time"
+        return f"{clock}, {age} s old" if age >= 0 else f"{clock}, {-age} s ahead"
+
+    def compare(self, what, page, actual, at, observed=None, tolerance=0):
+        """Only pass counts, constants and validated names here, never free text."""
+        self.ran += 1
+        if page == actual or (tolerance and type(page) in NUMERIC and abs(page-actual) <= tolerance):
+            return
+        if what.endswith(" time"):
+            self.wrong.append(f"{what} shows {self.age(page)}, expected {self.age(actual)}.")
+            return
+        age = self.age(self.now if observed is None else observed)
+        self.wrong.append(f"{what} shows {page} ({self.age(at)}), expected {actual} ({age}).")
+
+    def skip(self, what, reason):
+        self.missed.append(f"Could not check {what} because {reason}.")
+
+    def try_read(self, what, read, *args):
+        try:
+            return read(*args)
+        except Exception as exc:
+            # Paths, SQL errors, command errors and HTTP bodies can all contain private words.
+            reason = "the source timed out" if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)) else (
+                "access was refused" if isinstance(exc, PermissionError) else
+                "the source is missing" if isinstance(exc, FileNotFoundError) else
+                "the database could not be read" if isinstance(exc, sqlite3.Error) else "the source could not be read")
+            self.skip(what, reason)
+
+    def recent(self, what, at, limit, *, shown=True):
+        if type(at) not in NUMERIC or not math.isfinite(at):
+            self.skip(what, "there is no reading time")
+            return False
+        current = -30 <= self.now-at <= limit
+        if shown or current:
+            self.compare(what+" age in seconds", round(self.now-at, 1),
+                         round(self.now-at, 1) if current else f"-30 to {limit}", at)
+        return current
+
+    def finish(self):
+        for line in (self.notes if self.tasks else [])+self.wrong+self.missed:
+            print(line)
+        print(f"{self.version}{self.ran} checks ran, {len(self.wrong)} faults, {len(self.missed)} checks could not run.")
+        return int(bool(self.wrong or self.missed or not self.ran))
+
+
+class ReadOnly(Store):
+    """Use the Store's readers without its migrations, seeds or write transactions."""
+    def __init__(self, path):
+        self.path = path
+
+    def writing(self):
+        return False
+
+    @contextmanager
+    def db(self, write=False):
+        if write:
+            raise PermissionError
+        with closing(sqlite3.connect(self.path.as_uri()+"?mode=ro", uri=True, timeout=1)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA query_only=ON")
+            db.set_authorizer(self.allow)
+            yield db
+
+    @staticmethod
+    def allow(op, table, field, *_):
+        if op == sqlite3.SQLITE_READ and (table in ("seat_parts", "seat_files", "message_notes") or
+                table == "seat_messages" and field not in ("seat", "id", "role", "at", "final", "handed", "delivered", "stopped")):
+            return sqlite3.SQLITE_DENY
+        if op == sqlite3.SQLITE_READ and ((table == "ask_notes" and field in ("text", "said")) or
+                (table == "asks" and field in ("question", "why", "words", "said", "meanwhile", "costs")) or
+                (table == "projects" and field in ("purpose", "note"))):
+            return sqlite3.SQLITE_IGNORE  # NULL in the local read-only handlers
+        return sqlite3.SQLITE_OK
+
+    def pin_versions(self, space, pairs):
+        """Simulate the first pin of each pair in memory only. Never take the review write lock."""
+        with self.db() as db:
+            fixed = {key: json.loads(value) for key, value in db.execute(
+                "SELECT name,value FROM cache WHERE name GLOB ?", ("frozen/"+space+"/*",))}
+        for key, value in pairs:
+            fixed.setdefault(key, value)
+        return fixed
+
+    def rows(self, sql):
+        with self.db() as db:
+            return db.execute(sql).fetchall()
+
+
+# Every GET without a parameter in server.api, ultra.route and Handler.
+DASH = "at hardware storage projects services queues spool issues plans requests quota build code opening user_units_ok"
+FIELDS = {
+    "dashboard": DASH, "ultra/host/dashboard": DASH+" asks reports spaces",
+    "overview": "at spaces helpers working agents", "health/sessions": "at sessions limits",
+    "usage": "now sources limits projects providers periods accounts hours minutes models modelMinutes spaces interval hide balance prompts notes",
+    "load": "at projects other memory video graphics queue threads measured stuck every",
+    "git": "at rows rest", "mcp": "at reading projects", "pet": "at targets",
+    "look": "choice", "plugins": "plugins", "files": "projects", "client": "",
+    "rules": "items guide review profiles studios", "reports": "items next unread",
+    "asks": "asked boards unread decided hold", "contexts": "items live",
+    "collaboration": "at spaces members pending",
+}
+ROWS = {
+    "overview": {"spaces": "space crew questions"},
+    "health/sessions": {"sessions": "id space chat role provider model name task started worked state level sign since compactions compacted used size reasons"},
+    "pet": {"targets": "id title state answered"}, "git": {"rows": "at title"},
+    "asks": {"asked": "id seat space later question options at", "boards": "space key later"},
+    "contexts": {"items": "space role provider size default min max"},
+    "reports": {"items": "id title space summary at links pictures fresh"},
+    "plugins": {"plugins": "id parts name day limit"}, "files": {"projects": "key title space folder"},
+    "mcp": {"projects": "key title space private"},
+    "load": {"projects": "key space title share hour programs running waiting"},
+    "usage": {"projects": None},
+}
+# Leave strings out of the decoder unless needed for an explicit comparison.
+# In particular never decode the values of body, title, note, links, etc.
+STRINGS = re.compile(rb'("(?:[^"\\]++|\\.)*+")(\s*:\s*)?')
+KEEP = {b'"'+k.encode()+b'"' for k in "id key ai provider model effort space chat seat task group open state role unit scope path substate label owner level memory waits code revision updatedAt".split()}
+
+
+def numbers(raw, git=False):
+    allowed = -1
+
+    def keep(m):
+        nonlocal allowed
+        if m[2]:
+            allowed = m.end() if m[1] in KEEP or git and m[1] == b'"name"' else -1
+            return m[0]
+        return m[0] if m.start() == allowed else b'""'
+    return json.loads(STRINGS.sub(keep, raw))
+
+
+def contract(a, name, data):
+    route = "overview/space" if name.startswith("overview/") else name
+    path = "/api/"+name
+    fields = "space at tasks stamp" if route == "overview/space" else FIELDS[route]
+
+    if route == "usage" and a.legacy:
+        fields = fields.replace(" modelMinutes", "")
+
+    def needs(row, fields, where):
+        if not isinstance(row, dict):
+            a.skip(where, "the answer is not an object")
+            return False
+        missing = sorted(set(fields.split())-row.keys())
+        a.compare(where+" missing fields", ", ".join(missing) or "none", "none", a.now)
+        return not missing
+
+    if not needs(data, fields, path):
+        return False
+    lists = ROWS.get(route, {})
+    if route == "overview/space":
+        lists = {"tasks": "id title owner group at"}
+    if fields.startswith(DASH):
+        lists = {"services": "unit scope state at substate", "projects": "at state activity_limit proc_ok"}
+        needs(data["hardware"], "at gpus mem monitor sensors boots uptime load", path+" hardware")
+        needs(data["storage"], "at disks devices", path+" storage")
+        needs(data["hardware"].get("monitor"), "latest history", path+" monitor")
+    if route == "usage":
+        for i, account in enumerate(data["limits"].values()):
+            if needs(account, "at windows", f"{path} account {i+1}"):
+                for w in account["windows"]:
+                    needs(w, "label used reset until", f"{path} window {i+1}")
+    if route == "health/sessions":
+        needs(data["limits"], "unit watch fresh", path+" limits")
+    for key, required in lists.items():
+        if not isinstance(data[key], list):
+            a.skip(path+" "+key, "the answer is not a list")
+            return False
+        if required:
+            for i, row in enumerate(data[key]):
+                needs(row, required, f"{path} {key} row {i+1}")
+    if route == "overview":
+        for i, card in enumerate(data["spaces"]):
+            if "problem" in card:
+                a.skip(f"board {i+1}", "the page reports an unreadable board")
+            else:
+                needs(card, "counts total today yours calls stuck stops finished", path+f" card {i+1}")
+            needs(card.get("crew"), "rows total idle told ais efforts lead", path+f" crew {i+1}")
+    if route == "client":
+        for row in (data, data.get("android", {})):
+            if row.keys() & {"version", "size"}:
+                needs(row, "version size", path+" installer")
+    return True
+
+
+def probe(a, get, name):
+    start = time.monotonic()
+    status, data = get(name)
+    elapsed = time.monotonic()-start
+    path = "/api/"+name
+    a.compare(path+" HTTP status", status, 200, a.now)
+    if elapsed > FAST:
+        a.compare(path+" response seconds", round(elapsed, 3), f"at most {FAST}", a.now)
+    if status == 200 and contract(a, name, data):
+        return data
+    a.skip(path+" data", "the response failed its checks")
+
+
+class Local(http.client.HTTPConnection):
+    def connect(self):
+        from hub.names import RUN
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(str(RUN/"hub.sock"))
+
+
+class Page:
+    def __init__(self, db, cfg):
+        self.db, self.cfg = db, cfg
+        self.actor = cfg["owners"][0]
+
+    @contextmanager
+    def local(self, path, lane=False):
+        from hub.names import HOST, ORIGIN, WAY
+        if WAY != "tailscale":
+            raise PermissionError
+        headers = {"Host": "localhost", "Tailscale-User-Login": self.actor,
+                   "X-Forwarded-Host": HOST, "X-Forwarded-Proto": "https"}
+        with closing(Local("localhost", timeout=8 if lane else 4)) as link:
+            if lane:
+                # A new empty stream, no chat, watch, ticket or data attached.
+                headers.update({"X-Hub": "1", "Origin": ORIGIN, "Content-Type": "application/json"})
+                link.request("POST", path, json.dumps({"lane": os.urandom(16).hex()}), headers)
+            else:
+                link.request("GET", path, headers=headers)
+            with link.getresponse() as response:
+                yield response
+
+    def get(self, name):
+        path = "/api/"+name
+        if name in ("asks", "ultra/host/dashboard", "collaboration"):
+            from hub.server import api
+            return 200, api(self.db, self.cfg, self.actor, "GET", path, {})
+        with self.local(path) as r:
+            if r.status != 200:
+                return r.status, None
+            return 200, numbers(r.read(32*1024*1024), name == "git")
+
+    def phone(self):
+        with self.local("/ultra") as r:
+            return r.status, r.getheader("Referrer-Policy") == "same-origin"
+
+    def lane(self):
+        with self.local("/controller/lane", True) as r:
+            if r.status != 200:
+                return r.status, 0, False
+            first = r.readline(4096)
+            return 200, len(first.rstrip(b"\n")) if first.strip() == b"{}" else 0, r.readline(16) == b"\n"
+
+
+def phone(a, page):
+    policy = a.try_read("phone entry", page.phone)
+    if policy:
+        a.compare("Phone entry HTTP status", policy[0], 200, a.now)
+        a.compare("Phone sends the same origin", policy[1], True, a.now)
+    stream = a.try_read("chat stream and heartbeat", page.lane)
+    if stream:
+        code, size, beat = stream
+        a.compare("Chat stream HTTP status", code, 200, a.now)
+        if code == 200:
+            a.compare("Chat stream first line bytes", size, max(2048, size), a.now)
+            a.compare("Chat stream heartbeat", beat, True, a.now)
+        else:
+            a.skip("chat heartbeat", "the stream did not open")
+
+
+def workspace(folders, cwd):
+    path = Path(cwd)
+    if not path.is_absolute() or ".." in path.parts:
+        return None
+    return next((folders[p] for p in (path, *path.parents) if p in folders), None)
+
+
+def settings(program, raw):
+    """Filter NUL-separated launch options at the source. Keep no arguments."""
+    model = effort = None
+    kind, resumed = "", None
+    take = b""
+    for word in raw.partition(b"\0")[2].split(b"\0"):
+        if word == b"--":
+            break
+        if take:
+            key, value, take = take, word, b""
+        else:
+            key, eq, value = word.partition(b"=")
+            if key in (b"--model", b"-m", b"--effort", b"-c", b"--config") and not eq:
+                take = key
+                continue
+            if key in (b"exec", b"resume", b"app-server", b"mcp-server", b"exec-server", b"mcp", b"--print") and not kind:
+                kind = key.decode()
+        if program == "codex" and (key == b"resume" or resumed == ""):
+            if key == b"resume":
+                resumed = ""
+            elif re.fullmatch(rb"[0-9a-f-]{36}", word):
+                resumed = health.reference("codex", word.decode())
+        if key in (b"-c", b"--config") and program == "codex":
+            field, _, value = value.partition(b"=")
+            key = {b"model": b"--model", b"model_reasoning_effort": b"--effort"}.get(field.strip())
+            value = value.strip().strip(b"\"'")
+        if key in (b"-m", b"--model") and len(value) < 65:
+            candidate = value.decode("ascii", "replace")
+            if MODEL.fullmatch(candidate):
+                model = candidate
+        if key == b"--effort" and value.decode("ascii", "replace") in EFFORT:
+            effort = value.decode()
+    if program == "gemini" and model and model.rpartition("-")[2] in EFFORT:
+        model, _, effort = model.rpartition("-")
+    return {"model": model, "effort": effort, "kind": kind, "resumed": resumed or None}
+
+
+def processes(a, proc, folders):
+    """Read process identities first. Resolve ancestry even across shell wrappers."""
+    boot = int(re.search(r"^btime (\d+)$", (proc/"stat").read_text(), re.M)[1])
+    tick = os.sysconf("SC_CLK_TCK")
+    found, parents = {}, {}
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        try:
+            if entry.stat().st_uid != os.getuid():
+                continue
+            fields = (entry/"stat").read_text().rsplit(")", 1)[1].split()
+            parents[pid] = int(fields[1])
+            ai = AI.get((entry/"comm").read_text().strip())
+            if not ai or fields[0] == "Z":
+                continue
+            cwd = os.readlink(entry/"cwd")
+            since = boot+int(fields[19])/tick
+            unit = next((part for part in (entry/"cgroup").read_text().strip().split("/")[::-1] if part.endswith(".service")), "")
+            with (entry/"cmdline").open("rb") as f:
+                told = settings(ai, f.read(65536))
+            found[pid] = dict(pid=pid, key=f"{pid}-{int(since)}", start=fields[19], space=workspace(folders, cwd),
+                              cwd=cwd, ai=ai, unit=unit, since=since, **told)
+        except (FileNotFoundError, ProcessLookupError):
+            if entry.exists():
+                a.skip(f"process {pid}", "its metadata is missing")
+        except (OSError, ValueError, IndexError):
+            a.skip(f"process {pid}", "its metadata is unreadable")
+    for pid, item in found.items():
+        parent, item["inner"] = pid, False
+        for _ in range(64):
+            parent = parents.get(parent)
+            if not parent:
+                break
+            if parent in found and found[parent]["ai"] == item["ai"]:
+                item["inner"] = True
+                break
+    return found
+
+
+def claude(a, home, procs, pins, proc, folders):
+    sessions = {}
+    for p in (home/".claude/sessions").iterdir():
+        if not re.fullmatch(r"\d{1,10}\.json", p.name):
+            continue
+        pid = int(p.stem)
+        item = procs.get(pid)
+        try:
+            # Claude can run under a launcher with another process name.
+            if not item or item["ai"] != "claude":
+                folder = proc/p.stem
+                if not folder.exists() or folder.stat().st_uid != os.getuid():
+                    continue
+                fields = (folder/"stat").read_text().rsplit(")", 1)[-1].split()
+                if len(fields) < 20 or fields[0] == "Z":
+                    continue
+                item = {"pid": pid, "start": fields[19], "space": None}
+            info = p.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 65536:
+                raise ValueError
+            rec = json.loads(p.read_bytes())
+            if rec["pid"] != pid or str(rec["procStart"]) != item["start"]:
+                continue  # This PID has since been reused.
+            if isinstance(rec.get("cwd"), str):
+                item["space"] = item["space"] or workspace(folders, rec["cwd"])
+            # Claude Code has more words than "idle", as while only a background command runs. The Hub counts "busy" alone as work.
+            if not re.fullmatch("[0-9a-f-]{36}", rec["sessionId"]) or not re.fullmatch("[a-z_-]{1,24}", rec["status"]):
+                raise ValueError
+            key = health.reference("claude", rec["sessionId"])
+            if key in sessions:
+                a.compare("Claude processes on one session", 2, 1, a.now)
+            item.update(chat=pins.get(key), busy=rec["status"] == "busy", ref=key)
+            if item["space"] or item["chat"]:
+                sessions[key] = item
+        except (OSError, ValueError, TypeError, KeyError):
+            a.skip(f"Claude session for PID {pid}", "its metadata is invalid")
+    return sessions
+
+
+def codex(home, folders, now):
+    """No condition on a name or a title. Latest turn by ordinal, not max of open start times."""
+    folder = home/".codex"
+    columns = {"threads": {"id", "cwd", "model", "reasoning_effort", "archived", "updated_at", "source"}}
+    threads = readonly.read_rows(folder/"state_5.sqlite",
+        "SELECT id,cwd,model,reasoning_effort,updated_at,source IN ('exec','cli'),source='vscode' "
+        "FROM threads WHERE archived=0 AND updated_at>? AND source IN ('vscode','exec','cli')",
+        (now-86400,), columns)
+    found = {k: dict(key=health.reference("codex", k), space=space, ai="codex", cwd=cwd,
+                     model=model, effort=effort, sign=at, direct=direct, app=app)
+             for k, cwd, model, effort, at, direct, app in threads if (space := workspace(folders, cwd))}
+    history = folder/"thread_history_1.sqlite"
+    for start in range(0, len(found), 400):
+        keys = list(found)[start:start+400]
+        marks = ",".join("?"*len(keys))
+        turns = readonly.read_rows(history, "SELECT thread_id,started_at,completed_at,duration_ms FROM thread_turns "
+                                   f"WHERE thread_id IN ({marks}) ORDER BY thread_id,started_at,rollout_ordinal", keys, health.NUMBERS)
+        for k, began, end, ms in turns:
+            item = found[k]
+            item.update(since=began, busy=end is None, worked=item.get("worked", 0)+(ms or 0)/1000, cuts=0)
+        items = readonly.read_rows(history, "SELECT thread_id,max(created_at_ms),sum(item_type='contextCompaction') "
+                                   f"FROM thread_items WHERE thread_id IN ({marks}) GROUP BY thread_id", keys, health.NUMBERS)
+        for k, last, count in items:
+            item = found[k]
+            item.update(sign=max(item["sign"], (last or 0)/1000), cuts=count)
+    for item in found.values():
+        item["sign"] = max(item["sign"], item.get("since") or 0)
+    return list(found.values())
+
+
+def command(args):
+    return subprocess.run(args, check=True, capture_output=True, text=True, timeout=4, stdin=subprocess.DEVNULL).stdout
+
+
+def versions(a, page, dash, folder, run=command):
+    """Older servers expose a build ID and the last sampled Git head, not the loaded Python revision."""
+    def commit(value):
+        return value if isinstance(value, str) and re.fullmatch("[0-9a-f]{7,64}", value) else None
+
+    row = next((r for r in page["rows"] if r.get("name") == folder.name), {})
+    live = commit(dash.get("revision")) or commit((row.get("last") or {}).get("id"))
+    own = commit(run(["git", "--no-optional-locks", "-C", str(ROOT), "rev-parse", "HEAD"]).strip())
+    build = commit(dash.get("code")) or "unknown"
+    a.legacy = bool(live and live.startswith("9426863"))
+    source = "running commit" if dash.get("revision") else "sampled Git head"
+    if not live or not own or not (own.startswith(live) or live.startswith(own)):
+        a.version = f"Hub build {build}, {source} {live or 'unknown'}, checker checkout {own or 'unknown'}. "
+
+
+def service_id(name):
+    return name if name.endswith(".service") else name+".service"
+
+
+def units(scope, configured, run=command):
+    base = ["systemctl", "--no-pager"]+(["--user"] if scope == "user" else [])
+    wanted = {service_id(name) for name in configured}
+    if scope == "user":
+        for line in run(base+["list-unit-files", "--type=service", "--state=enabled", "--no-legend"]).splitlines():
+            parts = line.split()
+            if parts and parts[0].endswith(".service") and not parts[0].endswith("@.service"):
+                wanted.add(parts[0])
+    names = sorted(wanted)+(["*.service"] if scope == "user" else [])
+    rows = {}
+    if names:
+        out = run(base+["show", "-p", "Id,ActiveState,SubState,UnitFileState,LoadState", "--", *names])
+        for block in out.strip().split("\n\n"):
+            props = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
+            name = props["Id"]
+            if props.get("UnitFileState") in ("enabled", "enabled-runtime"):
+                wanted.add(name)
+            rows[name] = (props["ActiveState"], props["SubState"])
+    return rows, wanted
+
+
+def services(a, scope, result, dash):
+    states, wanted = result
+    page = {service_id(r["unit"]): r for r in dash["services"] if r["scope"] == scope}
+    if scope == "user" and not dash["user_units_ok"]:
+        a.skip("user services on the page", "the Hub could not list them")
+    for i, name in enumerate(sorted(page.keys() | wanted)):
+        what = f"{scope} service {name}" if re.fullmatch(r"[a-zA-Z0-9_.@-]{1,80}\.service", name) else f"{scope} service {i+1}"
+        if name not in states:
+            a.skip(what, "systemd gave no state")
+            continue
+        if name not in page:
+            if not (a.legacy and scope == "user" and "@" in name):
+                a.compare(what, "missing", states[name][0], dash["at"])
+            continue
+        row = page[name]
+        a.recent(what, row["at"], 120)
+        for key, value in zip(("state", "substate"), states[name]):
+            if row.get(key) != value:
+                a.compare(what+" "+key, row[key] if row.get(key) in STATE else "unknown", value, row["at"])
+            else:
+                a.ran += 1
+
+
+def jobs(states, kinds):
+    for unit, (state, _) in states.items():
+        if state != "active":
+            continue
+        for space, prefix, pattern, ai, suffix in kinds:
+            match = re.fullmatch(re.escape(prefix)+"("+pattern+r")\.service", unit)
+            if match:
+                yield {"space": space, "unit": unit, "ai": ai, "task": None if ai else match[1]+suffix}
+
+
+def job_tickets(a, jobs, rules, targets):
+    """A job may have an arbitrary service name. Only take the ticket before the first pipe."""
+    for job in jobs:
+        if not job["ai"]:
+            continue
+        for space, group in rules:
+            if space != job["space"] or space not in targets:
+                continue
+            for prefix, pattern, _, notes in group:
+                match = re.fullmatch(re.escape(prefix)+"("+pattern+r")\.service", job["unit"])
+                if not match:
+                    continue
+                if not notes:
+                    job["review"] = True
+                    continue
+                root = targets[space].folder
+                try:
+                    path = max(root.glob(notes+"/"+match[1]+"/ABOUT"), key=lambda p: p.stat().st_mtime)
+                    if path.resolve() != path or not path.is_file():
+                        raise ValueError
+                    with path.open("rb") as file:
+                        raw, sep, _ = file.read(52).partition(b"|")
+                    if sep and re.fullmatch(rb"[A-Z][A-Za-z0-9_-]{0,47}", raw.strip()):
+                        job["task"] = raw.strip().decode()
+                except (ValueError, OSError):
+                    pass
+                if not job["task"]:
+                    a.skip(space+" "+job["ai"]+" job ticket", "there is no readable ticket beside the job")
+
+
+def check_model(a, label, row, actual, at, sign):
+    for key in ("ai", "model", "effort"):
+        want, got = actual.get(key), row.get(key)
+        if not want:
+            continue
+        allowed = (lambda s: s in EFFORT) if key == "effort" else (
+            (lambda s: s in (*AI.values(), "deepseek")) if key == "ai" else
+            (lambda s: s in MODELS.values() or bool(MODEL.fullmatch(s))))
+        want = MODELS.get(want, want)
+        got = MODELS.get(got, got)
+        if allowed(want):
+            a.compare(label+" "+key, got if got and allowed(got) else "unknown", want, at, sign)
+
+
+def ticket(key, ids):
+    # A service or a thread can name a part of a ticket. Exact board IDs win.
+    base = re.sub(r"(?<=\d)[A-Za-z]+$", "", key or "")
+    return base if key not in ids and base in ids else key
+
+
+def links(home, targets, jobs, threads):
+    """Only structured workspace prefixes. Discard everything except a matching service ticket."""
+    units = {(j["space"], j["task"]): j for j in jobs if j.get("task") and not j["ai"]}
+    if not units or not threads:
+        return
+    spaces = {targets[s].title: s for s, _ in units if s in targets}
+    if not spaces:
+        return
+    clause = " OR ".join("name>=? AND name<?" for _ in spaces)
+    names = readonly.read_rows(home/".codex/state_5.sqlite",
+        "SELECT id,name FROM threads WHERE archived=0 AND source='vscode' AND ("+clause+")",
+        [v for t in spaces for v in (t+" · codex:", t+" · codex;")],
+        {"threads": {"id", "name", "source", "archived"}})
+    active = {t["key"]: t for t in threads if t.get("busy")}
+    for ident, name in names:
+        title, _, rest = name.partition(" · ")
+        seat, _, code = rest.partition(" · ")
+        unit = units.get((spaces.get(title), code))
+        key = health.reference("codex", ident)
+        if unit and key in active and re.fullmatch("codex:[A-Za-z0-9_-]{1,30}", seat):
+            unit["thread"] = key
+            active[key]["unit"] = unit["unit"]
+
+
+def workers(a, space, card, at, procs, threads, jobs, controllers):
+    """Rows may repeat for different tickets. A key counts once per worker."""
+    crew = card["crew"]
+    shown = {}
+    seen = set()
+    for row in crew["rows"]:
+        key = row["key"]
+        pair = (key, row.get("task"))
+        if pair in seen:
+            a.compare(space+" duplicate worker and task", 2, 1, at)
+        seen.add(pair)
+        shown[key] = row
+    active = {k for k, r in shown.items() if not r.get("idle") and not r.get("unknown") and not r.get("told")}
+    a.compare(space+" workers counted", crew["total"], len(active), at)
+    if crew.get("partial"):
+        a.skip(space+" worker coverage", "the page reports an incomplete list")
+    live_keys = {p["key"] for p in (procs or {}).values() if p["ai"] == "gemini"}
+    live_keys.update(k for k in shown for j in jobs if k.startswith(j["unit"]+"-"))
+    for i, key in enumerate(sorted(active)):
+        row = shown[key]
+        if not row.get("model") or not row.get("effort"):
+            missing = " and ".join(k for k in ("model", "effort") if not row.get(k))
+            a.skip(f"{space} worker {i+1} {missing}", "the page has no value")
+        if key not in live_keys and row.get("sign") and not -30 <= a.now-row["sign"] < 600:
+            a.compare(f"{space} worker {i+1} activity", "counted", "stale", row["sign"])
+    for ai in set(AI.values()) | {"deepseek"}:
+        a.compare(f"{space} {ai} count", crew["ais"].get(ai, 0), sum(shown[k].get("ai") == ai for k in active), at)
+    lead = crew.get("lead")
+    expected = set()
+    direct = []
+    if procs is not None:
+        leaders = [p for p in procs.values() if p.get("chat") == space]
+        if controllers:
+            if not leaders and not lead:
+                a.skip(space+" controller", "there is no pinned running session")
+            a.compare(space+" controller count", int(bool(lead)), len(leaders), at)
+            if lead and leaders:
+                check_model(a, space+" controller", lead, leaders[0], at, a.now)
+        for p in procs.values():
+            if p["space"] != space or p.get("chat") == space or p.get("chat") and not p.get("busy"):
+                continue
+            if p["kind"] in ("app-server", "mcp-server", "exec-server", "mcp") or p["inner"] and not p.get("ref"):
+                continue
+            key = p["key"]
+            if any(j["unit"] == p["unit"] and j["ai"] for j in jobs):
+                key = next((k for k in shown if k.startswith(p["unit"]+"-")), key)
+            expected.add(key)
+            label = f"{space} {p['ai']} PID {p['pid']}"
+            if p["ai"] == "codex":
+                direct.append((p, key))
+            if key not in shown:
+                a.compare(label, "missing", "present", at)
+            else:
+                check_model(a, label, shown[key], p, at, a.now)
+                busy = p.get("busy", True if p["kind"] in ("exec", "--print") else None)
+                if busy is not None:
+                    a.compare(label+" busy", key in active, busy, at)
+    for j in jobs:
+        if j["space"] != space:
+            continue
+        if j["ai"]:
+            matches = [k for k in shown if k.startswith(j["unit"]+"-")]
+            expected.update(matches)
+        else:
+            matches = [k for k, r in shown.items() if not r.get("told") and
+                       (k == j.get("thread") or r.get("task") in (j["task"], j["task"] and j["task"].removesuffix("R")) or
+                        any(p["unit"] == j["unit"] and p["key"] == k for p in (procs or {}).values()))]
+        if j["ai"] or not matches:
+            a.compare(space+" "+j["unit"]+" workers", len(matches), 1, at)
+    if threads is not None:
+        unmatched = []
+        for t in threads:
+            if t["space"] != space or not t.get("busy") or not -30 <= a.now-t["sign"] < 600:
+                continue
+            key = t["key"]
+            label = space+" Codex turn "+key[:8]
+            process = next((k for p, k in direct if p.get("resumed") == key), None)
+            if process:
+                if key in shown and process in shown:
+                    a.compare(label+" rows", 2, 1, at)
+                key = process
+            if t["direct"] and not process and key not in shown:
+                options = [(p, k) for p, k in direct if p["cwd"] == t["cwd"]]
+                if procs is None:
+                    a.skip(label, "processes were unreadable")
+                    continue
+                if options:
+                    match = min(options, key=lambda pair: abs(pair[0]["since"]-t["since"]))
+                    direct.remove(match)
+                    key = match[1]
+            expected.add(key)
+            if key not in shown and t.get("app") and not t.get("unit") and crew.get("other"):
+                unmatched.append(t)
+                continue
+            a.compare(label+" active", key in active, True, at, t["sign"])
+            if key in shown:
+                check_model(a, label, shown[key], t, at, t["sign"])
+        if crew.get("other"):
+            a.compare(space+" unmatched Codex turns", crew["other"], len(unmatched), at)
+    for key, row in shown.items():
+        if key in expected or row.get("told") or row.get("helper") or key.startswith("board-"):
+            continue
+        if (procs is not None and re.fullmatch(r"[0-9]+-[0-9]+", key) or
+                threads is not None and re.fullmatch("[0-9a-f]{24}", key)):
+            a.compare(space+" worker "+key[:12], "present", "absent", at)
+
+
+def confirm(a, page, data, running, read):
+    """Recheck a disagreement across the sampler boundary, only after successful reads."""
+    if running is None:
+        return data, running
+
+    def states(rows):
+        return {r["id"]: r["state"] == "busy" for r in rows["sessions"]
+                if r["provider"] == "claude" and r["state"] in ("busy", "idle")}
+
+    if states(data) == {k: p["busy"] for k, p in running.items()}:
+        return data, running
+    time.sleep(2)
+    again = a.try_read("second session sample", probe, a, page.get, "health/sessions")
+    if again is None:
+        return data, None
+    now = a.try_read("second Claude sample", read)
+    return again, now
+
+
+def sessions(a, data, db, threads, running):
+    at, rows = data["at"], data["sessions"]
+    a.recent("Session sampler", at, 90)
+    if data.get("codex_ok") is False:
+        a.skip("Codex session list", "the page reports an incomplete reading")
+    by_id = {r["id"]: r for r in rows}
+    a.compare("Unique session rows", len(by_id), len(rows), at)
+    cuts = dict(db.rows("SELECT ref,count(*) FROM session_compactions GROUP BY ref"))
+    for i, row in enumerate(rows):
+        ref = row["id"]
+        what = "Session "+ref[:8] if isinstance(ref, str) and re.fullmatch("[0-9a-f]{24}", ref) else f"Session {i+1}"
+        if row["provider"] == "claude":
+            role = row.get("role")
+            space = row.get("space")
+            what = "Claude "+(role+" " if role in ("controller", "agent", "worker", "reviewer") else "")+what
+            if isinstance(space, str) and re.fullmatch("[a-z][a-z0-9-]{0,40}", space):
+                what = space+" "+what
+        count = row["compactions"]
+        if row["provider"] == "claude" and (count is not None or row["id"] in cuts):
+            a.compare(what+" compactions", count, cuts.get(row["id"], 0), at)
+        if count is not None:
+            level = "fresh" if count >= 10 else "watch" if count >= 3 else None if row["since"] else "fine"
+        else:
+            level = "watch" if (row["worked"] or 0) >= 43200 else None
+        a.compare(what+" level", row["level"] if row["level"] in ("watch", "fine", "fresh", None) else "invalid", level, at)
+        if row["state"] == "busy" or row["provider"] == "codex" and row["state"] == "idle":
+            a.recent(what+" signal", row["sign"], 90 if row["provider"] == "claude" else 600)
+        if row["provider"] == "claude" and row["state"] in ("busy", "idle") and running is not None:
+            a.compare(what+" process", "present", "present" if row["id"] in running else "missing", at)
+    for key, item in (running or {}).items():
+        row = by_id.get(key, {})
+        state = row.get("state")
+        a.compare(f"Claude PID {item['pid']} health", state if state in STATE else "unknown",
+                  "busy" if item["busy"] else "idle", at)
+        if item.get("chat"):
+            a.compare(item["chat"]+" session linked", row.get("chat") == item["chat"], True, at)
+    for thread in threads or ():
+        key = thread["key"]
+        label = thread["space"]+" Codex session "+key[:8]
+        row = by_id.get(key)
+        if not row:
+            a.compare(label, "missing", "present", at, thread["sign"])
+            continue
+        if "busy" not in thread:
+            a.skip(label, "no turns were recorded")
+            continue
+        a.compare(label+" compactions", row["compactions"], thread["cuts"], at, thread["sign"])
+        if -30 <= a.now-thread["sign"] <= 600:
+            state = row["state"]
+            a.compare(label+" state", state if state in STATE else "unknown",
+                      "busy" if thread["busy"] else "idle", at, thread["sign"])
+        worked = thread["worked"]+(max(0, (at or a.now)-thread["since"]) if thread["busy"] else 0)
+        a.compare(label+" seconds worked", row["worked"], int(worked), at, thread["sign"], 90)
+
+
+def chats(a, pet, context, db, targets, running, system, unit):
+    states = {r["id"]: r["state"] for r in pet["targets"]}
+    bridges = {k: (s, t) for k, s, t in db.rows("SELECT id,state,sign FROM bridges WHERE closed IS NULL")}
+    times = dict(db.rows("SELECT name,at FROM cache WHERE name LIKE 'context/live/%'"))
+    # Older databases have no stop action. Inspect column names, never migrate the store.
+    stop = " AND stopped IS NULL" if any(r[1] == "stopped" for r in db.rows("PRAGMA table_info(seat_messages)")) else ""
+    silent = dict(a.try_read("delivery times", db.rows,
+        "SELECT seat,min(at) FROM seat_messages WHERE role='owner' AND delivered IS NULL"+stop+" GROUP BY seat") or ())
+    last = dict(a.try_read("reply times", db.rows,
+        "SELECT seat,at FROM seat_messages m WHERE role='owner'"+stop+""" AND NOT EXISTS
+        (SELECT 1 FROM seat_messages n WHERE n.seat=m.seat AND n.id>m.id AND (n.role='owner' OR n.final=1))""") or ())
+    here = {r["chat"] for r in (running or {}).values() if r.get("chat")}
+    for seat, target in targets.items():
+        label = seat+" chat"
+        state = states.get(seat)
+        displayed = state if state in ("offline", "unknown") else "live" if state in ("idle", "active") else "missing"
+        if target.ai:
+            link, at = bridges.get(seat, (None, None))
+            if link is None:
+                a.skip(label, "there is no bridge record")
+            else:
+                expected = "offline" if link == "offline" else "live" if at and -30 <= a.now-at <= 600 else "unknown"
+                a.compare(label+" connection", displayed, expected, pet["at"], at)
+                # Projects can run a bridge under <folder>-<seat>-session.service.
+                # A service can be up while its chat has stopped taking messages.
+                if system is not None and getattr(target, "folder", None):
+                    prefix = re.sub("[^a-z0-9]", "", target.folder.name.lower())
+                    name = f"{prefix}-{seat}-session.service"
+                    state_pair = system.get(name)
+                    if state_pair and state_pair[0] in ("failed", "inactive") and displayed == "live":
+                        a.compare(label+" with "+name, "live", state_pair[0], pet["at"])
+                    elif state_pair == ("active", "running") and expected != "live":
+                        a.skip(label+" delivery", f"the bridge is {expected} ({a.age(at)}) while {name} is running ({a.age(a.now)})")
+        else:
+            a.compare(label+" connection", displayed, "live", pet["at"])
+            at = times.get("context/live/"+seat)
+            a.recent(label+" heartbeat", at, 90)
+            live = (context or {}).get("live", {}).get(seat)
+            if context:
+                moved = live and at and a.now-5 <= at <= time.time() and live.get("at") and 0 <= at-live["at"] <= 5
+                if not moved:
+                    a.compare(label+" context time", live and live["at"], at, live and live["at"], at)
+                if live:
+                    a.compare(label+" context fresh", live["fresh"], bool(live["at"] and -30 <= a.now-live["at"] <= 90), live["at"], at)
+            if system is not None:
+                service = system.get(unit(seat))
+                if service:
+                    a.compare(label+" service active", state in ("idle", "active"), service[0] == "active", pet["at"])
+            if running is not None:
+                a.compare(label+" pinned session", seat in here, True, pet["at"])
+        if seat in silent and a.now-silent[seat] > 600:
+            a.compare(label+" undelivered messages over 10 minutes", "waiting", "delivered", silent[seat])
+        if seat in last and a.now-last[seat] > 600 and state != "active":
+            a.compare(label+" unanswered turn", "idle or disconnected", "active or answered", last[seat])
+
+
+def questions(a, db, targets, asks, cards, dash):
+    open_ = db.rows("""SELECT id,seat,at FROM asks WHERE board IS NULL AND decided IS NULL AND withdrawn IS NULL
+        AND NOT EXISTS(SELECT 1 FROM ask_later WHERE entry=CAST(asks.id AS TEXT))""")
+    wanted = {i: (targets[s].parent or s, at) for i, s, at in open_ if s in targets}
+    if asks:
+        shown = {row["id"] for row in asks["asked"] if not row["later"]}
+        a.compare("Waiting questions", len(shown), len(wanted), a.now)
+        for key in shown ^ wanted.keys():
+            a.compare(f"Question {key} waiting", key in shown, key in wanted, a.now, wanted.get(key, (None, a.now))[1])
+        if asks["unread"]:
+            a.skip("board decisions", f"{len(asks['unread'])} boards were unreadable")
+    total = 0
+    for space, card in cards.items():
+        count = sum(s == space for s, _ in wanted.values())
+        a.compare(space+" questions", card["questions"], count, a.now)
+        if asks and dash:
+            count += sum(r["space"] == space and not r["later"] for r in asks["boards"])
+            a.compare(space+" calls in the bar", dash["spaces"][space]["asks"], count, dash["at"])
+            total += count
+    if asks and dash and cards:
+        a.compare("Calls in the bar", dash["asks"], total, dash["at"])
+
+
+def tasks(a, db, space, card, listed, jobs, procs, turns):
+    from hub.extras import extra
+    from hub.targets import TARGETS
+    from hub.todos import ITSELF
+    name = space+" tasks"
+    seen = {t["id"]: t for t in listed["tasks"]}
+    rows = card["crew"]["rows"]
+    if space == "host":
+        active = [(f"T{i}", owner or "host", stamp) for i, owner, stamp in
+                  db.rows("SELECT id,who,changed FROM todos WHERE state='doing'")]
+    else:
+        from hub.system import timestamp
+        project = extra(space)
+        path = TARGETS[space].folder/project.board
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 8*1024*1024 or path.resolve() != path:
+            raise ValueError
+        board = numbers(path.read_bytes())
+        active = [(t["id"], t.get("owner"), timestamp(t["updatedAt"])) for t in board["tasks"]
+                  if t.get("state") == "active" and t.get("role") != "management" and t["id"] != project.manager
+                  and not any(t.get(k) for k in ("hold", "onHold", "paused", "dropped"))]
+    a.compare(name+" in work", card.get("counts", {}).get("working"),
+              sum(t["group"] == "working" for t in seen.values()), listed["at"])
+    for n, (key, owner, at) in enumerate(active):
+        tag = key if isinstance(key, str) and re.fullmatch(r"[A-Z][A-Z0-9_-]{0,29}", key) else f"number {n+1}"
+        label = space+" task "+tag
+        task = seen.get(key)
+        if not task:
+            a.compare(label, "missing", "active on board", listed["at"], at)
+            continue
+        if task["group"] not in ("working", "quiet") or task.get("waits") in ("open", "later", "unclear") or task.get("ask"):
+            a.notes.append(f"{label} is waiting or held on the page ({a.age(at)}).")
+            continue
+        candidates = [r for r in rows if r.get("task") == key and not r.get("review") and not r.get("told") and not r.get("idle") and not r.get("unknown")]
+        job = any(j["space"] == space and not j.get("review") and ticket(j.get("task"), seen) == key for j in jobs)
+        if space == "host" and owner.lower() in ITSELF:
+            alive = job or any(p.get("chat") == space and p.get("busy") for p in (procs or {}).values())
+        else:
+            alive = job
+            for r in candidates:
+                if r.get("helper"):
+                    alive |= any(h[0] == r.get("since") for h in db.rows("SELECT started FROM helpers WHERE ended IS NULL"))
+                else:
+                    alive |= any(p["key"] == r["key"] for p in (procs or {}).values())
+                    alive |= any(t["key"] == r["key"] and t.get("busy") and -30 <= a.now-t["sign"] < 600 for t in turns or ())
+                    alive |= any(r["key"].startswith(j["unit"]+"-") for j in jobs)
+        if task["group"] == "quiet":
+            why = "a matching worker exists" if alive else "no live match was found"
+            a.notes.append(f"{label} is quiet on the page ({a.age(task['at'])}), {why}.")
+            continue
+        if not alive and (procs is None or turns is None or card["crew"].get("partial")):
+            a.skip(label, "the worker list is incomplete")
+        elif not alive and any(j["space"] == space and j["ai"] and not j.get("review") and not j.get("task") for j in jobs):
+            a.skip(label+" shown working", "a live job has no known ticket")
+        elif not alive:
+            a.compare(label+" helper", "working on page", "no live match", task["at"])
+        else:
+            a.notes.append(f"{label} is working on the page ({a.age(task['at'])}) with a live match.")
+        if task["group"] == "working" and not task.get("open"):
+            a.recent(label+" sign", task["at"], 600)
+
+
+def helpers(a, db, targets, overview):
+    counts = dict(db.rows("SELECT seat,count(*) FROM helpers WHERE ended IS NULL GROUP BY seat"))
+    crews = {s["space"]: s["crew"] for s in overview.get("spaces", [])}
+    omitted = {}
+    for key, target in targets.items():
+        space = target.parent or key
+        found = overview["helpers"].get(key, {"running": 0, "rows": []})
+        a.compare(key+" helper count", found["running"], counts.get(key, 0), overview["at"])
+        active = [r for r in found["rows"] if r["ended"] is None]
+        omitted[space] = omitted.get(space, 0)+counts.get(key, 0)-len(active)
+        crew = crews.get(space, {})
+        for i, row in enumerate(active):
+            if row["sign"] and not -30 <= a.now-row["sign"] < 600:
+                disclosed = any(r.get("helper") and r.get("since") == row.get("since") and r.get("unknown")
+                                for r in crew.get("rows", []))
+                a.compare(key+f" helper {i+1} activity unknown", disclosed, True, overview["at"], row["sign"])
+    for space, count in omitted.items():
+        a.compare(space+" helpers omitted", crews.get(space, {}).get("omitted", 0), count, overview["at"])
+
+
+def usage(a, db, data, quota, hidden):
+    times = dict(db.rows("SELECT name,at FROM cache WHERE name='usage' OR name LIKE 'usage/%'"))
+    a.recent("Usage collector", times.get("usage"), 600)
+    a.recent("Usage page", data.get("at"), 600)
+    for key in ("claude", "codex", "gemini", "deepseek", "grok", "openai"):
+        if key in hidden:
+            continue
+        src = data["sources"].get(key)
+        if src and not src.get("manual"):
+            at = src.get("at")
+            a.recent(key+" usage", at, 600)
+            if src.get("unavailable"):
+                a.skip(key+" usage", "the Hub kept an older reading")
+            if key == "claude" and src.get("slots"):
+                a.compare("Claude usage time", at, times.get("usage/claude-files"), at, times.get("usage/claude-files"))
+        elif not src and key in ("claude", "codex"):
+            a.skip(key+" usage", "the account has no readings")
+        account = data["limits"].get("grok-xai" if key == "grok" else key)
+        if not account or not account.get("windows"):
+            if key in ("claude", "codex", "gemini"):
+                a.skip(key+" quota", "there are no windows")
+            continue
+        at = account["at"]
+        original = at
+        if key == "claude" and "usage/claude" in times:
+            original = times["usage/claude"]
+            # The old usage record held a poll time. New records flag the actual source time.
+            saved = db.rows("""SELECT json_extract(value,'$.limits.claude.at') FROM cache WHERE name='usage'
+                            AND json_extract(value,'$.limits.claude.observed')=1
+                            AND coalesce(json_extract(value,'$.limits.claude.unavailable'),0)=0""")
+            if saved and saved[0][0] < a.now+30:
+                original = max(t for t in (original, saved[0][0]) if t < a.now+30)
+            a.compare("Claude quota time", at, original, at, original)
+        if not account.get("manual"):
+            a.recent(key+" quota", at, 1800)
+            if account.get("unavailable"):
+                a.skip(key+" quota", "the last reading failed")
+        for i, w in enumerate(account["windows"]):
+            label = f"{key} quota window {i+1}"
+            end = w.get("reset") or math.inf
+            expires = end if key == "grok" else min(at+1800, end)
+            current = a.now < expires and at <= a.now+30 and not (account.get("unavailable") and key != "grok")
+            a.compare(label+" fresh", w["until"] > a.now, current, at)
+            if not 0 <= w["used"] <= 100:
+                a.compare(label+" used percent", w["used"], "0 to 100", at)
+        if quota is not None:
+            top = quota.get(key)
+            if top is None:
+                a.compare(key+" bar quota", "missing", "present", a.now, at)
+            else:
+                a.compare(key+" bar reading time", top["at"], original, top["at"], original)
+                windows = [w for w in account["windows"] if w["reset"] == top["reset"]]
+                a.compare(key+" bar percent", top["left"], round(100-windows[0]["used"], 1) if windows else "unknown reset", top["at"], at)
+                fresh = (key == "grok" or not account.get("unavailable") and a.now-original < 1800) and original <= a.now+30
+                a.compare(key+" bar fresh", not top["old"], fresh and (top["reset"] or math.inf) > a.now, top["at"], at)
+    if data.get("balance"):
+        b = data["balance"]
+        a.compare("Balance fresh", not b["old"], -30 <= a.now-b["at"] <= 3900, b["at"])
+
+
+def hardware(a, cfg, dash, load, proc=Path("/proc"), run=command, disk=os.statvfs):
+    hw = dash["hardware"]
+    a.recent("Hardware", hw["at"], 120)
+    memory = a.try_read("memory", (proc/"meminfo").read_text)
+    if memory:
+        values = {k: int(v)*1024 for k, v in re.findall(r"^(MemTotal|MemAvailable):\s+(\d+)", memory, re.M)}
+        if len(values) < 2:
+            a.skip("memory", "the kernel did not report both counters")
+        else:
+            total, free = values["MemTotal"], values["MemAvailable"]
+            a.compare("Memory bytes", hw["mem"].get("MemTotal"), total, hw["at"])
+            # Usage moves during the sampler interval. Capacity must match exactly.
+            a.compare("Available bytes", hw["mem"].get("MemAvailable"), free, hw["at"], tolerance=total*.1)
+            if load:
+                mem = load["memory"] or {}
+                a.compare("Load memory bytes", mem.get("total"), total, load["at"])
+                a.compare("Load used bytes", mem.get("used"), total-free, load["at"], tolerance=total*.1)
+    for n, path in enumerate(cfg["disks"]):
+        label = f"Disk {n+1}"
+        info = a.try_read(label, disk, path)
+        if info:
+            row = next((r for r in dash["storage"]["disks"] if r["path"] == path), {})
+            size = info.f_frsize*info.f_blocks
+            at = row.get("at")
+            a.recent(label, at, 120)
+            a.compare(label+" bytes", row.get("total"), size, at)
+            a.compare(label+" free bytes", row.get("free"), info.f_bavail*info.f_frsize, at, tolerance=size*.01)
+            used = info.f_blocks-info.f_bfree
+            if used+info.f_bavail:
+                a.compare(label+" percent", row.get("pct"), math.ceil(100*used/(used+info.f_bavail)), at, tolerance=1)
+    gpu = a.try_read("graphics cards", run, ["nvidia-smi", "--query-gpu=memory.total,memory.used", "--format=csv,noheader,nounits"])
+    if gpu is not None:
+        cards = [tuple(map(int, row.split(","))) for row in gpu.splitlines()]
+        if not cards:
+            a.skip("graphics cards", "no reading came back")
+        else:
+            total = sum(t for t, _ in cards)
+            a.compare("Graphics cards", len(hw["gpus"]), len(cards), hw["at"])
+            a.compare("Card memory MiB", sum(int(c["memory"]) for c in hw["gpus"]), total, hw["at"])
+            if load:
+                video = load["video"] or {}
+                a.compare("Load card memory MiB", video.get("total"), total, load["at"])
+                a.compare("Used card memory MiB", video.get("used"), sum(u for _, u in cards), load["at"], tolerance=total*.1)
+
+
+def freshness(a, cfg, dash, cache):
+    a.recent("Dashboard", dash["at"], 120)
+    monitor = dash["hardware"]["monitor"]
+    if monitor.get("set", True):
+        a.recent("Temperature monitor", (monitor.get("latest") or {}).get("at"), 60)
+    for i, row in enumerate(dash["hardware"]["sensors"] or []):
+        if row.get("value") is not None:
+            a.recent(f"Sensor {i+1}", row.get("at"), cfg["thresholds"]["sensor_stale_seconds"])
+    for n, proj in enumerate(dash["projects"]):
+        limit = min(600, proj["activity_limit"])
+        if proj.get("state_at") and proj["state"] != "\u672a\u77e5":
+            a.recent(f"Project {n+1} activity", proj["state_at"], limit)
+        if not proj["proc_ok"]:
+            a.skip(f"project {n+1} processes", "the sampler could not read them")
+        if proj.get("size"):
+            a.recent(f"Project {n+1} size", proj["size"]["at"], 21600)
+    for key in ("queues", "services"):
+        for i, item in enumerate(dash[key]):
+            a.recent(f"{key} row {i+1}", item["at"], 120)
+    for key, limit in (("overview", 120), ("load", 180), ("git", 180), ("health/pass", 90)):
+        a.recent(key+" cache", cache.get(key), limit)
+
+
+def check(a, cfg, db, page, home, proc):
+    from hub import targets
+    from hub.extras import coded
+    from hub.names import unit
+    from hub.work import JOBS
+    from controller import seat
+
+    targets.TARGETS.attach(db, Path(cfg["project_root"]))
+    table = a.try_read("registered chats", targets.shown)
+    if table is None:
+        table = list(targets.BUILT_IN.values())
+    shown = {t.id: t for t in table}
+    spaces = [t.id for t in table if t.kind == "controller"]
+    folders = {t.folder: t.id for t in table if t.kind == "controller"}
+    folders.update({home/k: v for k, v in targets.MORE.items() if v in spaces})
+    pins = {}
+    for t in table:
+        if not t.ai:
+            sid = a.try_read(t.id+" session pin", seat.pin(t.id).read_text)
+            if sid:
+                key = health.reference("claude", sid.strip())
+                if key in pins:
+                    a.compare(t.id+" chats on one session", 2, 1, a.now)
+                pins[key] = t.id
+    procs = a.try_read("AI processes", processes, a, proc, folders)
+    running = a.try_read("Claude metadata", claude, a, home, procs, pins, proc, folders) if procs is not None else None
+    for p in (procs or {}).values():
+        if p.get("chat"):
+            p["space"] = shown[p["chat"]].parent or p["chat"]
+    threads = a.try_read("Codex turns and compactions", codex, home, folders, a.now)
+    pages = {}
+    for name in ("git", *(n for n in FIELDS if n != "git"), *("overview/"+key for key in spaces)):
+        result = a.try_read("/api/"+name, probe, a, page.get, name)
+        if result is not None:
+            pages[name] = result
+            if name == "dashboard" and "git" in pages and "host" in shown:
+                a.try_read("Hub version", versions, a, pages["git"], result, shown["host"].folder)
+    dash, load = pages.get("dashboard"), pages.get("load")
+    if dash:
+        cache = a.try_read("cache times", db.rows, "SELECT name,at FROM cache WHERE name IN ('overview','git','load','health/pass')")
+        a.try_read("sample ages", freshness, a, cfg, dash, dict(cache or ()))
+        a.try_read("hardware", hardware, a, cfg, dash, load, proc)
+    else:
+        a.skip("hardware comparisons", "the dashboard is missing")
+    for channel in ("load", "git", "overview", "pet"):
+        if channel in pages:
+            a.recent(channel+" response", pages[channel]["at"], 600 if channel == "overview" else 180)
+    system = {}
+    for scope, names in (("system", cfg["services"]), ("user", [])):
+        result = a.try_read(scope+" services", units, scope, names)
+        if result:
+            system[scope] = result[0]
+            if dash:
+                a.try_read(scope+" service states", services, a, scope, result, dash)
+    groups = [("host", JOBS), *((s, x.jobs) for s, x in coded().items())]
+    kinds = [(s, pre, patt, ai, "") for s, rules in groups
+             for pre, patt, ai, _ in rules]
+    kinds += [(s, pre, patt, None, suffix) for s, x in coded().items() for pre, patt, suffix in x.services]
+    active = list(jobs(system.get("user", {}), kinds))
+    job_tickets(a, active, groups, shown)
+    a.try_read("service tickets", links, home, shown, active, threads)
+    overview = pages.get("overview")
+    cards = {}
+    if overview:
+        cards = {r["space"]: r for r in overview["spaces"]}
+        a.compare("Workspace cards", len(overview["spaces"]), len(spaces), overview["at"])
+        a.compare("Agents in the bar", overview["agents"], sum(r["crew"]["total"] for r in overview["spaces"] if "crew" in r), overview["at"])
+        a.try_read("helpers", helpers, a, db, shown, overview)
+        for space in spaces:
+            if space not in cards:
+                a.compare(space+" card", "absent", "present", overview["at"])
+                continue
+            a.try_read(space+" crew", workers, a, space, cards[space], overview["at"], procs, threads, active, running is not None)
+            if listed := pages.get("overview/"+space):
+                a.try_read(space+" tasks", tasks, a, db, space, cards[space], listed, active, procs, threads)
+    else:
+        a.skip("workers and tasks", "there is no overview")
+    if "health/sessions" in pages:
+        readings, running = confirm(a, page, pages["health/sessions"], running,
+                                    lambda: claude(a, home, processes(a, proc, folders), pins, proc, folders))
+        a.try_read("session health", sessions, a, readings, db, threads, running)
+    if "pet" in pages:
+        a.try_read("chat state", chats, a, pages["pet"], pages.get("contexts"), db, shown, running, system.get("user"), unit)
+    a.try_read("questions", questions, a, db, shown, pages.get("asks"), cards, pages.get("ultra/host/dashboard"))
+    if "usage" in pages:
+        a.try_read("usage", usage, a, db, pages["usage"], dash and dash["quota"], cfg.get("usage", {}).get("hide", []))
+    phone(a, page)
+
+
+def main():
+    from hub.config import DEFAULTS
+
+    parser = argparse.ArgumentParser(description="Check the running Hub against local readings.")
+    parser.add_argument("--tasks", action="store_true", help="also list quiet, held and matched tasks")
+    a = Audit(time.time(), tasks=parser.parse_args().tasks)
+
+    def stop(*_):
+        a.skip("remaining checks", "the 55 second deadline expired")
+        raise SystemExit(a.finish())
+
+    signal.signal(signal.SIGALRM, stop)
+    signal.alarm(LIMIT)
+    try:
+        # Do not load private links or instantiate a writable Store.
+        settings = json.loads((ROOT/"config/hub.json").read_bytes())
+        cfg = {**DEFAULTS, **settings, "home": str(Path.home()), "project_root": settings.get("project_root") or str(Path.home()),
+               "thresholds": {**DEFAULTS["thresholds"], **settings.get("thresholds", {})}}
+        db = ReadOnly(ROOT/"data/hub.sqlite3")
+        check(a, cfg, db, Page(db, cfg), Path.home(), Path("/proc"))
+    except Exception:
+        a.skip("remaining checks", "the configuration or an input was unreadable")
+    finally:
+        signal.alarm(0)
+    return a.finish()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -119,7 +119,10 @@ export async function picturesPage({space,id,quote,go,toast,seen,home}){
     return root;
   }
   const set=await api("pictures/"+space+"/"+(sets.some(s=>s.id===id)?id:sets[0].id));
-  if(set.id===sets[0].id)api("pictures/"+space+"/"+set.id,"POST",{seen:true}).then(seen,()=>{});
+  // The owner may already have left before the set arrived.
+  if(set.id===sets[0].id)requestAnimationFrame(()=>{
+    if(root.isConnected&&!document.hidden)api("pictures/"+space+"/"+set.id,"POST",{seen:true}).then(()=>seen(set.id),()=>{});
+  });
   let lines=0;
   const shape=set.cells.flat().find(c=>c?.width&&c.height);
   root.innerHTML=`<div class="row picture-head"><h2>${toRead(set.title,space)}</h2><span class="latest">${set.id===sets[0].id?tr`Latest set`:tr`Earlier set`}</span><small>${set.at?tr`added ${ago(set.at)}`+" · "+when(set.at):tr`time unknown`}</small>
@@ -157,7 +160,7 @@ export async function picturesPage({space,id,quote,go,toast,seen,home}){
   };
   // The newest set is also listed in the host until the owner has seen enough of it.
   const keep=root.querySelector(".picture-home"),label=()=>{keep.textContent=home.away()?tr`Put back into ${names.host}`:tr`Seen. Remove it from ${names.host}`;};
-  if(keep){label();keep.onclick=async()=>{keep.disabled=true;await home.put(!home.away());keep.disabled=false;label();};}
+  if(keep){label();keep.onclick=async()=>{keep.disabled=true;await home.put(!home.away(),set.id);keep.disabled=false;label();};}
   const pick=root.querySelector("select");
   if(pick)pick.onchange=()=>go("pictures/"+space+"/"+pick.value);
   return root;

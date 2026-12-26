@@ -256,7 +256,7 @@ def whose(folder):
 
 def private(folder):
     """Only Claude may read this project, `claude_only` in the settings."""
-    return not whose(folder).isdisjoint(SETTINGS["claude_only"])
+    return folder in SETTINGS["claude_only"] or not whose(folder).isdisjoint(SETTINGS["claude_only"])
 
 
 def script():

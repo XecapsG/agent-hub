@@ -10,7 +10,7 @@ import json
 import re
 import time
 
-from . import asks, contexts, engines, health, overview, reports, shifts, todos, usage
+from . import asks, contexts, engines, health, overview, reports, repos, shifts, todos, usage
 from .config import english
 from .deliveries import fingerprint
 from .names import room
@@ -115,8 +115,13 @@ def answers(store, space):
         # Only this workspace, before the limit: the answers of the others must not push these out.
         seats = [r["seat"] for r in db.execute("SELECT DISTINCT seat FROM asks") if asks.workspace(r["seat"]) == space]
         rows = db.execute(asks.ANSWERED.format(f"AND a.seat IN ({','.join('?'*len(seats))})"), (*seats, asks.RECENT*4)).fetchall()
-    return [{"seat": r["seat"], "question": r["question"], "answer": ". ".join(filter(None, (asks.chosen(r), r["words"]))), "at": r["decided"]}
-            for r in rows if asks.reached(r) != "held"]
+    answers = []
+    for r in rows:
+        if asks.reached(r) != "held":
+            choice = asks.chosen(r)
+            answers.append({"seat": r["seat"], "question": r["question"], "at": r["decided"], "choice": choice,
+                            "words": r["words"], "said": r["said"], "answer": ". ".join(filter(None, (choice, r["words"])))})
+    return answers
 
 
 def vcs(store, cfg, space):
@@ -124,7 +129,9 @@ def vcs(store, cfg, space):
     at, snap = store.cache("overview")
     name = TARGETS[space].folder.name
     found = next((p["git"] for p in (snap or {}).get("projects", ()) if p["name"] == name), None)
-    return {"folder": name, "at": at, **{k: (found or {}).get(k) for k in ("state", "branch", "commit", "subject", "dirty")}}
+    found = repos.summary(name, found)
+    return {"folder": name, "at": found.get("at", at) if found else at,
+            **{k: (found or {}).get(k) for k in ("state", "branch", "commit", "subject", "dirty")}}
 
 
 def chores(store, now):

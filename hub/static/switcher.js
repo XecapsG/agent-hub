@@ -20,7 +20,7 @@ export function seats(faces,recent,now,before,room){
 export function startSwitcher({nav,spaces,titles,short,face,about,queue,go}){
   const KEY=document.documentElement.dataset.hub+"-spaces";
   const tiny=matchMedia("(max-width:350px),(pointer:coarse) and (max-width:380px)"),phone=matchMedia("(max-width:730px)"),slim=matchMedia("(max-width:1420px)"),fine=matchMedia("(pointer:fine)");
-  let now="",active="",open=false,recent=[...spaces],faces=[];
+  let now="",active="",open=false,recent=[...spaces],faces=[],facesHidden=false;
   try{
     const kept=JSON.parse(localStorage.getItem(KEY));
     recent=[...new Set([...kept.recent,...spaces])].filter(id=>spaces.includes(id));
@@ -69,7 +69,7 @@ export function startSwitcher({nav,spaces,titles,short,face,about,queue,go}){
     face(capsule.firstChild,now);
     put(capsule.children[1],`<span class="full">${esc(titles[now])}</span><span class="short">${esc(short[now]||titles[now])}</span>`);
     // News of a workspace without a face here would go unseen.
-    const away=spaces.filter(id=>id!==now&&!faces.includes(id)).map(about);
+    const away=spaces.filter(id=>id!==now&&(facesHidden||!faces.includes(id))).map(about);
     const waits=away.some(a=>a.asks),fresh=away.some(a=>a.reports||a.fresh),more=waits?tr`, another workspace needs your decision`:fresh?tr`, something new in another workspace`:"";
     capsule.dataset.else=waits?"waits":fresh?"new":"";
     say(capsule,"aria-label",tr`${titles[now]}, switch workspace${more}`);say(capsule,"title",titles[now]+" · "+tr`Switch workspace${more}`);
@@ -166,5 +166,11 @@ export function startSwitcher({nav,spaces,titles,short,face,about,queue,go}){
     paint();
   }
   for(const size of [tiny,phone,slim])size.addEventListener("change",()=>{if(now)show(now);});
-  return {show:id=>{if(id!==now)show(id);else paint();},paint};
+  // The compact bar can make room for quota warnings by hiding the whole row.
+  function hideFaces(hidden){
+    if(facesHidden===hidden)return;
+    facesHidden=hidden;
+    paint();
+  }
+  return {show:id=>{if(id!==now)show(id);else paint();},paint,hideFaces};
 }

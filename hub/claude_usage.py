@@ -24,8 +24,9 @@ from .config import ROOT, load_config
 from .health import reference
 from .metering import studio
 from .store import Store
-from .system import command
-from .usage import NAMES, UNKNOWN, valid
+from .system import command, discover, sensitive
+from .targets import BUILT_IN, HOST_LEDGER
+from .usage import NAMES, PAID, UNKNOWN, valid
 
 SLOT = 300  # Seconds.
 PIECE = 32 * 1024 * 1024  # Bytes read between two short transactions.
@@ -70,13 +71,20 @@ def encoded(path):
     return re.sub(r"[^A-Za-z0-9]", "-", str(path))
 
 
-def owner(folder, home, names):
+def owner(folder, home, names, base=None):
     """The project of a session folder. None: begun in the home folder or in /tmp, so the working folder decides."""
-    for name in sorted(names, key=len, reverse=True):
-        start = encoded(home/name)
+    places = {encoded(home/name): label for name, label in names.items()}
+    places[encoded(BUILT_IN["host"].folder)] = HOST_LEDGER
+    for start in sorted(places, key=len, reverse=True):
         if folder == start or folder.startswith(start+"-"):  # Worktrees and subfolders included.
-            return names[name]
-    return None if folder == encoded(home) or re.match(r"-tmp(-|$)", folder) else UNKNOWN
+            return places[start]
+    return None if folder in (encoded(home), encoded(base or home)) or re.match(r"-tmp(-|$)", folder) else UNKNOWN
+
+
+def place(cwd, root, names):
+    if isinstance(cwd, str) and ".." not in Path(cwd).parts and Path(cwd).is_relative_to(BUILT_IN["host"].folder):
+        return HOST_LEDGER
+    return studio(cwd, root, names)
 
 
 def files(home):
@@ -153,7 +161,7 @@ def collect(store, home, names=NAMES, pause=PAUSE, root=None):
         done = row["done"] if same else 0
         if same and row["size"] == info.st_size:
             continue
-        project, session = owner(parts[0], root, names), Path(parts[1]).stem
+        project, session = owner(parts[0], root, names, home), Path(parts[1]).stem
         while True:
             try:
                 rows, bad, end = piece(path, info.st_ino, done)
@@ -171,7 +179,7 @@ def collect(store, home, names=NAMES, pause=PAUSE, root=None):
                            (name, reference("claude", session), len(parts) > 2, info.st_ino, end if last else None, end, bad))
                 file = db.execute("SELECT id FROM claude_files WHERE name=?", (name,)).fetchone()[0]
                 for item in rows:
-                    book(db, file, item, project or studio(item["cwd"], root, names))
+                    book(db, file, item, project or place(item["cwd"], root, names))
             done = end
             if last:
                 break
@@ -193,7 +201,9 @@ def main():
     parser.add_argument("--db", type=Path, default=ROOT/"data/hub.sqlite3")
     args = parser.parse_args()
     cfg = load_config()
-    collect(Store(args.db), Path(cfg["home"]), root=Path(cfg["project_root"]))
+    names = {**NAMES, **{p["name"]: NAMES.get(p["name"], p["name"]) for p in discover(cfg)
+                         if not sensitive(p["name"]) and p["name"] not in PAID["skip"]}}
+    collect(Store(args.db), Path(cfg["home"]), names, root=Path(cfg["project_root"]))
 
 
 if __name__ == "__main__":

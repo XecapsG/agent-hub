@@ -24,6 +24,19 @@ import unicodedata
 
 from .config import FOLDER
 
+def node_program(node):
+    """Read the binary alone unless it belongs to a dedicated Node install or version manager."""
+    home = Path.home().resolve()
+    prefix = node.parent.parent
+    if home.is_relative_to(prefix):
+        return node
+    if node.parent.name == "shims" and prefix in (home/".asdf", home/".nodenv", home/".local/share/mise"):
+        return prefix
+    if node.parent.name == "bin" and (prefix.parent == home/".nvm/versions/node" or re.fullmatch(r"node-v[0-9][\w.-]*", prefix.name)):
+        return prefix
+    return node
+
+
 LISTS = FOLDER/"stand-in.json"
 # By name, at any depth, in small letters. The history in .git may hold what was removed long ago, and its settings a password.
 FOLDERS = frozenset((".git", ".aws", ".azure", ".bundle", ".cache", ".claude", ".codex", ".docker", ".gemini", ".gnupg", ".handoff", ".kube", ".ssh",

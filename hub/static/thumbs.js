@@ -32,9 +32,11 @@ export function thumbs(log,ask,pill){
   // {url}, or {words} when there is no small picture: the pill, and why if the file itself is missing.
   async function bring(file){
     for(let n=0;;n++){
-      const res=await ask(file,undefined,true).catch(()=>null);
-      if(res?.ok)return {url:URL.createObjectURL(await res.blob())};
-      if(res&&!AGAIN.includes(res.status))return {words:res.status===404?say((await res.json().catch(()=>({}))).error)||tr`This file is gone`:""};
+      try{
+        const res=await ask(file,AbortSignal.timeout?.(90000),true);
+        if(res?.ok)return {url:URL.createObjectURL(await res.blob())};
+        if(res&&!AGAIN.includes(res.status))return {words:res.status===404?say((await res.json().catch(()=>({}))).error)||tr`This file is gone`:""};
+      }catch{/* A network change can also cut the body after the headers arrived. */}
       if(n===4)return {words:"",later:true};
       await new Promise(done=>setTimeout(done,1500*(n+1)));
     }

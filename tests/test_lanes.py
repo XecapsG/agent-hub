@@ -1,5 +1,6 @@
 """Many chats through one connection: hub/static/lane.js in Node against the real handler, with breaks and a restart of the server."""
 from http.server import ThreadingHTTPServer
+import io
 import json
 import os
 from pathlib import Path
@@ -331,6 +332,15 @@ class LaneTests(unittest.TestCase):
             slow.put(1, data="a")
             self.assertRaises(BrokenPipeError, slow.put, 1, data="b")
             self.assertTrue(slow.closed.is_set())
+
+    def test_a_page_that_leaves_with_the_answer_still_gets_its_stream(self):
+        """The request is only a messenger. Its connection may be gone in the moment in which it is answered."""
+        all_, name = lanes.Lanes(), "a"*32
+        all_.open["owner", name] = lane = lanes.Lane()
+        gone = mock.Mock(shutdown=mock.Mock(side_effect=OSError(107, "Transport endpoint is not connected")))
+        handler = mock.Mock(actor="owner", headers={"Content-Length": "2"}, rfile=io.BytesIO(b"{}"), connection=gone)
+        all_.divert(handler, name+"/7", lambda: handler.wfile.write(b"words"))
+        self.assertEqual([lane.lines.get_nowait() for _ in range(lane.lines.qsize())], [{"id": 7, "data": "words"}, {"id": 7, "end": True}])
 
     def test_node_tests_skip_without_node(self):
         empty = self.enterContext(tempfile.TemporaryDirectory())

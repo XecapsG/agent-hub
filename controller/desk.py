@@ -27,7 +27,7 @@ from hub.config import either
 from hub.names import BRAND, LANGUAGE, LOGIN, SLUG, unit
 from hub.store import Problem
 from hub.targets import BUILT_IN, HUB, ROWS, TARGETS, agent, bridged
-from . import handover, hook, media, seat
+from . import accounts, handover, hook, media, seat
 
 CLAUDE = providers.place("claude")
 HERE = Path(__file__).resolve().parents[1]
@@ -149,7 +149,7 @@ def put(path, text):
 
 # A program that ends with the seat process, however that ends. Two sessions must never answer in one chat.
 TIED = ("/usr/bin/setpriv", "--pdeathsig", "KILL", "--")
-SHIFT = "shift"
+SHIFT, FIRST = "shift", "first"
 LEFT = 3  # Seconds after a stop.
 PAUSE = 1  # Seconds after a pass that the database refused.
 
@@ -164,15 +164,17 @@ class Desk:
         self.events = queue.Queue()
         self.child = self.pending = self.shown = self.used = self.applied = self.since = None
         self.engine, self.tasks, self.helpers = None, [], []
-        self.first = ""  # Goes ahead of the owner's first message in a chat that setup has opened.
-        self.busy = self.stopping = self.turn = False
+        self.first = self.intro = ""  # Goes ahead of the owner's first message in a chat that setup has opened.
+        self.busy = self.stopping = self.turn = self.eof = False
+        self.back = False  # Return handover still unsent: "retry" once now, True before the next owner message.
+        self.tried = self.preamble = None  # Newest waiting id a preamble failed for, and active FIRST/SHIFT turn.
         # Owner messages sent to the session: not yet acknowledged by it, and acknowledged but not yet answered to.
         self.waiting, self.heard = {}, []
         self.retried = set()  # Messages that a turn did not take and that went out a second time.
         self.beat, self.sent, self.reported = 0, 0, None
         # When the last turn ended, whether the owner has stopped the running one, and when to say who goes on after that.
         self.rested, self.rested_wall, self.halted, self.left = time.clock_gettime(time.CLOCK_BOOTTIME), time.time(), False, None
-        self.wish = None  # When the owner pressed Stop, from the moment the database has noted that it was heard.
+        self.wish = self.wish_turn = self.halted_turn = None  # Stop time, target message id from page, and id of the halted turn.
 
     def session(self):
         """Return the pinned id and whether Claude Code already has that conversation."""
@@ -216,7 +218,9 @@ class Desk:
     def prepare(self):
         """Take the owner's current choices for the session about to start."""
         self.applied, self.engine = self.wanted()
-        self.tasks, self.waiting, self.heard, self.turn = [], {}, [], False
+        self.tasks, self.waiting, self.heard, self.turn, self.back, self.tried = [], {}, [], False, False, None
+        self.first = self.intro = ""
+        self.preamble = self.halted_turn = None
         # Helpers lived in the ended session.
         self.help([])
         # What the ended session left open goes to the new one.
@@ -238,11 +242,13 @@ class Desk:
         self.record({"hook_event_name": "Helpers", "live": live})
 
     def start(self):
+        self.child, self.eof = None, False
         self.sid, known = self.session()
         self.counted(self.sid, known)
         self.prepare()
         self.child = self.spawn([*(TIED if shifts.offered(self.target) else ()), *self.command(self.sid, known)], cwd=self.root,
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", bufsize=1)
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", bufsize=1,
+                                env={**os.environ, **accounts.FILE_SIGN_IN})
         threading.Thread(target=self.read, args=(self.child,), daemon=True).start()
         if known:
             if not self.returned():
@@ -256,21 +262,31 @@ class Desk:
             self.first = "[HOST CONTROLLER]\n"+self.brief()
             if not self.quiet():
                 self.introduce()
-            self.returned()
+            if self.waiting:
+                row = self.store.duty() if isinstance(self.store, shifts.Seated) else shifts.FIRST
+                if not row["told"]:
+                    self.back = "retry"
+            else:
+                self.returned()
 
     def introduce(self):
-        if self.first:
-            self.write(self.first)
-            self.first = ""
+        if not self.first:
+            return False
+        ident = str(uuid.uuid5(uuid.UUID(self.sid), "first"))
+        self.write(self.first, (), ident)
+        self.waiting[ident], self.sent, self.preamble = FIRST, time.monotonic(), FIRST
+        self.intro, self.first = self.first, ""
+        return True
 
     def returned(self):
         """Back on duty after Codex stood in: what happened meanwhile. It keeps its id, so the session answers it once."""
         row = self.store.duty() if isinstance(self.store, shifts.Seated) else shifts.FIRST
         if row["told"]:
+            self.back = False
             return False
         ident = str(uuid.uuid5(uuid.UUID(self.sid), f"shift/{row['id']}"))
         self.write("[HOST CONTROLLER]\n"+handover.returning(self.store, self.target, row), (), ident)
-        self.waiting[ident], self.sent = SHIFT, time.monotonic()
+        self.waiting[ident], self.sent, self.back, self.preamble = SHIFT, time.monotonic(), False, SHIFT
         return True
 
     def interrupted(self):
@@ -339,7 +355,6 @@ class Desk:
     def send(self, item):
         """Hand over one owner message. The same message keeps its id, so a session that has answered it skips it."""
         ident = str(uuid.uuid5(uuid.UUID(self.sid), f"{item['id']}/{item['at']}"))
-        self.introduce()
         self.write(item["text"]+(seat.AGAIN if item["again"] else ""), item["files"], ident)
         self.waiting[ident], self.sent = item["id"], time.monotonic()
 
@@ -347,11 +362,15 @@ class Desk:
         """The session went on after it acknowledged these. The acknowledgement alone comes before it has stored them."""
         numbers, self.heard = self.heard, []
         for number in numbers:
+            if number == FIRST:
+                self.tried = None
+                continue
             if number != SHIFT:
                 self.log.arrived(number)
                 continue
             try:
                 self.store.note(told=time.time(), began=time.time(), state="on")
+                self.tried = None
             except sqlite3.OperationalError:
                 self.heard.append(number)  # A busy database: again with the next event.
 
@@ -362,10 +381,13 @@ class Desk:
                 self.heard.append(self.waiting.pop(uid))
                 if not self.turn:
                     # No turn began: it had answered this one before the last process ended. That answer may be lost here.
-                    if self.heard != [SHIFT]:
+                    if any(number not in (SHIFT, FIRST) for number in self.heard):
                         self.tell(ANSWERED, author="hub")
                     self.arrive()
                     self.busy = bool(self.waiting)
+                    if not self.busy:
+                        self.preamble = None
+                        self.ended(False)
             # A helper's own steps carry its parent tool id. Only the controller speaks in the chat.
             if kind == "assistant" and not event.get("parent_tool_use_id"):
                 message = event.get("message") if isinstance(event.get("message"), dict) else {}
@@ -386,7 +408,7 @@ class Desk:
                 limit = event.get("rate_limit_info") if isinstance(event.get("rate_limit_info"), dict) else {}
                 rows = limit.get("unifiedWindows") if isinstance(limit.get("unifiedWindows"), dict) else {}
                 if limit.get("status") == "rejected":
-                    self.standing("rate_limit", limit.get("resetsAt"))
+                    self.standing("rate_limit", shifts.until(limit.get("resetsAt")))
                 with contexts.heartbeat():
                     usage.observe_claude(self.store, {k: (w["utilization"]*100, w.get("resetsAt")) for k, w in rows.items()
                                                       if isinstance(w, dict) and type(w.get("utilization")) in (int, float)})
@@ -419,9 +441,17 @@ class Desk:
                     self.put({"ref": self.shown, "final": True})
                 if event.get("message_undelivered"):
                     self.missed(halted)
+                elif self.preamble and self.waiting:
+                    # The brief ran alone. Its result can arrive without a replay event.
+                    self.heard.append(self.waiting.pop(next(iter(self.waiting))))
                 self.arrive()
+                if halted and self.preamble:
+                    target = self.halted_turn if self.halted_turn is not None else self.tried
+                    if target is not None and self.log.cancel(target) is None:
+                        self.log.held.add(target)
+                        self.log.mark(target, "stopped=CASE WHEN role='owner' AND delivered IS NULL THEN ? ELSE stopped END", time.time())
                 # A message that came too late for this turn starts the next one.
-                self.shown, self.turn, self.busy = None, False, bool(self.waiting)
+                self.shown, self.turn, self.busy, self.preamble = None, False, bool(self.waiting), None
                 if self.waiting:
                     self.sent = time.monotonic()
                 self.ended(halted)
@@ -433,13 +463,41 @@ class Desk:
     def missed(self, halted):
         """A turn ended without its message, so that is not in the conversation. It goes out once more, and after that the next session gets it.
         What the owner has stopped does not begin again by itself."""
-        if halted:
-            self.heard.clear()
-        elif not self.heard and self.waiting:
+        if not self.heard and self.waiting:
             # Not even acknowledged. The oldest one began this turn.
             self.heard.append(self.waiting.pop(next(iter(self.waiting))))
+        if halted:
+            for number in self.heard:
+                if number == SHIFT:
+                    self.back = True
+                    with contexts.heartbeat():
+                        self.tried = self.log.newest()
+                elif number == FIRST:
+                    self.first = self.intro
+                    with contexts.heartbeat():
+                        self.tried = self.log.newest()
+                else:
+                    self.log.stopped(number)
+            self.heard.clear()
+            return
         for number in self.heard:
-            if number not in self.retried and number != SHIFT:
+            if number == SHIFT:
+                if SHIFT in self.retried:
+                    self.back = True
+                    with contexts.heartbeat():
+                        self.tried = self.log.newest()
+                else:
+                    self.back = "retry"
+                    self.retried.add(SHIFT)
+            elif number == FIRST:
+                self.first = self.intro
+                if FIRST in self.retried:
+                    with contexts.heartbeat():
+                        self.tried = self.log.newest()
+                else:
+                    self.retried.add(FIRST)
+                    self.tried = None
+            elif number not in self.retried:
                 self.retried.add(number)
                 self.log.held.discard(number)
         self.heard.clear()
@@ -453,18 +511,39 @@ class Desk:
         at, asked = self.store.cache(seat.STOP+self.target)
         if asked is not None:
             self.store.cache_put(seat.STOP+self.target, time.time(), None)
-            if type(asked) in (int, float):
-                self.wish = asked
+            if isinstance(asked, dict) and type(asked.get("at")) in (int, float):
+                self.wish = asked["at"]
+                turn = asked.get("turn")
+                self.wish_turn = int(turn[1:]) if isinstance(turn, str) and turn.startswith("m") and turn[1:].isdigit() else None
+            elif type(asked) in (int, float):
+                self.wish, self.wish_turn = asked, None
             elif asked is True and at is not None and at > self.rested_wall:
                 # An older Hub process still stores True and wall time.
-                self.wish = time.clock_gettime(time.CLOCK_BOOTTIME)
+                self.wish, self.wish_turn = time.clock_gettime(time.CLOCK_BOOTTIME), None
         # That may have waited for a busy database, and the turn may have ended meanwhile. So decide only now, with everything heard.
         if self.wish is None or not self.events.empty():
             return
-        if self.wish <= self.rested or self.wish > time.clock_gettime(time.CLOCK_BOOTTIME) or not self.busy:
-            self.wish = None
+        if self.wish > time.clock_gettime(time.CLOCK_BOOTTIME):
+            self.wish = self.wish_turn = None
+            return
+        # A brief can finish in the same pass as Stop. Its result must not release the named, still waiting message.
+        target = self.wish_turn
+        if target is None and not self.busy and self.wish > self.rested and self.claimable():
+            target = self.log.waiting()  # An older Hub sent only a timestamp.
+        if (not self.busy or self.preamble) and target is not None and self.log.waiting(target):
+            done = self.log.cancel(target)
+            if done is None:
+                return
+            if done and not self.busy:
+                self.ended(True)
+            if not self.preamble:
+                self.wish = self.wish_turn = None
+                return
+        if self.wish <= self.rested or not self.busy:
+            self.wish = self.wish_turn = None
         elif self.stoppable():
-            self.wish, self.halted = None, True
+            self.wish, self.halted, self.halted_turn = None, True, self.wish_turn
+            self.wish_turn = None
             self.halt()
 
     def stoppable(self):
@@ -478,7 +557,7 @@ class Desk:
 
     def ended(self, halted):
         """A turn is over. The owner sees who has ended it."""
-        self.rested, self.rested_wall, self.halted = time.clock_gettime(time.CLOCK_BOOTTIME), time.time(), False
+        self.rested, self.rested_wall, self.halted, self.halted_turn = time.clock_gettime(time.CLOCK_BOOTTIME), time.time(), False, None
         if halted:
             self.tell(STOPPED, author="hub")
             self.left = time.monotonic()+LEFT
@@ -551,12 +630,18 @@ class Desk:
 
     def drain(self):
         """Keep what the session said until it ended."""
-        try:
-            while (entry := self.events.get(timeout=2))[1] is not None:
-                if entry[0] is self.child:
-                    self.handle(entry[1])
-        except queue.Empty:
-            pass
+        if self.child and not self.eof:
+            try:
+                while True:
+                    child, event = self.events.get(timeout=2)
+                    if child is not self.child:
+                        continue
+                    if event is None:
+                        self.eof = True
+                        break
+                    self.handle(event)
+            except queue.Empty:
+                pass
         if self.pending:
             self.say(self.pending, False)
 
@@ -577,6 +662,7 @@ class Desk:
                 child, event = entry
                 if child is self.child:
                     if event is None:
+                        self.eof = True
                         raise ConnectionError("session ended")
                     self.handle(event)
                 if i == 199:
@@ -589,15 +675,30 @@ class Desk:
             # Never acknowledged and no turn either. Count it as arrived, or every new process would send it again.
             print("no acknowledgement for", len(self.waiting), "messages", file=sys.stderr, flush=True)
             self.heard += self.waiting.values()
-            self.waiting, self.busy = {}, False
+            self.waiting, self.busy, self.preamble = {}, False, None
+            self.arrive()
+            self.ended(False)
+        if self.heard and not self.turn:
             self.arrive()
         self.asked_to_stop()
         self.going_on()
         self.report()
-        if not self.busy and not self.tasks and self.wanted() != (self.applied, self.engine):
+        if not self.busy and not self.tasks and self.wish is None and self.wanted() != (self.applied, self.engine):
             self.close()
             self.start()
-        item = self.log.claim() if self.claimable() else None
+        if not self.busy and self.wish is None and not self.preamble and not ({FIRST, SHIFT} & {*self.waiting.values(), *self.heard}):
+            if self.back == "retry":
+                newest = self.log.newest()
+                self.returned()
+                self.tried = newest
+            elif (self.first or self.back) and (newest := self.log.newest()) is not None and newest != self.tried:
+                if self.first:
+                    self.introduce()
+                else:
+                    self.returned()
+                self.tried = newest
+        item = self.log.claim(check_stop=True) if (self.claimable() and self.wish is None and not self.preamble and not self.first and not self.back
+                                                  and not ({FIRST, SHIFT} & {*self.waiting.values(), *self.heard})) else None
         if item:
             try:
                 self.send(item)

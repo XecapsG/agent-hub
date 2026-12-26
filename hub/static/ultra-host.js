@@ -3,7 +3,7 @@ import {api,empty} from "./ui.js";
 import {server,requests,wireRequests,projects,storage} from "./views.js";
 import {planEditor,planList} from "./plan.js";
 import {accountsPage} from "./accounts.js";
-import {rulesPage} from "./rules.js";
+import {paintSessions,rulesPage} from "./rules.js";
 import {usagePage} from "./usage.js";
 import {contextsPage} from "./contexts.js";
 import {loadPanel} from "./load.js";
@@ -26,6 +26,7 @@ export async function hostView(key,id,reload,toast,propose){
     const data=await api("rules");
     for(const studio of data.studios)studio.url=null;
     root.append(rulesPage(data,reload));
+    if(id==="context")page={wire:()=>{paintSessions();root.querySelector("#controller-context")?.scrollIntoView({block:"start"});}};
   }else{
     const data=await api("ultra/host/dashboard");
     if(key==="plan"){

@@ -310,7 +310,7 @@
   const safe=value=>value.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#x27;"}[c]));
   const inline=row=>{
     let out="",at=0;
-    for(const m of row.matchAll(/`([^`]+)`|\*\*([^*]+)\*\*|\[([^\]]+)\]\(([^()\s]+)\)/g)){
+    for(const m of row.matchAll(/`([^`]+)`|\*\*([^*]+)\*\*|\[([^\[\]]+)\]\(([^()\s]+)\)/g)){
       out+=safe(row.slice(at,m.index))+(m[1]?`<code>${safe(m[1])}</code>`:m[2]?`<strong>${safe(m[2])}</strong>`:/^https?:\/\/\w/.test(m[4])?`<a href="${safe(m[4])}" rel="noreferrer">${safe(m[3])}</a>`:safe(m[0]));
       at=m.index+m[0].length;
     }
@@ -490,7 +490,7 @@
     if(path.startsWith("/controller/")&&name&&["status","history","watch","send","asset"].includes(path.slice(12))&&!story.docs["chat/"+name])
       return reply({error:told("starting")},503);
     switch(path){
-      case "/controller/status":return reply({...chat(name).about,renewed:!!body.renew,ticket:"alone",binding:"alone-"+name,boot:"alone",canSteer:true,media:true,lazy:true});
+      case "/controller/status":{const about=chat(name).about;return reply({...about,renewed:!!body.renew&&!Object.keys(about.models||{}).length,ticket:"alone",binding:"alone-"+name,boot:"alone",canSteer:true,media:true,lazy:true});}
       case "/controller/history":{const {turns,more}=chat(name);return new Response(line({...more,turns,cursor:null,syncedAt:Date.now()}),{headers:{"Content-Type":"application/x-ndjson"}});}
       case "/controller/watch":return watch(name,signal);
       case "/controller/asset":return picture(body.key,body.small);

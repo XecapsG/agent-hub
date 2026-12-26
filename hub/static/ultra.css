@@ -632,10 +632,10 @@ header .tools #refresh{display:inline-flex}
  #topic .mini-wrap #details>.mini-next{max-width:100%;font-size:var(--t-1)}
  #topic .mini-wrap #details>.mini-version{padding:0;font-size:var(--t-1);background:none;border:none}
  #topic .mini-wrap #details .i{width:13px}
- #topic.row{gap:5px;padding-inline:12px}
- #topic .topic-name.fill .meta{display:flex;gap:5px;font-size:var(--t-1)}
+ #topic.row{gap:8px;padding-inline:12px}
+ #topic .meta{display:flex;gap:5px;font-size:var(--t-1)}
  #topic .meta span+span::before{margin-right:5px}
- #topic .topic-name.fill>h1{font-size:var(--t-4)}
+ #topic h1{font-size:var(--t-4)}
  #status .i,.tools button .i{width:16px;height:16px}
  #flow article .by{gap:5px 9px}
  #draft{font-size:16px}
@@ -829,10 +829,6 @@ header .tools button {border-radius:var(--r-3)}
   border:0;
   border-radius:var(--r-3);
   background:linear-gradient(110deg,var(--fill-1),var(--fill-1));
-}
-#topic .mini-wrap #details:is(:hover,[aria-expanded=true]) {
-  border:0;
-  background-color:var(--fill-2);
 }
 .mini-next {color:#c2c2ca}
 #thread.hasPin #miniPanel {right:10px}
@@ -1046,7 +1042,7 @@ header .brand {margin:0;align-items:initial}
 #miniPanel {width:min(var(--sheet-width),calc(100% - 32px))}
 #view {display:flex;flex-direction:column;flex:1;min-height:0;position:relative}
 #thread.hasPin #view {margin-right:calc(var(--sheet-width) + 16px)}
-#thread #notice:empty {display:none}
+#thread #notice:empty {height:0;margin:0;padding:0;overflow:hidden}
 #thread #notice:not(:empty),.pending-note {padding:6px 15px;color:var(--gold);font-size:var(--t-2)}
 #view .conversation {display:flex;flex-direction:column;flex:1;min-height:0;position:relative;background:none;border:0;border-radius:0;box-shadow:none}
 #view .chat-head {display:flex;gap:8px;flex-wrap:wrap;background:none;border:0;padding:0 var(--pad) 8px}
@@ -1087,9 +1083,11 @@ header .brand {margin:0;align-items:initial}
 #view .composer .attachment-tray:empty {display:none}
 .chat-away {align-self:flex-start;max-width:min(100% - 2*var(--pad),var(--column));margin:6px var(--pad) 0;padding:6px 13px;border-radius:var(--r-2);
   background:var(--ground);box-shadow:var(--feather);color:var(--gold);font-size:var(--t-2);line-height:1.5}
-#view .chat-tip {display:flex;gap:8px;align-items:baseline;align-self:flex-start;max-width:min(100% - 2*var(--pad),var(--column));
+.chat-away:empty {height:0;margin:0;padding:0;overflow:hidden;background:none;box-shadow:none;pointer-events:none}
+#view .chat-tip {position:relative;display:flex;gap:8px;align-items:baseline;align-self:flex-start;max-width:min(100% - 2*var(--pad),var(--column));
   margin:6px var(--pad) 0;padding:6px 13px;border-radius:var(--r-2);background:var(--ground);box-shadow:var(--feather);font-size:var(--t-1);line-height:1.5}
-#view .chat-tip:not(:has(:not([hidden]):not(:empty))) {display:none}
+#view .chat-tip:not(:has(:not([hidden]):not(:empty))) {height:0;margin:0;padding:0;overflow:hidden;background:none;box-shadow:none;pointer-events:none}
+:is(.chat-tip,.c-under) [role=status]:empty {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);pointer-events:none}
 #view .chat-tip small {margin:0;font-size:inherit;color:var(--soft)}
 #view .chat-tip .voice-time {color:var(--gold);white-space:nowrap;flex:none}
 #view .chat-tip {flex-wrap:wrap}
@@ -1210,8 +1208,8 @@ select option {background:var(--panel);color:white}
 :is(#compose,#projectForm,#requests) .tongue {flex:none;align-self:center;min-height:0;height:32px;padding:0 11px;border-radius:99px;font-size:var(--t-2);font-weight:600;white-space:nowrap;color:var(--soft);background:var(--fill-1)}
 :is(#compose,#projectForm,#requests) .tongue[aria-pressed=true] {color:#10101c;background:var(--gold)}
 #compose .tongue {align-self:flex-end;margin:6px 4px}
-.c-under {display:flex;align-items:center;gap:10px;margin-top:7px;padding-inline:9px}
-.c-under:not(:has(:not([hidden]):not(:empty))) {display:none}
+.c-under {position:relative;display:flex;align-items:center;gap:10px;margin-top:7px;padding-inline:9px}
+.c-under:not(:has(:not([hidden]):not(:empty))) {height:0;margin:0;padding:0;overflow:hidden;pointer-events:none}
 .c-under button {min-height:32px;font-size:var(--t-2)}
 .as-said {display:block;margin-top:6px}
 .as-said>summary {cursor:pointer;color:var(--soft);font-size:var(--t-1)}
@@ -1288,25 +1286,40 @@ header:not([data-prompts]) #connections .prompts {display:none!important}
 }
 @media(min-width:731px) and (max-width:1300px) {
   header #hardware,header #connections {gap:9px}
-  #status {gap:4px}
+  header #status {gap:4px}
 }
-@media(min-width:731px) and (max-width:930px) {
-  #status {gap:2px}
-  #status button {padding-inline:5px}
+@media(min-width:731px) and (max-width:980px) {
+  header #hardware,header #connections {gap:5px}
+  header #status {gap:2px;padding-inline:0}
+  #status button {padding-inline:3px}
   header[data-bar] #connections .signal {font-size:0;gap:0;padding:0;width:8px;height:8px}
   header[data-bar] #connections .signal b {display:none!important}
   header[data-bar] #connections .signal:before {position:static;display:block}
+  header[data-bar] #connections .signal:not([data-state="wrong"]):has(>b[data-left=some])::before {background:#f2c46d}
+  header[data-bar] #connections .signal:not([data-state="wrong"]):has(>b[data-left=little])::before {background:#f1867a}
+  header[data-bar] #connections .signal:is([data-state="wrong"],:has(>b[data-left=little])) {font-size:var(--t-1);gap:4px;width:auto;height:auto}
+  header[data-bar]:not([data-bar~=line],[data-bar~=corner]) #connections .signal:is([data-state="wrong"],:has(>b[data-left=little])) {padding-left:10px}
+  header[data-bar]:not([data-bar~=line],[data-bar~=corner]) #connections .signal:is([data-state="wrong"],:has(>b[data-left=little])):before {position:absolute}
+  header[data-bar] #connections .signal b[data-left=little] {display:block!important;color:#f1867a}
+  header[data-bar]:not([data-bar~=corner]) #connections .signal[data-state="wrong"] b {display:block!important;color:#f1867a}
+  header[data-bar~=corner] #status {max-width:100%;min-width:0}
+  header[data-bar~=corner] :is(#hardware,#connections) {gap:4px}
+  header[data-bar~=corner] #connections .signal:is([data-state="wrong"],:has(>b[data-left=little])) {display:inline-flex;align-items:center;gap:3px}
+  header[data-bar~=corner] #connections .signal:has(>b[data-left=little]) {font-size:0;gap:0}
+  header[data-bar~=corner] #connections .signal:has(>b[data-left=little]):before {margin-right:2px}
+  header[data-bar~=corner] #connections .signal b[data-left=little] {font-size:var(--t-1)}
+  header[data-bar~=corner] #connections .signal[data-state="wrong"] {color:#f1867a}
+  /* At the last step the workspace menu still lists the recent chats. Keep every alert within reach. */
+  header[data-bar~=corner]:has(#connections :is([data-state="wrong"],[data-left=little])) #recent {display:none}
+  header[data-bar~=corner] #connections {flex:0 1 auto;min-width:0;overflow-x:auto;justify-content:flex-start;scrollbar-width:none}
+  header[data-bar~=corner] #connections .signal {flex:none}
 }
-@media(min-width:931px) and (max-width:1100px) {
-  header #hardware i {display:none}
+@media(min-width:981px) and (max-width:1100px) {
   header #hardware,header #connections {gap:7px}
-  #status {gap:0}
+  header #status {gap:0;padding-inline:0}
   #status button {padding-inline:5px}
 }
 #hardware i {font-style:normal}
-@media(min-width:731px) and (orientation:portrait) {
-  header #hardware i {display:none}
-}
 #rail footer [data-new-project] {display:none}
 @media(min-width:731px) and (max-width:1100px) {
   header .workspaces {gap:3px}
@@ -1370,7 +1383,7 @@ html.translating body {visibility:hidden}
 #view .chat-head {align-items:center;padding-bottom:6px;color:var(--muted)}
 #view .chat-head #check:hover {color:white}
 /* The conversation is gone before it reaches the title. */
-#view .dialogue {mask-image:linear-gradient(180deg,transparent 20px,#000 60px)}
+#view .dialogue {mask-image:linear-gradient(180deg,transparent,#000 16px)}
 #view .bubble>.formatted>:is(p,ul,ol,blockquote,h3,h4) {max-width:var(--measure)}
 /* A line that opens with a bold label starts a new thought. */
 .conversation .formatted p br:has(+strong) {content:"";display:block;margin-top:.7em}
@@ -1401,7 +1414,7 @@ html.translating body {visibility:hidden}
 .conversation .linked-file {border-radius:99px;padding:3px 12px;background:var(--drop),var(--ground,transparent);box-shadow:var(--rim);color:var(--ink)}
 .conversation :is(#earlier,#latest) {padding:6px 16px;border-radius:99px;background:var(--light),var(--box);box-shadow:var(--rim);color:var(--ink)}
 #view .term-help summary {width:fit-content;font-weight:500;color:var(--muted)}
-#view .composer[data-project],#view .composer[data-project] :is(textarea,button:not(.primary)) {text-shadow:0 0 2px rgb(0 0 0/.75),0 1px 8px rgb(0 0 0/.7)}
+#view .composer[data-project],#view .composer[data-project] :is(textarea,button:not(.primary,[aria-pressed=true])) {text-shadow:0 0 2px rgb(0 0 0/.75),0 1px 8px rgb(0 0 0/.7)}
 #view .composer[data-project] textarea::placeholder {color:#e6e6f2}
 #view .u-input button.primary:not(:disabled) {background:var(--space);color:#10101c}
 
@@ -1526,7 +1539,7 @@ html[lang=en] #rail .room>.fill:has(time)>.row:has(>.fresh) b {padding-right:48p
 .use-column {display:flex;flex-direction:column-reverse;gap:2px;width:min(24px,100% - 3px);border-radius:4px 4px 0 0;overflow:hidden}
 .use-column span {flex:0 1 0;min-height:1px}
 .use-slot small {position:absolute;top:calc(100% + 5px);white-space:nowrap;color:var(--muted);font-size:var(--t-0)}
-.use-spoken {position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%)}
+.use-spoken {position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%);pointer-events:none}
 .use-tip {position:fixed;inset:auto;margin:0;width:max-content;max-width:min(300px,calc(100vw - 16px));padding:11px 15px;border:0;border-radius:var(--r-2);
   background:var(--box) var(--light);backdrop-filter:var(--frost);color:var(--soft);font-size:var(--t-2);pointer-events:none;box-shadow:var(--float);text-shadow:var(--aura)}
 .use-tip:popover-open {display:grid;gap:4px}
@@ -1618,13 +1631,14 @@ header[data-bar~=corner] .tools button:not(#update) {padding:0}
 header[data-bar~=corner] .tools :is(#decisionCount,#tasksCount,#reportCount):not(:empty,[hidden]) {position:absolute;top:-3px;right:-4px;min-width:19px;height:19px;padding:0 5px;font-size:var(--t-1);
   box-shadow:0 0 0 1.5px color-mix(in srgb,var(--tone) 80%,#030309)}
 @media(max-width:730px) {
-  header[data-bar~=corner] .tools :is(#decisionCount,#tasksCount,#reportCount):not(:empty,[hidden]) {right:0}
+  header[data-bar~=corner] .tools :is(#decisionCount,#tasksCount,#reportCount):not(:empty,[hidden]) {top:-2px;right:0;min-width:16px;height:16px;padding:0 4px;font-size:11px;
+    box-shadow:0 0 0 1px color-mix(in srgb,var(--tone) 80%,#030309)}
+  header[data-bar~=corner] .tools button:has(:is(#decisionCount,#tasksCount,#reportCount):not(:empty,[hidden])) .i {translate:-2px 2px}
 }
 @media(max-width:445px) {
   #compose #target {max-width:6em}
 }
 
-#thread:has(#view .welcome:not([hidden])) #view .chat-head>div {padding:3px 10px;border-radius:var(--r-2);background:var(--box)}
 #view .welcome {justify-content:flex-end;padding-bottom:clamp(28px,9vh,140px)}
 #view .welcome:before {display:none}
 #view .welcome>:is(h2,p) {margin:0;padding:4px 16px;border-radius:var(--r-2);background:var(--box)}
@@ -1652,14 +1666,14 @@ header[data-bar~=corner] .tools :is(#decisionCount,#tasksCount,#reportCount):not
 .picture-head small {font-size:var(--t-3);color:var(--soft)}
 .picture-note {color:var(--soft);font-size:var(--t-3)}
 .picture-note summary {cursor:pointer;width:fit-content}
-.picture-note p {margin:6px 0 0;line-height:1.7}
+.picture-note p {margin:6px 0 0;line-height:1.7;font-size:inherit;color:inherit}
 .picture-scroll {overflow-x:auto;overflow-y:visible;flex:none}
-.picture-grid,.picture-heads {display:grid;grid-template-columns:repeat(var(--columns),minmax(210px,1fr));gap:8px}
+.picture-grid,.picture-heads {display:grid;grid-template-columns:repeat(var(--columns),minmax(220px,1fr));gap:8px}
 .picture-heads {grid-column:1/-1}
 .picture-column {display:grid;gap:5px;align-content:end;padding:4px 0}
 .picture-column b {font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .picture-column .row {gap:4px;flex-wrap:nowrap;justify-content:flex-start}
-.picture-column .row button {flex:1 1 auto;min-width:0;max-width:92px;font-size:var(--t-2);padding:6px 6px;white-space:nowrap;min-height:34px}
+.picture-column .row button {flex:1 1 auto;max-width:110px;font-size:var(--t-2);padding:6px 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:34px}
 .picture-cell {position:relative;min-width:0}
 .picture-cell.none {display:grid;place-content:center;color:var(--muted);font-size:var(--t-2);border:1px dashed var(--edge);border-radius:var(--r-2);min-height:120px}
 .picture-angle {position:absolute;left:8px;top:8px;padding:3px 10px;border-radius:var(--r-1);background:#000a;color:#ffd9b5;font-size:var(--t-2);pointer-events:none}
@@ -1756,7 +1770,7 @@ header[data-bar~=corner] .tools :is(#decisionCount,#tasksCount,#reportCount):not
 #thread #view :is(.bubble,.note) a {color:color-mix(in srgb,var(--space) 62%,white)}
 #thread #view :is(.bubble,.note)>:is(div,small) {text-shadow:0 1px 3px #000a,var(--aura)}
 #thread #view .bubble :is(small,time) {color:#dcdfe6}
-#thread #view .bubble small,#topic .topic-name,#view .term-help {width:fit-content;max-width:100%;background:var(--ground);box-shadow:var(--feather);border-radius:var(--r-1)}
+#thread #view .bubble small,#topic .topic-name,#view .term-help,#view .chat-head #presence {width:fit-content;max-width:100%;background:var(--ground);box-shadow:var(--feather);border-radius:var(--r-1)}
 /* Pieces of work: every line of the fold, of the state and of the messages an answer belongs to. */
 #thread #view .piece .note {line-height:1.8}
 #thread #view :is(.piece i,.piece small,.piece time,.said,.own,.follows :is(li,button,time)) {color:#dcdfe6}
@@ -1772,7 +1786,7 @@ header[data-bar~=corner] .tools :is(#decisionCount,#tasksCount,#reportCount):not
 @media(max-width:730px) {#topic .topic-name:has(.long)+.mini-wrap {flex:none}}
 #topic h1.long {white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 #topic .topic-name .meta {color:var(--soft)}
-#thread #view .chat-head #presence {color:var(--soft)}
+#thread #view .chat-head #presence {color:var(--soft);text-shadow:0 1px 3px #000a,var(--aura)}
 /* Controls beside the text column sit on the bright part of the picture, so they bring their own dark ground. */
 #thread #view .chat-head #check {padding:4px 14px;background:var(--light),var(--box);box-shadow:var(--rim);border-radius:99px}
 
@@ -1861,13 +1875,14 @@ body>header :is(#menu,.brand,nav,#status,.tools) {background:var(--ground);box-s
    own ground, a table is a card. */
 #thread :is(.workspace,.stream) {--muted:#d0d1e1;text-shadow:0 1px 3px #000a,var(--aura)}
 .workspace .table-scroll {padding:4px 12px}
-#thread :is(.workspace,.stream) :is(h2,h3,h4,p,small,time,label:not(.ov-find),a,summary,.gold,.empty,.usage-context,.u-event,article b,button:not(.primary,.soft,.u-row,.work,.picture-open,.linked-file)):not(:is(.card,.column,.panel,.u-card,.u-row,.rp-card,.ta-row,.ov-card,.ov-group,.table-scroll,.rp-tabs,.rp-filter,.ov-filter,.composer,#compose,.picture-head,.picture-column,.picture-draft,.work) *,:is(h2,h3,h4,p,small,time,label,a,summary,.gold,.empty,.usage-context,.u-event,button) *),
+#thread :is(.workspace,.stream) :is(h2,h3,h4,p,small,time,label:not(.ov-find),a:not(.card),summary,.gold,.empty,.usage-context,.u-event,article b,button:not(.primary,.soft,.u-row,.work,.picture-open,.linked-file)):not(:is(.card,.column,.panel,.u-card,.u-row,.rp-card,.ta-row,.ov-card,.ov-group,.table-scroll,.rp-tabs,.rp-filter,.ov-filter,.hs-pick,.bf-filter,.composer,#compose,.picture-head,.picture-column,.picture-draft,.work) *,:is(h2,h3,h4,p,small,time,label,a,summary,.gold,.empty,.usage-context,.u-event,button) *),
 #thread :is(.picture-head,.picture-column) {background-image:linear-gradient(var(--ground) 0 0);box-shadow:var(--feather);border-radius:var(--r-1)}
 #thread :is(.workspace,.stream) :is(h2,h3,h4,p,small,summary,.gold,.empty,.u-event):not(:is(.card,.column,.panel,.u-card,.u-row,.rp-card,.ta-row,.ov-card,.ov-group,.table-scroll) *),.picture-head {width:fit-content;max-width:100%}
 .picture-cell.none {background:var(--card);border-radius:var(--r-2)}
-/* Dark letters on a light ground have none, and on a card the ground is enough. */
-:is(#rail,#strip,body>header,#thread) :is(.primary,.fresh,.dc-send) {text-shadow:none}
-#thread .workspace :is(.card,.column,.panel,.u-card,.u-row,.rp-card,.ta-row,.ov-card,.ov-group,.reading-details),#thread .composer {text-shadow:var(--aura)}
+/* Dark letters on a light ground have none. */
+:is(#rail,#strip,body>header,#thread) :is(.primary,.fresh,.dc-send,.tongue[aria-pressed=true]) {text-shadow:none}
+#thread .workspace button:not(.primary,.fresh,.dc-send,.tongue[aria-pressed=true]) {text-shadow:inherit}
+#thread .composer {text-shadow:var(--aura)}
 #rail .room[aria-current=true],#hubRoom[aria-current=true] {box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--space) 20%,transparent)}
 #rail :is(.room,#hubRoom)[aria-current=true] :is(small,time) {color:var(--soft)}
 /* The board with all chats (ring.css, which the Windows program shares) takes the tint of the page. It floats over words. */
@@ -1896,7 +1911,7 @@ dialog:is(.picture-viewer,.art-viewer,#viewer) {backdrop-filter:none;box-shadow:
 #view .composer[data-project]:focus-within {--lift:0 14px 32px -12px rgb(0 0 0/.6),0 0 28px color-mix(in srgb,var(--space) 30%,transparent)}
 #switch,header .tools #pendingButton.active,#rail #create {border-radius:99px}
 #rail .room[aria-current=true],#hubRoom[aria-current=true],#topic .mini-wrap #details {border-radius:18px}
-#topic .mini-wrap #details {text-shadow:var(--read)}
+#topic .mini-wrap #details {--body:var(--thick);text-shadow:var(--read)}
 #topic .mini-wrap #details :is(.mini-next,.i) {color:#e6e6f2}
 header .tools #pendingButton.active {--space:#f6b363;--glow:#f6b363;color:#ffdcae}
 :is(#switch,header .tools #pendingButton,#rail #create,#topic .mini-wrap #details):hover {filter:brightness(1.12)}
@@ -1922,20 +1937,25 @@ dialog:has(>.dialog-head)[open],#miniPanel {display:flex;flex-direction:column;p
 .dialog-head+*,#brief {flex:0 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;padding:12px 20px 20px;mask-image:linear-gradient(transparent,#000 12px)}
 #problem:not(:empty) {flex:none;margin:0;padding:0 20px 16px}
 /* Say this stands in every row of the tasks, so there it is only an outline until it is meant. */
-:is(dialog,#miniPanel,#floating,.workspace) .soft:not(.ov-line *:not(:hover)),.workspace :is(.card,.u-card)>button:not(.primary,.u-row,.work),#topic .topic-name .back {min-height:34px;padding:5px 14px;border-radius:99px;background:var(--drop);box-shadow:var(--rim);color:var(--ink)}
+:is(dialog,#miniPanel,#floating,.workspace,.stream,#dock) .soft:not(.ov-line *:not(:hover)),.workspace :is(.card,.u-card)>button:not(.primary,.u-row,.work),#topic .topic-name .back {min-height:34px;padding:5px 14px;border-radius:99px;background:var(--drop);box-shadow:var(--rim);color:var(--ink)}
+@media(max-width:730px) {
+  #topic .topic-name .back {padding-inline:8px}
+  #topic .topic-name:has(.back) {gap:0 8px}
+}
+#thread #view :is(.workspace,.stream,#dock) .soft:not(:is(.card,.column,.panel,.u-card,.u-row,.rp-card,.ta-row,.ov-card,.ov-group,.load-card,.load-rows,.load-suspect,.table-scroll,.picture-head,.picture-draft,.fl-view,#compose) *) {background:var(--drop),var(--ground)}
 .ov-line .say-this.say-this:not(:hover) {border-radius:99px;padding:5px 14px;background:none;box-shadow:var(--rim);color:var(--soft)}
 .say-this {display:inline-flex;align-items:center;gap:6px}
 .say-this .i {width:16px;height:16px}
 /* A report is there to be talked about. */
 .workspace .rp-where .say-this.say-this {min-height:38px;padding:6px 16px 6px 13px;font-weight:650;color:color-mix(in srgb,var(--space) 55%,white)}
-:is(dialog,#miniPanel,#floating,.workspace) .soft:hover,#topic .back:hover,dialog .primary:hover {filter:brightness(1.14)}
-:is(dialog,#miniPanel,#floating,.workspace) .soft:active,#topic .back:active {transform:scale(.97)}
+:is(dialog,#miniPanel,#floating,.workspace,.stream,#dock) .soft:hover,#topic .back:hover,dialog .primary:hover {filter:brightness(1.14)}
+:is(dialog,#miniPanel,#floating,.workspace,.stream,#dock) .soft:active,#topic .back:active {transform:scale(.97)}
 dialog .primary {border-radius:99px;padding:8px 18px;background:var(--light),var(--space);box-shadow:var(--rim);text-shadow:none}
 /* A choice between two or three: the open one is a drop in a groove. */
 #thread {--card:var(--ground)}
-.look-tabs,.workspace :is(.rp-tabs,.rp-filter,.ov-filter,.hs-pick,.usage-toolbar) {display:flex;flex-wrap:wrap;gap:2px;width:fit-content;max-width:100%;padding:3px;border:0;border-radius:20px;background:var(--card);box-shadow:var(--sunk)}
-.look-tabs button,.workspace :is(.rp-tabs,.rp-filter,.ov-filter,.hs-pick,.usage-toolbar) button {min-height:34px;padding:5px 16px;border-radius:99px;background:none;color:var(--soft);white-space:nowrap}
-.look-tabs [aria-pressed=true],.workspace :is(.rp-tabs,.rp-filter,.ov-filter,.hs-pick,.usage-toolbar) [aria-pressed=true] {background:var(--drop);box-shadow:var(--rim);color:color-mix(in srgb,var(--space) 60%,white);font-weight:650}
+.look-tabs,.workspace :is(.rp-tabs,.rp-filter,.ov-filter,.bf-filter,.hs-pick,.usage-toolbar) {display:flex;flex-wrap:wrap;gap:2px;width:fit-content;max-width:100%;padding:3px;border:0;border-radius:20px;background:var(--card);box-shadow:var(--sunk)}
+.look-tabs button,.workspace :is(.rp-tabs,.rp-filter,.ov-filter,.bf-filter,.hs-pick,.usage-toolbar) button {min-height:34px;padding:5px 16px;border-radius:99px;background:none;color:var(--soft);white-space:nowrap}
+.look-tabs [aria-pressed=true],.workspace :is(.rp-tabs,.rp-filter,.ov-filter,.bf-filter,.hs-pick,.usage-toolbar) [aria-pressed=true] {background:var(--drop);box-shadow:var(--rim);color:color-mix(in srgb,var(--space) 60%,white);font-weight:650}
 /* One card for every page: a thin sheet of the material, no line around it. It is as strong as the ground of words, so words on it need
    none. A card of a workspace has a breath of its colour at the left instead of a bar. */
 .workspace :is(.card,.column,.panel,.rp-card,.ta-row,.ov-card,.ov-group,.load-card,.load-rows,.load-suspect,.reading-details,.table-scroll),.u-card,.u-row {
@@ -1945,8 +1965,8 @@ dialog .primary {border-radius:99px;padding:8px 18px;background:var(--light),var
 /* A list inside a card opens and shuts with a small arrow. */
 .workspace details>summary {list-style:none}
 .workspace details>summary::-webkit-details-marker {display:none}
-:is(.reports-page,.bf-page,.hs-page) details>summary::before {content:"";flex:none;display:inline-block;width:6px;height:6px;margin:0 11px 2px 3px;border:solid currentColor;border-width:0 1.7px 1.7px 0;rotate:-45deg;opacity:.75;transition:rotate .15s}
-:is(.reports-page,.bf-page,.hs-page) details[open]>summary::before {rotate:45deg}
+.workspace details:not(.repo,.fl-list *,.mc-page *)>summary::before {content:"";flex:none;display:inline-block;width:6px;height:6px;margin:0 11px 2px 3px;border:solid currentColor;border-width:0 1.7px 1.7px 0;rotate:-45deg;opacity:.75;transition:rotate .15s}
+.workspace details:not(.repo,.fl-list *,.mc-page *)[open]>summary::before {rotate:45deg}
 /* Settings: the words at the left and the switch at the right. A switch and a slider are a groove with a drop in it. */
 dialog #settings label:has([type=checkbox]) {display:flex;flex-wrap:wrap;align-items:center;gap:2px 12px}
 #settings label:has([type=checkbox]) small {order:2}
@@ -1959,6 +1979,8 @@ dialog #settings [type=range] {appearance:none;flex:1;height:20px;min-height:0;p
 #settings [type=range]::-webkit-slider-thumb {appearance:none;width:20px;height:20px;border-radius:50%;background:linear-gradient(#fff,#d5d6ea);box-shadow:-1010px 0 0 1000px color-mix(in srgb,var(--space) 78%,transparent)}
 #settings [type=range]::-moz-range-thumb {width:20px;height:20px;border:0;border-radius:50%;background:#f0f0f8}
 #settings [type=range]::-moz-range-progress {height:20px;background:var(--space)}
+#settings [data-tool][aria-pressed=true] {background:var(--drop);box-shadow:var(--rim);color:var(--space);border-radius:99px}
+.picked-image button[aria-pressed=true] {background:var(--space);color:#10101c;font-weight:600;border-radius:99px;text-shadow:none}
 #settings :disabled {opacity:.45;cursor:default}
 /* The top bar is no band across the picture: clear at the top, and at its lower edge as thick as the page below it, so no line shows. */
 #rail,#strip,body>header {--ground:color-mix(in srgb,var(--veiled) calc(min(1,var(--body)*1.5)*100%),transparent);text-shadow:var(--read),var(--aura)}
@@ -1991,7 +2013,7 @@ svg.i.duo path {fill:currentColor;fill-opacity:.17}
 /* Browsers give a button no shadow of its own accord, and these words stand on the open picture. */
 :is(#rail,#strip,body>header) button:not(.primary),#rail #create {text-shadow:inherit}
 /* A sign is no text: on a bright window the white lines of an open one would be lost. */
-:is(#rail,body>header) .icon svg {filter:drop-shadow(0 0 1.5px #000c) drop-shadow(0 1px 5px #000a)}
+:is(#rail,body>header) .icon svg,body>header .tools button svg {filter:drop-shadow(0 0 1.5px #000c) drop-shadow(0 1px 5px #000a)}
 /* Cards melt away at the ends of the list instead of being cut. */
 #rail #list {padding:3px var(--rail-inset) 18px;mask-image:linear-gradient(transparent,#000 5px calc(100% - 18px),transparent)}
 #rail #list:empty {padding-block:0}

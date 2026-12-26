@@ -146,6 +146,25 @@ def px(val):
 
 
 class Layout(unittest.TestCase):
+    def test_viewer_chat_ends_at_the_visible_bottom_with_a_keyboard(self):
+        for width in (320, 390, 730):
+            got = cascade(("floating.css", "phone.css"), lambda s: s == ".typing dialog>#floating", width, coarse=True)
+            self.assertEqual(got.get("bottom"), "calc(100% - var(--full))")
+        self.assertFalse(cascade(("phone.css",), lambda s: s == ".typing dialog>#floating", 844, coarse=True))
+
+    def test_tight_keyboard_keeps_the_focused_search_and_its_column(self):
+        rules = {sel: props for _, sel, props in parse_rules("phone.css") if sel.startswith(".tight.typing")}
+        hide, = [sel for sel in rules if "#rail" in sel and "display" in rules[sel]]
+        self.assertIn("#rail:not(:focus-within)", hide)
+        grid, = [sel for sel in rules if "grid-template-columns" in rules[sel]]
+        self.assertIn("main:not(:has(#rail:focus-within))", grid)
+
+    def test_dialog_clears_the_notch_and_fits_above_the_keyboard(self):
+        for width in (375, 393, 844):
+            got = cascade(("phone.css",), lambda s: s == ".typing dialog[open]:not(:has(>#floating))", width, coarse=True)
+            self.assertEqual(got["margin-block"], "calc(6px + env(safe-area-inset-top)) auto")
+            self.assertEqual(got["max-height"], "calc(var(--full) - 12px - env(safe-area-inset-top))")
+
     def test_tablet_workspace_faces_keep_finger_width(self):
         html = (STATIC/"ultra.html").read_text()
         self.assertLess(html.index("/switcher.css"), html.index("/phone.css"))

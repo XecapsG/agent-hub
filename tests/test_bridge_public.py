@@ -64,6 +64,22 @@ class BridgeTests(unittest.TestCase):
         texts = [turn["messages"][0]["text"] for turn in bridge.Log(self.store, "critic").page()["turns"]]
         self.assertEqual(texts, ["Look at this", "Looks good."])
 
+    def test_old_wait_and_reply_stop_at_reopen(self):
+        def reopen(*args):
+            bridge.close(self.store, "critic")
+            bridge.open_session(self.store, "owner", "alpha", "critic", "Critic", "gemini")
+            seat.Log(self.store, "critic").add("owner", "New work")
+            return []
+
+        bridge.open_session(self.store, "owner", "alpha", "critic", "Critic", "gemini")
+        with self.subTest(step="wait"), self.assertRaises(Problem):
+            bridge.take(self.store, "critic", 5, reopen)
+        with self.subTest(step="first claim"):
+            self.assertFalse(bridge.take(self.store, "critic")["again"])
+        with patch.object(reports, "load", side_effect=reopen), self.assertRaises(Problem):
+            bridge.say(self.store, self.cfg, "critic", "Old reply")
+        self.assertEqual(bridge.link(bridge.find(self.store, "critic"))["link"], "offline")
+
     def test_take_redelivers_until_say_to_and_keeps_busy(self):
         bridge.open_session(self.store, "owner", "alpha", "critic", "Critic", "gemini")
         # Empty queue returns None (CLI exit code 3) and brings an offline session back to idle.

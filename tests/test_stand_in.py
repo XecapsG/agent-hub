@@ -1,7 +1,10 @@
 """Codex stand-in, Desk event handling, and handover return prompts. Temporary stores only."""
+import contextlib
+import io
 import json
 from pathlib import Path
 import queue
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -456,6 +459,29 @@ class StandInTests(unittest.TestCase):
         self.assertIn("> Fix the parser", prompt3)
         self.assertIn("Old helper (h1)", prompt3)
 
+    def test_handover_prompts_exclude_or_mark_stopped_messages(self):
+        store = Store(self.folder/"handover_stopped.sqlite3")
+        with store.db(True) as db:
+            db.execute("INSERT INTO seat_messages(seat,role,text,at,final,handed,delivered) VALUES('host','owner','Keep going',100,1,100,101)")
+            db.execute("INSERT INTO seat_messages(seat,role,text,at,final,stopped) VALUES('host','owner','Cancelled before shift',110,1,111)")
+            db.execute("INSERT INTO seat_messages(seat,role,text,at,final) VALUES('host','owner','Still waiting',120,1)")
+            s1 = shifts.begin(db, "host", "codex", "owner", "me", now=200.0)
+            row1 = dict(db.execute("SELECT * FROM shifts WHERE id=?", (s1,)).fetchone())
+        place = {"files": self.folder, "branch": "acting/host-1", "at": 200.0, "source": "", "tmp": self.folder, "added": 0}
+        opened = handover.opening(store, "host", row1, place)
+        self.assertNotIn("Cancelled before shift", opened)
+        self.assertIn("> Keep going", opened)
+        self.assertIn(", not delivered yet: it will be sent to you by itself:\n> Still waiting", opened)
+
+        with store.db(True) as db:
+            db.execute("UPDATE shifts SET state='on',began=210.0,told=210.0 WHERE id=?", (s1,))
+            db.execute("INSERT INTO seat_messages(seat,role,text,at,final,stopped) VALUES('host','owner','Stopped on Codex',250,1,251)")
+            s2 = shifts.begin(db, "host", "claude", "owner", "me", now=300.0, brief="All clear.")
+            row2 = dict(db.execute("SELECT * FROM shifts WHERE id=?", (s2,)).fetchone())
+        returned = handover.returning(store, "host", row2)
+        self.assertIn(", stopped by the owner before delivery:\n> Stopped on Codex", returned)
+        self.assertNotIn("will be sent to you by itself:\n> Stopped on Codex", returned)
+
     def test_step_does_not_drop_201st_queued_event(self):
         # Claude: 201 queued events leave #201 in the queue for the next pass instead of dropping it.
         plain = Store(self.folder/"burst_claude.sqlite3")
@@ -633,6 +659,451 @@ class StandInTests(unittest.TestCase):
             self.assertIsNone(db.execute("SELECT handed FROM seat_messages WHERE id=?", (mid2,)).fetchone()["handed"])
         claimed = seat.Log(store2, "host").claim()
         self.assertEqual((claimed["id"], bool(claimed["again"])), (mid2, False))
+
+    def test_sigterm_during_startup_or_drain_preserves_shift(self):
+        # Stopping already set before start() leaves the asked shift untouched without burning tries.
+        store = self.seated_codex("sigterm_before.sqlite3", state="asked", began=None)
+        desk = StandIn("host", store)
+        desk.stopping = True
+        with patch.object(stand_in, "prepare", side_effect=AssertionError("should not prepare")):
+            desk.start()
+        with Store(store.path).db() as db:
+            rows = db.execute("SELECT holder,state,tries FROM shifts ORDER BY id").fetchall()
+            self.assertEqual([(r["holder"], r["state"], r["tries"]) for r in rows], [("codex", "asked", 0)])
+            self.assertEqual(db.execute("SELECT count(*) FROM seat_messages").fetchone()[0], 0)
+
+        # SIGTERM during prepare() on an asked shift must neither cancel takeover nor burn tries.
+        store2 = self.seated_codex("sigterm_asked.sqlite3", state="asked", began=None)
+        desk2 = StandIn("host", store2)
+
+        def killed_prepare(*_):
+            desk2.stopping = True
+            raise stand_in.Refused("no copy of the project could be made for Codex")
+
+        with patch.object(stand_in, "prepare", side_effect=killed_prepare):
+            desk2.start()
+        with Store(store2.path).db() as db:
+            rows2 = db.execute("SELECT holder,state,tries FROM shifts ORDER BY id").fetchall()
+            self.assertEqual([(r["holder"], r["state"], r["tries"]) for r in rows2], [("codex", "asked", 0)])
+            self.assertEqual(db.execute("SELECT count(*) FROM seat_messages WHERE role='agent'").fetchone()[0], 0)
+
+        # SIGTERM returning early at tries == TRIES - 1 rolls tries back so the next start can still run.
+        store2.note(tries=stand_in.TRIES-1)
+        desk2b = StandIn("host", store2)
+
+        def stopped_prepare(*_):
+            desk2b.stopping = True
+            return {"files": self.folder/"files", "tmp": self.folder/"tmp"}
+
+        with patch.object(stand_in, "prepare", side_effect=stopped_prepare), \
+             patch.object(desk2b, "proof", side_effect=AssertionError("should stop before proof")):
+            desk2b.start()
+        self.assertEqual(store2.duty()["tries"], stand_in.TRIES-1)
+
+        # SIGTERM during startup RPC on an ending shift must preserve ending so the next start still collects the brief.
+        store3 = self.seated_codex("sigterm_ending.sqlite3", state="ending", began=900.0)
+        desk3 = StandIn("host", store3, spawn=lambda *a, **kw: FakeChild())
+        place = {"files": self.folder/"files", "tmp": self.folder/"tmp"}
+
+        def killed_rpc(*a, **kw):
+            desk3.stopping = True
+            raise ConnectionError("session ended")
+
+        with patch.object(stand_in, "prepare", return_value=place), \
+             patch.object(desk3, "command", return_value=[*stand_in.TIED, "codex", "app-server"]), \
+             patch.object(desk3, "proof"), patch.object(desk3, "call", side_effect=killed_rpc):
+            desk3.start()
+        with Store(store3.path).db() as db:
+            rows3 = db.execute("SELECT holder,state,brief FROM shifts ORDER BY id").fetchall()
+            self.assertEqual([(r["holder"], r["state"], r["brief"]) for r in rows3], [("codex", "ending", None)])
+
+        # Draining a failed turn/completed on shutdown while self.limit is set must not abort the asked shift.
+        store4 = self.seated_codex("sigterm_drain.sqlite3", state="asked", began=None)
+        store4.note(thread="thr-1")
+        desk4 = self.make_stand_in(store4)
+        desk4.active, desk4.busy, desk4.turn, desk4.limit, desk4.stopping = "t-open", True, True, 1060.0, True
+        desk4.later = [{"method": "turn/completed", "params": {"threadId": "thr-1", "turn": {
+            "id": "t-open", "status": "failed", "error": {"codexErrorInfo": "serverOverloaded"}}}}]
+        desk4.events.put((desk4.child, None))
+        desk4.drain()
+        with Store(store4.path).db() as db:
+            rows4 = db.execute("SELECT holder,state FROM shifts ORDER BY id").fetchall()
+            self.assertEqual([(r["holder"], r["state"]) for r in rows4], [("codex", "asked")])
+            self.assertEqual(db.execute("SELECT count(*) FROM seat_messages WHERE role='agent'").fetchone()[0], 0)
+
+        # Restarting after that SIGTERM drain recovers without calling give_back() and sends CONTINUE instead.
+        opening = f"shift-{store4.duty()['id']}"
+        failed_turn = {"id": "t-open", "status": "failed", "error": {"codexErrorInfo": "serverOverloaded"},
+                       "items": [{"type": "userMessage", "clientId": opening}]}
+        desk5 = self.make_stand_in(store4)
+        desk5.limit = 1060.0
+        desk5.child = FakeChild(on_write=lambda m: desk5.events.put((desk5.child, {"id": m["id"], "result": {"turn": {"id": "t-retry"}}})))
+        desk5.begin({}, [failed_turn])
+        self.assertEqual([m["method"] for m in desk5.child.written], ["turn/start"])
+        self.assertEqual(desk5.child.written[0]["params"]["input"][0]["text"], stand_in.CONTINUE)
+        with Store(store4.path).db() as db:
+            rows5 = db.execute("SELECT holder,state FROM shifts ORDER BY id").fetchall()
+            self.assertEqual([(r["holder"], r["state"]) for r in rows5], [("codex", "asked")])
+            self.assertEqual(db.execute("SELECT count(*) FROM seat_messages WHERE role='agent'").fetchone()[0], 0)
+
+    def test_busy_sqlite_during_handover_keeps_brief_and_does_not_repeat_last(self):
+        clock = [1000.0]
+        self.enterContext(patch.object(time, "monotonic", side_effect=lambda: clock[0]))
+
+        # Busy SQLite in listen()'s duty check does not abort listen() or interrupt the brief turn.
+        store = self.seated_codex("busy_listen.sqlite3", state="ending", began=900.0)
+        stand = self.make_stand_in(store, clock=clock)
+
+        def reply_brief(desk, text):
+            def on_write(msg):
+                if msg["method"] == "turn/start":
+                    desk.events.put((desk.child, {"id": msg["id"], "result": {"turn": {"id": "t-brief"}}}))
+                    desk.events.put((desk.child, {"method": "item/completed", "params": {"threadId": "thr-1", "item": {"type": "agentMessage", "text": text}}}))
+                    desk.events.put((desk.child, {"method": "turn/completed", "params": {"threadId": "thr-1", "turn": {"id": "t-brief", "status": "completed"}}}))
+            return on_write
+
+        def locked_error():
+            path = self.folder/"locked.sqlite3"
+            a = sqlite3.connect(path, isolation_level=None)
+            b = sqlite3.connect(path, timeout=0, isolation_level=None)
+            try:
+                a.execute("CREATE TABLE IF NOT EXISTS t(x)")
+                a.execute("BEGIN IMMEDIATE")
+                b.execute("BEGIN IMMEDIATE")
+                raise AssertionError("expected SQLITE_BUSY")
+            except sqlite3.OperationalError as exc:
+                return exc
+            finally:
+                b.close()
+                a.close()
+
+        stand.child = FakeChild(on_write=lambda m: stand.events.put((stand.child, {"id": m["id"], "result": {"turn": {"id": "t-brief"}}})))
+        real_duty = store.duty
+        calls = 0
+
+        def flaky_duty():
+            nonlocal calls
+            calls += 1
+            if calls == 3:
+                raise locked_error()
+            if calls == 4:
+                stand.events.put((stand.child, {"method": "item/completed", "params": {"threadId": "thr-1", "item": {"type": "agentMessage", "text": "Brief from Codex."}}}))
+                stand.events.put((stand.child, {"method": "turn/completed", "params": {"threadId": "thr-1", "turn": {"id": "t-brief", "status": "completed"}}}))
+                raise locked_error()
+            return real_duty()
+
+        with contextlib.redirect_stderr(io.StringIO()), patch.object(store, "duty", side_effect=flaky_duty), \
+             self.assertRaises(shifts.Relieved):
+            stand.step(0)
+        self.assertEqual(calls, 4)
+        self.assertEqual([m["method"] for m in stand.child.written], ["turn/start"])
+        with Store(store.path).db() as db:
+            row = shifts.current(db, "host")
+            self.assertEqual((row["holder"], row["brief"]), ("claude", "Brief from Codex."))
+
+        # Real 10 s SQLITE_BUSY during listen(10) on an active turn still drains turn/completed and sends LAST.
+        clock[0] = 1000.0
+        store4 = self.seated_codex("busy_interrupt_events.sqlite3", state="ending", began=900.0)
+        stand4 = self.make_stand_in(store4, clock=clock)
+        stand4.active, stand4.busy, stand4.turn = "t1", True, True
+
+        def reply_interrupt_then_brief(msg):
+            if msg["method"] == "turn/interrupt":
+                stand4.events.put((stand4.child, {"id": msg["id"], "result": {}}))
+            elif msg["method"] == "turn/start":
+                stand4.events.put((stand4.child, {"id": msg["id"], "result": {"turn": {"id": "t-brief"}}}))
+                stand4.events.put((stand4.child, {"method": "item/completed", "params": {"threadId": "thr-1", "item": {"type": "agentMessage", "text": "Brief after 10s lock."}}}))
+                stand4.events.put((stand4.child, {"method": "turn/completed", "params": {"threadId": "thr-1", "turn": {"id": "t-brief", "status": "completed"}}}))
+
+        stand4.child = FakeChild(on_write=reply_interrupt_then_brief)
+        real_duty4, calls4 = store4.duty, 0
+
+        def slow_busy_duty4():
+            nonlocal calls4
+            calls4 += 1
+            if calls4 == 3:
+                clock[0] += store4.patience
+                stand4.events.put((stand4.child, {"method": "item/completed", "params": {"threadId": "thr-1", "item": {"type": "agentMessage", "text": "Finished t1."}}}))
+                stand4.events.put((stand4.child, {"method": "turn/completed", "params": {"threadId": "thr-1", "turn": {"id": "t1", "status": "interrupted"}}}))
+                raise locked_error()
+            return real_duty4()
+
+        with contextlib.redirect_stderr(io.StringIO()), patch.object(store4, "duty", side_effect=slow_busy_duty4), \
+             self.assertRaises(shifts.Relieved):
+            stand4.step(0)
+        self.assertEqual(calls4, 3)
+        self.assertEqual([m["method"] for m in stand4.child.written], ["turn/interrupt", "turn/start"])
+        with Store(store4.path).db() as db:
+            row4 = shifts.current(db, "host")
+            self.assertEqual((row4["holder"], row4["brief"]), ("claude", "Brief after 10s lock."))
+            saved4 = [r["text"] for r in db.execute("SELECT text FROM seat_messages WHERE role='agent' AND author='codex' AND final=1")]
+            self.assertIn("Finished t1.", saved4)
+
+        # Buffered events in self.later from turn/interrupt are drained before store.duty() can exhaust listen(10).
+        clock[0] = 1000.0
+        store5 = self.seated_codex("busy_interrupt_later.sqlite3", state="ending", began=900.0)
+        stand5 = self.make_stand_in(store5, clock=clock)
+        stand5.active, stand5.busy, stand5.turn = "t1", True, True
+
+        def reply_later_then_brief(msg):
+            if msg["method"] == "turn/interrupt":
+                stand5.events.put((stand5.child, {"method": "item/completed", "params": {"threadId": "thr-1", "item": {"type": "agentMessage", "text": "Buffered t1."}}}))
+                stand5.events.put((stand5.child, {"method": "turn/completed", "params": {"threadId": "thr-1", "turn": {"id": "t1", "status": "interrupted"}}}))
+                stand5.events.put((stand5.child, {"id": msg["id"], "result": {}}))
+            elif msg["method"] == "turn/start":
+                stand5.events.put((stand5.child, {"id": msg["id"], "result": {"turn": {"id": "t-brief"}}}))
+                stand5.events.put((stand5.child, {"method": "item/completed", "params": {"threadId": "thr-1", "item": {"type": "agentMessage", "text": "Brief from later."}}}))
+                stand5.events.put((stand5.child, {"method": "turn/completed", "params": {"threadId": "thr-1", "turn": {"id": "t-brief", "status": "completed"}}}))
+
+        stand5.child = FakeChild(on_write=reply_later_then_brief)
+        real_duty5, calls5 = store5.duty, 0
+
+        def slow_busy_duty5():
+            nonlocal calls5
+            calls5 += 1
+            if calls5 >= 3:
+                clock[0] += store5.patience
+                raise locked_error()
+            return real_duty5()
+
+        with contextlib.redirect_stderr(io.StringIO()), patch.object(store5, "duty", side_effect=slow_busy_duty5), \
+             self.assertRaises(shifts.Relieved):
+            stand5.step(0)
+        self.assertEqual([m["method"] for m in stand5.child.written], ["turn/interrupt", "turn/start"])
+        with Store(store5.path).db() as db:
+            row5 = shifts.current(db, "host")
+            self.assertEqual((row5["holder"], row5["brief"]), ("claude", "Brief from later."))
+            saved5 = [r["text"] for r in db.execute("SELECT text FROM seat_messages WHERE role='agent' AND author='codex' AND final=1")]
+            self.assertIn("Buffered t1.", saved5)
+
+        # Busy or full SQLite in give_back() keeps the finished brief and does not send LAST again on retry.
+        store2 = self.seated_codex("busy_giveback.sqlite3", state="ending", began=900.0)
+        stand2 = self.make_stand_in(store2, clock=clock)
+        stand2.child = FakeChild(on_write=reply_brief(stand2, "Completed brief."))
+        real_begin = shifts.begin
+        attempts = 0
+
+        def flaky_begin(*args, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise locked_error()
+            return real_begin(*args, **kwargs)
+
+        with patch.object(shifts, "begin", side_effect=flaky_begin):
+            with self.assertRaises(sqlite3.OperationalError):
+                stand2.step(0)
+            with self.assertRaises(shifts.Relieved):
+                stand2.step(0)
+        self.assertEqual([m["method"] for m in stand2.child.written], ["turn/start"])
+        with Store(store2.path).db() as db:
+            row2 = shifts.current(db, "host")
+            self.assertEqual((row2["holder"], row2["brief"]), ("claude", "Completed brief."))
+            codex_msgs = [r["text"] for r in db.execute("SELECT text FROM seat_messages WHERE role='agent' AND author='codex'")]
+            self.assertEqual(codex_msgs, ["Completed brief."])
+
+        # Retry after an OperationalError mid-brief resumes waiting instead of interrupting its own brief turn.
+        store3 = self.seated_codex("retry_mid_brief.sqlite3", state="ending", began=900.0)
+        stand3 = self.make_stand_in(store3, clock=clock)
+        stand3.child = FakeChild(on_write=lambda m: stand3.events.put((stand3.child, {"id": m["id"], "result": {"turn": {"id": "t-brief"}}})))
+        real_listen = StandIn.listen
+        listens = 0
+
+        def flaky_listen(patience, done):
+            nonlocal listens
+            listens += 1
+            if listens == 1:
+                raise locked_error()
+            stand3.events.put((stand3.child, {"method": "item/completed", "params": {"threadId": "thr-1", "item": {"type": "agentMessage", "text": "Resumed brief."}}}))
+            stand3.events.put((stand3.child, {"method": "turn/completed", "params": {"threadId": "thr-1", "turn": {"id": "t-brief", "status": "completed"}}}))
+            return real_listen(stand3, patience, done)
+
+        with patch.object(stand3, "listen", side_effect=flaky_listen):
+            with self.assertRaises(sqlite3.OperationalError):
+                stand3.step(0)
+            with self.assertRaises(shifts.Relieved):
+                stand3.step(0)
+        self.assertEqual([m["method"] for m in stand3.child.written], ["turn/start"])
+        with Store(store3.path).db() as db:
+            self.assertEqual(shifts.current(db, "host")["brief"], "Resumed brief.")
+
+    def test_failed_handover_brief_omits_banner_and_stores_no_hub_error_as_brief(self):
+        clock = [1000.0]
+        self.enterContext(patch.object(time, "monotonic", side_effect=lambda: clock[0]))
+
+        # Failed brief with no agentMessage stores brief=None and does not post a stale Bring Claude back prompt.
+        store = self.seated_codex("failed_brief.sqlite3", state="ending", began=900.0)
+        stand = self.make_stand_in(store, clock=clock)
+
+        def fail_brief(msg):
+            if msg["method"] == "turn/start":
+                stand.events.put((stand.child, {"id": msg["id"], "result": {"turn": {"id": "t-brief"}}}))
+                stand.events.put((stand.child, {"method": "turn/completed", "params": {"threadId": "thr-1", "turn": {
+                    "id": "t-brief", "status": "failed", "error": {"codexErrorInfo": "usageLimitExceeded"}}}}))
+
+        stand.child = FakeChild(on_write=fail_brief)
+        with self.assertRaises(shifts.Relieved):
+            stand.step(0)
+        plain = Store(store.path)
+        with plain.db() as db:
+            row = shifts.current(db, "host")
+            self.assertEqual((row["holder"], row["brief"]), ("claude", None))
+            self.assertEqual(db.execute("SELECT text FROM seat_messages WHERE role='agent' AND author='codex'").fetchall(), [])
+        prompt = handover.returning(plain, "host", row)
+        self.assertIn("(It wrote nothing. Only the script's facts below are certain.)", prompt)
+        self.assertNotIn("Bring Claude back", prompt)
+        self.assertNotIn(hook.BROKEN, prompt)
+
+        # Failed brief after an agentMessage keeps only what Codex wrote without the Bring Claude back banner.
+        store2 = self.seated_codex("failed_brief_partial.sqlite3", state="ending", began=900.0)
+        stand2 = self.make_stand_in(store2, clock=clock)
+
+        def fail_after_text(msg):
+            if msg["method"] == "turn/start":
+                stand2.events.put((stand2.child, {"id": msg["id"], "result": {"turn": {"id": "t-brief"}}}))
+                stand2.events.put((stand2.child, {"method": "item/completed", "params": {"threadId": "thr-1", "item": {"type": "agentMessage", "text": "Partial summary."}}}))
+                stand2.events.put((stand2.child, {"method": "turn/completed", "params": {"threadId": "thr-1", "turn": {
+                    "id": "t-brief", "status": "failed", "error": {"codexErrorInfo": "serverOverloaded"}}}}))
+
+        stand2.child = FakeChild(on_write=fail_after_text)
+        with self.assertRaises(shifts.Relieved):
+            stand2.step(0)
+        with Store(store2.path).db() as db:
+            self.assertEqual(shifts.current(db, "host")["brief"], "Partial summary.")
+            msgs2 = [r["text"] for r in db.execute("SELECT text FROM seat_messages WHERE role='agent' AND author='codex'")]
+            self.assertEqual(msgs2, ["Partial summary."])
+
+        # A normal failed turn while standing in still posts the Bring Claude back banner.
+        store3 = self.seated_codex("failed_normal.sqlite3", state="on", began=900.0)
+        stand3 = self.make_stand_in(store3, clock=clock)
+        stand3.active, stand3.busy, stand3.turn = "t1", True, True
+        stand3.handle({"method": "turn/completed", "params": {"threadId": "thr-1", "turn": {
+            "id": "t1", "status": "failed", "error": {"codexErrorInfo": "usageLimitExceeded"}}}})
+        with store3.db() as db:
+            msgs3 = [r["text"] for r in db.execute("SELECT text FROM seat_messages WHERE role='agent' AND author='codex'")]
+        self.assertEqual(len(msgs3), 1)
+        self.assertIn(hook.BROKEN, msgs3[0])
+        self.assertIn("Bring Claude back", msgs3[0])
+
+    def test_stop_with_queued_message_keeps_next_turn_stoppable(self):
+        boot, mono = [100.0], [1000.0]
+        self.enterContext(patch.object(time, "clock_gettime", side_effect=lambda clk: boot[0]))
+        self.enterContext(patch.object(time, "monotonic", side_effect=lambda: mono[0]))
+
+        # Stop during T1 with M2 queued waits for T1's completion before starting T2, so T2 stays stoppable.
+        store = self.seated_codex("stop_queued.sqlite3")
+        stand = self.make_stand_in(store, clock=mono)
+
+        def on_write(msg):
+            method = msg["method"]
+            if method == "turn/interrupt" and msg["params"]["turnId"] == "t1":
+                stand.events.put((stand.child, {"method": "turn/completed", "params": {"threadId": "thr-1", "turn": {"id": "t1", "status": "interrupted"}}}))
+                stand.events.put((stand.child, {"id": msg["id"], "result": {}}))
+            elif method == "turn/steer":
+                stand.events.put((stand.child, {"id": msg["id"], "error": {"code": -1, "message": "ended"}}))
+            elif method == "turn/start":
+                stand.events.put((stand.child, {"id": msg["id"], "result": {"turn": {"id": "t2"}}}))
+            elif method == "turn/interrupt":
+                stand.events.put((stand.child, {"id": msg["id"], "result": {}}))
+
+        stand.child = FakeChild(on_write=on_write)
+        stand.active, stand.busy, stand.turn, stand.rested = "t1", True, True, 50.0
+        stand.log.add("owner", "Second task")
+        store.cache_put(seat.STOP+"host", 1000.0, 90.0)
+        stand.step(0)
+        self.assertEqual([m["method"] for m in stand.child.written], ["turn/interrupt"])
+        boot[0] = 110.0
+        stand.step(0)
+        self.assertEqual([m["method"] for m in stand.child.written], ["turn/interrupt", "turn/start"])
+        self.assertEqual((stand.active, stand.halted), ("t2", False))
+        with store.db() as db:
+            hub_msgs = [r["text"] for r in db.execute("SELECT text FROM seat_messages WHERE role='agent' AND author='hub'")]
+        self.assertIn("Stopped by you.", hub_msgs)
+        boot[0] = 120.0
+        store.cache_put(seat.STOP+"host", 1010.0, 115.0)
+        stand.step(0)
+        self.assertTrue(stand.halted)
+        self.assertEqual([m["method"] for m in stand.child.written], ["turn/interrupt", "turn/start", "turn/interrupt"])
+        self.assertEqual(stand.child.written[-1]["params"]["turnId"], "t2")
+
+        # Natural end of T1 right before send(M2) falls back to turn/start still updates rested so a stale Stop ignores T2.
+        store2 = self.seated_codex("natural_end_steer.sqlite3")
+        stand2 = self.make_stand_in(store2, clock=mono)
+
+        def on_write2(msg):
+            if msg["method"] == "turn/steer":
+                stand2.events.put((stand2.child, {"method": "item/completed", "params": {"threadId": "thr-1", "item": {"type": "agentMessage", "text": "Answer 1"}}}))
+                stand2.events.put((stand2.child, {"method": "turn/completed", "params": {"threadId": "thr-1", "turn": {"id": "t1", "status": "completed"}}}))
+                stand2.events.put((stand2.child, {"id": msg["id"], "error": {"code": -1, "message": "ended"}}))
+            elif msg["method"] == "turn/start":
+                stand2.events.put((stand2.child, {"id": msg["id"], "result": {"turn": {"id": "t2"}}}))
+            elif msg["method"] == "turn/interrupt":
+                stand2.events.put((stand2.child, {"id": msg["id"], "result": {}}))
+
+        stand2.child = FakeChild(on_write=on_write2)
+        stand2.active, stand2.busy, stand2.turn, stand2.rested = "t1", True, True, 50.0
+        stand2.log.add("owner", "Next question")
+        boot[0] = 200.0
+        stand2.step(0)
+        self.assertEqual([m["method"] for m in stand2.child.written], ["turn/steer", "turn/start"])
+        self.assertEqual((stand2.active, stand2.busy, stand2.rested), ("t2", True, 200.0))
+        boot[0] = 205.0
+        store2.cache_put(seat.STOP+"host", 1020.0, 190.0)
+        stand2.step(0)
+        self.assertFalse(stand2.halted)
+        self.assertEqual([m["method"] for m in stand2.child.written], ["turn/steer", "turn/start"])
+
+        # A halted prior turn's late turn/completed still runs ended() even if active already moved to T2.
+        store3 = self.seated_codex("halted_prior.sqlite3")
+        stand3 = self.make_stand_in(store3, clock=mono)
+        stand3.child = FakeChild(on_write=lambda m: stand3.events.put((stand3.child, {"id": m["id"], "result": {}})))
+        stand3.active, stand3.busy, stand3.turn, stand3.halted = "t1", True, True, True
+        stand3.halt()
+        stand3.active = "t2"
+        stand3.completed({"id": "t1", "status": "interrupted"})
+        self.assertEqual((stand3.active, stand3.halted, stand3.halting), ("t2", False, None))
+        with store3.db() as db:
+            hub_msgs3 = [r["text"] for r in db.execute("SELECT text FROM seat_messages WHERE role='agent' AND author='hub'")]
+        self.assertIn("Stopped by you.", hub_msgs3)
+
+    def test_restart_after_stop_does_not_resume_interrupted_turn(self):
+        # Codex calls both "interrupted": a turn that the owner stopped and one that a crash cut off. The Hub's note tells them apart.
+        store = self.seated_codex("restart_interrupted.sqlite3", state="on", began=1010.0)
+        store.note(told=1010.0)
+        stand = self.make_stand_in(store)
+        opening = f"shift-{stand.row['id']}"
+        stand.tell("Stopped by you.", author="hub")
+        stand.begin({}, [{"id": "t1", "status": "interrupted", "items": [
+            {"type": "userMessage", "clientId": opening},
+            {"type": "agentMessage", "text": "Stopped halfway."}]}])
+        self.assertEqual(stand.child.written, [])
+        with store.db() as db:
+            rows = [(r["text"], r["final"]) for r in db.execute("SELECT text,final FROM seat_messages WHERE role='agent' AND author='codex'")]
+        self.assertEqual(rows, [("Stopped halfway.", 1)])
+
+        # Without that note, or with one from before the newest message, it was cut off and goes on.
+        for number, (note, message) in enumerate(((False, False), (True, True))):
+            store1 = self.seated_codex(f"restart_cut_{number}.sqlite3", state="on", began=1010.0)
+            store1.note(told=1010.0)
+            stand1 = self.make_stand_in(store1)
+            stand1.child = FakeChild(on_write=lambda m, one=stand1: one.events.put((one.child, {"id": m["id"], "result": {"turn": {"id": "t2"}}})))
+            if note:
+                stand1.tell("Stopped by you.", author="hub")
+            ident = stand1.log.add("owner", "go on") if message else 0
+            stand1.begin({}, [{"id": "t1", "status": "interrupted", "items": [
+                {"type": "userMessage", "clientId": f"message-{ident}" if message else f"shift-{stand1.row['id']}"},
+                {"type": "userMessage", "clientId": f"shift-{stand1.row['id']}"}]}])
+            self.assertEqual([m["method"] for m in stand1.child.written], ["turn/start"], (note, message))
+
+        # A genuinely cut-off turn (inProgress) still gets CONTINUE on restart.
+        store2 = self.seated_codex("restart_inprogress.sqlite3", state="on", began=1010.0)
+        store2.note(told=1010.0)
+        stand2 = self.make_stand_in(store2)
+        stand2.child = FakeChild(on_write=lambda m: stand2.events.put((stand2.child, {"id": m["id"], "result": {"turn": {"id": "t2"}}})))
+        opening2 = f"shift-{stand2.row['id']}"
+        stand2.begin({}, [{"id": "t1", "status": "inProgress", "items": [{"type": "userMessage", "clientId": opening2}]}])
+        self.assertEqual([m["method"] for m in stand2.child.written], ["turn/start"])
+        self.assertEqual(stand2.child.written[0]["params"]["input"][0]["text"], stand_in.CONTINUE)
 
 
 if __name__ == "__main__":

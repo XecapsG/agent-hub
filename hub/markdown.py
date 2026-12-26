@@ -3,7 +3,7 @@ import html
 import re
 from urllib.parse import urlsplit
 
-INLINE = re.compile(r"`([^`]+)`|\*\*([^*]+)\*\*|\[([^\]]+)\]\(([^()\s]+)\)")
+INLINE = re.compile(r"`([^`]+)`|\*\*([^*]+)\*\*|\[([^\[\]]+)\]\(([^()\s]+)\)")
 CHECK = re.compile(r"^\s*[-*] \[([ xX])\]\s*(.*)$")
 
 
@@ -44,9 +44,10 @@ def render(body):
             if not in_list:
                 result.append("<ul>")
             in_list = True
-            content = inline(bullet[1])
             if check:
                 content = ("☑ " if check[1].lower() == "x" else "☐ ") + inline(check[2])
+            else:
+                content = inline(bullet[1])
             result.append(f"<li>{content}</li>")
         else:
             if in_list:

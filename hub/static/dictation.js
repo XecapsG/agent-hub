@@ -36,7 +36,8 @@ async function pcm(blocks,rate){
 }
 // Nothing is played back here. Echo cancellation would put Windows into its call mode for every program.
 const voice={echoCancellation:false,noiseSuppression:true,autoGainControl:true};
-const blocked={NotAllowedError:tr`The browser has no permission to use the microphone. Click the icon to the left of the address, allow it, then try again.`,
+const tablet=/Android\/\d+\.\d+\.\d+$/.test(navigator.userAgent);
+const blocked={NotAllowedError:tablet?tr`Allow microphone access in Android app settings.`:tr`The browser has no permission to use the microphone. Click the icon to the left of the address, allow it, then try again.`,
   NotFoundError:tr`No microphone found on this device. Plug one in or turn it on in the system settings.`,NotReadableError:tr`The microphone cannot be opened. Another program may be using it.`};
 
 export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned=()=>{},wanted=()=>false}){
@@ -289,7 +290,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
     s.turned=prompts.chinese(said)?tr`Now in English. Check it, then send.`:tr`Your English is polished. Check it, then send.`;
     turned(said,s.spoken());
   }
-  function stop(immediate=false){
+  function stop(immediate=false,away=false){
     const s=active;
     if(!s)return Promise.resolve(false);
     if(immediate || !s.connected){finish(s,tr`Recording ended.`);return s.done;}
@@ -303,12 +304,12 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
         release(s);
         if(s.voiced)cut(s);
         s.ended=true;
-        const limit=()=>{s.slept=document.hidden;s.limit=setTimeout(()=>s.lost||s.slept?limit():finish(s,tr`Recognition took too long. Please check the text so far.`),20000);};
+        const limit=()=>{s.slept=document.hidden;s.limit=setTimeout(()=>s.lost||s.slept||document.hidden?limit():finish(s,tr`Recognition took too long. Please check the text so far.`),20000);};
         limit();
         pump(s);
       };
       // The last syllable is still on its way from the sound card, unless the page is already hidden or the audio was cut off.
-      if(document.hidden || s.context.state==="interrupted" || s.stream?.getAudioTracks()[0]?.readyState==="ended")end();
+      if(away || document.hidden || s.context.state==="interrupted" || s.stream?.getAudioTracks()[0]?.readyState==="ended")end();
       else setTimeout(end,250);
     }
     return s.done;
@@ -319,7 +320,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
       hint(tr`This browser cannot record. Please use a recent Chrome, Edge or Safari.`);
       return;
     }
-    // Create the context inside the click, before any wait, or the browser keeps it suspended.
+    // Create and wake the context inside the click, before any wait, or the browser keeps it suspended.
     const s=active={context:new AudioContext(),cancel:new AbortController(),blocks:[],queue:[],
       opened:[],heardAll:[],touched:false,lost:0,words:false,edits:0,quiet:0,device:tr`System default`,voiced:0,silent:0,seen:0,peak:0,top:0,recent:0,frames:0,pieces:0,inputs:0,spares:[]};
     s.done=new Promise(resolve=>{s.resolve=resolve;});
@@ -418,7 +419,18 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
       pump(s);
     });
     // Backgrounding or a phone call stops audio delivery on mobile, so every caller finishes cleanly here.
-    document.addEventListener("visibilitychange",()=>{if(document.hidden&&matchMedia("(pointer:coarse)").matches)stop();},{signal:watch.signal});  // On a computer one may look at another page while speaking.
+    // A tablet may have a mouse. The app also warns us before its page goes to sleep. On a computer one may look at another page while speaking.
+    const away=()=>{
+      if(active!==s)return;
+      if(s.stopping)release(s);  // Even during the 250 ms wait for the last syllable.
+      else stop(false,true);
+    };
+    document.addEventListener("visibilitychange",()=>{
+      if(!document.hidden)return;
+      s.slept=true;
+      if(tablet||matchMedia("(pointer:coarse)").matches)away();
+    },{signal:watch.signal});
+    if(tablet)document.addEventListener("hubpause",away,{signal:watch.signal});
     addEventListener("pagehide",()=>stop(true),{signal:watch.signal});
     s.context.addEventListener("statechange",()=>{if(s.context.state==="interrupted")stop();},{signal:watch.signal});
     s.watchTrack=stream=>{
@@ -432,19 +444,39 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
     controls();
     hint(tr`Turning on the microphone…`);
     try{
+      let waking=true;
+      const wake=s.context.resume().finally(()=>{waking=false;});
+      wake.catch(()=>{});
       let saved=remembered;
       try{saved=saved||localStorage.getItem(MIC);}catch{/* Use the default input. */}
-      if(saved)s.stream=await open(s,{...voice,deviceId:{exact:saved}}).catch(()=>null);
+      if(saved)s.stream=await open(s,{...voice,deviceId:{exact:saved}}).catch(error=>{
+        if(error.name==="NotAllowedError")throw error;
+        return null;
+      });
       s.known=!!s.stream;
+      if(active!==s)return;
       s.stream=s.stream||await open(s,voice);
       if(active!==s){release(s);return;}
       s.device=name(s.stream);
       s.watchTrack(s.stream);
       if(active!==s)return;
       await s.context.audioWorklet.addModule("/recorder.js");
-      await s.context.resume();
       if(active!==s)return;
       if(s.context.state==="interrupted"){stop();return;}
+      if(s.context.state!=="running"){
+        // WebKit can leave resume() unsettled after an interruption or expired click.
+        let timer,off;
+        try{
+          await Promise.race([waking?wake:s.context.resume(),new Promise((resolve,reject)=>{
+            off=resolve;
+            s.cancel.signal.addEventListener("abort",off,{once:true});
+            timer=setTimeout(()=>reject(new DOMException("resume timed out","TimeoutError")),4000);
+          })]);
+        }finally{clearTimeout(timer);s.cancel.signal.removeEventListener("abort",off);}
+      }
+      if(active!==s)return;
+      if(s.context.state==="interrupted"){stop();return;}
+      if(s.context.state!=="running")throw new DOMException("resume failed","InvalidStateError");
       s.node=listen(s,s.stream,data=>hear(s,data));
       s.connected=true;
       s.began=Date.now();

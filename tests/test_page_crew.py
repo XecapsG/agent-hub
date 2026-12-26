@@ -28,6 +28,65 @@ class PageTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
 
+    def test_monitor_clock_and_missing_disk_are_visible(self):
+        got = self.run_module(("lang.js", "ui.js", "views.js"),
+            {"drafts.js": "export const formDraft=()=>{};", "shown.js": "export const toRead=x=>x;"},
+            """
+globalThis.document={documentElement:{lang:"en",classList:{remove(){}}}};
+const {server,storage,projects}=await import("./views.js");
+const {isOld,sampled}=await import("./ui.js");
+const now=1700000000;
+Date.now=()=>now*1000;
+const sample=at=>server({hardware:{monitor:{latest:{at},history:[]},boots:[],mem:{},gpus:[],at:now},services:[],queues:[],spool:{set:false}});
+const disk=storage({storage:{disks:[{path:"/",pct:null}],devices:[]},projects:[]});
+const project={name:"map",title:"Map",at:now,git:{},proc_ok:false,panes_ok:false,processes:[],panes:[],units:[],claude:{},codex:{threads:[]}};
+const detail=projects({projects:[project],unmatched:[]},"map").html;
+console.log(JSON.stringify({old:sample(now-61),fresh:sample(now-59),ahead:isOld(sampled(now+31)),disk,detail}));
+""")
+        self.assertIn('data-old', got["old"])
+        self.assertNotIn('data-old', got["fresh"])
+        self.assertTrue(got["ahead"])
+        self.assertIn('aria-label="unknown"', got["disk"])
+        self.assertGreaterEqual(got["detail"].count("Cannot be read right now"), 3)
+
+    def test_incomplete_or_unknown_work_never_claims_nobody_is_working(self):
+        source = (STATIC/"overview.js").read_text()
+        code = source[source.index("const efforts="):source.index("// One line in the left list")]
+        got = self.run_module(("lang.js",), {}, """
+globalThis.document={documentElement:{lang:"en",classList:{remove(){}}}};
+const {tr,say,many,lower,upper}=await import("./lang.js");
+const makers={};
+""" + code + """
+const card={total:0,ais:{},efforts:{}};
+console.log(JSON.stringify([{}, {partial:true}, {other:2}, {unknown:3}, {omitted:4}].map(o=>tally({...card,...o}))));
+""")
+        self.assertEqual(got[0], "Nobody is working")
+        for i, text in enumerate(got[1:], 1):
+            self.assertNotIn("Nobody", text)
+            self.assertTrue(text)
+            if i > 1:
+                self.assertIn(str(i), text)
+
+    def test_search_does_not_report_no_match_when_the_board_failed(self):
+        source = (STATIC/"overview.js").read_text()
+        code = source[source.index("  function drawList(){"):]
+        code = code[:code.index("\n  }")+4]
+        out = self.run_module(("lang.js",), {}, """
+globalThis.document={documentElement:{lang:"en",classList:{remove(){}}}};
+const {tr,say}=await import("./lang.js");
+const space="map",query="x",titles={map:"Map"},summary={spaces:[]},groups=[],esc=x=>x,ago=()=>"";
+const lists={map:{stamp:"good",tasks:[]}};
+""" + code + """
+const good=drawList();
+lists.map={stamp:"bad",problem:"Board unreadable"};
+const failure=drawList();
+lists.map={stamp:"old",failed:"offline",tasks:[]};
+console.log(JSON.stringify({good,failure,old:drawList()}));
+""")
+        self.assertEqual(out["good"][0]["key"], "none")
+        self.assertEqual([p["key"] for p in out["failure"]], ["map/problem"])
+        self.assertEqual([p["key"] for p in out["old"]], ["map/failed"])
+
     def test_closed_project_discuss_does_not_render_or_throw(self):
         ultra = (STATIC/"ultra.js").read_text()
         funcs = "\n".join(extract_function(ultra, name) for name in ("decorateComposer", "prepare", "quote"))
@@ -124,7 +183,7 @@ globalThis.document={
   addEventListener:(k,fn,o)=>events.addEventListener(k,fn,o),
   dispatchEvent:e=>events.dispatchEvent(e),
 };
-const payload={at:NOW,working:1,spaces:[{space:"pixel",counts:{working:1}}],helpers:{
+const payload={at:NOW,working:1,agents:3,spaces:[{space:"pixel",counts:{working:1}}],helpers:{
   paint:{running:2,total:2,rows:[
     {title:"Helper one",since:NOW-30,sign:NOW-5,ended:null,tasks:[{id:"P6",title:"Hero"}]},
     {title:"Helper two",since:NOW-30,sign:NOW-5,ended:null,tasks:[{id:"P6",title:"Hero"},{id:"P7",title:"Map"}]}
@@ -138,9 +197,20 @@ const {helpersBox,startOverview}=await import("./overview.js");
 const ready=new Promise(done=>events.addEventListener("helpers",done,{once:true}));
 startOverview(()=>{});
 await ready;
-process.stdout.write(JSON.stringify({agent:helpersBox("paint",()=>""),controller:helpersBox("pixel",()=>"")})+"\\n",()=>process.exit(0));
+const agent=helpersBox("paint",()=>""),controller=helpersBox("pixel",()=>"");
+let redraws=0;
+events.addEventListener("helpers",()=>redraws++);
+globalThis.fetch=async()=>{throw new Error("offline");};
+const again=async()=>{events.dispatchEvent(new Event("visibilitychange"));await new Promise(done=>setTimeout(done,0));return [redraws,helpersBox("pixel",()=>"")!=="",nodes["#tasksCount"].textContent];};
+const lost=await again();
+Date.now=()=>(NOW+599)*1000;
+const late=await again();
+Date.now=()=>(NOW+601)*1000;
+const old=await again();
+process.stdout.write(JSON.stringify({agent,controller,lost,late,old})+"\\n",()=>process.exit(0));
 """,
         )
+        self.assertEqual((out["lost"], out["late"], out["old"]), ([0, True, 3], [0, True, 3], [1, False, "–"]))
         self.assertEqual(re.findall(r'data-go="([^"]+)"', out["agent"]), ["task/pixel/P6", "tasks/pixel"])
         self.assertEqual(re.findall(r'data-go="([^"]+)"', out["controller"]), ["task/pixel/P6"])
 

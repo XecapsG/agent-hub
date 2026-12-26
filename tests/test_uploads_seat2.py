@@ -1,4 +1,5 @@
 """Upload filename cleaning and saving."""
+import base64
 import io
 from pathlib import Path
 import tempfile
@@ -45,6 +46,23 @@ class UploadTests(unittest.TestCase):
             self.assertNotIn(row["name"], (".", ".."))
             self.assertFalse(row["name"].startswith("."))
             self.assertFalse(row["name"].endswith("."))
+
+    def test_shown_requires_dot_for_raster_extension(self):
+        png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        store = Store(root/"hub.sqlite3")
+        for name in ("png", "jpg", "jpeg", "webp", "PNG", "WEBP", ".png", ".jpg", ".jpeg", ".webp"):
+            row = uploads.save(store, "host", name, 10, io.BytesIO(b"hello text"))
+            with store.db() as db:
+                row = dict(db.execute("SELECT * FROM uploads WHERE id=?", (row["id"],)).fetchone())
+            self.assertEqual(uploads.shown(store, row), {"name": row["name"], "size": 10, "upload": True}, name)
+            stored, = uploads.pending(store, "host", [row["id"]])
+            self.assertEqual(uploads.content(store, stored), ("text/plain", b"hello text"), name)
+        pic = uploads.save(store, "host", "photo.png", len(png), io.BytesIO(png))
+        self.assertEqual(uploads.shown(store, pic), {"name": "photo.png", "size": len(png), "upload": True, "image": True, "width": 1, "height": 1})
+        for name in ("a.jpg", "b.JPEG", "c.webp"):
+            row = uploads.save(store, "host", name, 4, io.BytesIO(b"data"))
+            self.assertTrue(uploads.shown(store, row).get("image"), name)
 
 
 if __name__ == "__main__":

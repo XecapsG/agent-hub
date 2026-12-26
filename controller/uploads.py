@@ -6,12 +6,14 @@ unpacked, and a browser can never choose a path.
 """
 import hashlib
 import os
+from pathlib import Path
 import re
 import secrets
 import shutil
 import time
 import unicodedata
 
+from hub.files import opened
 from hub.store import Problem, require
 from . import media
 
@@ -121,14 +123,15 @@ def of(db, message):
 def shown(store, row):
     """This file as the page lists it. It never sees where the file lies."""
     info = {"name": row["name"], "size": row["size"], "upload": True}
-    if "."+row["name"].rpartition(".")[2].lower() not in media.RASTER:
+    _, dot, ext = row["name"].rpartition(".")
+    if not dot or "."+ext.lower() not in media.RASTER:
         return info
     try:
-        with path(store, row).open("rb") as f:
+        with opened(folder(store), Path(row["id"])/row["name"]) as f:
             return media.measured({**info, "image": True}, f.read(media.HEAD))
     except FileNotFoundError:
         return {**info, "image": True, "gone": True}
-    except OSError:
+    except (OSError, ValueError):
         return {**info, "image": True}
 
 
@@ -136,7 +139,12 @@ def content(store, row):
     """A bounded copy for the owner's own preview. Markup is only ever shown as text."""
     if row["size"] > media.MAX_FILE:
         raise Problem(413, "The file is on the server. It is over 8 MB, so it does not open on this page.")
-    data = path(store, row).read_bytes()
+    with opened(folder(store), Path(row["id"])/row["name"], media.MAX_FILE) as f:
+        data = f.read(media.MAX_FILE+1)
+    if len(data) > media.MAX_FILE:
+        raise Problem(413, "The file is on the server. It is over 8 MB, so it does not open on this page.")
+    if hashlib.sha256(data).hexdigest() != row["sha256"]:
+        raise ValueError("upload changed")
     kind = media.mime(data)
     if not kind:
         kind = "application/octet-stream"

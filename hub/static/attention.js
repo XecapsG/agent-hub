@@ -118,6 +118,7 @@ export function decisions(id,name,way,fill){
     if(!replacing)counts();
   }
   function reset(){
+    if(!entries.size && !groups.size)return;
     for(const group of groups.values())group.box.remove();
     entries.clear();
     groups.clear();

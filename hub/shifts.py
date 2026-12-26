@@ -11,7 +11,7 @@ import time
 from .closed import closed
 from .names import SETTINGS
 from .store import Problem, Store, require
-from .targets import BUILT_IN, TARGETS, agent
+from .targets import BUILT_IN, TARGETS, whose
 from .usage import cached, lasts
 
 NAMES = {"claude": "Claude", "codex": "Codex"}
@@ -36,9 +36,16 @@ class Relieved(Exception):
     """Somebody else is on duty now. Nothing was written."""
 
 
+def kept(target):
+    """Claude-only rules apply to every name of this folder, including closed projects."""
+    folder = target.folder.name
+    return target.id in KEPT or folder in KEPT or bool(KEPT and not whose(folder).isdisjoint(KEPT))
+
+
 def offered(seat):
-    """Which chats can change their duty: only where config/stand-in.json says what stays closed to Codex."""
-    return seat in TARGETS and seat not in KEPT and not agent(seat) and closed(seat) is not None
+    """Only listed projects that allow Codex can change duty."""
+    target = TARGETS.get(seat) if isinstance(seat, str) else None
+    return bool(target and target.kind != "agent" and not kept(target) and closed(seat) is not None)
 
 
 def able(store, seat):
@@ -117,10 +124,14 @@ def ask(store, actor, seat, holder, seen):
 
 # ---- what the page shows
 
+def until(reset):
+    return reset if type(reset) in (int, float) and 0 < reset <= 10**12 else None
+
+
 def refused(store, why, reset=None, now=None):
     """Claude was turned away, whatever the figures say. One account serves every chat, so one note is enough."""
     if why in REFUSALS:
-        store.cache_put(REFUSED, now or time.time(), {"why": REFUSALS[why], "reset": reset})
+        store.cache_put(REFUSED, now or time.time(), {"why": REFUSALS[why], "reset": until(reset)})
 
 
 def accepted(store):
@@ -129,15 +140,22 @@ def accepted(store):
         store.cache_put(REFUSED, time.time(), None)
 
 
+def limits(store, provider, now=None):
+    """The latest reading of an account. Claude's sessions write theirs straight to usage/claude with its true time."""
+    with store.db() as db:
+        return cached(db, now=now)["limits"].get(provider)
+
+
 def suggestion(store, now=None):
     """Why the owner may want Codex to stand in, or None. It is only ever shown."""
     now = now or time.time()
     at, note = store.cache(REFUSED)
-    if note and now-at < REMEMBER and not (note["reset"] and note["reset"] <= now):
-        return {"kind": note["why"], "reset": note["reset"], "at": at}
-    with store.db() as db:
-        account = cached(db)["limits"].get("claude")
-    if not account or account.get("unavailable") or now-account["at"] > 1800:
+    if isinstance(note, dict) and note.get("why") and now-at < REMEMBER:
+        reset = until(note.get("reset"))
+        if not (reset and reset <= now):
+            return {"kind": note["why"], "reset": reset, "at": at}
+    account = limits(store, "claude", now)
+    if not account or account.get("unavailable") or not -30 <= now-account["at"] <= 1800:
         return None
     low = [w for w in account["windows"] if 100-w["used"] < LOW and not (w.get("reset") and w["reset"]-now < SOON)]
     if not low:
@@ -164,8 +182,7 @@ def mark(store, seat):
 
 def quota(store, provider, now):
     """The tightest window of an account: what is left, when it renews, and how old the reading is."""
-    with store.db() as db:
-        account = cached(db)["limits"].get(provider)
+    account = limits(store, provider, now)
     if not account or not account["windows"]:
         return None
     active = [w for w in account["windows"] if not w.get("reset") or w["reset"] > now]

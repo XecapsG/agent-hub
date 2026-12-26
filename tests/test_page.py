@@ -278,6 +278,7 @@ export class El {
       p.childNodes.splice(i, 0, ...nodes);
     }
   }
+  contains(node) { for (let p = node; p; p = p.parentElement) if (p === this) return true; return false; }
   matches(sel) { return matchSelector(this, sel); }
   closest(sel) { for (let n = this; n; n = n.parentElement) if (n.matches(sel)) return n; return null; }
   querySelectorAll(sel) {
@@ -450,6 +451,53 @@ class PageTests(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
             return json.loads(done.stdout)
 
+    def test_quota_cards_drop_expired_percentages_even_on_an_open_page(self):
+        from hub.metering import parse_codex
+        week = parse_codex({"rateLimits": {"primary": {"windowDurationMins": 10080, "usedPercent": 87}}})[0]["label"]
+        out = self.run_js(
+            ["usage.js", "usage-sums.js", "ui.js", "lang.js"],
+            {"rules.js": "export const paintSessions=()=>{};", "load.js": "export const fillOf=()=>'';",
+             "targets.js": "export const targets=[{id:'host',title:'Host',kind:'controller'}];"},  # The public form of the page asks for it.
+            """
+            import {installGlobals} from "./dom.js";
+            const doc=installGlobals(),checks=[];
+            globalThis.setInterval=fn=>checks.push(fn);
+            let now=1000;
+            Date.now=()=>now*1000;
+            const {usagePage}=await import("./usage.js"),{tick}=await import("./ui.js");
+            const account=reset=>({at:900,windows:[{label:"Week",used:87,reset,until:reset}]});
+            const data={now,at:900,providers:{},accounts:{codex:"Codex",claude:"Claude","grok-xai":"Grok"},
+              sources:{},hours:{},minutes:{},hide:["deepseek"],
+              limits:{codex:account(1000),claude:account(1020),"grok-xai":account(1020)}};
+            data.limits.claude.windows[0]={...account(1020).windows[0],label:WEEK_LABEL,baseAt:-20000,baseUsed:10};
+            data.sources.claude={at:900,since:-18000,samples:3,totals:{Maps:17}};
+            data.hours.claude={Maps:[[0,17]]};
+            const root=usagePage(data,()=>{});
+            doc.body.append(root);
+            const read=()=>[...root.querySelectorAll(".quota-grid .quota")].map(el=>el.querySelector("b").textContent);
+            const forecast=()=>root.querySelector(".use-story").textContent.includes("13%");
+            const before=read(),was=forecast();
+            now=1020;tick();checks.forEach(fn=>fn());
+            console.log(JSON.stringify([before,read(),root.querySelectorAll(".grok-reading").length,was,forecast()]));
+            """.replace("WEEK_LABEL", json.dumps(week)),
+        )
+        self.assertEqual(out, [["—", "13%", "13%"], ["—", "—", "—"], 1, True, False])
+
+    def test_floating_chat_fits_between_landscape_insets(self):
+        measure = extract_function((STATIC/"floating.js").read_text(), "measureBars")
+        out = self.run_js([], {}, measure+"""
+          const GAP=10,BARS="",high=()=>390,seenAt=()=>[],document={body:{}},box={parentElement:document.body};
+          let innerWidth,inset;
+          const header={getBoundingClientRect:()=>({bottom:46,left:inset,right:innerWidth-inset,width:innerWidth-2*inset})};
+          const sizes=[[844,47],[932,59],[768,0],[1440,0],[2560,0]];
+          console.log(JSON.stringify(sizes.map(size=>{
+            [innerWidth,inset]=size;
+            const area=measureBars()();
+            return [area.left,area.left+area.width];
+          })));
+        """)
+        self.assertEqual(out, [[57, 787], [69, 863], [10, 758], [10, 1430], [10, 2550]])
+
     def test_conflicting_delivery_viewer_can_close(self):
         out = self.run_js(
             ["ultra-viewer.js", "lang.js", "ui.js"],
@@ -499,6 +547,28 @@ class PageTests(unittest.TestCase):
             "closedByBackdrop": True,
             "normalBackdropHandler": None,
         })
+
+    def test_lost_swipe_capture_releases_the_list_without_hiding_the_row(self):
+        out = self.run_js(["putaway.js"], {}, """
+import {pushable} from "./putaway.js";
+globalThis.addEventListener=globalThis.setTimeout=()=>{};
+const hooks={},busy=[],done=[];
+const row={isConnected:true,clientWidth:200,dataset:{key:"one",set:"first"},setPointerCapture(){},
+  classList:{add(){},remove(){}},style:{}};
+const child={closest:s=>s===".putaway"?row:null};
+pushable({addEventListener:(type,fn)=>hooks[type]=fn},{row:".putaway",busy:b=>busy.push(b),done:(k,id)=>done.push([k,id])});
+const fire=(type,target=child,clientX=0)=>hooks[type]?.({type,target,clientX,clientY:0,pointerId:1,isPrimary:true,button:0});
+fire("pointerdown");fire("pointermove",child,120);
+fire("lostpointercapture",child); // Implicit capture moves from the child to the row.
+const moving=row.style.transform;
+fire("lostpointercapture",row);
+const reset=[row.style.transform,row.style.opacity,busy.at(-1)];
+fire("pointerup",row);
+fire("pointerdown");fire("pointermove",child,120);fire("pointerup",row);
+console.log(JSON.stringify({busy,done,moving,reset}));
+""")
+        self.assertEqual(out, {"busy": [True, False, True, False], "done": [["one", "first"]],
+                               "moving": "translateX(120px)", "reset": ["", "", False]})
 
     def test_3d_model_rotates_with_touch_pointer_drag(self):
         out = self.run_js(
@@ -580,6 +650,65 @@ class PageTests(unittest.TestCase):
             "afterRelease": [0.5, 0.3],
         })
 
+    def test_thumbnail_recovers_when_the_body_breaks_after_headers(self):
+        out = self.run_js(["thumbs.js", "lang.js"], {}, r"""
+            import {installGlobals} from "./dom.js";
+            const doc=installGlobals(),watchers=[],errors=[];
+            process.on("unhandledRejection",e=>errors.push(e.message));
+            globalThis.IntersectionObserver=class{constructor(fn){watchers.push(fn);} observe(){} unobserve(){}};
+            globalThis.setTimeout=fn=>queueMicrotask(fn);
+            URL.createObjectURL=()=>"blob:ok";
+            const {thumbs}=await import("./thumbs.js");
+            let tries=0;
+            const ask=async()=>({ok:true,blob:async()=>{if(!tries++)throw Error("reset");return new Blob(["image"]);}});
+            const preview=thumbs(doc.body,ask),file={name:"a.png",id:"1"};
+            const tiny=preview.tiny(file,"x");
+            doc.body.append(tiny);
+            watchers[0]([{target:tiny,isIntersecting:true}]);
+            await new Promise(done=>setImmediate(done));
+            console.log(JSON.stringify({tries,url:preview.known(file),errors}));
+        """)
+        self.assertEqual(out, {"tries": 2, "url": "blob:ok", "errors": []})
+
+    def test_picture_marks_follow_the_set_on_screen(self):
+        put = extract_function((STATIC/"ultra.js").read_text(), "putAway")
+        out = self.run_js(["pictures.js", "lang.js"], {
+            "targets.js": 'export const targets=[{id:"host",title:"Host"}];',
+            "ui.js": 'export const ago=()=>"",when=()=>"",esc=String,api=(...args)=>globalThis.__api(...args);',
+            "shown.js": 'export const inChinese=()=>null,toRead=t=>t;',
+        }, """
+            import {installGlobals} from "./dom.js";
+            const doc=installGlobals(),frames=[],posts=[],seen=[];
+            globalThis.requestAnimationFrame=fn=>frames.push(fn);
+            const first={id:"s1",title:"One",rows:["Front"],columns:[{label:"Ref"}],cells:[[{width:1,height:1}]]};
+            const api=globalThis.__api=async (path,method,fields)=>{
+              if(method==="POST"){posts.push([path,fields]);return {};}
+              return path==="pictures/host"?{sets:[first]}:first;
+            };
+            const store={host:{pictures:first}},projects={host:"Host"},rail=()=>{},load=async()=>{};
+            let undo;
+            const toast=(_,fn)=>{undo=fn;};
+            const {tr}=await import("./lang.js");
+            async """+put+"""
+            const {picturesPage}=await import("./pictures.js");
+            const open=()=>picturesPage({space:"host",seen:id=>seen.push(id),
+              home:{away:()=>false,put:(away,id)=>putAway("host",away,id)}});
+            await open(); // This page lost a race and was never mounted.
+            const page=await open();doc.body.append(page);
+            for(const fn of frames)fn();
+            await Promise.resolve();
+            await page.querySelector(".picture-home").onclick();
+            store.host.pictures={id:"s2",away:true};
+            await undo();
+            await page.querySelector(".picture-home").onclick();
+            console.log(JSON.stringify({seen,posts,newAway:store.host.pictures.away}));
+        """)
+        self.assertEqual(out["seen"], ["s1"])
+        self.assertEqual(out["posts"][0], ["pictures/host/s1", {"seen": True}])
+        self.assertEqual(out["posts"][1], ["pictures/host/s1", {"away": True}])
+        self.assertTrue(all(path == "pictures/host/s1" for path, _ in out["posts"]))
+        self.assertTrue(out["newAway"])
+
     def test_enlarged_picture_viewer_shows_verdict_feedback(self):
         toast_fn = extract_function((STATIC/"ultra.js").read_text(), "toast")
         out = self.run_js(
@@ -593,10 +722,10 @@ class PageTests(unittest.TestCase):
             import {{dispatch, fakeTimers, installGlobals}} from "./dom.js";
             const timers = fakeTimers();
             const doc = installGlobals();
-            doc.body.innerHTML = '<dialog id="sheet"><div id="problem"></div></dialog><div id="toast" hidden><span></span><button id="undo" hidden></button></div>';
+            doc.body.innerHTML = '<dialog id="sheet"><div id="problem"></div></dialog><div id="toast" hidden><span></span><button id="undo" hidden></button></div><div id="toastLive" role="status"></div>';
             const $ = s => doc.querySelector(s), sheet = $("#sheet");
             const {{tr}} = await import("./lang.js");
-            let toastId;
+            let toastId,liveId;
             {toast_fn}
 
             const set = {{id: "s1", title: "Lighting", at: 1700000000, rows: ["Front"],

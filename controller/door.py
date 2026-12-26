@@ -151,7 +151,8 @@ class Body:
         try:
             there = devices.find(self.handler.door.store, devices.digest(self.handler.key))
         except sqlite3.Error:
-            raise Problem(503, BUSY) from None
+            extra = {"uncertain": False, "recorded": False} if urlsplit(self.handler.path).path == "/controller/consult" else {}
+            raise Problem(503, BUSY, **extra) from None
         if not there:
             raise Problem(401, devices.GONE)
         if not self.left:
@@ -184,11 +185,12 @@ class DeviceHandler(OwnerHandler):
         try:
             yield
         except Problem as exc:
-            self.reply(exc.status, {"error": str(exc)})
+            self.reply(exc.status, {"error": str(exc), **exc.extra})
         except (ValueError, RecursionError):
             self.reply(400, {"error": "Invalid input"})
         except sqlite3.Error:
-            self.reply(503, {"error": BUSY})
+            extra = {"uncertain": False, "recorded": False} if urlsplit(self.path).path == "/controller/consult" else {}
+            self.reply(503, {"error": BUSY, **extra})
 
     def place(self):
         """Refuses what did not come by way of the address in the settings, and what a page of somebody else has sent."""

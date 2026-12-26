@@ -185,7 +185,15 @@ setScreen(381,true);
 const phone381={faces:row.children.length,else:capsule.dataset.else};
 setScreen(380,true);
 const phone380={faces:row.children.length,else:capsule.dataset.else};
-console.log(JSON.stringify({phone375Waits,phone375Reports,phone375Fresh,desktop375,desktop350,phone381,phone380}));
+setScreen(760,true);
+sw.hideFaces(true);
+const tucked=capsule.dataset.else;
+info.weather={state:"idle",asks:0,reports:1,fresh:false};
+sw.paint();
+const tuckedNews=capsule.dataset.else;
+sw.hideFaces(false);
+const shownAgain=capsule.dataset.else;
+console.log(JSON.stringify({phone375Waits,phone375Reports,phone375Fresh,desktop375,desktop350,phone381,phone380,tucked,tuckedNews,shownAgain}));
 """
 
 ULTRA_RUN = """
@@ -202,14 +210,16 @@ const cut=head=>{
 const nodes=new Map();
 const node=sel=>{
   if(sel==="#modelStates"||sel==="#hubRoom small")return null;
-  if(!nodes.has(sel))nodes.set(sel,{innerHTML:"",textContent:"",title:"",hidden:false,classList:{toggle(){}},setAttribute(){},querySelectorAll:()=>[]});
+  if(!nodes.has(sel))nodes.set(sel,{innerHTML:"",textContent:"",title:"",hidden:false,classList:{toggle(){}},children:[],setAttribute(){},querySelectorAll:()=>[]});
   return nodes.get(sel);
 };
 let modalHtml="",controllerState="offline";
 const make=new Function("env",`
   const {Date,AbortSignal,document,$,fill,words,tr,say,esc,when,age,isOld,plan,grokPlan,money,prompted,permits,tabTitle,accounts,makers,scopes,projects,store,agentFor,controllerStatus,newSession,gathered,liveMark,statusText,agentText,switcher,modal,sheet,panel,post,checkProviders,face,empty,propose,askNew}=env;
   let dashboard=null,availability=null,space="host",undecided=0;
+  const drawn=new WeakMap();
   ${cut("function providerState(key){")}
+  const namedAs=(el,name)=>el.setAttribute("aria-label",name);
   ${cut("function status(){")}
   ${cut("async function chooseAgent(){")}
   return {set(d,a){dashboard=d;availability=a;},providerState,status,chooseAgent};
@@ -321,6 +331,16 @@ class PageTests(unittest.TestCase):
         self.assertEqual(out["desktop350"], {"faces": 0, "else": "waits"})
         self.assertEqual(out["phone381"], {"faces": 1, "else": ""})
         self.assertEqual(out["phone380"], {"faces": 0, "else": "waits"})
+        self.assertEqual((out["tucked"], out["tuckedNews"], out["shownAgain"]), ("waits", "new", ""))
+        self.assertIn("switcher.hideFaces(recent.contentRect.width===0)", (STATIC/"ultra.js").read_text())
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_monitor_stops_showing_the_temperature_after_a_minute(self):
+        at = 1700000000
+        sample = {"latest": {"at": at, "cpu_temp_c": 65}}
+        out = self.run_node({"ultra.js": STATIC/"ultra.js", "run.js": ULTRA_RUN,
+                             "data.json": json.dumps({"mode": "temps", "now": at+61, "noGpu": sample, "noCpuZeroGpu": sample})})
+        self.assertNotIn("65°", out["noGpu"])
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_missing_temperatures_show_dash(self):

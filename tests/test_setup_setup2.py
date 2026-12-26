@@ -2,6 +2,8 @@
 from contextlib import redirect_stdout
 import io
 import itertools
+import json
+import os
 from pathlib import Path
 import shlex
 import socket
@@ -215,6 +217,201 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(shlex.split(line.split("&&")[0]), ["cd", str(spaced)])
         self.assertIn("bin/hub serve", lines[0])
         self.assertIn("-m controller.desk host", lines[1])
+
+    def test_linked_binary_failing_under_service_path_is_blocked_and_warns(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        home, nvm_bin = tmp/"home", tmp/"nvm/bin"
+        local_bin = home/".local/bin"
+        local_bin.mkdir(parents=True)
+        nvm_bin.mkdir(parents=True)
+        interp = nvm_bin/"hub_test_nvm_node"
+        interp.write_text("#!/bin/sh\nexit 0\n")
+        interp.chmod(0o755)
+        for name in ("claude", "codex"):
+            target = nvm_bin/name
+            target.write_text("#!/usr/bin/env hub_test_nvm_node\n")
+            target.chmod(0o755)
+            (local_bin/name).symlink_to(target)
+
+        class FakeSocket:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def call(self, method, params):
+                return {"account": {"type": "chatgpt"}}
+
+        with patch.object(Path, "home", return_value=home), patch.dict(os.environ, {"PATH": f"{nvm_bin}:/usr/bin:/bin"}):
+            # In the user's shell PATH claude runs, but under seat@.service's restricted PATH it exits 127.
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                self.assertEqual(setup.connect(providers.BY_ID["claude"], services=True), "outside")
+            self.assertNotIn("✓ Claude", buf.getvalue())
+            self.assertIn("link node into ~/.local/bin", buf.getvalue())
+
+            # Without systemd, the chat runs in the user's terminal where nvm is on PATH.
+            buf_no = io.StringIO()
+            with redirect_stdout(buf_no):
+                self.assertEqual(setup.connect(providers.BY_ID["claude"], services=False), "ready")
+            self.assertIn("✓ Claude", buf_no.getvalue())
+
+            # Codex is also verified against the service PATH even when its app-server socket answers.
+            buf_codex = io.StringIO()
+            with patch.object(accounts, "connect", return_value=FakeSocket()), redirect_stdout(buf_codex):
+                self.assertEqual(setup.connect(providers.BY_ID["codex"], services=True), "outside")
+            self.assertNotIn("✓ Codex", buf_codex.getvalue())
+            self.assertIn("link node into ~/.local/bin", buf_codex.getvalue())
+
+            # Linking the interpreter into ~/.local/bin makes the service-PATH probe pass.
+            (local_bin/"hub_test_nvm_node").symlink_to(interp)
+            buf_ok = io.StringIO()
+            with redirect_stdout(buf_ok):
+                self.assertEqual(setup.connect(providers.BY_ID["claude"], services=True), "ready")
+            self.assertIn("✓ Claude", buf_ok.getvalue())
+
+    def test_setup_check_reports_service_path_issues_when_systemd_is_active(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        home = tmp/"home"
+        home.mkdir()
+        settings = tmp/"hub.json"
+        settings.write_text(json.dumps({"language": "English", "owners": ["me"], "sign_in": "device", "address": "http://127.0.0.1:8190"}))
+        outside = Path("/opt/nvm/versions/node/v22/bin/claude")
+        fake_stands = lambda row: ("ready", outside) if row.id == "claude" else ("missing", None)
+
+        with patch.object(setup, "SETTINGS", settings), patch.object(setup, "stands", side_effect=fake_stands):
+            buf_sys = io.StringIO()
+            with patch.object(setup, "computer", return_value=True), redirect_stdout(buf_sys):
+                setup.check()
+            self.assertNotIn("✓ Claude", buf_sys.getvalue())
+            self.assertIn("not in the PATH of the services", buf_sys.getvalue())
+            self.assertIn("link it into ~/.local/bin", buf_sys.getvalue())
+
+            buf_manual = io.StringIO()
+            with patch.object(setup, "computer", return_value=False), redirect_stdout(buf_manual):
+                setup.check()
+            self.assertIn("✓ Claude · can run your chats · ready", buf_manual.getvalue())
+            self.assertNotIn("link it into ~/.local/bin", buf_manual.getvalue())
+
+        linked = home/".local/bin/claude"
+        fake_linked = lambda row: ("ready", linked) if row.id == "claude" else ("missing", None)
+        with (patch.object(Path, "home", return_value=home), patch.object(setup, "SETTINGS", settings),
+              patch.object(setup, "stands", side_effect=fake_linked), patch.object(setup, "computer", return_value=True),
+              patch.object(accounts, "probe", return_value="Not confirmed")):
+            buf_node = io.StringIO()
+            with redirect_stdout(buf_node):
+                setup.check()
+            self.assertNotIn("✓ Claude", buf_node.getvalue())
+            self.assertIn("link node into ~/.local/bin", buf_node.getvalue())
+
+    def test_wsl_provider_lookup_ignores_windows_drive_shims(self):
+        empty = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        fake_bins = {"/mnt/c/Users/me/AppData/Roaming/npm": {"claude", "codex"}, "/mnt/d/tools": {"agy"},
+                     "/opt/linux/bin": {"codex"}, "/mnt/data/bin": {"grok"}}
+
+        def fake_which(name, path=None):
+            if path == "":
+                return None
+            dirs = (path if path is not None else os.environ.get("PATH", "")).split(os.pathsep)
+            for folder in dirs:
+                if name in fake_bins.get(folder, ()):
+                    return folder+"/"+name
+            return None
+
+        with patch.object(providers, "folders", return_value=[empty]), patch.object(providers.shutil, "which", side_effect=fake_which):
+            with patch.object(providers.platform, "release", return_value="5.15.153.1-microsoft-standard-WSL2"):
+                with patch.dict(os.environ, {"PATH": "/mnt/c/Users/me/AppData/Roaming/npm:/mnt/d/tools:/opt/linux/bin:/mnt/data/bin"}):
+                    self.assertIsNone(providers.find(providers.BY_ID["claude"]))
+                    self.assertIsNone(providers.find(providers.BY_ID["neon"]))
+                    self.assertEqual(providers.find(providers.BY_ID["codex"]), Path("/opt/linux/bin/codex"))
+                    self.assertEqual(providers.find(providers.BY_ID["grok"]), Path("/mnt/data/bin/grok"))
+                with patch.dict(os.environ, {"PATH": "/mnt/c/Users/me/AppData/Roaming/npm"}):
+                    self.assertIsNone(providers.find(providers.BY_ID["claude"]))
+                with patch.object(Path, "is_file", return_value=True), patch.object(providers.os, "access", return_value=True), \
+                     patch.object(Path, "resolve", return_value=Path("/mnt/c/npm/claude")), patch.dict(os.environ, {"PATH": ""}):
+                    self.assertIsNone(providers.find(providers.BY_ID["claude"]))
+            with patch.object(providers.platform, "release", return_value="6.8.0-generic"):
+                with patch.dict(os.environ, {"PATH": "/mnt/c/Users/me/AppData/Roaming/npm"}):
+                    self.assertEqual(providers.find(providers.BY_ID["claude"]), Path("/mnt/c/Users/me/AppData/Roaming/npm/claude"))
+
+    def test_service_path_check_catches_exit_1_and_rechecks_after_sign_in(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        home, nvm_bin, sys_bin = tmp/"home", tmp/"nvm/bin", tmp/"sys/bin"
+        local_bin = home/".local/bin"
+        for folder in (local_bin, nvm_bin, sys_bin):
+            folder.mkdir(parents=True)
+        flag = tmp/"signed_in"
+        nvm_node = nvm_bin/"hub_test_nvm_node"
+        nvm_node.write_text(f"#!/bin/sh\n[ -f {shlex.quote(str(flag))} ] && exit 0\nexit 1\n")
+        nvm_node.chmod(0o755)
+        # Older system node on the service PATH always crashes with exit 1.
+        sys_node = sys_bin/"hub_test_nvm_node"
+        sys_node.write_text("#!/bin/sh\nexit 1\n")
+        sys_node.chmod(0o755)
+        target = nvm_bin/"claude"
+        target.write_text("#!/usr/bin/env hub_test_nvm_node\n")
+        target.chmod(0o755)
+        (local_bin/"claude").symlink_to(target)
+        settings = tmp/"hub.json"
+        settings.write_text(json.dumps({"language": "English", "owners": ["me"], "sign_in": "device", "address": "http://127.0.0.1:8190"}))
+        restricted = f"{local_bin}:{sys_bin}:/usr/bin:/bin"
+
+        with (patch.object(Path, "home", return_value=home), patch.object(setup, "SETTINGS", settings),
+              patch.object(setup, "service_path", return_value=restricted),
+              patch.dict(os.environ, {"PATH": f"{nvm_bin}:{sys_bin}:/usr/bin:/bin"})):
+            # Already signed in: shell PATH exits 0 (ready), service PATH crashes with exit 1 (out).
+            flag.touch()
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                self.assertEqual(setup.connect(providers.BY_ID["claude"], services=True), "outside")
+            self.assertNotIn("✓ Claude", buf.getvalue())
+            self.assertIn("link node into ~/.local/bin", buf.getvalue())
+
+            buf_chk = io.StringIO()
+            with patch.object(setup, "computer", return_value=True), redirect_stdout(buf_chk):
+                setup.check()
+            self.assertNotIn("✓ Claude", buf_chk.getvalue())
+            self.assertIn("link node into ~/.local/bin", buf_chk.getvalue())
+
+            # Starts signed out, signs in during connect(), then must still be caught under service PATH.
+            flag.unlink()
+            buf_in = io.StringIO()
+            with patch.object(setup, "sign_in", side_effect=lambda row, prog: flag.touch()), redirect_stdout(buf_in):
+                self.assertEqual(setup.connect(providers.BY_ID["claude"], services=True), "outside")
+            self.assertNotIn("✓ Claude", buf_in.getvalue())
+            self.assertIn("link node into ~/.local/bin", buf_in.getvalue())
+
+    def test_single_provider_setup_checks_service_path_when_systemd_is_active(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        home, nvm_bin = tmp/"home", tmp/"nvm/bin"
+        local_bin = home/".local/bin"
+        local_bin.mkdir(parents=True)
+        nvm_bin.mkdir(parents=True)
+        interp = nvm_bin/"hub_test_nvm_node"
+        interp.write_text("#!/bin/sh\nexit 0\n")
+        interp.chmod(0o755)
+        target = nvm_bin/"claude"
+        target.write_text("#!/usr/bin/env hub_test_nvm_node\n")
+        target.chmod(0o755)
+        (local_bin/"claude").symlink_to(target)
+        settings = tmp/"hub.json"
+        settings.write_text(json.dumps({"language": "English", "owners": ["me"], "sign_in": "device", "address": "http://127.0.0.1:8190"}))
+
+        with (patch.object(Path, "home", return_value=home), patch.object(setup, "SETTINGS", settings),
+              patch.object(setup.sys, "stdin", SimpleNamespace(isatty=lambda: True)),
+              patch.dict(os.environ, {"PATH": f"{nvm_bin}:/usr/bin:/bin"})):
+            buf_sys = io.StringIO()
+            with patch.object(setup, "managed", return_value=True), redirect_stdout(buf_sys):
+                self.assertEqual(setup.main(["claude"]), 0)
+            self.assertNotIn("✓ Claude", buf_sys.getvalue())
+            self.assertIn("not in the PATH of the services", buf_sys.getvalue())
+            self.assertIn("link node into ~/.local/bin", buf_sys.getvalue())
+
+            buf_no = io.StringIO()
+            with patch.object(setup, "managed", return_value=False), redirect_stdout(buf_no):
+                self.assertEqual(setup.main(["claude"]), 0)
+            self.assertIn("✓ Claude · can run your chats · ready", buf_no.getvalue())
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from controller import hook, terminal
+from controller import desk, hook, seat, terminal
 from hub import contexts, engines
 from hub.store import Store
 
@@ -87,6 +87,26 @@ class TerminalTests(unittest.TestCase):
         add(204, [""])
         with patch.object(terminal, "PROC", proc), patch.object(terminal, "CLAUDE", link):
             self.assertEqual(sorted(term.windows()), [101, 102, 103, 104, 105, 106, 107, 108])
+
+    def test_terminal_start_sets_agy_file_token_storage_env(self):
+        seen = []
+
+        def fake_run(cmd, **kw):
+            seen.append((cmd, kw))
+            return SimpleNamespace(returncode=0, stdout="")
+
+        clean = {k: v for k, v in os.environ.items() if k != "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"}
+        clean["HUB_KEEP_ENV"] = "yes"
+        with patch.dict(os.environ, clean, clear=True), \
+             patch.object(seat, "pin", return_value=self.root/"seat/session"), \
+             patch.object(desk, "folder", return_value=self.root/"claude-projects"):
+            term = terminal.Terminal("host", self.store, run=fake_run)
+            with patch.object(term, "clear"):
+                term.start()
+        self.assertEqual(len(seen), 1)
+        self.assertIn("new-session", seen[0][0])
+        self.assertEqual(seen[0][1]["env"]["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"], "1")
+        self.assertEqual(seen[0][1]["env"]["HUB_KEEP_ENV"], "yes")
 
 
 if __name__ == "__main__":

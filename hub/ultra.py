@@ -28,6 +28,8 @@ def profile(store, actor, space, cards, now, action=None, lock=False):
             "version": 0, "frequency": 24, "last": now, "pins": [], "hidden": {}, "tools": [], "undo": {}}
         prefs.setdefault("kept", {})
         old = dump(prefs)
+        # Older versions left pinned cards in the last tidy-up.
+        prefs["undo"] = {uid: rev for uid, rev in prefs["undo"].items() if uid in prefs["hidden"]}
         if action is not None:
             require(set(action) == {"version", "op", "value"})
             if type(action["version"]) is not int or prefs["version"] != action["version"]:
@@ -43,8 +45,6 @@ def profile(store, actor, space, cards, now, action=None, lock=False):
                     values.remove(value)
                 else:
                     values.insert(0, value)
-                    if op == "pin":
-                        prefs["hidden"].pop(value, None)
             elif op in ("restore", "undo"):
                 keys = list(prefs["undo"]) if op == "undo" else [value]
                 for uid in keys:
@@ -179,18 +179,18 @@ def route(store, cfg, actor, method, path, body):
     if method == "GET" and path == "/api/ultra/host/dashboard":
         from .dashboard import web_dashboard
         from . import asks, reports
+        short = bool(body.get("short"))
         open_asks, unread = asks.waits(store, cfg), reports.unread(store)
-        result = {**web_dashboard(store, cfg, actor), "reports": sum(unread.values()), "asks": sum(open_asks.values()),
+        result = {**web_dashboard(store, cfg, actor, short=short), "reports": sum(unread.values()), "asks": sum(open_asks.values()),
                   "spaces": rooms(store, open_asks, unread)}
+        if short:
+            mark = deliveries.fingerprint(result)
+            return {"stamp": mark, "same": True} if body.get("have") == mark else {**result, "stamp": mark}
         for row in result["projects"]:
             row.pop("links", None)
             row.pop("hub_url", None)
             for proc in row.get("processes", []):
                 proc.pop("remote", None)
-        if body.get("short"):
-            # Only the pages of the host show these, and they ask for the whole. They are nine tenths of the answer.
-            del result["projects"]
-            result.get("hardware", {}).get("monitor", {}).pop("history", None)
         return result
     match = re.fullmatch(r"/api/ultra/([a-z0-9-]{1,24})/index(?:/([1-9][0-9]{0,6})/([a-f0-9]{64}))?", path)
     try:

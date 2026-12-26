@@ -5,7 +5,6 @@ project's board created the task. That link is by time only. A controller can co
 `bin/hub align`, and only this correction is stored. Messages come from the Hub's own chat log, the
 boards through the read-only collectors. No agent transcript is read.
 """
-from bisect import bisect_right
 from collections import defaultdict
 import json
 import re
@@ -64,23 +63,30 @@ def words(text):
 
 def linked(store, cfg, space, now):
     """Tasks by message id. None collects the tasks that no message explains."""
+    tasks = listed(store, cfg, space, now)
     with store.db() as db:
-        sent = db.execute("SELECT at,id FROM seat_messages WHERE seat=? AND role='owner' AND author IS NULL ORDER BY at,id", (space,)).fetchall()
         fixed = {r["task"]: r["message"] for r in db.execute("SELECT task,message FROM task_origins WHERE space=?", (space,))}
         # The host's list also notes a later message about a task that belongs to an earlier one.
         later = db.execute("SELECT DISTINCT message,todo FROM todo_log WHERE message IS NOT NULL AND todo IS NOT NULL").fetchall() if space == "host" else ()
-    times, placed = [row["at"] for row in sent], defaultdict(list)
-    tasks = listed(store, cfg, space, now)
+        # Look up only the times the board needs, newest id first when two messages share a time.
+        sent = {}
+        for task in tasks:
+            at = task["created"]
+            if space != "host" and at and at not in sent and task["id"] not in fixed:
+                row = db.execute("SELECT id FROM seat_messages WHERE seat=? AND role='owner' AND author IS NULL "
+                                 "AND at<=? ORDER BY at DESC,id DESC LIMIT 1", (space, at)).fetchone()
+                sent[at] = row and row["id"]
+    placed = defaultdict(list)
     if space == "host":
         plans = {t["id"]: t for t in tasks}
         tasks = [plans.get(i) or {"id": i, "title": i, "created": None} for i in fixed]
     for task in tasks:
         task["confirmed"] = task["id"] in fixed
-        before = bisect_right(times, task["created"]) if task["created"] else 0
-        placed[fixed[task["id"]] if task["confirmed"] else sent[before-1]["id"] if before else None].append(task)
+        placed[fixed.get(task["id"], sent.get(task["created"]))].append(task)
     known = {t["id"]: t for t in tasks}
     for row in later:
-        task = known.get(f"T{row['todo']}")
+        tid = f"T{row['todo']}"
+        task = known.get(tid) or (plans.get(tid) and {**plans[tid], "confirmed": True})
         if task and task not in placed[row["message"]]:
             placed[row["message"]].append(task)
     return placed
@@ -91,7 +97,8 @@ def messages(store, space, before, size):
     log = Log(store, space)
     rows = log.rows("m.role='owner' AND m.author IS NULL AND m.id<?", (before or 1 << 62,), "DESC", size+1)
     with store.db() as db:
-        notes = {r["message"]: r["understood"] for r in db.execute("SELECT * FROM message_notes")}
+        ids = [row["id"] for row in rows[:size]]
+        notes = {r["message"]: r["understood"] for r in db.execute(f"SELECT message,understood FROM message_notes WHERE message IN ({','.join('?'*len(ids))})", ids)}
     items = []
     for row in rows[:size]:
         shown = log.view(row)["messages"][0]

@@ -69,24 +69,26 @@ export const quiet=new Promise(done=>{
   look();
 });
 // A phone in a mobile or slow network leaves them out, unless the owner asks for them on this device. An iPhone does not tell its
-// network, so what the page itself has loaded is the measure: at least ENOUGH bytes at FAST bytes in a millisecond, and an answer within NEAR.
+// network. Check response time there, and throughput only when enough bytes came over the network.
 const link=navigator.connection,ASKED=root.dataset.hub+"-films",ENOUGH=20000,FAST=1000,NEAR=120,changed=[];
-let slow,asked=false;
+let slow,since=0,asked=false;
 try{asked=!!localStorage.getItem(ASKED);}catch{/* Private window. */}
 function measured(){
   const parts=[...performance.getEntriesByType("navigation"),...performance.getEntriesByType("resource")]
-    .filter(r=>r.transferSize&&r.responseStart&&!/\/(films|controller)\//.test(r.name)).sort((a,b)=>a.responseStart-b.responseStart);
+    .filter(r=>r.transferSize&&r.responseStart&&(r.startTime??0)>=since&&!/\/(films|controller)\//.test(r.name)).sort((a,b)=>a.responseStart-b.responseStart);
+  if(!parts.length)return since?undefined:false;
   let bytes=0,busy=0,end=0;
   for(const r of parts){
     bytes+=r.encodedBodySize;
     busy+=Math.max(0,r.responseEnd-Math.max(end,r.responseStart));
     end=Math.max(end,r.responseEnd);
   }
-  return bytes<ENOUGH||bytes<busy*FAST||Math.min(...parts.map(r=>r.responseStart-r.requestStart))>NEAR;
+  return bytes>=ENOUGH&&bytes<busy*FAST||Math.min(...parts.map(r=>r.responseStart-r.requestStart))>NEAR;
 }
 export const small=()=>touch.matches||!!link?.saveData;
-// Only right after `quiet`: the first answer counts for as long as the page is open.
-export const sparing=()=>!asked&&small()&&(!!link?.saveData||link?.type==="cellular"||/[23]g/.test(link?.effectiveType)||(slow??=measured()));
+const fast=()=>(link?.type==="wifi"||link?.type==="ethernet")&&(link.downlink==null||link.downlink>=5);
+// Only right after `quiet`: measured once per network.
+export const sparing=()=>!asked&&small()&&(!!link?.saveData||link?.type==="cellular"||/[23]g/.test(link?.effectiveType)||link?.downlink!=null&&link.downlink<5||!fast()&&(slow??=measured())===true);
 export const wantsFilms=()=>asked;
 export const onFilms=fn=>changed.push(fn);
 const films=()=>{for(const fn of changed)fn();};
@@ -95,4 +97,4 @@ export function askFilms(on){
   try{localStorage.setItem(ASKED,on?"1":"");}catch{/* As above. */}
   films();
 }
-link?.addEventListener?.("change",films);
+link?.addEventListener?.("change",()=>{slow=undefined;since=performance.now();films();});

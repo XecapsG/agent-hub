@@ -29,17 +29,17 @@ class MobileTests(unittest.TestCase):
         files = {
             "brief.js": (STATIC/"brief.js").read_text(),
             "lang.js": 'export const english=true,tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b),say=x=>String(x||""),starter=s=>s,many=(n,a,b)=>n===1?a:b,large=n=>String(n);',
-            "ui.js": 'let next;export const api=p=>p.endsWith("/export")?new Promise((ok,no)=>{next={ok,no};}):Promise.resolve({space:"host",brief:null,lines:{now:"",next:"",from:""},questions:{total:0,items:[]},running:"ok",behind:false,at:1,work:{total:0},reports:[],answers:[],quota:{},git:{folder:"x"},session:{model:"m",effort:"low"},versions:[]});export const settle=(ok,v)=>ok?next.ok(v):next.no(v);export const ago=()=>"1m",esc=s=>String(s),reading=(a,t)=>t,when=()=>"now";',
+            "ui.js": 'let next;export const scrollStrip=()=>{};export const api=p=>p.endsWith("/export")?new Promise((ok,no)=>{next={ok,no};}):Promise.resolve({space:"host",brief:null,lines:{now:"",next:"",from:""},questions:{total:0,items:[]},running:"ok",behind:false,at:1,work:{total:0},reports:[],answers:[],quota:{},git:{folder:"x"},session:{model:"m",effort:"low"},versions:[]});export const settle=(ok,v)=>ok?next.ok(v):next.no(v);export const ago=()=>"1m",esc=s=>String(s),reading=(a,t)=>t,when=()=>"now";',
             "floating.js": 'export const sayThis=()=>"";',
             "reports.js": 'export const reportLinks=()=>"";',
-            "targets.js": 'export const providers=[];',
+            "targets.js": 'export const targets=[],providers=[];',
             "shown.js": 'export const toRead=s=>String(s||"");',
         }
         main = """
         let click, gesture = false, writeInGesture = false, writeCount = 0, writeTextCount = 0, copied = "", fallback = "";
         const toasts = [];
         globalThis.document = {
-          createElement: () => ({className: "", innerHTML: "", addEventListener(k, fn){ if (k === "click") click = fn; }})
+          createElement: () => ({className: "", innerHTML: "", querySelector:()=>null, addEventListener(k, fn){ if (k === "click") click = fn; }})
         };
         globalThis.ClipboardItem = class { constructor(data){ this.data = data; } };
         Object.defineProperty(globalThis, "navigator", {configurable: true, writable: true, value: {
@@ -341,18 +341,357 @@ class MobileTests(unittest.TestCase):
         win.dispatchEvent(new Event("pagehide"));
         const hideAfter = {current: v4.current(), stopped: lastTrack.stopped > 0, closed: lastContext.closed, pressed: mic4.attrs["aria-pressed"]};
 
-        console.log(JSON.stringify({bgImmediate, bgAfter, unaffectedByOldTrack, intImmediate, intAfter, endImmediate, endAfter, hideAfter}));
+        // The tablet app pauses even with a mouse and even before the document becomes hidden.
+        navigator.userAgent="Android AgentHubAndroid/1.0.0";
+        globalThis.matchMedia=()=>({matches:false});
+        const tablet=await import("./dictation.js?tablet");
+        const voice=tablet.dictation({text:makeText(),mic:makeMic(),hint(){},controls(){},post,ticket:()=>"test"});
+        await voice.start();
+        doc.dispatchEvent(new Event("hubpause"));
+        const paused=lastTrack.stopped>0&&lastContext.closed;
+        await voice.stop();
+        await voice.start();
+        voice.stop();
+        doc.hidden=true;
+        doc.dispatchEvent(new Event("visibilitychange"));
+        const stopped=lastTrack.stopped>0&&lastContext.closed;
+        await voice.stop();
+
+        let asked=0;
+        doc.hidden=false;
+        localStorage.getItem=()=>"remembered";
+        navigator.mediaDevices.getUserMedia=async()=>{asked++;throw new DOMException("denied","NotAllowedError");};
+        await voice.start();
+        const denied=asked===1&&!voice.current()&&lastContext.closed;
+        console.log(JSON.stringify({bgImmediate, bgAfter, unaffectedByOldTrack, intImmediate, intAfter, endImmediate, endAfter, hideAfter, paused, stopped, denied}));
         process.exit(0);
         """
         out = self.run_node(files, main)
         self.assertEqual(out["bgImmediate"], {"stopped": True, "closed": True})
         self.assertEqual(out["bgAfter"], {"current": False, "pressed": "false", "text": "Hello", "focused": 0})
         self.assertTrue(out["unaffectedByOldTrack"])
+        self.assertTrue(out["paused"] and out["stopped"])
+        self.assertTrue(out["denied"])
         self.assertEqual(out["intImmediate"], {"stopped": True, "closed": True})
         self.assertEqual(out["intAfter"], {"current": False, "pressed": "false", "label": "Voice input"})
         self.assertEqual(out["endImmediate"], {"closed": True})
         self.assertEqual(out["endAfter"], {"current": False, "pressed": "false"})
         self.assertEqual(out["hideAfter"], {"current": False, "stopped": True, "closed": True, "pressed": "false"})
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_dictation_wakes_audio_in_click_and_recovers_from_interrupted_or_hung_resume(self):
+        files = {
+            "dictation.js": (STATIC/"dictation.js").read_text(),
+            "lang.js": 'export const tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b),say=x=>String(x||""),phrases={picture:"Picture “"};',
+            "hearing.js": "export const better=()=>true;",
+            "prompts.js": 'export const state=()=>"off",off=()=>false,chinese=()=>false,english=async s=>s,tongueOf=()=>null;',
+            "shown.js": "export const chineseView=false;",
+        }
+        main = r"""
+        process.on("unhandledRejection", err => { throw err; });
+        let now = 0, nextId = 1, mode = "gesture", gesture = false, lastContext, lastTrack;
+        const timers = new Map(), reports = [];
+        Date.now = () => now;
+        globalThis.setTimeout = (fn, ms = 0, ...args) => { const id = nextId++; timers.set(id, {at: now + Number(ms), fn, args}); return id; };
+        globalThis.clearTimeout = id => { timers.delete(id); };
+        if (globalThis.AbortSignal) Object.defineProperty(AbortSignal, "timeout", {configurable: true, writable: true, value: () => new AbortController().signal});
+        const flush = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
+        const advance = async ms => {
+          const target = now + ms;
+          for (;;) {
+            let pick = null;
+            for (const [id, t] of timers) if (t.at <= target && (!pick || t.at < pick.t.at)) pick = {id, t};
+            if (!pick) break;
+            timers.delete(pick.id);
+            now = Math.max(now, pick.t.at);
+            pick.t.fn(...pick.t.args);
+            await flush();
+          }
+          now = target;
+          await flush();
+        };
+        const win = new EventTarget();
+        globalThis.matchMedia = () => ({matches: true});
+        globalThis.addEventListener = win.addEventListener.bind(win);
+        globalThis.removeEventListener = win.removeEventListener.bind(win);
+        globalThis.window = globalThis;
+        globalThis.document = Object.assign(new EventTarget(), {hidden: false, documentElement: {dataset: {hub: "test"}}, hasFocus: () => true});
+        globalThis.localStorage = {getItem: () => null, setItem() {}};
+        globalThis.AudioContext = class extends EventTarget {
+          constructor() {
+            super();
+            this.sampleRate = 16000;
+            this.state = mode === "interrupted" ? "interrupted" : "suspended";
+            this.closed = false;
+            this.pending = [];
+            this.destination = {};
+            this.audioWorklet = {addModule: async () => {}};
+            lastContext = this;
+          }
+          resume() {
+            if (this.state === "running") return Promise.resolve();
+            if ((mode === "gesture" || mode === "resuspend") && gesture) { this.state = "running"; return Promise.resolve(); }
+            return new Promise((_, reject) => { this.pending.push(reject); });
+          }
+          async close() {
+            this.closed = true;
+            this.state = "closed";
+            for (const reject of this.pending.splice(0)) reject(new DOMException("closed", "InvalidStateError"));
+          }
+          createMediaStreamSource() { return {connect: n => n}; }
+        };
+        globalThis.AudioWorkletNode = class {
+          constructor() { this.port = {onmessage: null}; }
+          connect() {}
+          disconnect() {}
+        };
+        globalThis.OfflineAudioContext = class {
+          constructor(ch, len) { this.len = len; this.destination = {}; }
+          createBuffer() { return {copyToChannel() {}}; }
+          createBufferSource() { return {connect() {}, start() {}}; }
+          async startRendering() { return {getChannelData: () => new Float32Array(this.len)}; }
+        };
+        Object.defineProperty(globalThis, "navigator", {configurable: true, writable: true, value: {
+          userAgent: "iPhone", platform: "iPhone", maxTouchPoints: 5,
+          mediaDevices: {
+            async getUserMedia() {
+              if (mode === "resuspend") lastContext.state = "suspended";
+              const track = Object.assign(new EventTarget(), {
+                label: "Phone Mic", readyState: "live", muted: false, stopped: 0,
+                stop() { this.stopped++; this.readyState = "ended"; },
+                getSettings: () => ({groupId: "g1"})
+              });
+              lastTrack = track;
+              return {getTracks: () => [track], getAudioTracks: () => [track]};
+            },
+            enumerateDevices: async () => []
+          }
+        }});
+        const {dictation} = await import("./dictation.js");
+        const make = () => {
+          const text = Object.assign(new EventTarget(), {value: "", selectionStart: 0, selectionEnd: 0, maxLength: 4000, isConnected: true, focus() {}, setRangeText() {}});
+          const mic = {attrs: {}, span: {textContent: ""}, style: {setProperty(){}, removeProperty(){}}, querySelector() { return this.span; }, setAttribute(k, v) { this.attrs[k] = v; }};
+          const hints = [], controlStates = [];
+          const post = async (_url, body) => { if (body.report) reports.push(body.report); return {ok: true, status: 200, json: async () => ({})}; };
+          const voice = dictation({text, mic, hint: m => hints.push(m), controls: () => controlStates.push({current: voice.current(), listening: voice.listening()}), post, ticket: () => "t1", renew: async () => {}, about: "host"});
+          return {voice, mic, hints, controlStates};
+        };
+
+        // 1. First-time grant: resume() works only inside the synchronous click; after await it would hang.
+        mode = "gesture";
+        const c1 = make();
+        gesture = true;
+        const p1 = c1.voice.start();
+        gesture = false;
+        await flush();
+        const gestureStarted = {current: c1.voice.current(), listening: c1.voice.listening(), label: c1.mic.span.textContent};
+        await c1.voice.stop(true);
+        await p1;
+
+        // 2. Context already interrupted when start() runs stops immediately instead of hanging in resume().
+        mode = "interrupted";
+        const c2 = make();
+        gesture = true;
+        const p2 = c2.voice.start();
+        gesture = false;
+        await flush();
+        await p2;
+        const interrupted = {current: c2.voice.current(), listening: c2.voice.listening(), stopped: lastTrack.stopped > 0, closed: lastContext.closed, label: c2.mic.span.textContent, pressed: c2.mic.attrs["aria-pressed"], lastControl: c2.controlStates.at(-1), timers: timers.size};
+
+        // 3. Context re-suspended during permission prompt with a hung WebKit resume() times out and releases the mic.
+        mode = "resuspend";
+        const c3 = make();
+        gesture = true;
+        const p3 = c3.voice.start();
+        gesture = false;
+        await flush();
+        const beforeTimeout = {current: c3.voice.current(), listening: c3.voice.listening()};
+        await advance(3999);
+        const justBefore = {current: c3.voice.current(), listening: c3.voice.listening()};
+        await advance(1);
+        await p3;
+        const afterTimeout = {current: c3.voice.current(), listening: c3.voice.listening(), stopped: lastTrack.stopped > 0, closed: lastContext.closed, label: c3.mic.span.textContent, pressed: c3.mic.attrs["aria-pressed"], hint: c3.hints.at(-1), outcome: reports.at(-1)?.outcome, lastControl: c3.controlStates.at(-1), timers: timers.size};
+
+        // 4. Cancelling while resume() is hung releases the mic and clears the timeout immediately.
+        mode = "hang";
+        const c4 = make();
+        const p4 = c4.voice.start();
+        await flush();
+        const stopped4 = await c4.voice.stop();
+        await p4;
+        const afterCancel = {stopped4, current: c4.voice.current(), stopped: lastTrack.stopped > 0, closed: lastContext.closed, timers: timers.size};
+
+        console.log(JSON.stringify({gestureStarted, interrupted, beforeTimeout, justBefore, afterTimeout, afterCancel}));
+        process.exit(0);
+        """
+        out = self.run_node(files, main)
+        self.assertEqual(out["gestureStarted"], {"current": True, "listening": True, "label": "Stop recording"})
+        self.assertEqual(out["interrupted"], {"current": False, "listening": False, "stopped": True, "closed": True, "label": "Voice input", "pressed": "false", "lastControl": {"current": False, "listening": False}, "timers": 0})
+        self.assertEqual(out["beforeTimeout"], {"current": True, "listening": False})
+        self.assertEqual(out["justBefore"], {"current": True, "listening": False})
+        self.assertEqual(out["afterTimeout"], {"current": False, "listening": False, "stopped": True, "closed": True, "label": "Voice input", "pressed": "false", "hint": "The microphone did not start. Please try again.", "outcome": "microphone-TimeoutError", "lastControl": {"current": False, "listening": False}, "timers": 0})
+        self.assertEqual(out["afterCancel"], {"stopped4": False, "current": False, "stopped": True, "closed": True, "timers": 0})
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_dictation_survives_phone_lock_after_stop_or_send(self):
+        files = {
+            "dictation.js": (STATIC/"dictation.js").read_text(),
+            "lang.js": 'export const tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b),say=x=>String(x||""),phrases={picture:"Picture “"};',
+            "hearing.js": "export const better=()=>true;",
+            "prompts.js": 'export const state=()=>"off",off=()=>false,chinese=()=>false,english=async s=>s,tongueOf=()=>null;',
+            "shown.js": "export const chineseView=false;",
+        }
+        main = r"""
+        process.on("unhandledRejection", err => { throw err; });
+        let now = 0, nextId = 1, coarse = true, lastNode;
+        const timers = new Map();
+        Date.now = () => now;
+        globalThis.setTimeout = (fn, ms = 0, ...args) => { const id = nextId++; timers.set(id, {at: now + Number(ms), fn, args}); return id; };
+        globalThis.clearTimeout = id => { timers.delete(id); };
+        if (globalThis.AbortSignal) Object.defineProperty(AbortSignal, "timeout", {configurable: true, writable: true, value: () => new AbortController().signal});
+        const flush = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
+        const advance = async ms => {
+          const target = now + ms;
+          for (;;) {
+            let pick = null;
+            for (const [id, t] of timers) if (t.at <= target && (!pick || t.at < pick.t.at)) pick = {id, t};
+            if (!pick) break;
+            timers.delete(pick.id);
+            now = Math.max(now, pick.t.at);
+            pick.t.fn(...pick.t.args);
+            await flush();
+          }
+          now = target;
+          await flush();
+        };
+        const win = new EventTarget();
+        globalThis.matchMedia = () => ({matches: coarse});
+        globalThis.addEventListener = win.addEventListener.bind(win);
+        globalThis.removeEventListener = win.removeEventListener.bind(win);
+        globalThis.window = globalThis;
+        const doc = Object.assign(new EventTarget(), {hidden: false, documentElement: {dataset: {hub: "test"}}, hasFocus: () => true});
+        globalThis.document = doc;
+        globalThis.localStorage = {getItem: () => null, setItem() {}};
+        globalThis.AudioContext = class extends EventTarget {
+          constructor() { super(); this.sampleRate = 16000; this.state = "running"; this.destination = {}; this.audioWorklet = {addModule: async () => {}}; }
+          async resume() { this.state = "running"; }
+          async close() { this.state = "closed"; }
+          createMediaStreamSource() { return {connect: n => n}; }
+        };
+        globalThis.AudioWorkletNode = class {
+          constructor() { this.port = {onmessage: null}; lastNode = this; }
+          connect() {}
+          disconnect() {}
+        };
+        globalThis.OfflineAudioContext = class {
+          constructor(ch, len) { this.len = len; this.destination = {}; }
+          createBuffer() { return {copyToChannel() {}}; }
+          createBufferSource() { return {connect() {}, start() {}}; }
+          async startRendering() { return {getChannelData: () => new Float32Array(this.len)}; }
+        };
+        Object.defineProperty(globalThis, "navigator", {configurable: true, writable: true, value: {
+          userAgent: "iPhone", platform: "iPhone", maxTouchPoints: 5,
+          mediaDevices: {
+            async getUserMedia() {
+              const track = Object.assign(new EventTarget(), {
+                label: "Phone Mic", readyState: "live", muted: false,
+                stop() { this.readyState = "ended"; },
+                getSettings: () => ({groupId: "g1"})
+              });
+              return {getTracks: () => [track], getAudioTracks: () => [track]};
+            },
+            enumerateDevices: async () => []
+          }
+        }});
+        const {dictation} = await import("./dictation.js");
+        const feed = (n, v) => { for (let i = 0; i < n; i++) lastNode.port.onmessage({data: new Float32Array(2048).fill(v)}); };
+        const make = () => {
+          const text = Object.assign(new EventTarget(), {
+            value: "", selectionStart: 0, selectionEnd: 0, maxLength: 4000, isConnected: true, focus() {},
+            setRangeText(s, a, b) { this.value = this.value.slice(0, a) + s + this.value.slice(b); this.selectionStart = this.selectionEnd = a + s.length; }
+          });
+          const mic = {attrs: {}, span: {textContent: ""}, style: {setProperty(){}, removeProperty(){}}, querySelector() { return this.span; }, setAttribute(k, v) { this.attrs[k] = v; }};
+          const hints = [], requests = [];
+          const post = (_url, body, signal) => {
+            if (body.report) return Promise.resolve({ok: true, status: 200, json: async () => ({})});
+            if (signal?.aborted) return Promise.reject(new DOMException("aborted", "AbortError"));
+            let resolve, reject;
+            const entry = {aborted: false, ok: words => resolve({ok: true, status: 200, json: async () => ({text: words})}), fail: err => reject(err)};
+            const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+            signal?.addEventListener("abort", () => { entry.aborted = true; reject(new DOMException("aborted", "AbortError")); });
+            requests.push(entry);
+            return promise;
+          };
+          const voice = dictation({text, mic, hint: m => hints.push(m), controls() {}, post, ticket: () => "t1", renew: async () => {}, about: "host"});
+          return {text, voice, hints, requests};
+        };
+
+        // 1. iPhone locked for >20s after Stop/Send while final recognition drops in the background: waking resets the 20s limit and keeps the final sentence.
+        coarse = true;
+        const s1 = make();
+        await s1.voice.start();
+        feed(5, 0.2);
+        const done1 = s1.voice.stop();
+        await advance(250);
+        await advance(1000);
+        doc.hidden = true;
+        doc.dispatchEvent(new Event("visibilitychange"));
+        s1.requests[0].fail(new TypeError("network dropped"));
+        await flush();
+        // Phone sleeps 25s (timers frozen), then unlocks and overdue timers fire.
+        now += 25000;
+        doc.hidden = false;
+        doc.dispatchEvent(new Event("visibilitychange"));
+        await advance(0);
+        const awakeAfterSleep = {current: s1.voice.current(), calls: s1.requests.length, aborted: s1.requests[1]?.aborted ?? true};
+        s1.requests[1].ok("Last spoken sentence.");
+        await flush();
+        const afterWake = {ok: await done1, current: s1.voice.current(), text: s1.text.value};
+
+        // 2. After waking from sleep, staying hung for a full 20s while awake still times out.
+        const s2 = make();
+        await s2.voice.start();
+        feed(5, 0.2);
+        const done2 = s2.voice.stop();
+        await advance(250);
+        await advance(1000);
+        doc.hidden = true;
+        doc.dispatchEvent(new Event("visibilitychange"));
+        now += 25000;
+        doc.hidden = false;
+        doc.dispatchEvent(new Event("visibilitychange"));
+        await advance(0);
+        await advance(19999);
+        const stillWaiting = {current: s2.voice.current(), aborted: s2.requests[0].aborted};
+        await advance(1);
+        const timedOut = {ok: await done2, current: s2.voice.current(), aborted: s2.requests[0].aborted, hint: s2.hints.at(-1)};
+
+        // 3. Desktop tab hidden for >20s after Stop also preserves the final sentence on return.
+        coarse = false;
+        const s3 = make();
+        await s3.voice.start();
+        feed(5, 0.2);
+        const done3 = s3.voice.stop();
+        await advance(250);
+        doc.hidden = true;
+        doc.dispatchEvent(new Event("visibilitychange"));
+        now += 25000;
+        doc.hidden = false;
+        doc.dispatchEvent(new Event("visibilitychange"));
+        await advance(0);
+        s3.requests[0].ok("Desktop last sentence.");
+        await flush();
+        const desktop = {ok: await done3, current: s3.voice.current(), text: s3.text.value};
+
+        console.log(JSON.stringify({awakeAfterSleep, afterWake, stillWaiting, timedOut, desktop}));
+        process.exit(0);
+        """
+        out = self.run_node(files, main)
+        self.assertEqual(out["awakeAfterSleep"], {"current": True, "calls": 2, "aborted": False})
+        self.assertEqual(out["afterWake"], {"ok": True, "current": False, "text": "Last spoken sentence."})
+        self.assertEqual(out["stillWaiting"], {"current": True, "aborted": False})
+        self.assertEqual(out["timedOut"], {"ok": False, "current": False, "aborted": True, "hint": "Recognition took too long. Please check the text so far."})
+        self.assertEqual(out["desktop"], {"ok": True, "current": False, "text": "Desktop last sentence."})
 
     def test_login_page_uses_dynamic_viewport_height(self):
         base, login = (STATIC/"403.css").read_text(), (STATIC/"login.css").read_text()

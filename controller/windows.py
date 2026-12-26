@@ -4,11 +4,13 @@ from fnmatch import fnmatchcase
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import time
 
-from hub.targets import ROWS, told
+from hub.closed import node_program
+from hub.targets import BUILT_IN, ROWS, told
 from .targets import STUDIOS
 from .transport import Refused, connect
 
@@ -147,26 +149,39 @@ def closed_options(project, folder):
     """A start for a worker that reads the project without its keys, writes only into its own folder and sees nothing else of this
     computer. Codex's plain `workspace-write` limits writing and network, never reading. A profile only counts without `sandbox`,
     so give the same options, and no sandbox, again when the session is resumed."""
-    root = STUDIOS[project][0]
+    root = root_of(project)
     names, paths = own_list(root) or ((), ())
     folder = own_folder(root, folder, names, paths)
     closed = shut(root, folder, [*keys(root, folder, names), *paths])
     home = Path.home()
     programs = [home/".codex/packages", home/".local/lib/node_modules/@openai", home/".local/bin"]
     if (node := shutil.which("node")) and not (node := Path(node).resolve()).is_relative_to("/usr"):
-        programs.append(node.parents[1])
+        programs.append(node_program(node))
     rows = {":minimal": "read", **{str(path): "read" for path in (*programs, root) if path.exists()}, str(folder): "write", **dict.fromkeys(closed, "deny")}
-    return {"permissions": PROFILE, "approvalsReviewer": "auto_review", "approvalPolicy": "on-request",
-            "config": {"default_permissions": PROFILE, "permissions": {PROFILE: {"filesystem": rows, "network": {"enabled": False}}}}}
+    return {"permissions": PROFILE, "approvalPolicy": "never",
+            "config": {"default_permissions": PROFILE, "permissions": {PROFILE: {"filesystem": rows, "network": {"enabled": False}}}, **no_tools()}}
+
+
+def no_tools():
+    """Tool servers, plugins and browsers run outside the box, and a web search carries words out of it."""
+    from .stand_in import Refused, connectors
+    try:
+        servers = connectors()
+    except Refused as error:
+        raise ValueError(str(error)) from error
+    return {"web_search": "disabled", "shell_environment_policy": {"inherit": "core"},
+            "features": dict.fromkeys(("apps", "plugins", "browser_use", "browser_use_external", "computer_use"), False),
+            **({"mcp_servers": {name: {"enabled": False} for name in servers}} if servers else {})}
 
 
 def check_closed(info, folder):
     """Codex itself has to confirm the limits of a closed worker."""
     box = info.get("sandbox") or {}
-    if not info.get("approvalPolicy") or not info.get("approvalsReviewer") or not box.get("type"):
+    if not info.get("approvalPolicy") or not box.get("type"):
         return "unknown"
-    confirmed = ((info.get("activePermissionProfile") or {}).get("id") == PROFILE and info["approvalPolicy"] == "on-request" and
-                 info["approvalsReviewer"] == "auto_review" and box["type"] == "workspaceWrite" and box.get("networkAccess") is False and
+    # Older chats may still ask Codex's own reviewer for more; a new one cannot ask for anything.
+    asks = info["approvalPolicy"] == "on-request" and info.get("approvalsReviewer") == "auto_review"
+    confirmed = ((info.get("activePermissionProfile") or {}).get("id") == PROFILE and (info["approvalPolicy"] == "never" or asks) and box["type"] == "workspaceWrite" and box.get("networkAccess") is False and
                  set(box.get("writableRoots") or ()) == {str(folder)} and box.get("excludeSlashTmp") is True and box.get("excludeTmpdirEnvVar") is True)
     return "matched" if confirmed else "mismatch"
 
@@ -185,8 +200,12 @@ def check_policy(project, info, *, workspace_only=False):
     return "matched"
 
 
+def root_of(project):
+    return Path(__file__).resolve().parents[1] if project == "host" else STUDIOS[project][0]
+
+
 def own_root(project):
-    root = Path(__file__).resolve().parents[1] if project == "host" else STUDIOS[project][0]
+    root = root_of(project)
     if Path.cwd() != root:
         raise NotStarted(f"run this command from {root}")
     return root
@@ -195,7 +214,7 @@ def own_root(project):
 def standby(client, project, role, *, workspace_only=False, folder=None, size=None, options=None):
     """Explicit local startup. No assignment, existing session change or pointer switch. options: from closed_options, if the caller has them already."""
     root = own_root(project)
-    if workspace_only and (project not in STUDIOS or role not in ("worker", "reviewer")):
+    if workspace_only and (project not in (*STUDIOS, "host") or role not in ("worker", "reviewer")):
         raise NotStarted("workspace restriction is for workers and reviewers of a project")
     if workspace_only != bool(folder):
         raise NotStarted("a restricted worker needs a folder of its own, and only it has one")
@@ -229,6 +248,14 @@ def standby(client, project, role, *, workspace_only=False, folder=None, size=No
             "database changes, new spending or administrator steps. "
             "Window verification only. Stay in standby. No tools, writes, messages, "
             "dispatch, takeover or production work. Reply only with READY and stop.")
+    if folder:
+        # The page shows a worker by this name, see SEAT and TICKET in hub/crew.py. Without it only "Codex" stands there.
+        ticket = re.sub(r"[^A-Za-z0-9_-]", "-", Path(folder).name)[:47]
+        ticket = ticket[0].upper()+ticket[1:] if ticket[0].isalpha() else "T"+ticket
+        try:
+            client.call("thread/name/set", {"threadId": key, "name": f"{BUILT_IN[project].title} · codex:{role} · {ticket}"})
+        except (OSError, ValueError):
+            pass
     turn = client.call("turn/start", {"threadId": key, "input": [{"type": "text", "text": text}]})
     result = {"threadId": key, **verify_turn(client, key, turn["turn"]["id"], project, role, size=size)}
     result.update(sandbox=info["sandbox"]["type"], approvalsReviewer=info["approvalsReviewer"],
@@ -254,7 +281,7 @@ def main():
                         help="A closed worker or reviewer: it reads the project without its keys, writes only into --folder and sees nothing else of this computer.")
     parser.add_argument("--folder", help="The folder of this one task, below the project's root. It must exist. Needed with --workspace-only")
     args = parser.parse_args()
-    if args.workspace_only and (args.flags or args.project not in STUDIOS or args.role == "manager"):
+    if args.workspace_only and (args.flags or args.project not in (*STUDIOS, "host") or args.role == "manager"):
         parser.error("--workspace-only is for workers and reviewers of a project with rules of its own")
     if args.workspace_only != bool(args.folder):
         parser.error("--workspace-only needs --folder, the task's own folder below the project's root, and --folder needs --workspace-only")
@@ -271,7 +298,7 @@ def main():
             if args.standby:
                 own_root(args.project)  # Before the search, which takes half a minute.
             result["options"] = closed_options(args.project, args.folder)
-            listed = own_list(STUDIOS[args.project][0])
+            listed = own_list(root_of(args.project))
             result["closed"] = {"places": list(result["options"]["config"]["permissions"][PROFILE]["filesystem"].values()).count("deny"),
                                 "list": listed and len(listed[0])+len(listed[1])}
         except (OSError, ValueError, subprocess.SubprocessError) as error:

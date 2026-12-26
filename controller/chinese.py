@@ -21,7 +21,7 @@ import urllib.error
 from hub import asks, plugins, prompting, providers
 from hub.names import RUN, SETTINGS
 from hub.store import Problem, require
-from hub.targets import TARGETS
+from hub.targets import TARGETS, shown as chats
 from . import deepseek
 from .english import HAN, MARK, MODELS, MONTHS, NAMES, ROOT, SPARE, TERMS, added, alone, as_is, coins, figures, indented, request, turned_round
 
@@ -118,6 +118,7 @@ def by_deepseek(kind, text, wait, name):
 
 def by_claude(kind, text, wait=60):
     line = [str(providers.place("claude")), "--print", "--model", SPARE, "--output-format", "json", "--tools", "", "--safe-mode", "--no-session-persistence", "--system-prompt", ASKS[kind]]
+    RUN.mkdir(mode=0o700, parents=True, exist_ok=True)
     done = subprocess.run(line, input=text, capture_output=True, text=True, timeout=wait, cwd=RUN, check=True, env={**os.environ, "DISABLE_AUTOUPDATER": "1"})
     answer = json.loads(done.stdout)
     if answer.get("is_error") or answer.get("subtype") != "success":
@@ -252,7 +253,7 @@ def one(kind, marked, private, count, best=False):
             elif kind == "text":
                 most = max(most, mended(marked, answer), key=lambda t: len(HAN.findall(t)))
             print("chinese:", kind, name, "changed something" if good else "left something out", flush=True)
-        except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError, Problem) as exc:
+        except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, subprocess.SubprocessError, Problem) as exc:
             print("chinese:", kind, name, type(exc).__name__, flush=True)  # The kind only, never the words.
             away = True
     if flawed and kind != "gist":  # A summary may leave out.
@@ -304,7 +305,7 @@ def bundle(kind, texts, words, kept, read, private, count, best=False, put=None)
                 good, clean = judged("titles", marked, chinese) or (None, False)
                 if clean:
                     found[n] = back(good, kept)
-        except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError, Problem) as exc:
+        except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, subprocess.SubprocessError, Problem) as exc:
             print("chinese:", kind, name, type(exc).__name__, flush=True)
     left = [n for n in range(len(texts)) if n not in found]
     if put and found:  # Nobody waits for the slow ones of the others.
@@ -356,15 +357,18 @@ def same(done, kept, private, count):
                 answer, used = way("same", words)
             count(name, used)
             return answer.strip(" .\n").lower() == "yes"
-        except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError, Problem) as exc:
+        except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, subprocess.SubprocessError, Problem) as exc:
             print("chinese: same", name, type(exc).__name__, flush=True)
     return False
 
 
 def cards(store, about, texts):
     """The open questions of this workspace to which some of the texts belong, as card() takes them: what stands on a card is translated together."""
+    open_ = {t.id for t in chats()}
+    space = asks.workspace(about)
     with store.db() as db:
-        rows = [r for r in db.execute(f"SELECT * FROM asks WHERE {asks.WAITING}") if asks.workspace(r["seat"]) == asks.workspace(about) and not as_is(r["seat"])]
+        rows = [r for r in db.execute(f"SELECT * FROM asks WHERE {asks.WAITING}")
+                if r["seat"] in open_ and asks.workspace(r["seat"]) == space and not as_is(r["seat"])]
     found = []
     for r in rows:
         lines = [("question", r["question"]), *((f"option {n}", text) for n, text in enumerate(json.loads(r["options"]), 1)), ("why", r["why"]),
@@ -507,7 +511,7 @@ def ahead(store, now=None):
     wanted = {}
     with store.db() as db:
         # Only the last hour: what is older is translated when somebody opens it.
-        for r in db.execute(f"SELECT seat,text FROM seat_messages WHERE role='agent' AND at>? AND seat IN ({','.join('?'*len(seats))}) ORDER BY id DESC LIMIT 60", (now-3600, *seats)):
+        for r in db.execute(f"SELECT seat,text FROM seat_messages WHERE role='agent' AND at>? AND seat IN ({','.join('?'*len(seats))}) ORDER BY at DESC LIMIT 60", (now-3600, *seats)):
             wanted.setdefault((r["seat"], "text"), []).append(r["text"])
         for r in db.execute("SELECT * FROM asks WHERE at>? ORDER BY id DESC LIMIT 20", (now-3600,)):
             wanted.setdefault((r["seat"], "text"), []).extend((r["question"], *json.loads(r["options"]), r["why"], r["meanwhile"], r["waits"], r["costs"]))

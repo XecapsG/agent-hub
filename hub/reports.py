@@ -38,13 +38,14 @@ HOST = BUILT_IN["host"].folder.name  # The folder of the Hub itself.
 
 
 def roots(cfg, space):
-    """The folders of all open projects, the report's own project first."""
+    """The folders of all open projects, the report's own project first (None when it has none)."""
     found = []
     for name in (space, *(s for s in workspaces() if s != space)):
         try:
             found.append(home(cfg, name))
         except Problem:
-            continue
+            if name == space:
+                found.append(None)
     return found
 
 
@@ -58,7 +59,7 @@ def home(cfg, space):
 def picture(folders, name):
     """Read one picture from a project folder. Hidden, secret-looking, linked and foreign files are refused."""
     from controller import media
-    places = folders if Path(name).is_absolute() else folders[:1]
+    places = [root for root in (folders if Path(name).is_absolute() else folders[:1]) if root]
     found = next(((root, path) for root in places if (path := media.relative(name, root))), None)
     if not found or found[1].suffix.lower() not in media.RASTER:
         raise Problem(400, f"This picture cannot be used: {Path(name).name}. Only PNG, JPEG and WebP files from the project’s open folders are taken, "

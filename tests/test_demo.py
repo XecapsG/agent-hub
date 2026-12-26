@@ -226,6 +226,11 @@ class DemoTests(unittest.TestCase):
         for chat in CHATS:
             self.assertGreater(len(demo.texts(chat)), 20, chat)
         status = demo.json("/controller/status", {"target": "host"})
+        self.assertIsNotNone(status["createdAt"])
+        self.assertEqual((status["contextStats"]["observed"], status["contextStats"]["before"], status["contextStats"]["after"]), (2, 480000, 60000))
+        journal = demo.json("/controller/status", {"target": "journal"})
+        self.assertIsNotNone(journal["createdAt"])
+        self.assertEqual(journal["contextStats"]["observed"], 0)
         sent = {"target": "host", "ticket": status["ticket"], "text": "How long will the Claude quota last?", "model": "", "effort": ""}
         self.assertIn("accepted", json.dumps(demo.json("/controller/send", sent)))
         demo.until(lambda: "lasts until this afternoon" in demo.texts("host"), "the answer")
@@ -386,6 +391,33 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(read(""), [[r["id"] for r in rows], given["brand"], [r["id"] for r in rows if "code" in r]])
         self.assertEqual(read("from pathlib import Path; from hub import config; config.FOLDER=Path('demo/config').resolve(); "),
                          [["host", "weather", "journal", "pixel", "paint"], "Agent Hub", []])
+
+    def test_demo_offline_seat_stays_inside_guard(self):
+        code = (
+            "import json, os, sys; from pathlib import Path; "
+            "root, own = Path(sys.argv[1]), Path(sys.argv[2]); "
+            "home = own/'home'; home.mkdir(); "
+            "sys.path.insert(0, str(root)); "
+            "os.environ.update(HOME=str(home), TMPDIR=str(own)); os.chdir(own); "
+            "from demo import guard, words; "
+            "closed = guard.Guard(own).close(); "
+            "from hub import config, providers; "
+            "config.FOLDER = words.use('en'); "
+            "providers.find = lambda row, home=None: None; "
+            "from hub.store import Store; from hub.targets import TARGETS; "
+            "from controller import seat, setup; from demo import outside; "
+            "store = Store(own/'hub.sqlite3'); TARGETS.attach(store, home); "
+            "outside.replace(store); "
+            "setup.SYSTEMD = own; setup._MANAGED = None; seat.OPUS_HUB = own/'none'; "
+            "msg = seat.offline('host'); "
+            "print(json.dumps({'msg': msg, 'refused': closed.refused}))"
+        )
+        out = json.loads(subprocess.run(
+            [sys.executable, "-s", "-E", "-B", "-c", code, str(ROOT), str(self.folder)],
+            capture_output=True, text=True, check=True, timeout=30).stdout)
+        self.assertEqual(out["refused"], [])
+        self.assertNotIn("systemctl", out["msg"])
+        self.assertIn("-m controller.desk host", out["msg"])
 
 
 if __name__ == "__main__":

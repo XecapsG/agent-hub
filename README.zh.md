@@ -177,7 +177,7 @@ Hub 自己不带 AI，也不卖 AI，用的是你在服务器上登录的账号�
 |---|---|---|
 | Claude | **对话由它来答**，所以先接它 | `claude auth login` |
 | Codex | 当助手，也能替 Claude 代班 | `codex login --device-auth` |
-| Gemini | 当助手 | `agy login --no-browser` |
+| Gemini | 当助手 | `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy login --no-browser` |
 | Grok | 当助手 | `grok login --device-auth` |
 | DeepSeek | 当助手，按量付费 | `bin/hub setup deepseek` |
 

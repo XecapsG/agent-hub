@@ -999,6 +999,7 @@ env.setFetch(async url => {
   if (url !== "/api/health/sessions") throw new Error("unexpected " + url);
   if (++polls > 1) throw new TypeError("offline");
   return env.json({
+    at: nowSec, codex_ok: false,
     limits: {unit: "ratio", watch: {}, fresh: {}},
     sessions: [
       {ref: "s1", space: "host", chat: "host", name: "Host controller", role: "controller", provider: "claude", model: "claude-opus-4-6",
@@ -1016,6 +1017,7 @@ document.body.append(root);
 const hostCard = root.querySelector('article[data-space="host"]');
 const p1Card = root.querySelector('article[data-space="p1"]');
 const lastActive = hostCard.querySelector("time[data-at]");
+const initial = root.querySelector(".hs-warning")?.textContent || "";
 const before = {
   hasTickingTime: !!lastActive,
   at: lastActive?.dataset.at || "",
@@ -1029,16 +1031,21 @@ env.runTimers(t => t.ms === 20000);
 await env.flush();
 tick();
 const after = {polls, text: lastActive?.textContent || ""};
+after.initial = initial;
+after.warning = root.querySelector(".hs-warning")?.textContent || "";
 console.log(JSON.stringify({before, after}));
 '''
         out = self.run_js(
             ("health.js", "ui.js", "lang.js", "shown.js"),
-            {"targets.js": "export const targets=[];export const providers=[];",
+            {"overview.js": "export const who=name=>name;",
+             "targets.js": "export const targets=[];export const providers=[];",
              "faces.js": 'export const face = () => \'<span class="portrait"></span>\';',
              "floating.js": 'export const sayThis = () => "";'},
             script,
         )
         self.assertEqual(out["before"], {"hasTickingTime": True, "at": "1699999995", "brief": True, "text": "5 s ago", "missingIsUnknown": True})
+        self.assertIn("Cannot read the Codex session list", out["after"].pop("initial"))
+        self.assertIn("Cannot be read right now", out["after"].pop("warning"))
         self.assertEqual(out["after"], {"polls": 2, "text": "1 min ago"})
 
 

@@ -7,7 +7,7 @@ import time
 from hub.readonly import read_rows
 from .context_stats import DB, digest
 from .windows import TARGETS, resume_params
-from .targets import STUDIOS, matches, resolve
+from .targets import STUDIOS, loaded, matches, resolve
 
 DB_STATE = Path.home()/".codex/state_5.sqlite"
 PREFIX = "controller/approved-reconnect/"
@@ -32,11 +32,8 @@ def reconnect(client, target, host, root, read_pin=approved):
     pin = read_pin(target)
     if not pin or (target == "host" and (not host or digest(host) != pin)):
         return
-    result = client.call("thread/loaded/list", {"limit":100})
-    if any(digest(key) == pin for key in result["data"]):
+    if any(digest(key) == pin for key in loaded(client)):
         return pin
-    if result.get("nextCursor"):
-        raise ValueError("incomplete controller list")
     if target == "host":
         key = host
     else:

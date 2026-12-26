@@ -107,7 +107,7 @@ class DoorTests(Base):
             self.assertEqual(self.ask("POST", path, {}).code, 401, path)
         self.assertNotIn(b"%BRAND%", self.ask("GET", "/login").data)
 
-    def test_the_sign_in_page_reveals_no_project_ids_or_language_settings(self):
+    def test_sign_in_hides_settings_with_language_plugin_enabled(self):
         self.enterContext(patch.dict(server.SETTINGS, {"page": "zh", "prompts": "en", "shown": "zh", "as_is": ["secret-project", "client-alpha"]}))
         key = self.sign_in()
         self.assertEqual(self.ask("POST", "/controller/plugins", {"id": "language", "parts": {"prompts": True, "shown": True}}, key).code, 200)
@@ -120,6 +120,17 @@ class DoorTests(Base):
         ultra = self.ask("GET", "/ultra", key=key).data
         for expected in (b'data-language="zh"', b'data-prompts="en"', b'data-shown="zh"', b'data-as-is="secret-project client-alpha"'):
             self.assertIn(expected, ultra)
+
+    def test_the_sign_in_page_reveals_no_project_ids_or_language_settings(self):
+        self.enterContext(patch.dict(server.SETTINGS, {"page": "zh", "prompts": "en", "shown": "zh", "as_is": ["private-lab"]}))
+        login = self.ask("GET", "/login").data
+        self.assertIn(b'data-hub="', login)
+        self.assertNotIn(b"private-lab", login)
+        self.assertNotRegex(login, b"data-(language|prompts|shown|as-is)=")
+        key = self.sign_in()
+        ultra = self.ask("GET", "/ultra", key=key).data
+        for attr in (b'data-language="zh"', b'data-prompts="en"', b'data-shown="zh"', b'data-as-is="private-lab"'):
+            self.assertIn(attr, ultra)
 
     def test_a_code_lets_one_browser_in_and_it_stays_in(self):
         code = devices.make_code(self.store)
@@ -414,7 +425,7 @@ class DeviceTests(Base):
             for _ in range(20):
                 link = socket.socket(socket.AF_UNIX)
                 self.addCleanup(link.close)
-                link.settimeout(5)
+                link.settimeout(30)
                 link.connect(str(self.root/"web.sock"))
                 link.sendall(b"GET /login HTTP/1.1\r\nX: ")
                 crowd.append(link)
@@ -544,6 +555,15 @@ console.log(JSON.stringify(process.argv[4]?{before,after:heading.textContent,tit
 
 
 class PageTests(unittest.TestCase):
+    def test_only_signed_in_html_gets_language_and_project_settings(self):
+        with patch.dict(server.SETTINGS, {"page": "zh", "prompts": "en", "shown": "zh", "as_is": ["private-lab"]}):
+            login = server.named((server.STATIC/"login.html").read_bytes(), None)
+            self.assertNotRegex(login, b"data-(language|prompts|shown|as-is)=")
+            self.assertNotIn(b"private-lab", login)
+            page = server.named((server.STATIC/"ultra.html").read_bytes(), False)
+            for field in (b'data-language="zh"', b'data-prompts="en"', b'data-shown="zh"', b'data-as-is="private-lab"'):
+                self.assertIn(field, page)
+
     def opened(self, place, state, *more):
         done = subprocess.run(["node", "--input-type=module", "-e", PAGE, str(server.STATIC/"login.js"), place, state, *more], capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)

@@ -167,7 +167,7 @@ class ProjectGitTests(unittest.TestCase):
 
         rows = [{"name": p.name, "title": p.name, "path": str(p)} for p in (pub, priv, empty_priv)]
         def only_tmux(args):
-            self.assertEqual(args[0], "tmux")
+            self.assertIn(args[0], ("tmux", "pgrep"))
             return None
         with mock.patch.dict(targets.SETTINGS, claude_only=["diary", "vault"]):
             projects.collect_projects(rows, {}, 1000.0, self.home, run=only_tmux, proc=self.root/"no-proc")
@@ -224,7 +224,7 @@ class ProjectGitTests(unittest.TestCase):
                 'globalThis.AbortSignal = {};\n'
                 'globalThis.NodeFilter = {SHOW_TEXT: 4};\n'
                 'globalThis.document = {documentElement: {lang, classList: {remove(){}}}, body: {querySelectorAll: ()=>[]}, '
-                'createTreeWalker: ()=>({nextNode: ()=>null}), createElement: ()=>({className: "", innerHTML: "", addEventListener(){}})};\n'
+                'createTreeWalker: ()=>({nextNode: ()=>null}), createElement: ()=>({className: "", innerHTML: "", querySelector: ()=>null, addEventListener(){}})};\n'
                 'globalThis.fetch = async ()=>({ok: true, headers: {get: ()=>null}, json: async ()=>({\n'
                 '  space: "diary", at: 1700000060, brief: null, versions: [], behind: false,\n'
                 '  running: "The controller has not written a brief yet.", lines: {now: "", next: "", from: ""},\n'

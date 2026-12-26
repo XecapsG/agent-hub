@@ -22,6 +22,16 @@ class QuotaTests(unittest.TestCase):
         self.assertEqual(statusline.limits(text), {"seven_day": (4.2, 1797976800)})
         self.assertEqual(statusline.limits("{}"), {})
 
+    def test_status_line_reads_current_context_usage(self):
+        text = json.dumps({"context_window": {
+            "total_input_tokens": 900000,
+            "current_usage": {"input_tokens": 1200, "cache_creation_input_tokens": 3000, "cache_read_input_tokens": 45000, "output_tokens": 800}}})
+        self.assertEqual(statusline.reading(text), 50000)
+        for empty in ("{}", '{"context_window":{"total_input_tokens":900000,"current_usage":null}}',
+                      '{"context_window":{"current_usage":{"input_tokens":true,"output_tokens":-1}}}',
+                      '{"context_window":{"current_usage":{}}}', '{"context_window":null}'):
+            self.assertIsNone(statusline.reading(empty), empty)
+
     def test_reading_expires_and_reaches_the_top_bar(self):
         now = time.time()
         usage.observe_claude(self.store, {"seven_day": (4, now+86400), "five_hour": ("x", 1), "month": (3, 1)}, now)
@@ -32,6 +42,27 @@ class QuotaTests(unittest.TestCase):
         self.assertEqual(usage.quota(self.store, now+60)["claude"]["left"], 96)
         self.assertFalse(usage.quota(self.store, now+60)["claude"]["old"])
         self.assertTrue(usage.quota(self.store, now+7200)["claude"]["old"])
+
+    def test_newest_observation_wins_even_if_a_cache_is_older(self):
+        now = int(time.time())
+        reset = now+86400
+        usage.observe_claude(self.store, {"seven_day": (20, reset)}, now)
+        usage.save_sample(self.store, {}, {"claude": None}, [], now+27)
+        self.store.cache_put("usage/claude", now-40, [{"label": "Week", "used": 10, "reset": reset}])
+        for reading in (now+30, now+60):
+            account = usage.report(self.store, reading)["limits"]["claude"]
+            bar = usage.quota(self.store, reading)["claude"]
+            self.assertEqual((account["at"], account["windows"][0]["used"], bar["at"], bar["left"]), (now, 20, now, 80))
+            usage.save_sample(self.store, {}, {"claude": None}, [], reading)
+        usage.observe_claude(self.store, {"seven_day": (22, reset)}, now+70)
+        self.assertEqual(usage.quota(self.store, now+71)["claude"]["at"], now+70)
+        self.assertEqual(usage.report(self.store, now+71)["limits"]["claude"]["at"], now+70)
+
+    def test_a_quota_from_the_future_is_not_current(self):
+        now = time.time()
+        usage.save_sample(self.store, {}, {"codex": [{"label": "Week", "used": 4, "reset": now+9000}]}, [], now+31)
+        self.assertTrue(usage.quota(self.store, now)["codex"]["old"])
+        self.assertFalse(usage.quota(self.store, now+1)["codex"]["old"])
 
     def test_a_number_says_itself_until_when_it_counts(self):
         account = {"at": 1000}
@@ -95,6 +126,13 @@ class QuotaTests(unittest.TestCase):
         usage.save_sample(self.store, {}, {"grok-xai": window(7)}, [], now)
         self.assertEqual(list(self.store.cache("usage")[1]["limits"]), ["grok-xai"])
         self.assertEqual(usage.quota(self.store, now)["grok"], {"left": 93, "reset": now+86400, "at": now, "old": False, "until": now+86400})
+
+    def test_gemini_account_name_is_antigravity_in_usage_report(self):
+        now = 1797923000
+        usage.save_sample(self.store, {}, {"gemini": [{"label": "Gemini · 7 days", "used": 22, "reset": now+86400}]}, [], now)
+        report = usage.report(self.store, now)
+        self.assertEqual(usage.ACCOUNTS["gemini"], "Gemini / Antigravity")
+        self.assertEqual(report["accounts"]["gemini"], "Gemini / Antigravity")
 
     def test_the_last_number_of_grok_stands_until_the_reset(self):
         now = 1797923000

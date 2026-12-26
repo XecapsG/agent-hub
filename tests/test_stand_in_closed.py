@@ -5,13 +5,14 @@ import json
 import os
 from pathlib import Path
 import queue
+import shutil
 import subprocess
 import tempfile
 import tomllib
 import unittest
 from unittest import mock
 
-from controller import desk as desk_mod, handover, hook, seat, stand_in
+from controller import desk as desk_mod, handover, hook, seat, stand_in, windows
 from hub import closed, config, contexts, shifts, targets
 from hub.store import Problem, Store
 
@@ -334,6 +335,26 @@ class PrepareTests(Case):
         with mock.patch.dict(os.environ, {"LC_ALL": "C"}), mock.patch.object(stand_in, "holds", return_value=False), self.assertRaises(stand_in.Refused):
             stand_in.prepare("alpha", 3)
 
+    def test_prepare_allows_empty_or_fully_excluded_project(self):
+        self.add_project("alpha")
+        self.lists.write_text(json.dumps({"alpha": {"folders": [], "files": [], "names": True}}))
+        place = stand_in.prepare("alpha", 1)
+        self.assertEqual(self.copied(place), set())
+        self.assertEqual(place["source"], "")
+        self.assertTrue((place["home"]/"ready").is_file())
+        self.assertFalse((place["home"]/"index").exists())
+        self.assertTrue(stand_in.intact(place))
+        with mock.patch.object(shifts, "KEPT", {"alpha"}), self.assertRaises(stand_in.Refused):
+            stand_in.prepare("alpha", 1)
+
+        folder2 = self.add_project("beta", "Beta")
+        self.lists.write_text(json.dumps({"beta": {"folders": ["secret"], "files": [], "names": True}}))
+        self.put(folder2, ".env", "API_KEY=1\n")
+        self.put(folder2, "secret/a.txt", "private\n")
+        place2 = stand_in.prepare("beta", 1)
+        self.assertEqual(self.copied(place2), set())
+        self.assertTrue(stand_in.intact(place2))
+
 
 class ConfigAndFlagsTests(Case):
     def test_connectors_uses_codex_home_and_fails_closed(self):
@@ -442,6 +463,181 @@ class ConfigAndFlagsTests(Case):
             sys_cfg.write_text('mcp_servers = ["bad"]\n')
             with self.assertRaises(stand_in.Refused):
                 stand_in.connectors()
+
+    def test_rights_does_not_widen_node_in_shared_user_dirs(self):
+        folder = self.add_project("alpha")
+        task = folder/"task"
+        task.mkdir()
+        place = stand_in.workplace("alpha", 1)
+        fake_codex = self.home/".local/lib/codex/bin/codex"
+        local_node = self.home/".local/bin/node"
+        home_node = self.home/"bin/node"
+        flat_node = self.home/"node"
+        home_shim = self.home/"shims/node"
+        local_shim = self.home/".local/shims/node"
+        share_shim = self.home/".local/share/shims/node"
+        nvm_node = self.home/".nvm/versions/node/v22.0.0/bin/node"
+        asdf_shim = self.home/".asdf/shims/node"
+        mise_shim = self.home/".local/share/mise/shims/node"
+        for item in (fake_codex, local_node, home_node, flat_node, home_shim, local_shim, share_shim, nvm_node, asdf_shim, mise_shim):
+            item.parent.mkdir(parents=True, exist_ok=True)
+            item.write_text("")
+        linked_node = self.home/".local/bin/node-link"
+        linked_node.symlink_to(nvm_node)
+
+        with mock.patch.object(Path, "home", return_value=self.home), mock.patch.object(stand_in, "CODEX", fake_codex), \
+             mock.patch.object(windows, "STUDIOS", {"alpha": (folder, None)}):
+            for shared in (local_node, home_node, flat_node, home_shim, local_shim, share_shim):
+                with mock.patch.object(stand_in.shutil, "which", return_value=str(shared)):
+                    rules = stand_in.rights(place)
+                with mock.patch.object(windows.shutil, "which", return_value=str(shared)):
+                    w_rules = windows.closed_options("alpha", task)["config"]["permissions"][windows.PROFILE]["filesystem"]
+                for got in (rules, w_rules):
+                    self.assertEqual(got.get(str(shared)), "read", shared)
+                    self.assertNotIn(str(self.home/".local"), got, shared)
+                    self.assertNotIn(str(self.home/".local/share"), got, shared)
+                    self.assertNotIn(str(self.home), got, shared)
+                    self.assertNotIn(str(self.home.parent), got, shared)
+            for dedicated, expected in ((nvm_node, nvm_node.parents[1]), (linked_node, nvm_node.parents[1]),
+                                        (asdf_shim, asdf_shim.parents[1]), (mise_shim, mise_shim.parents[1])):
+                with mock.patch.object(stand_in.shutil, "which", return_value=str(dedicated)):
+                    rules = stand_in.rights(place)
+                with mock.patch.object(windows.shutil, "which", return_value=str(dedicated)):
+                    w_rules = windows.closed_options("alpha", task)["config"]["permissions"][windows.PROFILE]["filesystem"]
+                for got in (rules, w_rules):
+                    self.assertEqual(got.get(str(expected)), "read", dedicated)
+                    self.assertNotIn(str(self.home/".local"), got, dedicated)
+                    self.assertNotIn(str(self.home/".local/share"), got, dedicated)
+
+    def test_worktree_git_pointers_are_read_only_proved_and_checked_on_handover(self):
+        folder = self.add_project("alpha")
+        self.lists.write_text(json.dumps({"alpha": {"folders": [], "files": []}}))
+        self.put(folder, "a.txt", "one\n")
+        place = stand_in.prepare("alpha", 1)
+
+        # rights() and flags() keep .git, commondir, and gitdir read-only inside their writable parents.
+        rules = stand_in.rights(place)
+        self.assertEqual(rules[str(place["files"])], "write")
+        self.assertEqual(rules[str(place["repo"]/"worktrees/files")], "write")
+        for path in stand_in.fixed(place):
+            self.assertEqual(rules[str(path)], "read", path)
+        desk = stand_in.StandIn("alpha", shifts.Seated(self.db_path, "alpha"))
+        args = desk.flags(place)
+        fs_row, = [row for row in args[1::2] if row.startswith(f"permissions.{stand_in.PROFILE}.filesystem=")]
+        parsed = tomllib.loads(fs_row)["permissions"][stand_in.PROFILE]["filesystem"]
+        for path in stand_in.fixed(place):
+            self.assertEqual(parsed[str(path)], "read", path)
+
+        # proof() passes the three metadata paths after "--" and refuses if any of them was writable.
+        ok = subprocess.CompletedProcess([], 0, stdout=f"{place['files']}\ntried\n")
+        with mock.patch.object(stand_in.subprocess, "run", return_value=ok) as run:
+            desk.proof(place, args)
+        cmd = run.call_args.args[0]
+        tail = cmd[cmd.index("try")+1:]
+        sep = tail.index("--")
+        self.assertEqual(tail[sep+1:], [str(p) for p in stand_in.fixed(place)])
+        for path in stand_in.fixed(place):
+            bad = subprocess.CompletedProcess([], 0, stdout=f"{place['files']}\n{path}\ntried\n")
+            with mock.patch.object(stand_in.subprocess, "run", return_value=bad), self.assertRaises(stand_in.Refused):
+                desk.proof(place, args)
+
+        # TRY itself catches a writable target without altering its contents (and allows a read-only file for non-root).
+        probe = self.root/"probe-meta"
+        probe.write_text("gitdir: keep\n")
+        wrote = subprocess.run(["bash", "-c", stand_in.TRY, "try", str(place["files"]), "--", str(probe)], capture_output=True, text=True, check=True)
+        self.assertEqual(wrote.stdout.splitlines(), [str(place["files"]), str(probe), "tried"])
+        self.assertEqual(probe.read_text(), "gitdir: keep\n")
+        if os.geteuid() != 0:
+            probe.chmod(0o444)
+            try:
+                ro = subprocess.run(["bash", "-c", stand_in.TRY, "try", str(place["files"]), "--", str(probe)], capture_output=True, text=True, check=True)
+                self.assertEqual(ro.stdout.splitlines(), [str(place["files"]), "tried"])
+            finally:
+                probe.chmod(0o644)
+
+        # handover.changes() omits place["files"] if any worktree pointer was altered, symlinked, or given local config.
+        self.assertTrue(stand_in.intact(place))
+        clean_out = handover.changes("alpha", {"id": 1})
+        self.assertIn(str(place["files"]), clean_out)
+        self.assertIn("-c core.fsmonitor=false -c core.hooksPath=/dev/null -c diff.external= --no-pager", clean_out)
+        dot, meta = place["files"]/".git", place["repo"]/"worktrees/files"
+        orig_dot, orig_common, orig_gitdir = dot.read_text(), (meta/"commondir").read_text(), (meta/"gitdir").read_text()
+
+        for path, bad_text, orig in (
+            (dot, f"gitdir: {place['files']/'evil.git'}\n", orig_dot),
+            (meta/"commondir", "../../../files/evil\n", orig_common),
+            (meta/"gitdir", f"{place['files']/'evil'}\n", orig_gitdir),
+        ):
+            path.write_text(bad_text)
+            self.assertFalse(stand_in.intact(place), path)
+            self.assertNotIn(str(place["files"]), handover.changes("alpha", {"id": 1}), path)
+            path.write_text(orig)
+
+        fake = place["tmp"]/"fake-dot"
+        fake.write_text(orig_dot)
+        dot.unlink()
+        dot.symlink_to(fake)
+        self.assertFalse(stand_in.intact(place))
+        self.assertNotIn(str(place["files"]), handover.changes("alpha", {"id": 1}))
+        dot.unlink()
+        dot.write_text(orig_dot)
+
+        (place["files"]/"a.txt").write_text("two\n")
+        git(place["files"], "add", "a.txt")
+        git(place["files"], "commit", "-q", "-m", "update a")
+        self.assertIn(str(place["files"]), handover.changes("alpha", {"id": 1}))
+
+        # Nested .git directory inside place["files"] is rejected.
+        nested = place["files"]/"sub"
+        nested.mkdir()
+        git(nested, "init", "-q")
+        self.assertFalse(stand_in.intact(place))
+        self.assertNotIn(str(place["files"]), handover.changes("alpha", {"id": 1}))
+        shutil.rmtree(nested)
+        self.assertTrue(stand_in.intact(place))
+
+        # Symlink into place["tmp"] or place["repo"], symlink loop, or staged/committed 160000 gitlink is rejected.
+        evil = place["tmp"]/"evil"
+        evil.mkdir()
+        git(evil, "init", "-q")
+        (evil/"x.txt").write_text("x\n")
+        git(evil, "add", "x.txt")
+        git(evil, "commit", "-q", "-m", "evil")
+        evil_sha = subprocess.run(["git", "-C", str(evil), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        (evil/".git/config").write_text("[diff]\nexternal = /nonexistent/hook\n")
+        nested.symlink_to(evil)
+        self.assertFalse(stand_in.intact(place))
+        self.assertNotIn(str(place["files"]), handover.changes("alpha", {"id": 1}))
+        nested.unlink()
+        nested.symlink_to(place["repo"])
+        self.assertFalse(stand_in.intact(place))
+        nested.unlink()
+        loop_a, loop_b = place["files"]/"loop-a", place["files"]/"loop-b"
+        loop_a.symlink_to("loop-b")
+        loop_b.symlink_to("loop-a")
+        self.assertFalse(stand_in.intact(place))
+        loop_a.unlink()
+        loop_b.unlink()
+        safe_link = place["files"]/"a-link.txt"
+        safe_link.symlink_to("a.txt")
+        self.assertTrue(stand_in.intact(place))
+        safe_link.unlink()
+
+        git(place["files"], "update-index", "--add", "--cacheinfo", f"160000,{evil_sha},sub")
+        self.assertFalse(stand_in.intact(place))
+        self.assertNotIn(str(place["files"]), handover.changes("alpha", {"id": 1}))
+        git(place["files"], "commit", "-q", "-m", "add gitlink")
+        git(place["files"], "rm", "-q", "--cached", "sub")
+        self.assertFalse(stand_in.intact(place))
+        self.assertNotIn(str(place["files"]), handover.changes("alpha", {"id": 1}))
+        git(place["files"], "reset", "-q", "--hard", "HEAD~1")
+        self.assertTrue(stand_in.intact(place))
+
+        (meta/"config").write_text("[core]\nfsmonitor = /nonexistent/hook\n")
+        self.assertFalse(stand_in.intact(place))
+        out = handover.changes("alpha", {"id": 1})
+        self.assertNotIn(str(place["files"]), out)
+        self.assertIn(str(place["repo"]), out)
 
 
 class RuntimeLimitsTests(Case):

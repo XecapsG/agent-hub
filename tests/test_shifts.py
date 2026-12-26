@@ -8,12 +8,13 @@ import socket
 import struct
 import subprocess
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from controller import accounts, gateway, seat
-from hub import closed, shifts, usage
+from controller import accounts, desk, gateway, seat
+from hub import closed, shifts, targets, usage
 from hub.__main__ import main
 from hub.store import Problem, Store
 
@@ -167,6 +168,101 @@ class ShiftTests(unittest.TestCase):
         usage.save_sample(self.store, {}, {"claude": [{"label": "5 hours", "used": 95.0, "reset": reset}, {"label": "7 days", "used": 25.0, "reset": None}]}, [], read+60)
         self.assertEqual(shifts.quota(self.store, "claude", reset+300),
                          {"left": 75.0, "window": "7 days", "reset": None, "at": read+60, "old": False, "until": read+60+1800})
+
+    def test_non_numeric_claude_rate_limit_reset_does_not_break_shifts_or_routes(self):
+        now = 1797923000.0
+        claude = desk.Desk("host", self.store)
+        with patch.object(time, "time", return_value=now), patch.object(usage, "BALANCE", self.root/"no-balance.json"):
+            for bad in ("2026-12-25T22:00:00Z", {"at": 1797926600}, [1797926600], True, float("nan"), float("inf"), -1, 10**13):
+                with self.subTest(bad=repr(bad)):
+                    claude.handle({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": bad}})
+                    note = shifts.suggestion(self.store, now=now)
+                    self.assertEqual((note["kind"], note["reset"]), ("quota", None))
+                    json.dumps(note, allow_nan=False)
+                    self.assertIsNone(usage.spent(self.store, now=now)["claude"])
+            # Pre-existing poisoned cache entry is also sanitized on read and keeps all routes working.
+            for bad in ("2026-12-25T22:00:00Z", float("nan"), {"at": 1}):
+                with self.subTest(cached=repr(bad)):
+                    self.store.cache_put(shifts.REFUSED, now-60, {"why": "quota", "reset": bad})
+                    note = shifts.suggestion(self.store, now=now)
+                    self.assertEqual((note["kind"], note["reset"]), ("quota", None))
+                    json.dumps(note, allow_nan=False)
+                    code, status = self.post("/controller/status", {"target": "host"})
+                    self.assertEqual((code, status["duty"]["suggest"]["kind"], status["duty"]["suggest"]["reset"]), (503, "quota", None))
+                    with patch.object(seat, "alive", return_value=True), patch.object(accounts, "probe", return_value="Signed in"):
+                        code, form = self.post("/controller/shift", {"target": "host", "op": "form"})
+                        self.assertEqual((code, form["suggest"]["kind"], form["suggest"]["reset"]), (200, "quota", None))
+                    with patch.object(accounts, "installed", return_value=None):
+                        code, catalog = self.post("/controller/accounts", {"verify": False})
+                        self.assertEqual(code, 200)
+                        self.assertTrue(catalog["providers"])
+            # Valid numeric resetsAt is preserved and expires once now reaches reset.
+            claude.handle({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": int(now)+3600}})
+            note = shifts.suggestion(self.store, now=now+60)
+            self.assertEqual((note["kind"], note["reset"]), ("quota", int(now)+3600))
+            self.assertIsNone(shifts.suggestion(self.store, now=now+3600))
+
+    def test_offered_honours_claude_only_by_folder_name_and_aliases(self):
+        home = self.root/"home"
+        home.mkdir()
+        (home/"Secret_Diary").mkdir()
+        first = targets.Target("first", "controller", "First Project controller", "First Project", home/"first-project")
+        self.lists.write_text(json.dumps({"first": {"folders": [], "files": []}, "alpha-notes": {"folders": [], "files": []}}))
+        self.store.cache_put(shifts.ABLE+"first", 1000, True)
+        with self.store.db(True) as db:
+            db.execute("INSERT INTO projects(id,title,folder,fresh,purpose,model,effort,colour,state,at,actor,opened,changed) "
+                       "VALUES('alpha-notes','Alpha Notes','Secret_Diary',1,'test','opus','high',0,'open',1,'owner',1,1)")
+        with targets.TARGETS.attached(self.store, home), patch.dict(targets.BUILT_IN, {"first": first}), \
+                patch.dict(targets.MORE, {"Secret_Diary": "kept-group"}):
+            with patch.object(shifts, "KEPT", frozenset({"unrelated-private-seat"})):
+                self.assertTrue(shifts.offered("first"))
+                self.assertTrue(shifts.able(self.store, "first"))
+                self.assertTrue(shifts.offered("alpha-notes"))
+            with patch.object(shifts, "KEPT", frozenset({"first-project"})):
+                self.assertFalse(shifts.offered("first"))
+                self.assertFalse(shifts.able(self.store, "first"))
+                self.assertEqual(self.post("/controller/shift", {"target": "first", "op": "form"})[0], 400)
+                with self.assertRaises(Problem) as refused:
+                    shifts.ask(self.store, "owner", "first", "codex", 0)
+                self.assertEqual(refused.exception.status, 400)
+            for kept in (frozenset({"secret-diary"}), frozenset({"Secret_Diary"}), frozenset({"kept-group"}), frozenset({"alpha-notes"})):
+                with self.subTest(kept=kept), patch.object(shifts, "KEPT", kept):
+                    self.assertFalse(shifts.offered("alpha-notes"))
+
+    def test_quota_and_suggestion_use_live_claude_readings_and_true_time(self):
+        t0 = 1797923000
+        five, week = t0+3*3600, t0+5*86400
+        # Fresh live reading before the 5-minute sampler has run shows immediately in quota, suggestion and form.
+        usage.observe_claude(self.store, {"five_hour": (94, five), "seven_day": (40, week)}, t0)
+        want_quota = {"left": 6.0, "window": "5 hours", "reset": five, "at": t0, "old": False, "until": t0+1800}
+        want_suggest = {"kind": "low", "left": 6.0, "window": "5 hours", "reset": five, "at": t0}
+        self.assertEqual(shifts.quota(self.store, "claude", t0+10), want_quota)
+        self.assertEqual(shifts.suggestion(self.store, t0+10), want_suggest)
+        form = shifts.form(self.store, "host", True, "Signed in", now=t0+10)
+        self.assertEqual((form["claude"], form["suggest"], form["codex"]), (want_quota, want_suggest, None))
+
+        # Sampler copies the reading with its own later timestamp; past 30 minutes from t0 it must still be treated as old.
+        usage.save_sample(self.store, {}, {"claude": usage.claude_limits(self.store, t0+1500)}, [], t0+1500)
+        self.assertEqual(shifts.quota(self.store, "claude", t0+1900), {**want_quota, "old": True})
+        self.assertIsNone(shifts.suggestion(self.store, t0+1900))
+
+        # After the sampler marks Claude unavailable, a new live reading takes effect right away.
+        usage.save_sample(self.store, {}, {"claude": usage.claude_limits(self.store, t0+2100)}, [], t0+2100)
+        usage.observe_claude(self.store, {"five_hour": (96, five), "seven_day": (45, week)}, t0+2110)
+        self.assertEqual(shifts.quota(self.store, "claude", t0+2115),
+                         {"left": 4.0, "window": "5 hours", "reset": five, "at": t0+2110, "old": False, "until": t0+2110+1800})
+        self.assertEqual(shifts.suggestion(self.store, t0+2115),
+                         {"kind": "low", "left": 4.0, "window": "5 hours", "reset": five, "at": t0+2110})
+
+        # A fresh recovered reading clears an older low suggestion at once, while Codex still reads its sampled limits.
+        usage.save_sample(self.store, {}, {"claude": usage.claude_limits(self.store, t0+2200),
+                                           "codex": [{"label": "5 hours", "used": 20.0, "reset": five}]}, [], t0+2200)
+        usage.observe_claude(self.store, {"five_hour": (5, five+5*3600), "seven_day": (45, week)}, t0+2210)
+        self.assertIsNone(shifts.suggestion(self.store, t0+2215))
+        self.assertEqual(shifts.quota(self.store, "claude", t0+2215),
+                         {"left": 55.0, "window": "7 days", "reset": week, "at": t0+2210, "old": False, "until": t0+2210+1800})
+        self.assertEqual(shifts.quota(self.store, "codex", t0+2215),
+                         {"left": 80.0, "window": "5 hours", "reset": five, "at": t0+2200, "old": False, "until": t0+2200+1800})
 
 
 if __name__ == "__main__":

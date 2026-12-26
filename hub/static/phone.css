@@ -24,15 +24,20 @@ body {scroll-padding-bottom:env(safe-area-inset-bottom);padding:env(safe-area-in
   dialog>#panel {padding-bottom:calc(20px + env(safe-area-inset-bottom))}
   /* Below the title, not over the field and the button to send with. */
   #toast {top:calc(var(--bar) + 10px + env(safe-area-inset-top));bottom:auto;width:max-content}
+  #view .dialogue {padding-top:14px}
 }
 
 @media(pointer:coarse) {
   /* An iPhone zooms into a field with smaller letters and does not come back. */
   :is(input:not([type=checkbox],[type=radio],[type=range]),textarea,select) {font-size:16px!important}
   /* No finger is thinner than 40px, whatever the other files say about a button. */
-  :is(main,dialog,#floating,#spaces,#toast,#recording) :is(button:not(.linked-file),summary,select,a.rp-way,.pill[role=button]),header button {min-height:40px!important}
-  :is(main,dialog,#floating,#spaces) :is(.icon,[data-away],.moreTools,#mic,.stop,[type=submit],[data-act]),header .tools button,header .sw-face,#menu {min-width:40px!important}
+  :is(main,dialog,#floating,#spaces,#toast,#recording) :is(button:not(.linked-file),summary,select,a.rp-way,.pill[role=button]),.section-head>a,#recording a,header button {min-height:40px!important}
+  :is(.section-head>a,#recording a) {display:inline-flex;align-items:center}
+  :is(main,dialog,#floating,#spaces) :is(.icon,[data-away],.moreTools,#mic,.stop,[type=submit],[data-act]),:is(.rp-filter,.ov-filter,.hs-pick,.usage-toolbar) button,header .tools button,header .sw-face,#menu {min-width:40px!important}
   :is(#view,#floating) .u-input button:is(.moreTools,#mic,.stop,.primary) {width:40px!important;height:40px!important}
+  .putaway [data-away] {top:50%;bottom:auto;translate:0 -50%}
+  #rail .putaway .room {padding-right:46px}
+  #rail .putaway .room time {margin-right:0}
   .workspace summary {display:flex;align-items:center}
   .piece>summary {align-content:center}
   #rail #sun {display:flex}
@@ -77,21 +82,26 @@ body {scroll-padding-bottom:env(safe-area-inset-bottom);padding:env(safe-area-in
   #view .dialogue {padding-block:16px 8px}
   .workspace {padding-top:4px}
 }
+@media(max-width:730px),(pointer:coarse) and (max-height:500px) {
+  #view .dialogue {mask-image:linear-gradient(180deg,transparent,#000 12px)}
+}
 
 /* The keyboard is open. */
 .typing #helper,.typing #helper * {visibility:hidden!important}
 /* Send all would lie over the button of the one question that is being answered. */
 .typing :is(.duty,.dc-bar) {display:none!important}
 .typing #view .composer[data-project] {margin-bottom:6px}
-.typing dialog[open]:not(:has(>#floating)) {max-height:calc(var(--full) - 12px)!important;margin-block:6px auto!important}
+.typing dialog[open]:not(:has(>#floating)) {max-height:calc(var(--full) - 12px - env(safe-area-inset-top))!important;margin-block:calc(6px + env(safe-area-inset-top)) auto!important}
 /* Half of the little that is left would be too low for the small window. The page keeps a strip. */
 @media(max-width:730px) {
+  /* In a viewer the chat is fixed to the layout viewport. Lift it by the part behind the keyboard. */
+  .typing dialog>#floating {bottom:calc(100% - var(--full))}
   .typing #floating:not(.line) {flex-basis:calc(var(--full) - 54px - 76px)}
   .typing body:has(>#floating:not(.line,[hidden])) #topic {display:none}
 }
 /* Nothing but the words and their field fits any more. */
-.tight.typing :is(body>header,#topic,#strip,#rail) {display:none!important}
-.tight.typing main,.tight.typing main.noList {grid-template-columns:minmax(0,1fr)}
+.tight.typing :is(body>header,#topic,#strip,#rail:not(:focus-within)) {display:none!important}
+.tight.typing main:not(:has(#rail:focus-within)) {grid-template-columns:minmax(0,1fr)}
 .tight.typing #view .u-input textarea {max-height:72px}
 .tight.typing .reports-page .rp-bar {display:none}
 
