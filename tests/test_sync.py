@@ -209,6 +209,156 @@ class ModelTests(unittest.TestCase):
 
 
 class HistoryTests(unittest.TestCase):
+    def test_missing_turn_and_status_fields_leave_watch_open(self):
+        for bad in (event("turn/started", turn={}), event("turn/completed", turn=None),
+                    event("thread/status/changed", status={"activeFlags": None})):
+            client = Mock(media_root=None)
+            client.call.side_effect = [{"thread": META}, {"data": []}]
+            client.next_event.side_effect = [bad, event("item/completed", turnId="t", item=AGENT), event("thread/closed")]
+            rows = list(feed.follow(client, THREAD, session.check, lambda: THREAD))
+            self.assertEqual(rows[1]["message"]["text"], AGENT["text"])
+
+    def test_mixed_items_keep_good_text_and_cursor(self):
+        client = Mock(media_root=Path("/srv/demo"))
+        items = [None, {}, {"type": "agentMessage", "text": "no key"},
+                 dict(USER, content=[None, *USER["content"]]), AGENT]
+        client.call.side_effect = [{"data": [{"id": "t", "status": "inProgress"}]},
+                                   {"data": [{"turnId": "t", "item": i} for i in items]}]
+        page = feed.page(client, THREAD)
+        self.assertEqual([m["text"] for m in page["turns"][0]["messages"]], ["Hello", "Answer"])
+
+    def test_changed_event_does_not_stop_watch(self):
+        client = Mock(media_root=None)
+        client.call.side_effect = [{"thread": META}, {"data": []}]
+        client.next_event.side_effect = [{"method": "future", "params": [1]},
+                                         event("item/completed", turnId="t", item=None),
+                                         event("item/agentMessage/delta", turnId="t", delta="x"),
+                                         event("item/completed", turnId="t", item=AGENT), event("thread/closed")]
+        rows = list(feed.follow(client, THREAD, session.check, lambda: THREAD))
+        self.assertEqual(rows[1]["message"]["text"], AGENT["text"])
+
+    def test_reply_survives_unknown_and_partial_events(self):
+        client = Mock()
+        client.receive.side_effect = [{"method": "future", "params": [1]},
+                                      event("item/completed", turnId="t", item={"type": "agentMessage"}),
+                                      event("item/completed", turnId="t", item=AGENT),
+                                      event("turn/completed", turn={"id": "t", "status": "completed"})]
+        self.assertEqual(list(session.reply(client, THREAD, "t")), [{"item": "a", "text": AGENT["text"]}, {"done": True}])
+
+    def test_start_already_in_snapshot_keeps_the_question_and_cursor(self):
+        client = Mock(media_root=None)
+        head = {"data": [{"id": "live", "status": "inProgress"}]}
+        question = {**AGENT, "completedAtMs": 2, "questions": [{"question": "Go?"}]}
+        client.call.side_effect = [{"thread": META}, head, {"data": [{"turnId": "live", "item": question}]},
+                                   {"data": []}]
+        client.next_event.side_effect = [event("turn/started", turn={"id": "live"}),
+                                         event("turn/completed", turn={"id": "live"}), event("thread/closed")]
+        rows = list(feed.follow(client, THREAD, session.check, lambda: THREAD, mode="visible"))
+        self.assertTrue(rows[0]["questionDrafts"])
+        self.assertFalse(any(r.get("questionDrafts") == [] for r in rows if r.get("state") == "active"))
+        self.assertEqual(client.call.call_args.args[1]["cursor"]["itemId"], question["id"])
+
+    def test_replayed_start_of_finished_head_does_not_reopen_it(self):
+        client = Mock(media_root=None)
+        client.call.side_effect = [{"thread": META}, {"data": [{"id": "done", "status": "completed"}]}, {"data": []}]
+        client.next_event.side_effect = [event("turn/started", turn={"id": "done"}), event("thread/closed")]
+        rows = list(feed.follow(client, THREAD, session.check, lambda: THREAD, mode="visible"))
+        self.assertEqual([r["state"] for r in rows], ["idle"])
+
+    def test_new_start_does_not_hide_a_whole_missed_turn(self):
+        client = Mock(media_root=None)
+        client.call.side_effect = [{"thread": META}, {"data": []},
+            {"data": [{"id": "b", "status": "inProgress"}, {"id": "a", "status": "completed"}]},
+            {"data": []}]
+        clock = [0]
+        def receive(timeout):
+            if not clock[0]:
+                clock[0] = 1
+                return event("turn/started", turn={"id": "b"})
+            clock[0] = 12
+            return None
+        client.next_event.side_effect = receive
+        with patch.object(feed.time, "monotonic", lambda: clock[0]):
+            stream = feed.follow(client, THREAD, session.check, lambda: THREAD, mode="visible")
+            self.assertEqual(next(stream)["turns"], [])
+            self.assertEqual(next(stream)["activeTurn"], "b")
+            self.assertIsNone(next(stream, None))
+        self.assertEqual(client.call.call_args.args[1]["limit"], 2)
+
+    def test_new_start_without_end_reloads_the_missing_tail(self):
+        client = Mock(media_root=None)
+        client.call.side_effect = [{"thread": META}, {"data": [{"id": "a", "status": "inProgress"}]},
+                                   {"data": [{"turnId": "a", "item": AGENT}]}]
+        client.next_event.side_effect = [event("turn/started", turn={"id": "b"}), event("thread/closed")]
+        stream = feed.follow(client, THREAD, session.check, lambda: THREAD, mode="visible")
+        self.assertFalse(next(stream)["turns"][0]["messages"][0]["complete"])
+        self.assertIsNone(next(stream, None))
+
+    def test_old_reply_is_history_and_does_not_dismiss_the_live_draft(self):
+        client = Mock(media_root=None)
+        client.call.side_effect = [{"thread": META}, {"data": [{"id": "live", "status": "inProgress"}]},
+            {"data": [{"turnId": "live", "item": {**AGENT, "questions": [{"question": "Go?"}]}}]}]
+        client.next_event.side_effect = [event("item/completed", turnId="old", item=USER), event("thread/closed")]
+        initial, late = feed.follow(client, THREAD, session.check, lambda: THREAD, mode="visible")
+        self.assertTrue(initial["questionDrafts"])
+        self.assertEqual(late, {"activeTurn": "old", "catchup": [feed.row(USER)]})
+
+    def test_late_question_after_idle_does_not_open_a_draft(self):
+        client = Mock(media_root=None)
+        client.call.side_effect = [{"thread": META}, {"data": [{"id": "t", "status": "completed"}]}, {"data": []}]
+        client.next_event.side_effect = [
+            event("item/completed", turnId="t", item={**AGENT, "questions": [{"question": "Go?"}]}),
+            event("thread/closed")]
+        rows = list(feed.follow(client, THREAD, session.check, lambda: THREAD, mode="visible"))
+        self.assertFalse(any(r.get("questionDrafts") for r in rows))
+        self.assertEqual(rows[-1]["message"]["id"], "a")
+
+    def test_replay_behind_anchor_cannot_change_the_latest_question(self):
+        head = {"data": [{"id": "t", "status": "inProgress"}]}
+        question = {**AGENT, "completedAtMs": 2, "questions": [{"question": "Go?"}]}
+        for items, late, expected in [([question, USER], question, []), ([USER, question], USER, ["Go?"])]:
+            with self.subTest(expected=expected):
+                client = Mock(media_root=None)
+                client.call.side_effect = [{"thread": META}, head,
+                    {"data": [{"turnId": "t", "item": i} for i in items]}, head, {"data": []}]
+                clock = [0]
+                def receive(timeout):
+                    if not clock[0]:
+                        clock[0] = 1
+                        return event("item/completed", turnId="t", item=late)
+                    clock[0] = 12
+                    return None
+                client.next_event.side_effect = receive
+                with patch.object(feed.time, "monotonic", lambda: clock[0]):
+                    stream = feed.follow(client, THREAD, session.check, lambda: THREAD, mode="visible")
+                    update = next(r for r in stream if "catchup" in r)
+                self.assertIn("questionDrafts", update)
+                self.assertEqual([q["title"] for q in update["questionDrafts"]], expected)
+
+    def test_idle_watch_reloads_after_a_whole_turn_was_missed(self):
+        client = Mock()
+        client.call.return_value = {"data":[{"id":"new", "status":"completed"}]}
+        self.assertIsNone(feed.reconcile(client, THREAD, None, {"lastTurn":"old"}))
+
+    def test_watch_rechecks_duty_before_showing_the_first_page(self):
+        client = Mock()
+        client.call.side_effect = [{"thread":META}, {"data":[]}]
+        stream = feed.follow(client, THREAD, session.check, lambda:"other")
+        self.assertIsNone(next(stream, None))
+
+    def test_late_turn_does_not_replace_questions_or_end_the_live_watch(self):
+        client = Mock()
+        client.call.side_effect = [{"thread":META}, {"data":[{"id":"live", "status":"inProgress"}]}, {"data":[]}]
+        client.next_event.side_effect = [
+            event("item/completed", turnId="old", item={**AGENT, "questions":[{"question":"Old?"}]}),
+            event("turn/completed", turn={"id":"old"}),
+            event("item/agentMessage/delta", turnId="live", itemId="b", delta="next"),
+            event("thread/closed")]
+        with patch.object(feed.time, "monotonic", return_value=0):
+            rows = list(feed.follow(client, THREAD, session.check, lambda:THREAD, mode="visible"))
+        self.assertEqual(rows[-1].get("delta"), "next")
+        self.assertFalse(any(row.get("questionDrafts") for row in rows))
+
     def test_history_is_chronological_and_filters_non_chat(self):
         client = Mock()
         client.call.side_effect = [

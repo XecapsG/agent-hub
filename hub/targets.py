@@ -10,6 +10,8 @@ The built-in rows come from `workspaces` in config/hub.json and are read once, a
 - colour, and fill: the same colour, deeper, for bars and lines.
 - When wanted: short (the title where room is scarce), pet (the character that stands for it), ledger (its name in the usage
   numbers), about, parent (makes the row an agent of that workspace), pictures (it publishes picture reviews, hub/pictures.py).
+- links: pages of the project for the left list, [{"label": "3D model", "url": "https://…"}], at most six, with `zh` for a Chinese name.
+  pictures: "kept" keeps the picture reviews and takes their row out of that list.
 - code: the module of the folder private/ with what only this one project needs, see hub/extras.py.
 - window: how many tokens a Codex session of its controller holds, 400000 without.
 
@@ -46,6 +48,8 @@ class Target:
     ai: str = ""  # Only a session that its project connects itself: whose face it wears. No seat of ours runs it.
     short: str = ""  # The title where room is scarce.
     pet: str = ""  # The character that stands for it, until the owner chooses another.
+    links: tuple = ()  # Pages of its own that open in a new tab from the left list.
+    shelf: bool = True  # False: its picture reviews are kept, but no longer stand in the left list.
 
     @property
     def called(self):
@@ -64,10 +68,15 @@ def built_in(row):
         raise ValueError(f"config/hub.json: {row['id']} asks for private/{code}.py, which this copy does not have. Leave `code` out for an ordinary workspace")
     if not isinstance(row["folder"], str) or not row["folder"] or Path(row["folder"]).is_absolute() or ".." in Path(row["folder"]).parts:
         raise ValueError(f"config/hub.json: the folder of {row['id']} is written from your home folder, such as projects/first-project")
+    links = row.get("links", [])
+    if (not isinstance(links, list) or len(links) > 6 or not all(isinstance(l, dict) and set(l) <= {"label", "zh", "url"}
+            and all(isinstance(l.get(k, ""), str) and len(l.get(k, "")) <= 40 for k in ("label", "zh")) and l.get("label")
+            and re.fullmatch(r"https?://[^\s\"'<>]{1,300}", str(l.get("url", ""))) for l in links)):
+        raise ValueError("config/hub.json: a link of "+row["id"]+" needs a label of at most 40 characters and an address that begins with http")
     folder = Path(__file__).resolve().parent.parent if row["folder"] == "." else Path.home()/row["folder"]
     return Target(row["id"], "agent" if row.get("parent") else "controller", row.get("session", f"{row['title']} controller"),
                   row["title"], folder, row.get("parent"), row.get("about", ""), row.get("colour", ""), row.get("fill", ""),
-                  short=row.get("short", ""), pet=row.get("pet", ""))
+                  short=row.get("short", ""), pet=row.get("pet", ""), links=tuple(links), shelf=row.get("pictures") != "kept")
 
 
 BUILT_IN = {ident: built_in(row) for ident, row in ROWS.items()}
@@ -264,5 +273,6 @@ def script():
     from .extras import extra
     rows = [{"id": t.id, "kind": t.kind, "title": t.title, "name": t.called, "parent": t.parent, "about": t.about, "colour": t.colour,
              "fill": t.fill, "ai": t.ai, "short": t.short, "pet": t.pet,
+             **({"links": t.links} if t.links else {}), **({} if t.shelf else {"shelf": False}),
              **({"page": extra(t.id).page} if t.id in CODED else {})} for t in shown()]
     return "export const targets="+json.dumps(rows)+";\nexport const providers="+json.dumps(page(SETTINGS["usage"]["hide"]))+";\n"

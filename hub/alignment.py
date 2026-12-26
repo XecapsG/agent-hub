@@ -21,10 +21,10 @@ from .work import PRIVATE
 PAGE, UNDERSTOOD, TASKS, LABEL = 10, room(200), 40, room(60)
 
 
-def listed(store, cfg, space, now):
+def listed(store, cfg, space, now, selected=None):
     """Every task of a project. For the host these are its plan pages and the controller's own list."""
     found = []
-    for task, card in cards(board(store, cfg, space), space, now):
+    for task, card in cards(board(store, cfg, space, selected=selected, history=False), space, now):
         created = timestamp(task.get("createdAt")) if space != "host" else None
         found.append({**{k: card[k] for k in ("id", "title", "owner", "state", "at")}, "created": created,
                       "held": bool(task.get("hold") or task.get("paused") or task.get("onHold"))})
@@ -61,21 +61,37 @@ def words(text):
     return f"Assigned task: {goal}" if isinstance(goal, str) else text
 
 
-def linked(store, cfg, space, now):
+def linked(store, cfg, space, now, page=None):
     """Tasks by message id. None collects the tasks that no message explains."""
-    tasks = listed(store, cfg, space, now)
-    with store.db() as db:
-        fixed = {r["task"]: r["message"] for r in db.execute("SELECT task,message FROM task_origins WHERE space=?", (space,))}
-        # The host's list also notes a later message about a task that belongs to an earlier one.
-        later = db.execute("SELECT DISTINCT message,todo FROM todo_log WHERE message IS NOT NULL AND todo IS NOT NULL").fetchall() if space == "host" else ()
-        # Look up only the times the board needs, newest id first when two messages share a time.
-        sent = {}
-        for task in tasks:
-            at = task["created"]
-            if space != "host" and at and at not in sent and task["id"] not in fixed:
-                row = db.execute("SELECT id FROM seat_messages WHERE seat=? AND role='owner' AND author IS NULL "
-                                 "AND at<=? ORDER BY at DESC,id DESC LIMIT 1", (space, at)).fetchone()
-                sent[at] = row and row["id"]
+    sent = {}
+    if space == "host" and page is not None:
+        from .todos import snapshot
+        # A later note can point to a task whose first message is on another page.
+        ids = json.dumps([item["id"] for item in page])
+        with snapshot(store) as db:
+            later = db.execute("""SELECT DISTINCT message,todo FROM todo_log
+                WHERE message IN (SELECT value FROM json_each(?)) AND todo IS NOT NULL""", (ids,)).fetchall()
+            fixed = dict(db.execute("""SELECT task,message FROM task_origins WHERE space='host' AND message IS NULL
+                UNION ALL SELECT task,message FROM task_origins WHERE space='host'
+                AND message IN (SELECT value FROM json_each(?))""", (ids,)))
+            # Keep confirmed labels even when a card has a future timestamp.
+            notes = [f"T{r['todo']}" for r in later]
+            fixed.update(db.execute("""SELECT task,message FROM task_origins WHERE space='host'
+                AND task IN (SELECT value FROM json_each(?))""", (json.dumps(notes),)))
+            selected = set(fixed) | set(notes)
+            tasks = listed(store, cfg, space, now, selected)
+    else:
+        tasks = listed(store, cfg, space, now)
+        with store.db() as db:
+            fixed = {r["task"]: r["message"] for r in db.execute("SELECT task,message FROM task_origins WHERE space=?", (space,))}
+            later = db.execute("SELECT DISTINCT message,todo FROM todo_log WHERE message IS NOT NULL AND todo IS NOT NULL").fetchall() if space == "host" else ()
+            # Look up only the times the board needs, newest id first when two messages share a time.
+            for task in tasks:
+                at = task["created"]
+                if space != "host" and at and at not in sent and task["id"] not in fixed:
+                    row = db.execute("SELECT id FROM seat_messages WHERE seat=? AND role='owner' AND author IS NULL "
+                                     "AND at<=? ORDER BY at DESC,id DESC LIMIT 1", (space, at)).fetchone()
+                    sent[at] = row and row["id"]
     placed = defaultdict(list)
     if space == "host":
         plans = {t["id"]: t for t in tasks}
@@ -109,12 +125,12 @@ def messages(store, space, before, size):
 
 def view(store, cfg, space, before=None, size=PAGE, now=None):
     now = now or time.time()
+    items, more = messages(store, space, before, size)
     try:
-        placed, problem = linked(store, cfg, space, now), ""
+        placed, problem = linked(store, cfg, space, now, items), ""
     except Problem as exc:
         # The owner's words stay readable while a board cannot be read.
         placed, problem = {}, str(exc)
-    items, more = messages(store, space, before, size)
     for item in items:
         item["tasks"] = sorted(placed.get(item["id"], ()), key=lambda t: t["created"] or 0)
     rest = placed.get(None, ())
@@ -123,14 +139,14 @@ def view(store, cfg, space, before=None, size=PAGE, now=None):
 
 
 def others(store, cfg, space):
-    rest = linked(store, cfg, space, time.time()).get(None, [])
+    rest = linked(store, cfg, space, time.time(), ()).get(None, [])
     order = {state: i for i, state in enumerate(STATES)}
     return {"tasks": sorted(rest, key=lambda t: (order.get(t.get("state"), 0), -(t.get("at") or 0)))}
 
 
 def place(db, actor, space, message, idents, now):
     """Store which message led to these tasks. Message 0 means that no message did."""
-    if message and not db.execute("SELECT 1 FROM seat_messages WHERE id=? AND seat=? AND role='owner'", (message, space)).fetchone():
+    if message and not db.execute("SELECT 1 FROM seat_messages WHERE id=? AND seat=? AND role='owner' AND author IS NULL", (message, space)).fetchone():
         raise Problem(404, f"This project has no such message from the owner. Run bin/hub align {space} to see the numbers.")
     db.executemany("INSERT OR REPLACE INTO task_origins VALUES(?,?,?,?,?)", [(space, i, message or None, now, actor) for i in idents])
 

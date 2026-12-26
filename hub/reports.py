@@ -98,8 +98,9 @@ def keep(db, table, number, files):
 
 def shown(db, table, number):
     require(table in TABLES)
-    rows = db.execute(f"SELECT name,width,height FROM {table} WHERE {TABLES[table]}=? ORDER BY position", (number,))
-    return [dict(row) for row in rows]
+    rows = db.execute(f"SELECT name,width,height,preview IS NULL FROM {table} WHERE {TABLES[table]}=? ORDER BY position", (number,))
+    return [dict(name=name, width=w, height=h, **({"original": True} if original else {}))
+            for name, w, h, original in rows]
 
 
 def shrink(item):
@@ -186,9 +187,13 @@ def same(a, b):
 
 def together(old, new):
     """An address that is there already takes the new name. The others follow."""
-    links = [next((n for n in reversed(new) if same(n, o)), o) for o in old]
+    links = list(old)
     for link in new:
-        if not any(same(link, o) for o in links):
+        for i, previous in enumerate(links):
+            if same(link, previous):
+                links[i] = link
+                break
+        else:
             links.append(link)
     require(len(links) <= LINKS, f"A report takes at most {LINKS} links.")
     return links
@@ -272,6 +277,9 @@ def unread(store):
 def listing(store, space=None, before=None):
     from .morning import rows as told
     with store.db() as db:
+        # Keep the list and badge on one snapshot even if another tab marks a report read.
+        if not db.in_transaction:
+            db.execute("BEGIN")
         rows = db.execute("SELECT *,(SELECT day FROM morning_days WHERE report=reports.id) AS day FROM reports WHERE (? IS NULL OR space=?) AND id<? ORDER BY id DESC LIMIT ?",
                           (space, space, before or 1 << 62, PAGE+1)).fetchall()
         items = []
@@ -279,7 +287,7 @@ def listing(store, space=None, before=None):
             items.append({**{k: row[k] for k in ("id", "space", "title", "summary", "link", "at")},
                           **({"morning": {"day": row["day"], "rows": told(row["summary"], db)}} if row["day"] else {}), "links": linked(row), "fresh": row["seen"] is None, "tasks": json.loads(row["tasks"]),
                           "pictures": shown(db, "report_pictures", row["id"])})
-    return {"items": items, "next": items[-1]["id"] if len(rows) > PAGE else None, "unread": unread(store)}
+        return {"items": items, "next": items[-1]["id"] if len(rows) > PAGE else None, "unread": unread(store)}
 
 
 def seen(store, number):

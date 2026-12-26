@@ -91,9 +91,9 @@ def reply(client, thread, turn):
         event = client.receive()
         method = event.get("method")
         p = event.get("params") or {}
-        if p.get("threadId") != thread:
+        if not isinstance(p, dict) or p.get("threadId") != thread:
             continue
-        if method == "turn/completed" and p["turn"]["id"] == turn:
+        if method == "turn/completed" and isinstance(p.get("turn"), dict) and p["turn"].get("id") == turn:
             if p["turn"].get("status") != "completed":
                 raise Unavailable("This turn did not finish properly. Please look in the Codex app.")
             yield {"done": True}
@@ -101,9 +101,11 @@ def reply(client, thread, turn):
         if p.get("turnId") != turn:
             continue
         if method == "item/agentMessage/delta":
-            yield {"item": p["itemId"], "delta": p["delta"]}
-        elif method == "item/completed" and p["item"].get("type") == "agentMessage":
-            yield {"item": p["item"]["id"], "text": p["item"]["text"]}
+            if feed.valid_id(p.get("itemId")) and isinstance(p.get("delta"), str):
+                yield {"item": p["itemId"], "delta": p["delta"]}
+        elif method == "item/completed" and isinstance(item := p.get("item"), dict) and item.get("type") == "agentMessage":
+            if feed.valid_id(item.get("id")) and isinstance(item.get("text"), str):
+                yield {"item": item["id"], "text": item["text"]}
         elif "id" in event:
             yield {"notice": "The controller needs your confirmation. Please open the Codex app."}
     raise TimeoutError
@@ -156,7 +158,7 @@ def exchange(request, *, observer_factory=None, recover=None, read_pin=None, std
                     # The daemon ends this turn only. One that has begun since then has another number.
                     if (inspect(client, thread, target, catalog=False, verified=verified.get(thread))["activeTurn"] != request["expectedTurn"]
                             or registered() != thread):
-                        raise Unavailable("That answer has ended or changed, so nothing was stopped. Please look at the chat.")
+                        raise Unavailable("That turn ended or changed. Nothing was stopped. Check the chat.")
                     client.call("turn/interrupt", {"threadId": thread, "turnId": request["expectedTurn"]})
                     yield {"stopped": True}
                 elif action == "asset":

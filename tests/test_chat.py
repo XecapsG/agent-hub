@@ -204,6 +204,42 @@ class RepeatedSendTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("node"), "needs node")
 class ChatPageTests(unittest.TestCase):
+    def test_long_watch_renews_at_the_end_and_keeps_earlier_reachable(self):
+        with patch.dict(STUBS, {
+            "timeline.js": (STATIC/"timeline.js").read_text(),
+            "pieces.js": "export const pieces=log=>({arrange:m=>log.count=m.size,clear(){},note(){}});",
+            "ui.js": STUBS["ui.js"]+"export const explainTerms=()=>null;",
+            "media.js": STUBS["media.js"]+"export const words=s=>s,richText=()=>{};",
+            "shown.js": "export const other=()=>'',ownFirst=s=>s,ownRest=s=>s,whenShown=()=>{};",
+        }):
+            out = self.run_chat("""
+import {setup} from "./harness.mjs";
+setup(JSON.parse(process.argv[2]));
+globalThis.cancelAnimationFrame=()=>{};
+const {timeline}=await import("./timeline.js");
+const log=document.createElement("div"),older={dataset:{}};
+Object.assign(log,{scrollTop:0,clientHeight:200,scrollHeight:200,getBoundingClientRect:()=>({top:0}),insertBefore(){}});
+const feed=timeline(log,older);
+const turn=n=>({id:"m"+n,messages:[{id:String(n),role:"agent",by:"hub",text:"Answer "+n,final:true}]});
+const page=n=>({turns:Array.from({length:30},(_,i)=>turn(n-29+i)),cursor:"before"+(n-29)});
+for(let n=1;n<=2000;n++){
+  feed.live({turn:"m"+n,message:turn(n).messages[0]});
+  if(n%50===0&&feed.crowded)feed.page(page(n));
+}
+const count=log.count;
+feed.page(page(1620),true);
+const earlier=older.dataset.cursor;
+log.scrollHeight=1000;
+for(let n=2001;n<=2401;n++)feed.live({turn:"m"+n,message:turn(n).messages[0]});
+feed.page(page(2401));
+const reading=log.count;
+log.scrollTop=800;
+log.querySelectorAll=()=>[{paused:false}];
+feed.page(page(2401));
+console.log(JSON.stringify([count,earlier,reading,log.count]));
+""")
+        self.assertEqual(out, [380, "before1591", 811, 811])
+
     def run_chat(self, script, targets=None, real_media=False):
         with tempfile.TemporaryDirectory() as folder:
             base = Path(folder)
@@ -221,6 +257,273 @@ class ChatPageTests(unittest.TestCase):
                                  cwd=base, capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stderr)
             return json.loads(run.stdout)
+
+    def test_chats_keep_separate_request_numbers(self):
+        out = self.run_chat("""
+import {setup} from "./harness.mjs";
+const env=setup(JSON.parse(process.argv[2]));
+globalThis.fetch=async()=>env.json({binding:"one",state:"idle",ticket:"t",models:{}});
+const {startChats,chat,panelOf}=await import("./chat.js");
+startChats();await env.flush();
+for(const id of ["host","map"]){
+  const text=chat(id).querySelector("textarea");
+  text.value=id;text.oninput();
+  __drafts["chat/"+id].number.set(id);
+}
+console.log(JSON.stringify(["host","map"].map(id=>[
+  panelOf(id).querySelector("textarea").value,__drafts["chat/"+id].number.get()
+])));
+""", targets=[{"id": key, "name": key, "kind": "controller"} for key in ("host", "map")])
+        self.assertEqual(out, [["host", "host"], ["map", "map"]])
+
+    def test_access_refusal_clears_open_chat(self):
+        with patch.dict(STUBS, {"timeline.js": STUBS["timeline.js"].replace("clear(){}", "clear(){globalThis.clears++;}")}):
+            out = self.run_chat("""
+import {setup} from "./harness.mjs";
+const env=setup(JSON.parse(process.argv[2]));
+globalThis.clears=0;
+globalThis.fetch=async()=>env.json({binding:"one",state:"idle",models:{},ticket:"t"});
+const {startChats}=await import("./chat.js");
+startChats();await env.flush();
+globalThis.fetch=async()=>new Response("{}",{status:403});
+env.fireWin("online");await env.flush();
+console.log(JSON.stringify([clears,env.watches[0].aborted]));
+""")
+        self.assertEqual(out, [1, True])
+
+    def send_case(self, scenario):
+        return self.run_chat("""
+import {setup} from "./harness.mjs";
+const env=setup(JSON.parse(process.argv[2])),sends=[];
+let status={agent:"Claude",binding:"one",boot:"a",state:"idle",ticket:"t",models:{},canSteer:true};
+let signal,check=()=>env.json(status),reply=()=>env.ndjson({accepted:true,turn:"m1"});
+globalThis.fetch=async(url,opts)=>{
+  if(url.endsWith("/status"))return check();
+  sends.push(JSON.parse(opts.body));
+  signal=opts.signal;
+  return reply();
+};
+const {startChats,chat}=await import("./chat.js");
+startChats();await env.flush();
+const panel=chat(),text=panel.querySelector("textarea"),form=panel.querySelector("form");
+const edit=v=>{text.value=v;text.oninput();};
+edit("first");
+""" + scenario + """
+await env.flush();
+console.log(JSON.stringify([sends.map(s=>s.text),text.value]));
+""")
+
+    def test_accepted_send_with_no_end_unlocks_without_retry(self):
+        self.assertEqual(self.send_case("""
+reply=()=>new Response(new ReadableStream({start(c){
+  c.enqueue(new TextEncoder().encode('{"accepted":true,"turn":"m1"}\\n'));
+  signal.addEventListener("abort",()=>c.error(new DOMException("lost","AbortError")));
+}}));
+const pending=form.onsubmit();
+await env.flush();
+for(const {ms} of [...env.timers.values()])if(ms>=20000&&ms<21000)env.fireTimer(ms);
+await env.flush();
+if(text.readOnly)throw Error("still sending");
+await pending;
+"""), [["first"], ""])
+
+    def test_silent_send_after_waiting_line_retries_same_request(self):
+        self.assertEqual(self.send_case("""
+env.autoMs.add(500);
+reply=()=>{
+  reply=()=>env.ndjson({accepted:true,turn:"m1"});
+  return new Response(new ReadableStream({start(c){
+    c.enqueue(new TextEncoder().encode('{"waiting":true}\\n'));
+    signal.addEventListener("abort",()=>c.error(new DOMException("lost","AbortError")));
+  }}));
+};
+const pending=form.onsubmit();
+await env.flush();
+for(const {ms} of [...env.timers.values()])if(ms>=20000&&ms<21000)env.fireTimer(ms);
+await env.flush();
+if(sends.length!==2||sends[0].request!==sends[1].request)throw Error("lost retry");
+await pending;
+"""), [["first","first"], ""])
+
+    def test_recording_ended_during_check_does_not_send_partial_text(self):
+        self.assertEqual(self.send_case("""
+let finish,active=true;
+globalThis.__voice={current:()=>active,listening:()=>active,stop:async()=>false};
+check=()=>new Promise(r=>{finish=r;});
+env.fireWin("online");
+const pending=form.onsubmit();
+active=false;
+edit("partial");
+finish(env.json(status));
+await pending;
+"""), [[], "partial"])
+
+    def test_file_added_during_voice_check_needs_another_click(self):
+        self.assertEqual(self.send_case("""
+let finish;
+globalThis.__voice={current:()=>true,listening:()=>true,stop:async()=>true};
+check=()=>new Promise(r=>{finish=r;});
+env.fireWin("online");
+const pending=form.onsubmit();
+const tray=__pickers.host;
+tray.has=true;tray.list=[new File(["a"],"a.pdf")];tray.files=["a"];tray.controls();
+finish(env.json(status));
+await pending;
+"""), [[], "first"])
+
+    def test_reconnecting_reference_leaves_focus_in_the_other_chat(self):
+        out = self.run_chat("""
+import {setup} from "./harness.mjs";
+const env=setup(JSON.parse(process.argv[2]));
+const status={binding:"one",state:"idle",ticket:"t",models:{}};
+globalThis.fetch=async()=>env.json(status);
+const {startChats,chat}=await import("./chat.js");
+startChats();await env.flush();
+const panel=chat(),text=panel.querySelector("textarea"),other=chat("map").querySelector("textarea");
+text.focus=()=>{document.activeElement=text;};
+text.value='Report “Work”:';
+globalThis.__onlyNames=value=>value===text.value;
+text.oninput();
+env.fireWin("offline");
+await panel.querySelector("form").onsubmit();
+document.activeElement=other;
+await env.flush();
+console.log(JSON.stringify([document.activeElement===other,!!panel.querySelector(".chat-info").textContent]));
+""", targets=[{"id": key, "name": key, "kind": "controller"} for key in ("host", "map")])
+        self.assertEqual(out, [True, True])
+
+    def test_replaced_chat_releases_offline_queue_for_refresh(self):
+        self.assertEqual(self.send_case("""
+env.fireWin("offline");
+check=()=>env.json({...status,binding:"two"});
+await form.onsubmit();
+await env.flush();
+if(!panel.querySelector(".chat-back").hidden)throw Error("Stale queue blocks reload");
+"""), [[], "first"])
+
+    def test_reconnect_still_sends_when_idle(self):
+        self.assertEqual(self.send_case("""
+env.fireWin("offline");
+await form.onsubmit();
+"""), [["first"], ""])
+
+    def test_reconnect_does_not_steer_a_new_task_of_codex(self):
+        # A seat of Claude takes the words in order, so there the promise to send them by itself holds.
+        for agent, sends, left in (("Codex", [], "first"), ("Claude", ["first"], "")):
+            with self.subTest(agent=agent):
+                self.assertEqual(self.send_case("""
+status={...status,agent:AGENT};
+env.fireWin("offline");
+let finish;
+check=()=>new Promise(r=>{finish=r;});
+await form.onsubmit();
+finish(env.json({...status,state:"active",activeTurn:"m2"}));
+""".replace("AGENT", json.dumps(agent))), [sends, left])
+
+    def test_an_uncertain_message_that_arrived_does_not_stay_as_a_draft(self):
+        self.assertEqual(self.send_case("""
+let finish;
+check=()=>new Promise(r=>{finish=r;});
+reply=()=>{reply=()=>env.ndjson({already:true,accepted:true,turn:"m1"});return new Response("{}",{status:502});};
+await form.onsubmit();await env.flush();
+finish(env.json({...status,state:"active",activeTurn:"m1"}));
+""")[1], "")
+
+    def test_edit_while_checking_needs_another_click(self):
+        self.assertEqual(self.send_case("""
+let finish;
+check=()=>new Promise(r=>{finish=r;});
+env.fireWin("online");
+const pending=form.onsubmit();
+if(!text.readOnly)edit("still writing");
+finish(env.json(status));
+await pending;
+"""), [[], "still writing"])
+
+    def test_replacing_file_while_checking_needs_another_click(self):
+        self.assertEqual(self.send_case("""
+const tray=__pickers.host;
+const pick=id=>{
+  tray.has=true;
+  tray.list=[new File([id],"a.pdf",{lastModified:1})];
+  tray.files=[id];
+  tray.controls();
+};
+pick("a");
+let finish;
+check=()=>new Promise(r=>{finish=r;});
+env.fireWin("online");
+const pending=form.onsubmit();
+tray.has=false;tray.list=[];tray.files=[];tray.controls();
+pick("b");
+finish(env.json(status));
+await pending;
+"""), [[], "first"])
+
+    def test_new_turn_during_translation_keeps_draft(self):
+        self.assertEqual(self.send_case("""
+let finish;
+globalThis.__ownReady=()=>new Promise(r=>{finish=r;});
+const pending=form.onsubmit();
+env.watches[0].push({state:"active",activeTurn:"m2"});
+await env.flush();
+finish();await pending;
+"""), [[], "first"])
+
+    def test_new_turn_during_dictation_keeps_draft(self):
+        self.assertEqual(self.send_case("""
+env.watches[0].push({state:"active",activeTurn:"m1"});
+await env.flush();
+let finish;
+globalThis.__voice={current:()=>true,listening:()=>true,stop:()=>new Promise(r=>{finish=r;})};
+const pending=form.onsubmit();
+env.watches[0].push({state:"active",activeTurn:"m2"});
+await env.flush();
+finish(true);await pending;
+"""), [[], "first"])
+
+    def test_composing_shortcut_does_not_send(self):
+        self.assertEqual(self.send_case("""
+text.onkeydown({key:"Enter",ctrlKey:true,isComposing:true,preventDefault(){}});
+"""), [[], "first"])
+
+    def test_busy_database_retries_same_send(self):
+        self.assertEqual(self.send_case("""
+env.autoMs.add(500);
+reply=()=>sends.length===1?new Response("{}",{status:423}):env.ndjson({accepted:true});
+await form.onsubmit();
+if(!sends[0].request||sends[0].request!==sends[1]?.request)throw Error("request changed");
+"""), [["first","first"], ""])
+
+    def test_edit_cancels_offline_send(self):
+        self.assertEqual(self.send_case("""
+env.fireWin("offline");
+let finish;
+check=()=>new Promise(r=>{finish=r;});
+await form.onsubmit();
+edit("changed");
+finish(env.json(status));
+"""), [[], "changed"])
+
+    def test_translation_over_limit_blocks_send(self):
+        self.assertEqual(self.send_case("""
+globalThis.__ownReady=async()=>edit("longer");
+text.maxLength=5;
+await form.onsubmit();
+"""), [[], "longer"])
+
+    def test_hidden_after_translation_keeps_draft(self):
+        self.assertEqual(self.send_case("""
+globalThis.__ownReady=async()=>{document.hidden=true;};
+await form.onsubmit();
+"""), [[], "first"])
+
+    def test_explicit_refusal_keeps_draft(self):
+        self.assertEqual(self.send_case("""
+reply=()=>env.ndjson({error:"Declined"});
+env.autoMs.add(500);env.autoMs.add(2000);
+await form.onsubmit();
+"""), [["first"], "first"])
 
     def test_retry_advice_follows_the_seat_that_answered_status(self):
         out = self.run_chat("""
@@ -271,6 +574,32 @@ boot="b";env.fireWin("online");await env.flush();
 console.log(JSON.stringify(env.watches.map(w=>[w.body.ticket,w.aborted])));
 """)
         self.assertEqual(out, [["a", True], ["b", False]])
+
+    def test_reconnect_page_includes_the_part_waiting_for_a_frame(self):
+        with patch.dict(STUBS, {
+            "timeline.js": (STATIC/"timeline.js").read_text(),
+            "pieces.js": "export const pieces=()=>({arrange(){},note(t,m,el){globalThis.row=el;}});",
+            "ui.js": STUBS["ui.js"]+"export const explainTerms=()=>null;",
+            "media.js": STUBS["media.js"]+"export const words=s=>({firstChild:{data:s,appendData(v){this.data+=v;}}}),richText=()=>{};",
+            "shown.js": "export const other=()=>'',ownFirst=s=>s,ownRest=s=>s,whenShown=()=>{};",
+        }):
+            out = self.run_chat("""
+import {setup} from "./harness.mjs";
+setup(JSON.parse(process.argv[2]));
+let flush;
+globalThis.requestAnimationFrame=fn=>{flush=fn;return 1;};
+const make=document.createElement;
+document.createElement=tag=>({...make(tag),append(...nodes){this.children.push(...nodes);this.firstChild??=nodes[0];},replaceChildren(node){this.firstChild=node;}});
+const {timeline}=await import("./timeline.js");
+const log=document.createElement("div");
+Object.assign(log,{scrollTop:0,clientHeight:200,scrollHeight:200,getBoundingClientRect:()=>({top:0}),insertBefore(){}});
+const feed=timeline(log,{dataset:{}},null,"AI");
+feed.live({turn:"t",item:"a",delta:"Hi"});
+feed.page({turns:[{id:"t",messages:[{id:"a",role:"agent",text:"Hi",complete:false}]}]});
+flush();
+console.log(JSON.stringify(row.children[1].firstChild.firstChild.data));
+""")
+        self.assertEqual(out, "Hi")
 
     def test_disjoint_watch_page_resets_links_and_earlier_cursor(self):
         with patch.dict(STUBS, {
@@ -514,6 +843,69 @@ console.log(JSON.stringify({afterTabReturn,afterTimer}));
 """)
         self.assertEqual(out["afterTabReturn"], {"statusDuring1": 1, "statusCount": 2, "watchCount": 2, "watchOpen": True, "hasKeepalive": True})
         self.assertEqual(out["afterTimer"], {"fired": 1, "statusDuring2": 2, "statusCount": 3, "hasKeepalive": True})
+
+    def test_upload_deadline_survives_clock_changes(self):
+        self.assertEqual(self.run_chat("""
+const {sender}=await import("./uploads.js");
+let xhr,wall=10000000,now=0,aborts=0;
+Date.now=()=>wall;
+Object.defineProperty(globalThis,"performance",{value:{now:()=>now}});
+let check;
+globalThis.setInterval=fn=>{check=fn;return 1;};
+globalThis.clearInterval=()=>{check=null;};
+globalThis.XMLHttpRequest=class{
+  upload={};open(){}setRequestHeader(){}send(){xhr=this;}
+  abort(){aborts++;this.onabort();this.onloadend();}
+};
+sender("host",()=>"ticket")({name:"a"},new AbortController().signal,()=>{}).catch(()=>{});
+function tick(ms,shift){
+  wall+=shift;now+=ms;
+  check?.();
+  return aborts;
+}
+const result=[tick(2000,3600000)];
+xhr.upload.onprogress({loaded:1,total:1});
+result.push(tick(26000,-7200000),tick(66000,66000));
+console.log(JSON.stringify(result));
+"""), [0, 0, 1])
+
+    def test_upload_releases_timer_and_listener(self):
+        self.assertEqual(self.run_chat("""
+const {sender}=await import("./uploads.js");
+let timers=0,aborts=0;
+globalThis.setInterval=()=>++timers;
+globalThis.clearInterval=()=>--timers;
+globalThis.XMLHttpRequest=class{
+  upload={};open(){} setRequestHeader(){} abort(){aborts++;}
+  send(file){
+    if(file.name==="gone")throw Error("file unavailable");
+    this.status=200;this.responseText='{"id":"1"}';this.onload();this.onloadend();
+  }
+};
+const results=[];
+for(const name of ["sent","gone"]){
+  const c=new AbortController();
+  const sent=await sender("host",()=>"ticket")({name},c.signal,()=>{}).then(()=>true,()=>false);
+  c.abort();
+  results.push([sent,timers,aborts]);
+}
+console.log(JSON.stringify(results));
+"""), [[True, 0, 0], [False, 0, 0]])
+
+    def test_upload_keeps_a_whole_character_at_the_name_limit(self):
+        name = "📷"+"a"*195+".jpg"
+        self.assertEqual(self.run_chat("""
+const {sender}=await import("./uploads.js");
+let sent;
+globalThis.XMLHttpRequest=class{
+  upload={};
+  open(){}
+  setRequestHeader(k,v){if(k==="X-Name")sent=decodeURIComponent(v);}
+  send(){this.status=200;this.responseText='{"id":"0123456789abcdef"}';this.onload();this.onloadend();}
+};
+await sender("host",()=>"ticket")({name:"📷"+"a".repeat(195)+".jpg"},new AbortController().signal,()=>{});
+console.log(JSON.stringify(sent));
+"""), name)
 
     def test_upload_renews_expired_ticket(self):
         out = self.run_chat("""

@@ -37,7 +37,7 @@ WAIT = 1800
 AGAIN = "\n\n(System note: the service was interrupted a moment ago, so this message may have arrived before. If you see it above already, go on "\
         "from there and do not do it twice.)"
 BUSY = "The server is busy and this was not sent. Your text is still here. Just send again."
-NOT_STOPPED = "It is not confirmed that it stopped. Look at the chat, and press again if it still works."
+NOT_STOPPED = "Stop unconfirmed. Check the chat and press again only if the same turn is still running."
 STOPS, STOP = "stop/able/", "stop/ask/"  # Then a target: whether its session can end a turn on request, and the owner's request.
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 INSTRUCTIONS = (
@@ -169,13 +169,17 @@ class Log:
     def check_session(self):
         """A connected chat checks its opening time inside the write transaction."""
 
-    def add(self, role, text, images=(), final=True, attached=(), ref=None, answers=None, said=None):
-        """`answers`: the owner message that this text answers. In the same step it counts as arrived."""
+    def add(self, role, text, images=(), final=True, attached=(), ref=None, answers=None, said=None, *, new_only=False):
+        """`answers`: the owner message that this text answers. In the same step it counts as arrived.
+        With new_only, a duplicate returns None so the caller can check what the other writer saved."""
         files, now = [image if isinstance(image, bytes) else media.inline(image) for image in images], time.time()
         with self.store.db(True) as db:
             self.check_session()
+            # A page send can outlast the seat check in exchange().
+            if new_only and role == "owner" and not TARGETS[self.target].ready:
+                raise ValueError("workspace still opening")
             if ref and (old := db.execute("SELECT id FROM seat_messages WHERE seat=? AND ref=?", (self.target, ref)).fetchone()):
-                return old["id"]
+                return None if new_only else old["id"]
             number = db.execute("INSERT INTO seat_messages(seat,role,text,at,final,ref,said) VALUES(?,?,?,?,?,?,?)",
                                 (self.target, role, text, now, int(final), ref, said)).lastrowid
             db.executemany("INSERT INTO seat_files VALUES(?,?,?)",
@@ -211,7 +215,7 @@ class Log:
         return {"accepted": True, "turn": "m"+str(number), "steered": False}
 
     def _waiting(self, order="ASC", number=None):
-        return ("SELECT id,text,at,handed IS NOT NULL AS again FROM seat_messages WHERE seat=? AND role='owner' "
+        return ("SELECT id,text,at,handed,handed_up,steered,handed IS NOT NULL AS again FROM seat_messages WHERE seat=? AND role='owner' "
                 f"AND delivered IS NULL AND stopped IS NULL AND id NOT IN ({','.join('?'*len(self.held))}) "
                 +("AND coalesce(author,'')!='hub' "+"AND substr(text,1,length(?))!=? "*len(REQUESTS))*self.apart+("AND id=? " if number is not None else "")
                 +f"ORDER BY id {order} LIMIT 1",
@@ -239,7 +243,6 @@ class Log:
                 if not db.execute(*waiting).fetchone():
                     return False
                 db.execute("UPDATE seat_messages SET stopped=? WHERE id=?", (time.time(), number))
-            self.held.add(number)
             return True
         except sqlite3.OperationalError as exc:
             print("stop waits:", exc.sqlite_errorname, file=sys.stderr, flush=True)
@@ -253,9 +256,14 @@ class Log:
         """
         if not self.settle():
             return None
-        waiting = self._waiting()
         try:
             with self.store.db() as db:
+                # Hooks can confirm delivery in another process. Keep only outstanding holds.
+                if len(self.held) >= 128:
+                    done = db.execute(f"SELECT id FROM seat_messages WHERE id IN ({','.join('?'*len(self.held))}) "
+                                      "AND (delivered IS NOT NULL OR stopped IS NOT NULL)", tuple(self.held))
+                    self.held.difference_update(row["id"] for row in done)
+                waiting = self._waiting()
                 if not db.execute(*waiting).fetchone():
                     return None
             with self.store.db(True) as db:
@@ -301,8 +309,9 @@ class Log:
     def release(self, item):
         """Nothing of this message was sent just now. It keeps the mark of an earlier process."""
         self.held.discard(item["id"])
-        if not item["again"]:
-            self.mark(item["id"], "handed=NULL,handed_up=NULL")
+        if item["again"] and item.get("steered") is None:
+            return  # A pipe retry has no window submission to restore.
+        self.mark(item["id"], "handed=?,handed_up=?,steered=?", item["handed"], item["handed_up"], item["steered"])
 
     def submitted(self, number, at, steered, up=None):
         """Typed into a window at this time, into a running turn or not. controller/hook.py sees it arrive, unless
@@ -429,6 +438,11 @@ class Log:
         with self.store.db() as db:
             row = db.execute("SELECT id,role,at,stopped FROM seat_messages WHERE seat=? AND (role='owner' OR final=1) ORDER BY id DESC LIMIT 1",
                              (self.target,)).fetchone()
+            # A reply to the previous turn may have crossed a send that still waits in the queue.
+            if row and (row["role"] == "agent" or row["stopped"] is not None):
+                row = db.execute("SELECT id,role,at,stopped FROM seat_messages INDEXED BY seat_waiting WHERE seat=? AND role='owner' AND delivered IS NULL "
+                                 "AND handed IS NULL AND stopped IS NULL AND author IS NULL ORDER BY id DESC LIMIT 1",
+                                 (self.target,)).fetchone() or row
         working = contexts.live(self.store, self.target)
         if (working and working["fresh"] and working["busy"] or
                 row and row["role"] == "owner" and row["stopped"] is None and time.time()-row["at"] < WAIT):
@@ -448,7 +462,7 @@ class Log:
             return {"error": "This chat cannot be stopped from the page.", "attempted": False}
         now = self.state()
         if now["state"] != "active" or now["activeTurn"] != turn:
-            return {"error": "That answer has ended or changed, so nothing was stopped. Please look at the chat.", "attempted": False}
+            return {"error": "That turn ended or changed. Nothing was stopped. Check the chat.", "attempted": False}
         self.store.cache_put(STOP+self.target, time.time(), {"at": time.clock_gettime(time.CLOCK_BOOTTIME), "turn": turn})
         return {"stopped": True}
 
@@ -646,9 +660,14 @@ def serve(log, seat, payload, about):
     elif action == "stop":
         yield log.stop(payload["expectedTurn"])
     elif "text" in payload:
-        number = log.add("owner", payload["text"].strip(), payload.get("images", []),
-                         attached=payload.get("files", []), ref=payload.get("request") and "send/"+payload["request"],
-                         said=payload.get("said", "").strip() or None)
+        text, request = payload["text"].strip(), payload.get("request")
+        images, files = payload.get("images", []), payload.get("files", [])
+        number = log.add("owner", text, images, attached=files, ref=request and "send/"+request,
+                         said=payload.get("said", "").strip() or None, new_only=True)
+        if number is None:
+            # Another tab wrote after the gateway checked. Compare without the file list it appended.
+            yield log.repeated(request, text.rsplit(uploads.HEAD, 1)[0] if files else text, images, files)
+            return
         yield {"accepted": True, "turn": "m"+str(number), "steered": bool(payload.get("expectedTurn"))}
     else:
         yield {**log.state(), **log.more(), "thread": seat, **about}
@@ -750,6 +769,10 @@ class Channel:
     def handle(self, message):
         method, ident = message.get("method"), message.get("id")
         params = message.get("params") or {}
+        if not isinstance(params, dict):
+            if ident is not None:
+                self.write({"id": ident, "error": {"code": -32602, "message": "invalid params"}})
+            return
         if method == "notifications/initialized":
             self.ready.set()
         if ident is None or not method:

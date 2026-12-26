@@ -10,14 +10,22 @@ import {inChinese,other,ownFirst,ownFold as asTold,toRead} from "./shown.js";
 
 // Unsent answers survive another page, a refresh and a new version of this page. See drafts.js.
 const drafts=new Map();
+// A poll and the Undo reply can finish on different visits to the same list.
+let requested=0,undone=0,visits=0;
 function keep(key,draft){
-  const empty=draft.choice==null&&!draft.words.trim();
+  const empty=draft.choice==null&&!draft.words.trim()&&!draft.undo;
   if(empty)drafts.delete(key);
   else drafts.set(key,draft);
   write("decide/"+key,empty?null:draft);
 }
 // Sent, thrown away or answered elsewhere.
 const drop=key=>{drafts.delete(key);forget("decide/"+key);};
+// Back can restore a fresh copy of this draft and let the owner edit it during the post.
+const sameDraft=(a,b)=>a===b||a&&b&&a.words===b.words&&a.choice===b.choice&&ownOf(a)===ownOf(b);
+function dropSent(node){
+  const key=node.dataset.key;
+  if(node.draft&&sameDraft(drafts.get(key),node.draft))drop(key);
+}
 const microphone='<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="8.8" y="2.8" width="6.4" height="11.6" rx="3.2" fill="currentColor" fill-opacity=".17"/><path d="M5.3 11.2a6.7 6.7 0 0 0 13.4 0M12 17.9V21M9 21h6"/></svg>';
 // The same dictation as in a chat, for one answer field. Its ticket comes from the host's gateway.
 let voice=null;
@@ -34,6 +42,7 @@ const ownOf=({words,tongue})=>{const own=prompts.unturned(words,tongue?.pairs).t
 const keyOf=item=>item.key||String(item.id),aboutOf=({space,seat,question})=>({space,seat,question});
 
 export async function asksPage(body,{space,entry="",projects,name,agent,link,post,toast,count,native,openNative,say:tellChat}){
+  const visit=++visits;
   body.innerHTML=`<button type="button" class="dc-native soft" hidden></button><div class="dc-open"></div>
     <details class="rp-old dc-later" hidden><summary></summary><div></div></details>
     <details class="rp-old dc-done" hidden><summary></summary><div></div></details>
@@ -45,18 +54,19 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
   const ready=()=>[...nodes()].filter(node=>{
     const key=node.dataset.key,item=itemOf(key);
     return item&&!item.later&&drafts.has(key)&&open.contains(node)&&prompts.tongueOf(node.querySelector("textarea"));
-  }).map(node=>node.dataset.key);
+  });
   const itemOf=key=>[...data.asked,...data.boards].find(i=>keyOf(i)===key);
   const canTell=s=>!!s&&(Object.hasOwn(projects,s)||!!agent(s));
   // Written for a question that is no longer open: answered in another window, or taken back. A board that cannot be read just now says nothing.
   function stranded(){
     const found=[];
     for(const [key,draft] of drafts){
-      if(itemOf(key)||(draft.about?data.unread.includes(draft.about.space):data.unread.length))continue;
+      if("undo" in draft||itemOf(key)||(draft.about?data.unread.includes(draft.about.space):data.unread.length))continue;
       const past=data.decided.find(i=>key.length===64?i.board===key:i.id===Number(key)),words=draft.words.trim();
       // Only a click, or the answer has arrived after all and the page did not hear of it.
-      if(!words||past?.words.trim()===words||past?.said===words)drop(key);
-      else if(!space||!draft.about||draft.about.space===space)found.push({key,words,said:ownOf(draft),...draft.about,past:past&&[inChinese(past.choice,past.seat||past.space)||past.choice,ownFirst(past.words,past.said)].filter(Boolean).join(tr`. `)});
+      const said=ownOf(draft);
+      if(!words||(past?.said||past?.words.trim())===(said||words))drop(key);
+      else if(!space||!draft.about||draft.about.space===space)found.push({key,words,said,...draft.about,past:past&&[inChinese(past.choice,past.seat||past.space)||past.choice,ownFirst(past.words,past.said)].filter(Boolean).join(tr`. `)});
     }
     return found;
   }
@@ -87,7 +97,7 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
       ${item.notes.at(-1)?.owner?`<p class="dc-until">${tr`Your words go to the chat. This stays open until the explanation arrives.`}</p>`:""}
       ${item.pictures?.length?"<div data-gallery></div>":""}
       ${item.key||item.options.length?`<div class="dc-options" role="group" aria-label="${tr`Pick one`}">${item.key?option(draft,0,tr`Never mind`):
-        item.options.map((text,n)=>option(draft,n+1,t(text),item.recommend===n+1?tr`Recommended`:"")).join("")}</div>`:""}
+        item.options.map((text,n)=>option(draft,n+1,t(text),item.recommend===n+1?tr`Controller’s pick`:"")).join("")}</div>`:""}
       <div class="dc-words"><textarea rows="${item.options?.length?2:4}" maxlength="16000" aria-label="${tr`Write an answer or add something`}" placeholder="${item.options?.length?tr`Add a few words, or pick nothing and write your own answer`:tr`Write or say your answer`}">${esc(draft?.words||"")}</textarea>
         <span class="dc-tongue"></span><button type="button" class="dc-mic" aria-pressed="false" aria-label="${tr`Voice input`}" title="${tr`Click to start speaking, click again to stop`}">${microphone}<span hidden></span></button></div>
       <div class="dc-under"><small class="dc-hint" role="status"></small><button type="button" class="soft dc-swap" hidden></button></div>
@@ -134,8 +144,9 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
     return ()=>{const target=find();if(target&&!target.disabled)target.focus({preventScroll:true});};
   }
   function draw(){
+    if(visit!==visits||shown<=undone)return;
     const asked=mine(data.asked).filter(i=>!i.later),boards=mine(data.boards).filter(i=>!i.later),put=[...mine(data.asked),...mine(data.boards)].filter(i=>i.later);
-    const lost=stranded(),state=JSON.stringify([asked,boards,put,data.unread,lost,[...asked,...boards,...put].map(i=>[waited(i),late(i)])]);
+    const lost=stranded(),state=JSON.stringify([undone,asked,boards,put,data.unread,lost,[...asked,...boards,...put].map(i=>[waited(i),late(i)])]);
     let refocus=null;
     // Never take the field away while the owner types or speaks.
     if(state!==drawn&&!sending&&!body.querySelector("textarea:focus,.dc-mic[aria-pressed=true]")){
@@ -153,7 +164,10 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
       for(const node of nodes()){
         // The question may be gone when the owner writes the first word, so the card itself knows whose it is.
         const key=node.dataset.key,draft=drafts.get(key);
-        node.about=aboutOf(itemOf(key));
+        const item=itemOf(key);
+        node.about=aboutOf(item);
+        node.revision=item.revision;
+        node.draft=draft;
         if(draft&&!draft.about)keep(key,{...draft,about:node.about});
         prompts.tongue({text:node.querySelector("textarea"),swap:node.querySelector(".dc-swap"),kept:drafts.get(node.dataset.key)?.tongue,
         changed:()=>change(node,{}),hint:words=>{node.querySelector(".dc-hint").textContent=words;},...prompts.gate(node.dataset.seat)});
@@ -176,81 +190,107 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
       back?.();
     }
   }
-  // After an undo the answer stands in its card again: the choice, and the words with the owner's own words behind them.
+  // A confirmed undo removes the answer on the server. Save it here before the next request.
   function reopen(old){
-    const item=[...data.asked,...data.boards].find(i=>old.board?i.key===old.board:i.id===old.id);
-    if(!item||drafts.has(keyOf(item)))return;
-    const choice=old.selected??(!old.choice?null:item.key?0:item.options.indexOf(old.choice)+1||null);
-    if(!old.words&&choice==null)return;
+    undone=++requested;
+    const key=old.board||String(old.id);
+    if(drafts.has(key))return;
     // Chinese that went out as it was does so again.
     const raw=!old.said&&prompts.state()==="on"&&prompts.chinese(old.words)?old.words.trim():"";
-    keep(keyOf(item),{choice,words:ownFirst(old.words,old.said),about:aboutOf(item),tongue:{pairs:old.said?[[old.said,old.words]]:[],own:0,failed:raw,failedAt:raw?Date.now():0}});
+    keep(key,{choice:old.selected??null,undo:old.choice||"",words:ownFirst(old.words,old.said),about:aboutOf(old),
+      tongue:{pairs:old.said?[[old.said,old.words]]:[],own:0,failed:raw,failedAt:raw?Date.now():0}});
   }
   // A slow poll must not erase choices for questions added by a newer one.
-  let requested=0,shown=0;
-  async function load(...old){
+  let shown=0;
+  async function load(){
     const turn=++requested,next=await api("asks");
-    if(turn>shown){shown=turn;data=next;}
-    else if(!old.length)return;
-    // The card may stand there already, empty: a look at the questions came before the answer of the undo.
-    if(old.length){old.forEach(reopen);drawn="";}
+    if(visit!==visits||turn<=shown)return;
+    if(turn<undone)return data?undefined:load();
+    shown=turn;data=next;
+    // History names the choice. Only the open card knows its number.
+    for(const [key,draft] of drafts)if("undo" in draft){
+      const {undo,...saved}=draft,item=itemOf(key);
+      if(!item&&data.unread.includes(saved.about.space))continue;
+      if(undo&&item)saved.choice=item.key?0:item.options.indexOf(undo)+1||null;
+      keep(key,saved);
+    }
     const all=[...data.asked,...data.boards].filter(i=>!i.later);
     count(Object.fromEntries(Object.keys(projects).map(s=>[s,all.filter(i=>i.space===s).length])));
     draw();
   }
-  async function send(keys){
-    if(sending||!keys.length)return;
+  async function finish(){
+    sending=false;marks();
+    if(!body.isConnected)return;
+    if(body.contains(document.activeElement))document.activeElement.blur?.();
+    await load().catch(err=>toast(err.message));
+  }
+  async function send(cards){
+    if(sending||!cards.length)return;
     sending=true;marks();
     // The last spoken words belong to the answer.
     if(voice?.current()&&!await voice.stop()){sending=false;marks();return;}
     try{
-      for(const key of keys)await fieldOf(key)?.ready();
-      const answers=keys.map(key=>{const {choice,words}=drafts.get(key),of=entryOf(key);return {[of===key?"key":"id"]:of,choice,words:fieldOf(key)?.words()??words,said:fieldOf(key)?.said()};});
+      const fields=cards.map(fieldOf);
+      for(const field of fields)await field?.ready();
+      // A poll can reopen a question while focus keeps its old card on screen.
+      const answers=cards.map(({dataset:{key},revision,draft},n)=>{
+        const {choice,words}=draft,of=entryOf(key),field=fields[n];
+        return {[of===key?"key":"id"]:of,revision,choice,words:field?.words()??words,said:field?.said()};
+      });
       const begun=Date.now(),{saved,refused}=await post("host",{answers},"decide");
       const not=new Set(refused.map(r=>String(r.key??r.id)));
-      for(const key of keys)if(!not.has(key))drop(key);
-      // The button stays for as long as the server still holds the answer, and not a moment longer.
+      const accepted=cards.filter(node=>!not.has(node.dataset.key));
+      for(const node of accepted)dropSent(node);
       const left=data.hold-Math.ceil((Date.now()-begun)/1000);
-      if(!refused.length)toast(tr`${saved.length} sent. You can undo ${many(saved.length,"it","them")} for ${Math.max(left,0)} seconds.`,left>0&&(()=>takeBack(saved,answers)),undefined,left*1000);
-      else toast(tr`${refused.length} ${many(refused.length,"was","were")} not sent: ${say(refused[0].reason)}`+(refused.some(r=>drafts.get(String(r.key??r.id))?.words.trim())?" "+tr`What you wrote is still here, at the top.`:""));
+      const warning=refused.length?tr`${refused.length} ${many(refused.length,"was","were")} not sent: ${say(refused[0].reason)}`+(refused.some(r=>drafts.get(String(r.key??r.id))?.words.trim())?" "+tr`What you wrote is still here, at the top.`:""):"";
+      const notice=sent=>[sent,warning].filter(Boolean).join(" · ");
+      if(saved.length&&left>0){
+        const sent=answers.filter((_,i)=>!not.has(cards[i].dataset.key));
+        toast(notice(tr`${saved.length} sent. You can undo ${many(saved.length,"it","them")} for ${left} ${many(left,"second","seconds")}.`),()=>takeBack(saved,sent,accepted.map(node=>node.about)),undefined,left*1000);
+      }else toast(saved.length?notice(tr`Sent`+" · "+saved.length):warning);
     }catch(err){toast(err.away?tr`No reply, so it is unclear whether it arrived. Just send again. It will not arrive twice.`:err.message);}
-    sending=false;marks();
-    document.activeElement?.blur?.();
-    await load().catch(err=>toast(err.message));
+    await finish();
   }
-  async function takeBack(ids,sent){
+  async function takeBack(ids,sent,about){
     const old=[];
     let lost="";
     // Undo can cover 40 answers. Only 30 are on the recent list, which another device can also fill.
-    // With no refusals the server returns the saved ids in submission order.
+    // The server returns the saved ids in submission order.
     for(const [n,id] of ids.entries()){
-      const {key,words,said,choice}=sent[n];
-      try{await post("host",{undo:id},"decide");old.push({id,board:key,words,said,selected:choice});}catch(err){lost=err.message;}
+      const {key,words,said,choice,revision}=sent[n];
+      try{await post("host",{undo:id,revision},"decide");reopen({...about[n],id,board:key,words,said,selected:choice});old.push(id);}catch(err){lost=err.message;}
     }
-    toast(!lost?old.length>1?tr`${old.length} undone. They are back at the top.`:tr`Undone. It is back at the top.`:old.length?tr`Only some were taken back. The others have reached the chat already.`:lost);
+    toast(!lost?old.length>1?tr`${old.length} undone. They are back at the top.`:tr`Undone. It is back at the top.`:old.length?tr`Undo confirmed for some answers only. Check the rest in “Decisions”.`:lost);
     body.querySelector("textarea:focus")?.blur();
-    await load(...old).catch(err=>toast(err.message));
+    await load().catch(err=>toast(err.message));
   }
   const change=(node,fields)=>{
     const key=node.dataset.key;
-    keep(key,{choice:null,words:"",...drafts.get(key),...fields,about:node.about,tongue:prompts.tongueOf(node.querySelector("textarea")).kept});marks();
+    // A translation may finish on a card that was left behind.
+    const save=node.isConnected||sameDraft(drafts.get(key),node.draft);
+    node.draft={choice:null,words:"",...node.draft,...fields,about:node.about,tongue:fieldOf(node).kept};
+    if(save)keep(key,node.draft);
+    marks();
   };
   const entryOf=key=>key.length===64?key:Number(key);
-  const fieldOf=key=>{const node=[...nodes()].find(n=>n.dataset.key===key);return node&&prompts.tongueOf(node.querySelector("textarea"));};
-  async function tell(key,fields,said){
+  const fieldOf=node=>prompts.tongueOf(node.querySelector("textarea"));
+  async function tell(node,fields,said){
+    const key=node.dataset.key;
     if(sending)return;
     sending=true;marks();
     if(voice?.current()&&!await voice.stop()){sending=false;marks();return;}
     try{
-      if("question" in fields){await fieldOf(key)?.ready();fields={...fields,question:fieldOf(key)?.words()??drafts.get(key)?.words??"",said:fieldOf(key)?.said()};}
+      if("question" in fields){
+        const field=fieldOf(node);
+        await field?.ready();
+        fields={...fields,question:field?.words()??node.draft?.words??"",said:field?.said()};
+      }
       await post("host",{entry:entryOf(key),...fields},"decide");
       // The words were a question, so they and the choice beside them are no answer any more.
-      if("question" in fields)drop(key);
+      if("question" in fields)dropSent(node);
       toast(said);
     }catch(err){toast(err.message);}
-    sending=false;marks();
-    document.activeElement?.blur?.();
-    await load().catch(err=>toast(err.message));
+    await finish();
   }
   async function copy(button){
     const code=button.closest("[data-gone]")?.querySelector(".dc-own")||button.previousElementSibling;
@@ -278,11 +318,11 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
     const mic=e.target.closest(".dc-mic");
     if(mic)speak(node.querySelector("textarea"),mic,words=>{node.querySelector(".dc-hint").textContent=words;},node.dataset.seat);
     else if(pick)change(node,{choice:pick.getAttribute("aria-pressed")==="true"?null:Number(pick.dataset.choice)});
-    else if(e.target.closest(".dc-send"))send([node.dataset.key]);
-    else if(e.target.closest(".dc-back"))tell(node.dataset.key,{question:""},tr`Sent to the controller. This stays open, and the explanation will be added here.`);
+    else if(e.target.closest(".dc-send"))send([node]);
+    else if(e.target.closest(".dc-back"))tell(node,{question:""},tr`Sent to the controller. This stays open, and the explanation will be added here.`);
     else if(e.target.closest(".dc-put")){
       const put=!node.closest(".dc-later");
-      tell(node.dataset.key,{later:put},put?tr`Moved down. Nothing was answered for you.`:tr`Moved back up.`);
+      tell(node,{later:put},put?tr`Moved down. Nothing was answered for you.`:tr`Moved back up.`);
     }
   });
   // Dictated words arrive in an event that does not bubble, so listen on the way down.
@@ -293,11 +333,10 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
     if(!button)return;
     button.disabled=true;
     const item=data.decided.find(i=>i.id===Number(button.dataset.undo));
-    let old=null;
-    try{await post("host",{undo:item.id},"decide");if(item.state==="held")old=item;toast(item.state==="chat"?tr`Moved back up. The controller will be told.`:tr`Undone. It is back at the top.`);}
+    try{await post("host",{undo:item.id,revision:item.revision},"decide");if(item.state==="held")reopen(item);toast(item.state==="chat"?tr`Moved back up. The controller will be told.`:tr`Undone. It is back at the top.`);}
     catch(err){button.disabled=false;toast(err.message);}
     body.querySelector("textarea:focus")?.blur();
-    await load(...old?[old]:[]).catch(err=>toast(err.message));
+    await load().catch(err=>toast(err.message));
   });
   const requests=()=>{
     const n=native();
@@ -309,6 +348,7 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
   await others;
   for(const [place,draft] of all("decide/"))drafts.set(place.slice(7),draft);
   await load();
+  if(visit!==visits)return;
   // Decide on a task leads to one question. The page is on screen by the next frame.
   const wanted=entry&&body.querySelector(".dc-wanted");
   if(wanted){later.open=later.contains(wanted);requestAnimationFrame(()=>wanted.scrollIntoView({block:"start"}));}

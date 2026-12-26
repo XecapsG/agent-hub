@@ -12,7 +12,7 @@ from .closed import closed
 from .names import SETTINGS
 from .store import Problem, Store, require
 from .targets import BUILT_IN, TARGETS, whose
-from .usage import cached, lasts
+from .usage import cached, lasts, remaining
 
 NAMES = {"claude": "Claude", "codex": "Codex"}
 # Nobody has changed the duty in this chat yet.
@@ -103,7 +103,7 @@ def begin(db, seat, holder, why, actor, now=None, brief=None):
 
 def ask(store, actor, seat, holder, seen):
     """The owner's tap. `seen` is the number the page showed, so a second tap or an old page changes nothing."""
-    require(isinstance(seat, str) and seat in TARGETS and holder in NAMES and type(seen) is int)
+    require(isinstance(seat, str) and seat in TARGETS and isinstance(holder, str) and holder in NAMES and type(seen) is int)
     if holder == "codex":
         require(offered(seat), "Codex cannot stand in for this chat yet.")
         require(able(store, seat), "This controller has not been restarted with the new version yet and would not notice a change of shift. Please "
@@ -150,18 +150,18 @@ def suggestion(store, now=None):
     """Why the owner may want Codex to stand in, or None. It is only ever shown."""
     now = now or time.time()
     at, note = store.cache(REFUSED)
-    if isinstance(note, dict) and note.get("why") and now-at < REMEMBER:
+    if isinstance(note, dict) and note.get("why") and -30 <= now-at < REMEMBER:
         reset = until(note.get("reset"))
         if not (reset and reset <= now):
             return {"kind": note["why"], "reset": reset, "at": at}
     account = limits(store, "claude", now)
-    if not account or account.get("unavailable") or not -30 <= now-account["at"] <= 1800:
+    if not account or account.get("unavailable") or account["at"] > now+30:
         return None
-    low = [w for w in account["windows"] if 100-w["used"] < LOW and not (w.get("reset") and w["reset"]-now < SOON)]
+    low = [w for w in account["windows"] if lasts("claude", account, w) > now and 100-w["used"] < LOW and not (w.get("reset") and w["reset"]-now < SOON)]
     if not low:
         return None
     window = max(low, key=lambda w: w["used"])
-    return {"kind": "low", "left": round(100-window["used"], 1), "window": window["label"], "reset": window.get("reset"), "at": account["at"]}
+    return {"kind": "low", "left": remaining(window["used"]), "window": window["label"], "reset": window.get("reset"), "at": account["at"]}
 
 
 def view(store, seat, now=None):
@@ -188,7 +188,7 @@ def quota(store, provider, now):
     active = [w for w in account["windows"] if not w.get("reset") or w["reset"] > now]
     window = max(active or account["windows"], key=lambda w: w["used"])
     until = lasts(provider, account, window)
-    return {"left": round(100-window["used"], 1), "window": window["label"], "reset": window.get("reset"), "at": account["at"],
+    return {"left": remaining(window["used"]), "window": window["label"], "reset": window.get("reset"), "at": window.get("observedAt", account["at"]),
             "old": until <= now, "until": until}
 
 

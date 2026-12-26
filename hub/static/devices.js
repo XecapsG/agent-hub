@@ -35,13 +35,17 @@ function part(){
   // What throws somebody out asks once more, on the button itself.
   const sure=(button,action)=>{
     const words=button.textContent;
+    let timer;
+    const reset=()=>{delete button.dataset.sure;button.textContent=words;};
     button.onclick=run(async()=>{
       if(!button.dataset.sure){
         button.dataset.sure="1";button.textContent=tr`Click again`;
-        setTimeout(()=>{delete button.dataset.sure;button.textContent=words;},4000);
+        timer=setTimeout(reset,4000);
         return;
       }
-      await action();
+      clearTimeout(timer);reset();
+      button.disabled=true;
+      try{await action();}finally{button.disabled=false;}
     });
   };
   function draw({devices}){
@@ -54,8 +58,19 @@ function part(){
         field.value=name.textContent;field.maxLength=40;field.setAttribute("aria-label",tr`Name of the device`);
         name.replaceWith(field);field.select();
         let done=false;
-        const end=save=>{if(done)return;done=true;if(!save||!field.value.trim()){said.textContent="";field.replaceWith(name);return;}
-          run(async()=>{try{draw(await ask({op:"name",id,name:field.value.trim()}));}catch(error){done=false;throw error;}})();};
+        const end=save=>{if(done)return;done=true;if(!save||!field.value.trim()||field.value.trim()===name.textContent){said.textContent="";field.replaceWith(name);return;}
+          field.readOnly=true;
+          run(async()=>{
+            try{
+              const result=await ask({op:"name",id,name:field.value.trim()});
+              // Another name can be open by now. Only replace the field we saved.
+              const saved=result.devices.find(d=>d.id===id);
+              if(!saved){row.remove();return;}
+              name.textContent=say(saved.name);
+              field.replaceWith(name);
+            }catch(error){field.readOnly=done=false;throw error;}
+          })();
+        };
         field.onblur=()=>end(true);
         field.onkeydown=event=>{
           if(event.key==="Enter")end(true);

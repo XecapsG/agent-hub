@@ -149,8 +149,8 @@ def remove(store, number=None, by=None):
     if number is not None:
         numbered(number)
     with writing(store, by) as db:
-        db.execute("DELETE FROM device_code")
         if number is None:
             db.execute("DELETE FROM devices")
-        else:
-            db.execute("DELETE FROM devices WHERE id=?", (number,))
+        elif not db.execute("DELETE FROM devices WHERE id=?", (number,)).rowcount:
+            return  # Another tab removed it already. A later link belongs to a new sign-in.
+        db.execute("DELETE FROM device_code")

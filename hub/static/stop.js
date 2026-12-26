@@ -2,27 +2,28 @@
 import {say,tr} from "./lang.js";
 const AGAIN=10000;  // After this long without an effect the button can be used again.
 export function stopButton(button,{post,take,check,hint,controls}){
-  let shown="",asked="",timer;
+  let shown="",asked="",confirmed=false,timer;
   button.onclick=async()=>{
     const turn=shown,ticket=turn&&take();
     if(!ticket)return;
-    asked=turn;
+    asked=turn;confirmed=false;
     clearTimeout(timer);
     timer=setTimeout(()=>{asked="";controls();},AGAIN);
     controls();
     hint(tr`Stopping…`);
     try{
       const res=await post("stop",{ticket,expectedTurn:turn},AbortSignal.timeout?.(15000)),data=await res.json();
-      if(!res.ok)throw new Error(say(data.error)||tr`It is not confirmed that it stopped. Look at the chat, and press again if it still works.`);
+      if(!res.ok)throw new Error(say(data.error)||tr`Stop unconfirmed. Check the chat and press again only if the same turn is still running.`);
+      if(asked===turn)confirmed=data.stopped===true;
     }catch(err){
       asked="";
-      hint(err.name==="Error"?err.message:tr`It is not confirmed that it stopped. Look at the chat, and press again if it still works.`);
+      hint(err.name==="Error"?err.message:tr`Stop unconfirmed. Check the chat and press again only if the same turn is still running.`);
     }
     check();
   };
   // `turn`: the running one, or nothing. `told`: the conversation itself says who has stopped it.
   return (turn,free,told)=>{
-    if(asked&&turn!==asked){asked="";hint(told||turn?"":tr`Stopped by you.`,true);}
+    if(asked&&turn!==asked){asked="";hint(told||turn||!confirmed?"":tr`Stopped by you.`,true);}
     shown=turn;
     button.hidden=!turn;
     button.disabled=!free||!!asked;

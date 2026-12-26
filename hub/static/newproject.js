@@ -15,14 +15,18 @@ const store=()=>{if(draft)write("new-project",draft);};
 addEventListener("pagehide",store);
 document.addEventListener("visibilitychange",store);
 
-const project=body=>answer(fetch("/controller/project",{method:"POST",mode:"same-origin",redirect:"error",cache:"no-store",
+const project=(body,signal)=>answer(fetch("/controller/project",{signal,method:"POST",mode:"same-origin",redirect:"error",cache:"no-store",
   headers:{"X-Hub":"1","Content-Type":"application/json"},body:JSON.stringify(body)}),tr`No connection. Please try again.`);
 
 export async function newProject({modal,sheet,panel,toast,guarded,filed}){
   modal(tr`New project`,"<small>"+tr`Reading the folders…`+"</small>");
+  const loading=panel.firstChild;
   // Without an answer only the reason stays in the window, not the line that says it is still reading.
-  const [info]=await Promise.all([project({op:"form"}),ready]).catch(error=>{panel.replaceChildren();throw error;});
-  if(!sheet.open)return;
+  const [info]=await Promise.all([project({op:"form"}),ready]).catch(error=>{
+    if(panel.firstChild!==loading||!sheet.open)return [];
+    panel.replaceChildren();throw error;
+  });
+  if(!sheet.open||panel.firstChild!==loading)return;
   const kept=draft||read("new-project")||{title:"",folder:"",fresh:false,name:"",purpose:"",model:info.model,effort:info.effort};
   modal(tr`New project`,`<form id="projectForm" class="stack">
     <p>${tr`Write down what you want to build. The ${esc(hub)} then sets up the workspace and a controller of its own, usually within a few minutes.`}</p>
@@ -41,7 +45,7 @@ export async function newProject({modal,sheet,panel,toast,guarded,filed}){
     <div id="projectList"></div>`);
   const form=panel.querySelector("#projectForm"),fields=form.elements,mic=form.querySelector(".project-mic");
   const list=panel.querySelector("#projectList"),hint=text=>{form.querySelector(".project-hint").textContent=text;};
-  let timer;
+  let pending;
   // Nobody knows yet whether the project will be private. No workspace can have this name, so only Claude reads the words, see alone() in controller/english.py.
   const way=gate("new project"),switches=promptSwitch();
   form.querySelector(".project-reader").hidden=!switches.length;
@@ -74,13 +78,24 @@ export async function newProject({modal,sheet,panel,toast,guarded,filed}){
       location.hash="#chat/"+b.dataset.open;
     };
   }
-  async function poll(){
-    if(!form.isConnected||!sheet.open){clearInterval(timer);voice.stop(true);return;}
-    if(document.hidden)return;
-    try{show((await project({op:"progress"})).items);}catch{/* Keep the last states. */}
+  function stop(){
+    clearInterval(timer);
+    pending?.abort();
+    voice.stop(true);
   }
-  timer=setInterval(poll,4000);
-  sheet.addEventListener("close",()=>voice.stop(true),{once:true});
+  async function poll(){
+    if(!form.isConnected||!sheet.open)return stop();
+    if(document.hidden||pending)return;
+    pending=new AbortController();
+    const limit=setTimeout(()=>pending.abort(),30000);
+    try{
+      const result=await project({op:"progress"},pending.signal);
+      if(!pending.signal.aborted)show(result.items);
+    }catch{/* Keep the last states. */}
+    finally{clearTimeout(limit);pending=null;}
+  }
+  const timer=setInterval(poll,4000);
+  sheet.addEventListener("close",stop,{once:true});
   form.oninput=keep;
   mic.onclick=()=>{
     if(voice.current()){voice.stop();return;}
@@ -94,11 +109,15 @@ export async function newProject({modal,sheet,panel,toast,guarded,filed}){
     try{await own.ready();}catch(err){if(!sheet.open||!form.isConnected){own.kept.failed="";return;}throw err;}
     if(!sheet.open||!form.isConnected)return;
     keep();
-    const fresh=!draft.folder;
+    const fresh=!draft.folder,sent=JSON.stringify(draft);
     const result=await project({op:"submit",title:draft.title.trim(),folder:fresh?draft.name.trim():draft.folder,fresh,
       purpose:own.words().trim(),said:own.said(),model:draft.model,effort:draft.effort});
-    draft=null;
-    forget("new-project");
+    // Escape may have let the owner start the next project while this one was in flight.
+    if(JSON.stringify(draft)===sent){
+      draft=null;
+      forget("new-project");
+    }
+    pending?.abort();  // It was asked before this project was filed.
     form.replaceChildren();
     form.insertAdjacentHTML("beforeend",`<p><b>${tr`Submitted. `}</b>${result.online?tr`${esc(hub)} has received it. Once it is set up, this changes to “Ready”.`:tr`${esc(hub)} is offline right now. It will see this once it is back.`}</p>`);
     show(result.items);

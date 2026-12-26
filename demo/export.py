@@ -11,7 +11,6 @@ import ctypes.util
 import json
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -186,15 +185,13 @@ def checks():
 def pictures(figures, texts):
     """All pictures with their path in the folder."""
     copy = checks()
-    # A public copy of the Hub has the simple figures already, and no tool that draws them.
-    own = figures or not copy
     index = json.loads((STATIC/"img/bg/index.json").read_text())
     chosen, files = LANDSCAPES+(OLDER+WITH_FIGURES if figures else ()), {}
     listed = {p["id"]: p for p in index["pictures"]}
     index = {"defaults": WALLS, "faces": index["faces"], "pictures": []}
     for name in chosen:
         if name not in listed:
-            continue  # A public copy brings no wallpapers.
+            continue  # The public gallery may be smaller.
         # Two unnamed ones: the gallery puts the picture with the others that show somebody, and names nobody.
         picture = {**{k: v for k, v in listed[name].items() if k not in ("films", "acts")}, "who": ["", ""] if name in WITH_FIGURES else []}
         for shape in "pl":
@@ -202,7 +199,7 @@ def pictures(figures, texts):
             for size in ("", "-small"):
                 files[f"img/bg/{name}-{shape}{size}.webp"] = (STATIC/f"img/bg/{name}-{shape}{size}.webp").read_bytes()
         index["pictures"].append(picture)
-    if own:
+    if figures:
         for path in sorted((STATIC/"img").glob("*.*")):
             files["img/"+path.name] = path.read_bytes()
         movements = json.loads((STATIC/"img/pet/pet.json").read_text())
@@ -212,6 +209,15 @@ def pictures(figures, texts):
             for sheet in states.values():
                 files["img/pet/"+sheet["file"]] = small(STATIC/"img/pet"/sheet["file"], 60)
         files["app-192.png"] = (STATIC/"img/app-192.png").read_bytes()
+    elif not copy:
+        # Only generated pictures, even if the installation has its own art.
+        for name in json.loads((ROOT/"demo/plain/index.json").read_text()):
+            if not re.fullmatch(r"(?:demo/plain|hub/static/img)/[\w-]+\.(?:png|webp)", name) or (ROOT/name).is_symlink():
+                raise ValueError("Unexpected picture in demo/plain/index.json")
+            files["img/"+Path(name).name] = (ROOT/name).read_bytes()
+        index["faces"] = {model: {"0": "1"} for model in index["faces"]}
+        movements = json.loads((STATIC/"img/pet/pet.json").read_text())
+        files["app-192.png"] = files["img/app-192.png"]
     else:
         drawn = {name.removeprefix("hub/static/"): data for name, data in copy.drawn(plain=True).items()}
         index["faces"] = json.loads(drawn.pop("img/bg/index.json"))["faces"]
@@ -253,7 +259,7 @@ def files(recordings, figures=False):
     texts["index.html"], sheets = page((STATIC/"ultra.html").read_text(), scripts, figures)
     # The sheets of the page in one file, in their order. The one that ultra.css imports stays beside it.
     texts["page.css"] = "".join(relative(path.read_text())+"\n" for path in (*(STATIC/name for name in sheets), PAGE/"demo.css", PAGE/"alone.css"))
-    texts["app.css"] = relative("".join(line for line in (STATIC/"app.css").read_text().splitlines(True) if "header.hero { background-image" not in line))
+    texts["app.css"] = relative((STATIC/"app.css").read_text())
     if re.findall(r"@import[^;]*;", texts["page.css"]) != ['@import url("app.css") layer(host);']:
         raise ValueError("a sheet brings another one: demo/export.py has to know it")
     # This one runs first, then boot.js chooses the language, then the page starts.
@@ -261,13 +267,13 @@ def files(recordings, figures=False):
     out.update(pictures(figures, texts))
     for language, (now, later) in recordings.items():
         # The small ones travel inside the data. None is so large that it needs a second, smaller file.
-        place = {name: f"data:image/{name.rsplit('.', 1)[1].replace('jpg', 'jpeg')};base64,{content}" if len(content) < 6000 else "art/"+name for name, content in now["files"].items()}
+        place = {name: f"data:image/{name.rsplit('.', 1)[1].replace('jpg', 'jpeg')};base64,{content}" if len(content) < 6000 else "pictures/"+name for name, content in now["files"].items()}
         art = lambda files: {"full": place[files["full"]], "small": place[files["full"]]}
         now = json.loads(json.dumps(now), object_hook=lambda d: art(d) if set(d) == {"full", "small"} else d)
-        for name in {v for v in re.findall(r'"art/([^"]+)"', json.dumps(now))} & set(now["files"]):
-            out["art/"+name] = base64.b64decode(now["files"][name])
+        for name in {v for v in re.findall(r'"pictures/([^"]+)"', json.dumps(now))} & set(now["files"]):
+            out["pictures/"+name] = base64.b64decode(now["files"][name])
         first, rest = told_all(now, later)
-        for name, content in ((f"data/{language}.json", first), (f"data/{language}-more.json", rest)):
+        for name, content in ((f"story/{language}.json", first), (f"story/{language}-more.json", rest)):
             # Marks of a version are only compared. A short one does that as well.
             out[name] = re.sub(r'"([0-9a-f]{20})[0-9a-f]{12,44}"', r'"\1"', json.dumps(content, ensure_ascii=False, separators=(",", ":"))).encode()
     texts["alone.js"] = texts["alone.js"].replace("%WORDS%", json.dumps({table[:2].replace("ch", "zh"): table+".js"}), 1).replace("%FILES%", json.dumps(sorted(n for n in out if n.startswith("img/"))), 1)
@@ -320,14 +326,13 @@ def recordings():
 
 def write(folder, found):
     folder = Path(folder)
-    if folder.exists() and any(folder.iterdir()) and not (folder/"alone.js").exists():
+    if folder.exists() and any(folder.iterdir()):
         raise SystemExit(f"{folder} holds something else. Name a new or empty folder.")
-    if folder.exists():
-        shutil.rmtree(folder)
     for name, content in found.items():
         path = folder/name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
+        with path.open("xb") as output:
+            output.write(content)
 
 
 def main(folder, figures=False):

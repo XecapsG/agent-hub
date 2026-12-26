@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import shutil
 
 # Where installers put programs. The services of the Hub get the same folders as their PATH.
@@ -118,7 +119,7 @@ def typed(row, path):
     home = Path.home()
     if path is None or path.parent in folders(row)[:len(USUAL)]:
         return path.name if path else row.programs[-1]
-    return "~/"+str(path.relative_to(home)) if path.is_relative_to(home) else str(path)
+    return "~/"+shlex.quote(str(path.relative_to(home))) if path.is_relative_to(home) else shlex.quote(str(path))
 
 
 def page(hidden=()):

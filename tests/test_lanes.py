@@ -119,6 +119,76 @@ class Server(ThreadingHTTPServer):
 
 class LaneTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_all_chats_switch_together_after_repeated_resets(self):
+        script = """
+          let now=100000;
+          Date.now=()=>now;
+          globalThis.fetch=async path=>{
+            if(path==="/controller/lane")throw new TypeError("reset");
+            return new Response("ok");
+          };
+          const source=(await import("node:fs")).readFileSync(process.argv[1],"utf8");
+          const {stream}=await import("data:text/javascript,"+encodeURIComponent(source));
+          const batch=async()=> (await Promise.allSettled(Array.from({length:10},async (_,i)=>{
+            const response=await stream("/controller/watch",{near:()=>i===0});
+            return response.text();
+          }))).filter(r=>r.value==="ok").length;
+          const counts=[];
+          for(const delay of [0,5000,5000,61000]){
+            now+=delay;
+            counts.push(await batch());
+          }
+          console.log(JSON.stringify(counts));
+        """
+        result = subprocess.check_output(["node", "--input-type=module", "-e", script,
+                                          HERE.parent/"hub/static/lane.js"], timeout=10)
+        self.assertEqual(json.loads(result), [0, 0, 10, 0])
+
+    def test_canceled_watches_leave_a_shared_lane(self):
+        pool, name = lanes.Lanes(), "a"*32
+        pool.open["owner", name] = lane = lanes.Lane()
+        for n in range(1, 501):
+            handler = mock.Mock(actor="owner", headers={"Content-Length": "2"}, rfile=io.BytesIO(b"{}"))
+            pool.drop("owner", name, n)  # Even before the watch arrives.
+            pool.divert(handler, f"{name}/{n}", lambda: handler.wfile.write(b"late"))
+        self.assertTrue(lane.lines.empty())
+        self.assertEqual(len(lane.gone), 0)
+        self.assertFalse(lane.closed.is_set())
+        for n in range(lanes.FULL):
+            pool.drop("owner", name, 1000+n)  # Watches that never arrive.
+        self.assertTrue(lane.closed.is_set())
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_page_forgets_old_drops_between_beats(self):
+        script = """
+          let now=100000,beat;
+          Date.now=()=>now;
+          globalThis.setInterval=fn=>{beat=fn;};
+          globalThis.fetch=()=>new Promise(()=>{});
+          const source=(await import("node:fs")).readFileSync(process.argv[1],"utf8")
+            .replace("return lane;", "lane.countDrops=()=>dropped.size;return lane;");
+          const {connect}=await import("data:text/javascript,"+encodeURIComponent(source+"\\nexport {connect};"));
+          const lane=connect();
+          for(let i=1;i<=500;i++)lane.drop(i);
+          now+=5000;beat();
+          const recent=lane.countDrops();
+          now+=10000;beat();
+          console.log(JSON.stringify([recent,lane.countDrops()]));
+          lane.lost();
+        """
+        result = subprocess.check_output(["node", "--input-type=module", "-e", script,
+                                          HERE.parent/"hub/static/lane.js"], timeout=10)
+        self.assertEqual(json.loads(result), [500, 0])
+
+    def test_closed_lane_refuses_a_watch_before_cleanup(self):
+        pool = lanes.Lanes()
+        pool.open["owner", "page"] = lane = lanes.Lane()
+        lane.closed.set()
+        with self.assertRaises(Problem) as error:
+            pool.find("owner", "page")
+        self.assertEqual(error.exception.status, 410)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_nothing_is_lost_or_doubled(self):
         self.talk("node")
 
@@ -226,10 +296,26 @@ class LaneTests(unittest.TestCase):
         # A browser opens six connections at most. One chat is on the screen, first 4, then 5 and 6. Everybody talks without a pause, no answer
         # ever ends by itself, and the one to chat 8 never even begins.
         script = """
-          const later=globalThis.setTimeout,every=globalThis.setInterval,clock=Date.now,zero=clock(),FAST=50;
-          globalThis.setTimeout=(fn,ms,...more)=>later(fn,ms/FAST,...more);
-          globalThis.setInterval=(fn,ms,...more)=>every(fn,ms/FAST,...more);
-          Date.now=()=>zero+(clock()-zero)*FAST;
+          let now=100000;
+          Date.now=()=>now;
+          const timers=new Set();
+          const schedule=(fn,ms,repeat=0)=>{const t={fn,at:now+ms,repeat};timers.add(t);return t;};
+          globalThis.setTimeout=(fn,ms)=>schedule(fn,ms);
+          globalThis.setInterval=(fn,ms)=>schedule(fn,ms,ms);
+          globalThis.clearTimeout=globalThis.clearInterval=t=>timers.delete(t);
+          async function advance(ms){
+            const until=now+ms;
+            for(;;){
+              await new Promise(r=>setImmediate(r));
+              let next;
+              for(const t of timers)if(t.at<=until&&(!next||t.at<next.at))next=t;
+              if(!next)break;
+              now=next.at;
+              if(next.repeat)next.at+=next.repeat;else timers.delete(next);
+              next.fn();
+            }
+            now=until;
+          }
           let open=0,most=0,lanes=0,shown=4,was=0;const heard=Array(9).fill(0),begun=Array(9).fill(0);
           globalThis.fetch=(route,o)=>{
             if(route==='/controller/lane'){lanes++;return Promise.resolve(new Response('{}',{status:403}));}
@@ -237,7 +323,7 @@ class LaneTests(unittest.TestCase):
             const n=JSON.parse(o.body);begun[n]++;
             if(n===8)return new Promise((_,fail)=>o.signal.addEventListener('abort',()=>{open--;fail(new DOMException('x','AbortError'));}));
             return Promise.resolve(new Response(new ReadableStream({start(c){
-              const say=()=>c.enqueue(new TextEncoder().encode('{}\\n')),talk=every(say,10);say();
+              const say=()=>c.enqueue(new TextEncoder().encode('{}\\n')),talk=setInterval(say,500);say();
               o.signal.addEventListener('abort',()=>{open--;clearInterval(talk);c.error(new DOMException('x','AbortError'));});}})));};
           const {stream}=await import('data:text/javascript,'+encodeURIComponent((await import('node:fs')).readFileSync(process.argv[1],'utf8')));
           const ending=new AbortController();
@@ -245,10 +331,10 @@ class LaneTests(unittest.TestCase):
             try{const answer=await stream('/controller/watch',{method:'POST',headers:{},body:String(n),signal:ending.signal,near:()=>n===shown});
               let some=0;for await(const _ of answer.body)some||=++heard[n];}catch{}
             await new Promise(go=>setTimeout(go,500));}})();
-          later(()=>{shown=5;},300);later(()=>{shown=6;was=begun[6];},650);  // Far apart: the clock of Windows ticks every 16 ms.
-          await new Promise(go=>later(go,1900));
+          setTimeout(()=>{shown=5;},15000);setTimeout(()=>{shown=6;was=begun[6];},32500);
+          await advance(95000);
           const seen=[most,lanes,heard,begun[6]-was];
-          ending.abort();await new Promise(go=>later(go,60));
+          ending.abort();await advance(3000);
           console.log(JSON.stringify([...seen,open]));process.exit(0);"""
         run = subprocess.run([shutil.which("node"), "--input-type=module", "-e", script, str(HERE.parent/"hub/static/lane.js")], capture_output=True, text=True, timeout=20)
         self.assertEqual(run.stderr, "")
@@ -309,24 +395,34 @@ class LaneTests(unittest.TestCase):
 
     def test_a_lane_belongs_to_one_person_and_a_slow_page_is_given_up(self):
         all_, name, lines = lanes.Lanes(), "a"*32, []
-        done = threading.Thread(target=all_.serve, args=("owner", name, lines.append), daemon=True)
+        ready, received = threading.Event(), threading.Event()
+
+        def write(line):
+            if line.strip():  # Heartbeats can arrive before either message.
+                lines.append(json.loads(line))
+                ready.set()
+                if len(lines) == 3:
+                    received.set()
+
+        self.enterContext(mock.patch.object(lanes, "BEAT", .05))
+        done = threading.Thread(target=all_.serve, args=("owner", name, write), daemon=True)
         done.start()
-        while not lines:
-            time.sleep(.01)
+        self.assertTrue(ready.wait(20))
+        lane = all_.find("owner", name)
+        self.addCleanup(done.join, 20)
+        self.addCleanup(lane.closed.set)
         self.assertRaises(Problem, all_.find, "other", name)
         self.assertRaises(Problem, all_.serve, "owner", name, lines.append)
-        lane = all_.find("owner", name)
         lane.put(1, data="one")
         all_.drop("owner", name, 1)
         self.assertRaises(BrokenPipeError, lane.put, 1, data="x")
         lane.put(2, data="two")
-        while len(lines) < 3:
-            time.sleep(.01)
+        self.assertTrue(received.wait(20))
         lane.closed.set()
         self.assertRaises(BrokenPipeError, lane.put, 2, data="x")
         done.join(lanes.BEAT+2)
         self.assertFalse(done.is_alive() or all_.open)
-        self.assertEqual([json.loads(line) for line in lines if line.strip()], [{}, {"id": 1, "data": "one"}, {"id": 2, "data": "two"}])
+        self.assertEqual(lines, [{}, {"id": 1, "data": "one"}, {"id": 2, "data": "two"}])
         with mock.patch.multiple(lanes, FULL=1, PATIENCE=1):
             slow = lanes.Lane()
             slow.put(1, data="a")

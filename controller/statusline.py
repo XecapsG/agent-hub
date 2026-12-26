@@ -16,8 +16,10 @@ def reading(text):
     usage = window.get("current_usage") if isinstance(window, dict) else None
     if not isinstance(usage, dict):
         return None
-    used = sum(v for k in USAGE if type(v := usage.get(k)) is int and v > 0)
-    return used or None
+    counts = [usage.get(k, 0) for k in USAGE]
+    if not all(type(n) is int and 0 <= n <= 10**15 for n in counts):
+        return None
+    return sum(counts) or None
 
 
 def limits(text):
@@ -33,10 +35,11 @@ def record(path, target, used, size, shift=None):
     db = sqlite3.connect(path, timeout=0.5)
     try:
         with db:
-            if shift is not None and db.execute("SELECT 1 FROM shifts WHERE seat=? AND id>?", (target, shift)).fetchone():
-                return  # Codex stands in by now, and the numbers on the page are its own.
+            # A new shift can commit while this write waits for the database.
             db.execute("UPDATE cache SET value=json_set(value,'$.used',?,'$.size',?) WHERE name=? AND "
-                       "json_extract(value,'$.used') IS NOT ?", (used, size, "context/live/"+target, used))
+                       "json_extract(value,'$.used') IS NOT ? AND "
+                       "NOT EXISTS (SELECT 1 FROM shifts WHERE seat=? AND id>?)",
+                       (used, size, "context/live/"+target, used, target, shift))
     finally:
         db.close()
 

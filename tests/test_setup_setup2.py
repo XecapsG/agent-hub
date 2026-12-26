@@ -22,6 +22,22 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class SetupTests(unittest.TestCase):
+    def test_setup_disk_full(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory()))/"settings"
+        path.write_text("old")
+        with patch("os.fsync", side_effect=OSError(28, "full")), self.assertRaises(OSError):
+            setup.write(path, "new")
+        self.assertEqual(path.read_text(), "old")
+        setup.write(path, "new")
+        self.assertEqual(path.read_text(), "new")
+
+    def test_board_disk_full(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory()))/"board"
+        with patch("os.fsync", side_effect=OSError(28, "full")), self.assertRaises(OSError):
+            workspaces.put(path, "board")
+        self.assertTrue(workspaces.put(path, "complete"))
+        self.assertEqual(path.read_text(), "complete")
+
     def test_https_address_checks_the_unix_socket(self):
         run = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         https = "https://box.example.ts.net:8443"
@@ -47,8 +63,14 @@ class SetupTests(unittest.TestCase):
         run_dir.mkdir()
         server = socket.socket()
         self.addCleanup(server.close)
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         server.bind(("127.0.0.1", 0))
-        server.listen(1)
+
+        def systemctl(action, *args):
+            if action == "enable":
+                server.listen(1)
+            return int(action == "is-active")
+
         port = server.getsockname()[1]
         unit = units_dir/"agents-hub.service"
         unit.write_text(f"[Service]\nWorkingDirectory={setup.ROOT}\nExecStart=/usr/bin/python3 -B -m hub serve --tcp 127.0.0.1:{port}\n")
@@ -57,7 +79,7 @@ class SetupTests(unittest.TestCase):
         with (patch.object(setup, "UNITS", units_dir), patch.object(names, "RUN", run_dir),
               patch.object(setup, "units", return_value="agents-hub.service"),
               patch.object(setup, "yes", return_value=True),
-              patch.object(workspaces, "systemctl", side_effect=lambda *a: 1 if a[:1] == ("is-active",) else 0),
+              patch.object(workspaces, "systemctl", side_effect=systemctl),
               patch.object(setup.time, "monotonic", side_effect=itertools.count(0, 21)), patch.object(setup.time, "sleep"),
               redirect_stdout(buf)):
             self.assertEqual(setup.endpoint("agents-hub.service", https), f"http://127.0.0.1:{port}")
@@ -298,12 +320,21 @@ class SetupTests(unittest.TestCase):
         fake_linked = lambda row: ("ready", linked) if row.id == "claude" else ("missing", None)
         with (patch.object(Path, "home", return_value=home), patch.object(setup, "SETTINGS", settings),
               patch.object(setup, "stands", side_effect=fake_linked), patch.object(setup, "computer", return_value=True),
-              patch.object(accounts, "probe", return_value="Not confirmed")):
+              patch.object(accounts, "probe", return_value=("Not confirmed", "unknown"))):
             buf_node = io.StringIO()
             with redirect_stdout(buf_node):
                 setup.check()
             self.assertNotIn("✓ Claude", buf_node.getvalue())
             self.assertIn("link node into ~/.local/bin", buf_node.getvalue())
+
+    def test_provider_skips_a_non_executable_copy(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root/"codex").touch()
+        with patch.object(providers, "folders", return_value=[root]):
+            self.assertIsNone(providers.find(providers.BY_ID["codex"], root))
+
+    def test_hidden_gemini_quota_uses_the_maker(self):
+        self.assertEqual([r["id"] for r in providers.page(["gemini"]) if r.get("quiet")], ["neon"])
 
     def test_wsl_provider_lookup_ignores_windows_drive_shims(self):
         empty = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -416,3 +447,196 @@ class SetupTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FirstHour(unittest.TestCase):
+    def test_https_port_must_fit_in_a_browser(self):
+        address = "https://hub.example.com:65535"
+        self.assertEqual(setup.an_address(address), address)
+        with self.assertRaises(ValueError):
+            setup.an_address("https://hub.example.com:65536")
+
+    def test_last_service_override_sets_the_probe_port(self):
+        units = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        page, address = "page.service", "https://hub.example.com"
+        (units/page).write_text("ExecStart=hub serve --tcp 127.0.0.1:8100")
+        folder = units/(page+".d")
+        folder.mkdir()
+        with patch.object(setup, "UNITS", units):
+            (folder/"local.conf").write_text("ExecStart=\nExecStart=hub serve --tcp=127.0.0.1:65535")
+            self.assertEqual(setup.endpoint(page, address), "http://127.0.0.1:65535")
+            (folder/"local.conf").write_text("ExecStart=\nExecStart=hub serve")
+            self.assertEqual(setup.endpoint(page, address), address)
+
+    def test_project_root_cannot_be_inside_the_hub(self):
+        with self.assertRaises(ValueError):
+            setup.a_folder(str(ROOT/"hub"))
+
+    def test_busy_local_address(self):
+        with patch.object(setup, "free", return_value=False):
+            with self.assertRaisesRegex(ValueError, "8190"):
+                setup.an_address("http://127.0.0.1:8190/")
+            self.assertEqual(setup.an_address("https://hub.example.com/"), "https://hub.example.com")
+
+    def test_bad_home_is_a_prompt_error(self):
+        with self.assertRaises(ValueError):
+            setup.a_folder("~no such user/projects")
+
+    def test_declined_start_does_not_offer_a_dead_link(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with (patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: True)),
+              patch.object(setup, "computer", return_value=True), patch.object(setup, "settings"),
+              patch.object(setup, "connections", return_value={row.id: "missing" for row in providers.PROVIDERS}),
+              patch.object(setup, "opened", return_value=(Store(tmp/"hub.sqlite3"), {})),
+              patch.object(setup, "units", return_value="agents-hub.service"),
+              patch.object(workspaces, "systemctl", return_value=1), patch.object(setup, "yes", return_value=False),
+              patch.object(setup, "entrance") as entrance, redirect_stdout(io.StringIO())):
+            self.assertEqual(setup.main([]), 0)
+            entrance.assert_not_called()
+
+    def test_invalid_new_folder_before_questions(self):
+        with (patch.object(workspaces, "folders", return_value=["München Lab"]),
+              patch.object(setup, "ask", side_effect=["Bad Name", "München Lab", "Lab", "Study"]) as ask,
+              patch.object(setup, "yes", side_effect=[False, False]), redirect_stdout(io.StringIO())):
+            setup.new_project(None, {"project_root": "/srv/projects"})
+            self.assertEqual(ask.call_args_list[0], ask.call_args_list[1])
+            self.assertEqual(ask.call_count, 4)
+
+    def test_demo_help_links_to_public_files(self):
+        import re
+        from demo import __main__ as demo
+        buf = io.StringIO()
+        with redirect_stdout(buf), self.assertRaises(SystemExit):
+            demo.arguments(["--help"])
+        help_text = re.sub(r"-\s+", "-", buf.getvalue())
+        self.assertIn("LICENSE-PICTURES.md", help_text)
+        self.assertNotIn("docs/picture-origins.md", help_text)
+
+    def test_login_explains_loopback(self):
+        from controller import door
+        buf = io.StringIO()
+        with (patch.object(door, "WAY", "device"), patch.object(door, "ORIGIN", "http://127.0.0.1:8190"),
+              patch.object(door.devices, "prepare"), patch.object(door.devices, "make_code", return_value="TEST")):
+            door.command(None, {"owners": ["me"]}, SimpleNamespace(remove=None, list=False), buf)
+        self.assertIn("docs/security.md", buf.getvalue())
+        self.assertIn("SSH", buf.getvalue())
+
+    def test_public_setup_covers_update_and_removal(self):
+        text = (ROOT/"docs/setup.md").read_text()
+        for step in ("git pull --ff-only", "systemctl --user disable --now", "list-unit-files", "data/", "restart"):
+            with self.subTest(step=step):
+                self.assertIn(step, text)
+
+    def test_busy_demo_retry_chooses_a_free_port(self):
+        from contextlib import redirect_stderr
+        from demo import __main__ as demo, web
+        args = SimpleNamespace(port=8191, address="", owners=[], lang="en")
+        buf = io.StringIO()
+        with (patch.object(demo, "begin"), patch.object(web, "Server", side_effect=OSError),
+              redirect_stderr(buf)):
+            self.assertEqual(demo.play(args, Path("/srv/demo/home"), None), 1)
+        self.assertIn("bin/hub demo --port 0", buf.getvalue())
+
+    def test_first_message_and_device_limits_are_visible(self):
+        docs = ROOT/"docs"
+        readme = ((docs/"public/README.md") if (docs/"public").is_dir() else ROOT/"README.md").read_text()
+        self.assertIn("400 days", readme)
+        self.assertIn("127.0.0.1", readme.split("### On the phone")[1].split("## Use it")[0])
+        self.assertIn("first message", (docs/"setup.md").read_text())
+
+
+class FirstDay(unittest.TestCase):
+    def test_bad_saved_address_before_setup_or_check(self):
+        data = dict(language="English", owners=["Sam"], project_root="/srv/projects",
+                    address="http://example.com", sign_in="device")
+        with (patch.object(setup, "given", return_value=data), patch.object(setup, "computer"),
+              patch.object(setup, "providers", PROVIDERS=[]), redirect_stdout(io.StringIO())):
+            for run in (setup.settings, setup.check):
+                with self.subTest(run=run), self.assertRaisesRegex(ValueError, "127.0.0.1"):
+                    run()
+
+    def test_port_number_in_place_of_address(self):
+        with (patch.object(setup, "given", return_value={"address": 8190, "owners": ["Sam"], "language": "English",
+                                                       "sign_in": "device", "project_root": "/srv/projects"}),
+              self.assertRaisesRegex(ValueError, "127.0.0.1"), redirect_stdout(io.StringIO())):
+            setup.settings()
+
+    def test_busy_saved_port_before_service_start(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        store = Store(tmp/"hub.sqlite3")
+        with (patch.object(setup, "units", return_value="agents-hub.service"),
+              patch.object(setup, "yes", return_value=True), patch.object(setup, "free", return_value=False),
+              patch.object(workspaces, "systemctl", side_effect=lambda *a: int(a[0] == "is-active")) as run,
+              patch.object(setup, "answers", return_value=True), redirect_stdout(io.StringIO())):
+            with self.assertRaisesRegex(setup.Stop, "8190.*config/hub.json"):
+                setup.begin(store, {"address": "http://127.0.0.1:8190"}, services=True, ready=False)
+            self.assertFalse(any(call.args[0] == "enable" for call in run.call_args_list))
+
+    def test_busy_proxy_port_stops_before_start(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        page = "agents-hub.service"
+        (tmp/page).write_text("ExecStart=hub serve --tcp 127.0.0.1:8190")
+        with (patch.object(setup, "UNITS", tmp), patch.object(setup, "units", return_value=page),
+              patch.object(setup, "yes", return_value=True), patch.object(setup, "free", return_value=False),
+              patch.object(workspaces, "systemctl", side_effect=lambda *a: int(a[0] == "is-active")) as run,
+              patch.object(setup, "answers", return_value=True), redirect_stdout(io.StringIO())):
+            with self.assertRaisesRegex(setup.Stop, "8190.*--tcp"):
+                setup.begin(Store(tmp/"test.db"), {"address": "https://hub.example.com"}, services=True, ready=False)
+            self.assertFalse(any(call.args[0] == "enable" for call in run.call_args_list))
+
+    def test_reload_failure_stops_before_start(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with (patch.object(setup, "UNITS", tmp), patch.object(setup, "yes", return_value=True),
+              patch.object(workspaces, "systemctl", return_value=1), redirect_stdout(io.StringIO())):
+            with self.assertRaisesRegex(setup.Stop, "systemctl --user daemon-reload"):
+                setup.units()
+
+    def test_no_boot_promise_without_linger(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with (patch.object(setup, "units", return_value="agents-hub.service"),
+              patch.object(setup, "yes", return_value=False), patch.object(setup, "lingers", return_value=False),
+              patch.object(workspaces, "systemctl", return_value=1), redirect_stdout(io.StringIO()) as out):
+            setup.begin(Store(tmp/"hub.sqlite3"), {}, services=True, ready=False)
+        self.assertIn("when you sign in", out.getvalue())
+
+    def test_service_timeout_has_a_next_step(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with (patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: True)),
+              patch.object(setup, "computer", return_value=True), patch.object(setup, "settings"),
+              patch.object(setup, "connections", return_value={"claude": "missing"}),
+              patch.object(setup, "opened", return_value=(Store(tmp/"hub.sqlite3"), {})),
+              patch.object(setup, "units", return_value="agents-hub.service"),
+              patch.object(workspaces, "systemctl", side_effect=subprocess.TimeoutExpired(["systemctl"], 120)),
+              redirect_stdout(io.StringIO()) as out):
+            self.assertEqual(setup.main([]), 1)
+        self.assertIn("systemctl --user", out.getvalue())
+
+    def test_login_command_with_spaces(self):
+        row = providers.BY_ID["claude"]
+        for path in (Path("/srv/My Tools/claude"), Path("/srv/home/My Tools/claude")):
+            with patch.object(Path, "home", return_value=Path("/srv/home")):
+                line = accounts.command(row, path)
+            self.assertEqual(shlex.split(line.replace("~/", "/srv/home/")), [str(path), "auth", "login"])
+
+    def test_local_login_outside_terminal_path(self):
+        with (patch.object(Path, "home", return_value=Path("/srv/home")),
+              patch.dict(os.environ, {"PATH": "/srv/bin"}), patch.object(setup, "yes", return_value=False),
+              redirect_stdout(io.StringIO()) as out):
+            setup.sign_in(providers.BY_ID["claude"], Path("/srv/home/.local/bin/claude"))
+        self.assertIn("~/.local/bin/claude auth login", out.getvalue())
+
+    def test_first_day_instructions(self):
+        docs = ROOT/"docs"
+        readme = docs/"public/README.md" if (docs/"public").is_dir() else ROOT/"README.md"
+        for path in (readme, docs/"setup.md"):
+            intro = path.read_text().split("\nbin/hub setup\n" if path == readme else "    bin/hub setup\n")[1][:650]
+            self.assertIn("Claude", intro)
+            self.assertIn("terminal", intro)
+        guide = (docs/"setup.md").read_text()
+        self.assertIn("controller.desk host", guide)
+        self.assertIn("first task", guide)
+
+    def test_chat_start_reports_user_service(self):
+        lines = []
+        workspaces.start("garden", lines.append, lambda *args: 0)
+        self.assertIn("when you sign in", lines[-1])

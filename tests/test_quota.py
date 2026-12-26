@@ -1,21 +1,127 @@
 """What is left of the accounts, for the top bar and the usage page. Numbers only, temporary store."""
 import json
 from pathlib import Path
+import sqlite3
 import subprocess
 import tempfile
-import time
 import unittest
 from unittest.mock import patch
 
 from controller import statusline
-from hub import metering, providers, usage
+from hub import metering, providers, shifts, usage
 from hub.store import Problem, Store
 
 
 class QuotaTests(unittest.TestCase):
+    def test_idle_claude_session_repeats_pre_reset_percentage(self):
+        now = 1800000000
+        for offset, used in ((0, 95), (30, 2), (60, 3), (90, 95)):
+            usage.observe_claude(self.store, {"seven_day": (used, now+86400)}, now+offset)
+        self.assertIsNone(shifts.suggestion(self.store, now+90))
+        self.assertEqual(usage.quota(self.store, now+90)["claude"]["left"], 97)
+        usage.observe_claude(self.store, {"seven_day": (100, now+86400)}, now+120)
+        self.assertIn("claude", usage.spent(self.store, now+120))
+
+    def test_idle_session_cannot_restore_a_previous_short_window(self):
+        now = 1800000000
+        for offset, used, end in ((0, 100, 900), (30, 2, 18000), (60, 100, 900)):
+            usage.observe_claude(self.store, {"five_hour": (used, now+end)}, now+offset)
+        self.assertNotIn("claude", usage.spent(self.store, now+60))
+
+    def test_claude_drop_before_or_after_the_week_moves(self):
+        now = 1800000000
+        for day, delay in enumerate((0, 5400)):
+            at = now+day*86400+delay
+            end = at+5*86400
+            def read(offset, used, reset):
+                usage.observe_claude(self.store, {"seven_day": (used, reset)}, at+offset)
+            read(-60, 95, end)
+            self.assertEqual(shifts.suggestion(self.store, at-30)["left"], 5)
+            if day:
+                read(-10, 95, end+86400)
+                end += 86400
+            read(0, 2, end)
+            self.assertIsNone(shifts.suggestion(self.store, at))
+            self.assertEqual(usage.quota(self.store, at)["claude"]["left"], 98)
+            read(-5, 95, end)  # An older writer got the lock second.
+            self.assertEqual(usage.quota(self.store, at)["claude"]["left"], 98)
+            read(60, 3, end+86400)
+            self.assertEqual(usage.quota(self.store, at+60)["claude"]["left"], 97)
+
+    def test_claude_short_reset_survives_a_lagging_week(self):
+        now = 1800000000
+        usage.observe_claude(self.store, {"seven_day": (45, now+86400), "five_hour": (100, now+900)}, now)
+        usage.observe_claude(self.store, {"seven_day": (44, now+86400), "five_hour": (2, now+18000)}, now+60)
+        self.assertNotIn("claude", usage.spent(self.store, now+60))
+        week = usage.quota(self.store, now+60)["claude"]
+        self.assertEqual((week["left"], week["at"]), (55, now))
+
+    def test_partial_claude_read_keeps_the_real_age_and_hold(self):
+        now = 1800000000
+        usage.observe_claude(self.store, {"five_hour": (100, None), "seven_day": (95, now+86400)}, now)
+        usage.observe_claude(self.store, {"seven_day": (2, now+604800)}, now+60)
+        self.assertIn("claude", usage.spent(self.store, now+60))
+        self.assertEqual(shifts.quota(self.store, "claude", now+60)["at"], now)
+        self.assertNotIn("claude", usage.spent(self.store, now+1801))
+
+    def test_slow_poll_cannot_restore_a_spent_codex_week(self):
+        from controller import deepseek
+        now = 1800000000
+        old = metering.window("7 days", 100, now+86400)
+        fresh = metering.window("7 days", 2, now+604800)
+
+        def finish_newer_poll():
+            usage.save_sample(self.store, {}, {"codex": [fresh]}, [], now+5)
+            clock.return_value = now+40
+
+        with (patch.multiple(metering, discover=lambda cfg: [], coded=lambda: {}, codex_limits=lambda: [old],
+                             cli_limits=lambda *a: None, xai_limits=lambda *a: None, codex=lambda *a: None,
+                             grok=lambda *a: None, grok_build=lambda *a: None),
+              patch.object(deepseek, "renew", finish_newer_poll), patch("time.time", return_value=now) as clock):
+            metering.collect(self.store, {"project_root": "/srv/projects"})
+        self.assertEqual(usage.quota(self.store, now+40)["codex"]["left"], 98)
+        self.assertNotIn("codex", usage.spent(self.store, now+40))
+
+    def test_bad_component_does_not_make_a_partial_context_total(self):
+        for value in ("5", -1, 10**30):
+            usage = {"input_tokens": 1, "cache_read_input_tokens": value}
+            self.assertIsNone(statusline.reading(json.dumps({"context_window": {"current_usage": usage}})))
+
     def setUp(self):
         self.store = Store(Path(self.enterContext(tempfile.TemporaryDirectory()))/"test.sqlite3")
         self.enterContext(patch.dict(usage.PAID, {"hide": []}))  # Whatever the settings of this Hub hide.
+
+    def test_renamed_week_keeps_its_balance_and_baseline(self):
+        now = 1700000000
+        old = {"label": "7 days", "used": 80, "reset": now+86400}
+        usage.save_sample(self.store, {}, {"codex": [old]}, [], now)
+        short = {"label": "5 hours", "used": 5, "reset": now+9000, "minutes": 300}
+        week = dict(old, label="Weekly", minutes=10080, used=92)
+        usage.save_sample(self.store, {}, {"codex": [short, week]}, [], now+300)
+        self.assertEqual(usage.quota(self.store, now+300)["codex"]["left"], 8)
+        self.assertEqual(usage.report(self.store, now+300)["limits"]["codex"]["windows"][1]["baseAt"], now)
+
+    def test_renamed_model_still_reports_an_empty_week(self):
+        now = 1700000000
+        group = {"name": "Gemini", "buckets": [{"remaining_fraction": 0, "window": "weekly", "reset_time": now+86400}]}
+        windows = metering.parse_gemini({"command": {"data": {"groups": [group]}}})
+        windows[0]["label"] = "Weekly"
+        usage.save_sample(self.store, {}, {"gemini": windows}, [], now)
+        self.assertEqual(usage.spent(self.store, now).get("gemini"), now+86400)
+
+    def test_shift_changes_as_status_line_writes(self):
+        self.store.cache_put("context/live/host", 1, {"used": 5})
+        writer = sqlite3.connect(self.store.path)
+        self.addCleanup(writer.close)
+        shifts.begin(writer, "host", "codex", "test", "test")
+        line = sqlite3.connect(self.store.path)
+        self.addCleanup(line.close)
+        # Commit the pending change of duty just as the old reading reaches SQLite.
+        line.set_trace_callback(lambda sql: writer.commit() if sql.startswith("UPDATE") else None)
+        with patch.object(statusline.sqlite3, "connect", return_value=line):
+            statusline.record(self.store.path, "host", 7, 500000, 0)
+        self.assertFalse(writer.in_transaction)
+        self.assertEqual(self.store.cache("context/live/host")[1]["used"], 5)
 
     def test_status_line_keeps_only_known_percentages(self):
         text = '{"rate_limits":{"seven_day":{"used_percentage":4.2,"resets_at":1797976800},"other":{"used_percentage":1},"five_hour":null}}'
@@ -33,10 +139,10 @@ class QuotaTests(unittest.TestCase):
             self.assertIsNone(statusline.reading(empty), empty)
 
     def test_reading_expires_and_reaches_the_top_bar(self):
-        now = time.time()
+        now = 1800000000
         usage.observe_claude(self.store, {"seven_day": (4, now+86400), "five_hour": ("x", 1), "month": (3, 1)}, now)
         rows = usage.claude_limits(self.store, now+60)
-        self.assertEqual([(r["label"], r["used"]) for r in rows], [("7 days", 4.0)])
+        self.assertEqual([(r["label"], r["used"], r["reset"]) for r in rows], [("7 days", 4.0, now+86400)])
         self.assertIsNone(usage.claude_limits(self.store, now+3600))
         usage.save_sample(self.store, {}, {"claude": rows}, [], now)
         self.assertEqual(usage.quota(self.store, now+60)["claude"]["left"], 96)
@@ -44,7 +150,7 @@ class QuotaTests(unittest.TestCase):
         self.assertTrue(usage.quota(self.store, now+7200)["claude"]["old"])
 
     def test_newest_observation_wins_even_if_a_cache_is_older(self):
-        now = int(time.time())
+        now = 1800000000
         reset = now+86400
         usage.observe_claude(self.store, {"seven_day": (20, reset)}, now)
         usage.save_sample(self.store, {}, {"claude": None}, [], now+27)
@@ -59,7 +165,7 @@ class QuotaTests(unittest.TestCase):
         self.assertEqual(usage.report(self.store, now+71)["limits"]["claude"]["at"], now+70)
 
     def test_a_quota_from_the_future_is_not_current(self):
-        now = time.time()
+        now = 1800000000
         usage.save_sample(self.store, {}, {"codex": [{"label": "Week", "used": 4, "reset": now+9000}]}, [], now+31)
         self.assertTrue(usage.quota(self.store, now)["codex"]["old"])
         self.assertFalse(usage.quota(self.store, now+1)["codex"]["old"])
@@ -71,7 +177,7 @@ class QuotaTests(unittest.TestCase):
         self.assertEqual(usage.lasts("grok-xai", {**account, "unavailable": True}, {"reset": 9000}), 9000)
 
     def test_the_last_answer_stays_with_its_own_time(self):
-        now = time.time()
+        now = 1800000000
         usage.observe_claude(self.store, {"seven_day": (90, int(now)+86400)}, now)
         usage.save_sample(self.store, {}, {"claude": usage.claude_limits(self.store, now+60)}, [], now+60)
         usage.save_sample(self.store, {}, {"claude": usage.claude_limits(self.store, now+2400)}, [], now+2400)
@@ -81,8 +187,102 @@ class QuotaTests(unittest.TestCase):
         usage.observe_claude(self.store, {"seven_day": (92, int(now)+86400)}, now+2410)
         self.assertEqual(usage.quota(self.store, now+2411)["claude"], {"left": 8, "reset": int(now)+86400, "at": now+2410, "old": False, "until": now+2410+1800})
 
+    def test_a_late_answer_from_last_week_cannot_replace_this_week(self):
+        now = 1800000000
+        usage.observe_claude(self.store, {"seven_day": (75, now+7*86400)}, now)
+        usage.observe_claude(self.store, {"seven_day": (100, now-1)}, now+10)
+        usage.observe_claude(self.store, {"seven_day": (100, now-1), "five_hour": (4, now+100)}, now+10)
+        current = usage.quota(self.store, now+10)["claude"]
+        self.assertEqual((current["left"], current["at"], current["old"]), (25, now, False))
+
+    def test_early_week_survives_a_late_status_line(self):
+        now = 1800000000
+        usage.observe_claude(self.store, {"seven_day": (5, now+604800)}, now)
+        usage.observe_claude(self.store, {"seven_day": (100, now+86400)}, now+60)
+        week = usage.quota(self.store, now+60)["claude"]
+        self.assertEqual((week["left"], week["at"]), (95, now))
+        self.assertNotIn("claude", usage.spent(self.store, now+60))
+
+    def test_another_account_with_an_earlier_week_is_taken_after_six_hours(self):
+        now, left = 1800000000, lambda at: usage.quota(self.store, at)["claude"]["left"]
+        usage.observe_claude(self.store, {"seven_day": (77, now+604800)}, now)
+        usage.observe_claude(self.store, {"seven_day": (78, now+604799)}, now+400)  # The same week, one second off.
+        self.assertEqual(left(now+400), 22)
+        for later, share in ((21000, 22), (22400, 90)):
+            usage.observe_claude(self.store, {"seven_day": (10, now+300000)}, now+later)
+            self.assertEqual(left(now+later), share)
+
+    def test_week_reset_rounding_cannot_reopen_an_exhausted_week(self):
+        now = 1800000000
+        for shift in (-1, 1):
+            with self.subTest(shift=shift):
+                usage.observe_claude(self.store, {"seven_day": (100, now+86400)}, now)
+                usage.observe_claude(self.store, {"seven_day": (80, now+86400+shift)}, now+60)
+                self.assertEqual(usage.spent(self.store, now+60).get("claude"), now+86400)
+
+    def test_new_week_with_a_lagging_five_hour_reading(self):
+        now = 1800000000
+        usage.observe_claude(self.store, {"seven_day": (94, now+86400), "five_hour": (100, now+900)}, now)
+        usage.observe_claude(self.store, {"seven_day": (2, now+604800), "five_hour": (98, now+900)}, now+60)
+        self.assertEqual(usage.quota(self.store, now+60)["claude"]["left"], 98)
+        self.assertEqual(usage.spent(self.store, now+60)["claude"], now+900)
+
+    def test_older_grok_entry_cannot_replace_a_newer_one(self):
+        now = 1800000000
+        body = {"account": "grok-xai", "used": 5, "reset": now+604800}
+        usage.limit_by_hand(self.store, body, now, now)
+        with self.assertRaises(Problem):
+            usage.limit_by_hand(self.store, {**body, "used": 100, "reset": now+86400}, now-60, now)
+        self.assertEqual(usage.quota(self.store, now)["grok"]["left"], 95)
+
+    def test_future_grok_reading_after_clock_change(self):
+        now = 1800000000
+        usage.limit_by_hand(self.store, {"account": "grok-xai", "used": 10, "reset": now+3600}, now, now)
+        self.assertTrue(usage.quota(self.store, now-31)["grok"]["old"])
+        self.assertFalse(usage.quota(self.store, now-30)["grok"]["old"])
+
+    def test_partial_reading_keeps_full_window_until_reset(self):
+        now = 1800000000
+        usage.observe_claude(self.store, {"five_hour": (100, now+3600), "seven_day": (20, now+86400)}, now)
+        usage.observe_claude(self.store, {"seven_day": (22, now+86400)}, now+60)
+        self.assertEqual(usage.quota(self.store, now+60)["claude"]["left"], 78)
+        self.assertEqual(usage.spent(self.store, now+60).get("claude"), now+3600)
+        self.assertNotIn("claude", usage.spent(self.store, now+3600))
+
+    def test_broken_codex_window_neither_hides_nor_reopens_a_full_one(self):
+        now = 1800000000
+        full = {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": now+3600}
+        week = {"usedPercent": 20, "windowDurationMins": 10080, "resetsAt": now+86400}
+        for offset, pair in [(0, [True, full]), (300, [week, {"usedPercent": None}])]:
+            windows = metering.parse_codex({"rateLimits": dict(zip(("primary", "secondary"), pair))})
+            usage.save_sample(self.store, {}, {"codex": windows}, [], now+offset)
+            self.assertEqual(usage.spent(self.store, now+offset)["codex"], now+3600)
+        self.assertEqual(usage.quota(self.store, now+300)["codex"]["left"], 80)
+        self.assertNotIn("codex", usage.spent(self.store, now+3600))
+
+    def test_millisecond_reset_expires_even_from_old_cache(self):
+        now = 1800000000
+        reset = now + 3600
+        self.store.cache_put("usage/claude", now, [{"label": "7 days", "used": 100, "reset": reset*1000}])
+        self.assertEqual(usage.quota(self.store, now)["claude"]["reset"], reset)
+        self.assertNotIn("claude", usage.spent(self.store, reset))
+        usage.observe_claude(self.store, {"seven_day": (5, (reset+86400)*1000)}, reset)
+        self.assertEqual(self.store.cache("usage/claude")[1][0]["reset"], reset+86400)
+        self.assertIsNone(metering.stamp(10**400))
+        self.assertIsNone(metering.stamp(True))
+
+    def test_rounding_cannot_exhaust_an_account(self):
+        now = 1800000000
+        usage.observe_claude(self.store, {"seven_day": (99.999, now+86400)}, now)
+        self.assertNotIn("claude", usage.spent(self.store, now))
+        self.assertEqual(usage.quota(self.store, now)["claude"]["left"], 0.001)
+        self.assertEqual(usage.remaining(metering.window("week", 0.001, now+86400)["used"]), 99.999)
+        self.assertLess(metering.window("week", 99.999, now+86400)["used"], 100)
+        usage.limit_by_hand(self.store, {"account": "grok-xai", "used": 99.999, "reset": now+86400}, now=now)
+        self.assertNotIn("grok", usage.spent(self.store, now))
+
     def test_an_idle_session_does_not_bring_back_its_old_share(self):
-        now = int(time.time())
+        now = 1800000000
         read = lambda used, at, reset=now+86400: (usage.observe_claude(self.store, {"seven_day": (used, reset)}, at),
                                                   self.store.cache("usage/claude")[1][0]["used"])[1]
         self.assertEqual([read(77, now), read(80, now+60), read(77, now+90), read(80.5, now+120)], [77, 80, 80, 80.5])
@@ -90,7 +290,7 @@ class QuotaTests(unittest.TestCase):
         self.assertEqual([read(70, now+2000), read(1, now+2010, now+700000)], [70, 1])
 
     def test_paid_use_has_no_share_but_shows_recent_receipts(self):
-        now = time.time()
+        now = 1800000000
         for at, total in ((now-600, 1000), (now-300, 1500)):
             usage.save_sample(self.store, {"deepseek": {"rows": [usage.Counter("r", "Journal", total, at)], "missing": 0}}, {}, [], at)
         row = usage.quota(self.store, now)["deepseek"]
@@ -99,7 +299,7 @@ class QuotaTests(unittest.TestCase):
             self.assertNotIn("deepseek", usage.quota(self.store, now))
 
     def test_a_quota_that_the_owner_does_not_want_to_see(self):
-        now = time.time()
+        now = 1800000000
         rows = [{"label": "7 days", "used": 40, "reset": now+86400}]
         usage.save_sample(self.store, {}, {"grok-xai": rows, "codex": rows}, [], now)
         with patch.dict(usage.PAID, {"hide": ["grok"]}):

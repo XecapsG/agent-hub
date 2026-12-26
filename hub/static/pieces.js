@@ -23,7 +23,12 @@ function lasted(ms){
 }
 // The first words of an owner message, as a reminder of which one it was.
 function words({text,said,files=[]}){
-  const line=ownFirst(text,said).split("\n").map(flat).find(Boolean)||files[0]?.name||tr`Message`;
+  let line;
+  for(const part of ownFirst(text,said).split("\n")){
+    line=flat(part);
+    if(line)break;
+  }
+  line||=files[0]?.name||tr`Message`;
   return (files.some(f=>f.image)?"▧ ":files.length?"▤ ":"")+line.slice(0,80);
 }
 // Put these elements into the box in this order and move only what stands elsewhere.

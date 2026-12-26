@@ -159,17 +159,32 @@ export function viewer(t,key,post,review){
       }).catch(()=>{if(!live.signal.aborted)stage.textContent=tr`This model has no preview here, or WebGL 2 is off in the browser.`;});
       return;
     }
+    // Start the first two comparison rows together. Verify later originals as they come into view.
+    const waiting=new Map();
+    let observer;
+    if(mode==="group"){
+      observer=new IntersectionObserver(entries=>{
+        for(const {target,isIntersecting} of entries)if(isIntersecting&&!live.signal.aborted){
+          observer.unobserve(target);
+          waiting.get(target)?.();
+          waiting.delete(target);
+        }
+      });
+      live.clean.push(()=>observer.disconnect());
+    }
     function photo(row,i){
       const box=document.createElement("div");stage.append(box);
       if(row.images[i]===undefined){box.textContent=tr`No matching view`;return;}
       box.textContent=tr`Checking the original…`;
-      asset(row,row.images[i],"preview").then(blob=>{
+      const load=()=>asset(row,row.images[i],"preview").then(blob=>{
         if(live.signal.aborted)return;
         const img=new Image();
         img.alt=(row.views?.[i]||tr`Picture`)+" · "+row.version;
         img.src=live.url(blob);img.onclick=()=>stage.classList.toggle("full");
         box.replaceChildren(img);
       }).catch(()=>{if(!live.signal.aborted)box.textContent=tr`The original could not be verified or is too large to preview.`;});
+      if(observer&&i>=2){waiting.set(box,load);observer.observe(box);}
+      else load();
     }
     if(mode==="group"){
       for(let i=0;i<Math.max(older.images.length,item.images.length);i++){photo(older,i);photo(item,i);}

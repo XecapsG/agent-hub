@@ -3,7 +3,6 @@ import base64
 import binascii
 import json
 import math
-from pathlib import Path
 import re
 import socket
 import struct

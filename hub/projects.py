@@ -118,7 +118,7 @@ def processes(projects, now, proc=Path("/proc")):
 def tmux(projects, now, run):
     rows = {p["name"]: [] for p in projects}
     panes = run(["tmux", "list-panes", "-a", "-F",
-                 "#{session_name} #{pane_id} #{pane_current_path} #{pane_pid}"])
+                 "#{session_name} #{pane_id} #{pane_current_path} #{pane_pid}:#{window_activity}"])
     # A pane is an agent session only if it was started with an agent CLI. Panes running
     # other programs (e.g. a vite preview server) are listed but never reported as disconnected.
     starts = {}
@@ -126,12 +126,6 @@ def tmux(projects, now, run):
     for line in (commands or "").splitlines():
         pane_id, _, start = line.partition(" ")
         starts[pane_id] = bool(re.search(r"(^|[\s/\"'(;&|])(claude|codex|agy|gemini)(?:\\?[\"']|[\s;&|)]|$)", start))
-    # Last time each pane's window printed anything; an idle agent TUI prints nothing.
-    output = {}
-    for line in (run(["tmux", "list-panes", "-a", "-F", "#{pane_id} #{window_activity}"]) or "").splitlines():
-        pane_id, _, stamp = line.partition(" ")
-        if stamp.isdigit():
-            output[pane_id] = int(stamp)
     seen = set()
     # Without a server there are no panes. Only one that runs and does not answer leaves them unknown.
     if panes is None and run(["pgrep", "-x", "-u", str(os.getuid()), "tmux: server"]):
@@ -139,15 +133,16 @@ def tmux(projects, now, run):
             project["panes_ok"] = False
     for line in (panes or "").splitlines():
         # Pane IDs and PIDs delimit names and absolute paths that can contain spaces.
-        match = re.fullmatch(r"(.+?)\s+(%[0-9]+)\s+(/.*?)\s+([0-9]+)", line)
+        match = re.fullmatch(r"(.+?)\s+(%[0-9]+)\s+(/.*?)\s+([0-9]+)(?::(\S*))?", line)
         if not match:
             continue
-        session, pane, cwd, pid = match.groups()
+        session, pane, cwd, pid, stamp = match.groups()
         project = project_for(cwd, projects)
         if project and pane not in seen:
             seen.add(pane)
             rows[project].append({"session": session, "pane": pane, "cwd": cwd, "pid": int(pid), "at": now,
-                                  "agent": starts.get(pane) if commands is None else starts.get(pane, True), "output_at": output.get(pane)})
+                                  "agent": starts.get(pane) if commands is None else starts.get(pane, True),
+                                  "output_at": int(stamp) if stamp and stamp.isdigit() else None})
     return rows
 
 
@@ -220,8 +215,11 @@ def gemini_sessions(projects, home):
             except (ValueError, TypeError, RecursionError):
                 cwd = None
             at = timestamp(modified)
-            old = seen.get(ident)
-            seen[ident] = (cwd or (old and old[0]), max(filter(None, (at, old and old[1])), default=None))
+            before, last = seen.get(ident, (None, None))
+            if last is not None and (at is None or last > at):
+                seen[ident] = (before or cwd, last)
+            else:
+                seen[ident] = (cwd or before, at)
     for cwd, at in seen.values():
         project = project_for(cwd, projects)
         if project:
@@ -307,41 +305,54 @@ def git_info(path, now, run=None):
             "dirty": count, "at": now}
 
 
-def state(project, now, seconds):
+ACTIVITY = {"running": "Running", "recent": "Recently active", "disconnected": "Disconnected", "idle": "Idle",
+            "unknown": "Unknown", "service": "Not an agent service", "pane": "Not an agent pane"}
+
+
+def activity(project, now, seconds):
     at = project["at"]
     if not fresh(at, now, seconds):
-        return "Unknown", at
+        return "unknown", at
     if project["processes"] or any(u["agent_pids"] for u in project["units"]):
-        return "Running", at
+        return "running", at
     if not project["proc_ok"]:
-        return "Unknown", at
+        return "unknown", at
     if any(p.get("agent", True) for p in project["panes"]) or any(u.get("agent_container") for u in project["units"]):
-        return "Disconnected", at
+        return "disconnected", at
     signal = project["activity"]
     if signal is not None:
-        return ("Recently active" if fresh(signal, now, seconds) else "Unknown"), signal
+        return ("recent" if fresh(signal, now, seconds) else "unknown"), signal
     if project.get("panes_ok") is False or any(p.get("agent", True) is None for p in project["panes"]):
-        return "Unknown", at
+        return "unknown", at
     known = any(project[k]["count"] is not None for k in ("claude", "codex", "gemini"))
-    return ("Idle" if known else "Unknown"), at
+    return ("idle" if known else "unknown"), at
+
+
+def session_activity(project, container, now, seconds):
+    if container.get("agent_container") is False:
+        return "service"
+    if not fresh(project["at"], now, seconds) or not project["proc_ok"]:
+        return "unknown"
+    if container["agent_pids"]:
+        return "running"
+    if container.get("agent", True) is None:
+        return "unknown"
+    if container.get("agent") is False:
+        return "pane"
+    if "name" in container and "agent_container" not in container:
+        return "unknown"  # Cached before units were classified.
+    if container["pid"] is None and project["processes"]:
+        return "unknown"
+    return "disconnected"
+
+
+def state(project, now, seconds):
+    code, at = activity(project, now, seconds)
+    return ACTIVITY[code], at
 
 
 def session_state(project, container, now, seconds):
-    if container.get("agent_container") is False:
-        return "Not an agent service"
-    if not fresh(project["at"], now, seconds) or not project["proc_ok"]:
-        return "Unknown"
-    if container["agent_pids"]:
-        return "Running"
-    if container.get("agent", True) is None:
-        return "Unknown"
-    if container.get("agent") is False:
-        return "Not an agent pane"
-    if "name" in container and "agent_container" not in container:
-        return "Unknown"  # Cached before units were classified.
-    if container["pid"] is None and project["processes"]:
-        return "Unknown"
-    return "Disconnected"
+    return ACTIVITY[session_activity(project, container, now, seconds)]
 
 
 def collect_projects(projects, associations, now, home, run=command, proc=Path("/proc"), git=None):

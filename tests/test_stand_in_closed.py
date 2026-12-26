@@ -25,6 +25,16 @@ def git(cwd, *args):
 
 
 class Case(unittest.TestCase):
+    def test_git_writer_cannot_start(self):
+        child = mock.Mock()
+        with mock.patch.object(subprocess, "Popen", return_value=child), \
+                mock.patch.object(stand_in.threading.Thread, "start", side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                stand_in.clean_commit(self.root, [("100644 blob abc", "file")], [])
+        child.stdin.close.assert_called_once()
+        child.stdout.close.assert_called_once()
+        child.wait.assert_called_once()
+
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.home = self.root/"home"
@@ -181,6 +191,22 @@ class GateAndShiftTests(Case):
 
 
 class PrepareTests(Case):
+    def test_ready_disk_full(self):
+        self.add_project()
+        self.lists.write_text(json.dumps({"alpha": {"folders": [], "files": [], "names": True}}))
+        ready = stand_in.workplace("alpha", 1)["home"]/"ready"
+        write = Path.write_text
+
+        def full(path, text, **options):
+            if path == ready:
+                write(path, "")
+                raise OSError(28, "full")
+            return write(path, text, **options)
+
+        with mock.patch.object(Path, "write_text", full), mock.patch("os.replace", side_effect=OSError(28, "full")), self.assertRaises(OSError):
+            stand_in.prepare("alpha", 1)
+        self.assertTrue(stand_in.intact(stand_in.prepare("alpha", 1)))
+
     def test_prepare_refuses_unlisted_project(self):
         self.add_project("alpha")
         with self.assertRaises(stand_in.Refused):
@@ -823,6 +849,14 @@ class RuntimeLimitsTests(Case):
             desk.report()
             self.assertEqual(writes.call_count, 3)
             self.assertFalse(contexts.live(self.store, "alpha")["busy"])
+
+
+class Exceptions(unittest.TestCase):
+    def test_explicit_take_cannot_reopen_a_closed_parent(self):
+        rule = closed.Closed(paths=["work"], take=["work/**"], never=["work/**/draft"])
+        self.assertFalse(rule.shut("work/ready/a.txt"))
+        self.assertTrue(rule.shut("work/a/draft/page.txt"))
+        self.assertTrue(rule.shut("work/a/private/page.txt"))
 
 
 if __name__ == "__main__":

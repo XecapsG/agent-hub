@@ -246,10 +246,10 @@ class LayoutBehaviorTests(unittest.TestCase):
         self.assertEqual((out["cramped"], out["roomy"]), ("", "11%"))
         self.assertEqual(out["cases"], {
             "0": "0%\u00a0in\u00a0use · 100%\u00a0free",
-            "0.4": "under\u00a01%\u00a0in\u00a0use · 100%\u00a0free",
+            "0.4": "under\u00a01%\u00a0in\u00a0use · 99.6%\u00a0free",
             "0.6": "under\u00a01%\u00a0in\u00a0use · 99%\u00a0free",
             "26.5": "27%\u00a0in\u00a0use · 73%\u00a0free",
-            "99.5": "100%\u00a0in\u00a0use · 0%\u00a0free",
+            "99.5": "99.5%\u00a0in\u00a0use · under\u00a01%\u00a0free",
         })
 
     def test_brief_page_short_labels_scroll_and_untruncated_summaries(self):
@@ -349,7 +349,7 @@ class LayoutBehaviorTests(unittest.TestCase):
         const projects={{host:"Agent Hub",pixel:"Pixel Game",weather:"Weather Site"}},scopes=["host","pixel","weather"],pages={{host:{{}},pixel:{{}},weather:{{}}}},tools={{host:{{}},pixel:{{}},weather:{{}}}};
         const hubText=()=>"Claude · Connected",esc=s=>String(s??""),toRead=t=>String(t??""),icon=()=>"",face=()=>"",ago=()=>"",when=()=>"",alsoCalled=()=>"";
         const chatPath=s=>"chat/"+s,taskPath=t=>"task/"+t.space+"/"+t.id,toolPath=()=>"",jump=()=>"",label=t=>t.state,titleOf=a=>a.title;
-        const agentFor=()=>"Claude",newSession=()=>"",statusText=()=>"Connected",liveMark=()=>"",crewLine=()=>"",helpersBox=()=>"",agentsOf=()=>[],agentFace=()=>"",agentText=()=>"",chatFace=()=>"",helping=()=>0,onDesk=()=>false;
+        const agentFor=()=>"Claude",newSession=()=>"",statusText=()=>"Connected",liveMark=()=>"",crewLine=()=>"",helpersBox=()=>"",agentsOf=()=>[],agentFace=()=>"",agentText=()=>"",chatFace=()=>"",helping=()=>0,onDesk=()=>false,onShelf=()=>true,pagesOf=()=>[];
         const all=()=>[],seat=()=>{{}},settings=()=>{{}},keep=()=>{{}},search=()=>{{}},showHelpers=()=>{{}},switcher={{show(){{}}}};
         globalThis.document={{activeElement:null,body:{{dataset:{{}}}},documentElement:{{lang:"en"}}}};
         const {{tr}}=await import("./lang.js");

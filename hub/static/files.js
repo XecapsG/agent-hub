@@ -144,11 +144,12 @@ export async function filesPage(focus,toast){
     if(body.dataset.pane==="list")before=[list.scrollTop,box.scrollTop];
     chosen=id;marked();
     body.dataset.pane="file";
-    pane.innerHTML=empty(tr`Reading…`);
+    const back=`<button type="button" class="soft fl-back" data-back>${tr`← Back`}</button>`;
+    pane.innerHTML=back+empty(why.reading);
     let got,problem="";
     try{got=await api("files/"+project+"/"+id);}catch(err){problem=err.message;}
     if(n!==file)return;
-    pane.innerHTML=`<div class="fl-head"><button type="button" class="soft fl-back" data-back>${tr`← Back`}</button><div><code>${esc(row.path)}</code>${got?`<small>${bytes(got.size)} · ${when(got.at)}</small>`:""}</div>
+    pane.innerHTML=`<div class="fl-head">${back}<div><code>${esc(row.path)}</code>${got?`<small>${bytes(got.size)} · ${when(got.at)}</small>`:""}</div>
       <button type="button" class="soft" data-copy>${tr`Copy path`}</button></div>`;
     const part=document.createElement("div");
     pane.append(part);

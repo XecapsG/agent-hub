@@ -3,7 +3,7 @@
 // ends, and each chat asks for its state again.
 const SILENT=25000,LOOK=5000,WITHOUT=60000,FIRST=8000,BRIEF=2000,FEW=3;
 const text=new TextEncoder(),headers={"X-Hub":"1","Content-Type":"application/json"};
-let current=null,older=0,busy=0;
+let current=null,older=0,busy=0,failing=0;
 const waiting=[],ended=()=>new DOMException("aborted","AbortError");
 
 function connect(){
@@ -13,9 +13,16 @@ function connect(){
   let heard=Date.now(),late=0;
   const call=body=>fetch("/controller/lane",{method:"POST",mode:"same-origin",referrerPolicy:"same-origin",redirect:"error",cache:"no-store",headers,body:JSON.stringify(body)});
   // The connection can die without a word, on a phone that slept. The server gives a sign every five seconds.
-  const clock=setInterval(()=>{if(Date.now()-heard>SILENT)lane.lost();},LOOK);
+  const clock=setInterval(()=>{
+    const now=Date.now();
+    if(now-heard>SILENT)lane.lost();
+    for(const [id,at] of dropped)if(now-at>10000)dropped.delete(id);
+  },LOOK);
   lane.lost=()=>{
-    if(current===lane)current=null;
+    if(current===lane){
+      if(lane.missing)older=Date.now();
+      current=null;
+    }
     clearInterval(clock);
     clearTimeout(late);
     clearTimeout(mute);
@@ -116,6 +123,15 @@ async function alone(route,{near,signal,...options}){
   }),{status:answer.status,headers:answer.headers});
 }
 
+// Open the shared connection while status is on its way. A watch still needs its own ticket.
+// Each check releases its place even if it was refused or the page went to sleep.
+export function prepare(){
+  if(Date.now()-older<WITHOUT)return;
+  const lane=current||=connect();
+  lane.users++;
+  return lane.leave;
+}
+
 // Like fetch(route,options) for an answer that stays open. `near` in the options tells whether its chat is on the screen.
 export async function stream(route,options){
   const {signal}=options;
@@ -123,12 +139,18 @@ export async function stream(route,options){
   if(Date.now()-older<WITHOUT)return alone(route,options);
   const lane=current||=connect();
   lane.users++;
-  try{await lane.ready;}
+  try{await lane.ready;failing=0;}
   catch(err){
     lane.leave();
     if(signal?.aborted)throw ended();
-    if(!lane.missing)throw err;
-    if(Date.now()-older>=WITHOUT)older=Date.now();
+    // The Hub refuses for a moment while it restarts. A line that breaks every time never lets a lane through.
+    if(!lane.missing){
+      failing||=Date.now();
+      if(Date.now()-failing<FIRST)throw err;
+      lane.missing=true;  // Every chat waiting on this lane takes the same path.
+      if(!current)older=Date.now();
+    }
+    failing=0;
     return alone(route,options);
   }
   if(signal?.aborted){lane.leave();throw ended();}

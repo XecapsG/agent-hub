@@ -11,9 +11,9 @@ import unittest
 from unittest.mock import patch
 
 from controller import chinese, deepseek, english
+from empty_db import fresh_store
 from hub import asks, briefs, morning, plugins, targets
 from hub.server import STATIC
-from hub.store import Store
 from hub.targets import Target
 from page_words import page_words
 
@@ -37,7 +37,7 @@ def fake_card_reply(kind, text):
 class LanguageTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.store = Store(self.root/"hub.sqlite3")
+        self.store = fresh_store(self.root/"hub.sqlite3")
         plugins.save(self.store, "owner", {"id": "language", "parts": {"prompts": True, "shown": True}})
         chinese.running.clear()
         self.seats = {
@@ -51,6 +51,13 @@ class LanguageTests(unittest.TestCase):
         with self.store.db(True) as db:
             db.execute("INSERT INTO asks(seat,question,options,why,costs,tasks,at,actor) VALUES(?,?,?,?,?,'[]',?,?)",
                        (seat, question, json.dumps(list(options)), why, costs, time.time(), "test"))
+
+    def test_claude_error_is_never_a_translation(self):
+        reply = subprocess.CompletedProcess([], 0, stdout=json.dumps({"subtype": "success", "is_error": True, "result": "Error"}))
+        with patch.object(subprocess, "run", return_value=reply):
+            for module, args in ((english, (ZH_LINE, 9)), (chinese, ("text", "Hello"))):
+                with self.subTest(module=module), patch.object(module, "RUN", self.root), self.assertRaises(ValueError):
+                    module.by_claude(*args)
 
     def test_claude_can_translate_before_any_seat_starts(self):
         def run(line, *, cwd, **kwargs):
@@ -193,25 +200,17 @@ class LanguageTests(unittest.TestCase):
         self.assertEqual((answer["choice"], answer["words"], answer["said"]), ("Yes", "My reply", "Original words"))
 
     def test_finished_titles_do_not_wait_for_a_slow_one(self):
-        fast, slow, release, put = "First short title", "Second short title", threading.Event(), []
+        fast, slow, put = "First short title", "Second short title", []
 
         def fake(kind, text, wait, name):
             if kind == "titles":
                 return f"1 | {ZH_LINE}", (0, 1, 1)
-            release.wait(10)
+            # The first title must already have reached the caller when the fallback starts.
+            self.assertEqual(put, [(fast, ZH_LINE)])
             return ZH_LINE, (0, 1, 1)
 
         with patch.object(deepseek, "kept", return_value=True), patch.object(chinese, "by_deepseek", side_effect=fake):
-            work = threading.Thread(target=chinese.work, args=("text", [fast, slow], False, lambda *_: None, put.extend))
-            work.start()
-            try:
-                end = time.monotonic()+5
-                while not put and time.monotonic() < end:
-                    time.sleep(.01)
-                self.assertEqual(put, [(fast, ZH_LINE)])
-            finally:
-                release.set()
-                work.join(5)
+            chinese.work("text", [fast, slow], False, lambda *_: None, put.extend)
         self.assertEqual(put, [(fast, ZH_LINE), (slow, ZH_LINE)])
 
     def test_partial_card_translation_is_not_cached_and_multiline_why_stays_out_of_card_prompt(self):
@@ -477,6 +476,27 @@ process.exit(0);
             self.assertEqual((out["c3"]["posts"], out["c3"]["left"]), (2, 0))
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_polished_draft_reopened_in_english_keeps_original(self):
+        source = (STATIC/"prompts.js").read_text()
+        source = re.sub(r"^import .*", "", source, flags=re.M)
+        script = """
+globalThis.document={documentElement:{dataset:{hub:"test",prompts:"en"}}};
+globalThis.addEventListener=()=>{};
+const chineseView=false,asIs=()=>false,tr=s=>s[0];
+""" + source + """
+const original="Please wait, please wait for the next report.", polished="please wait for the next report.";
+const text={value:original,maxLength:999,addEventListener(){},dispatchEvent(){},focus(){}},swap={};
+const field=tongue({text,swap,kept:{pairs:[[original,polished]]}});
+if(field.said()!==undefined)throw Error("The original was expanded on reload");
+swap.onclick();
+if(text.value!==polished||field.said()!==original)throw Error("Wrong original after swap");
+swap.onclick();
+if(text.value!==original||field.said()!==undefined)throw Error("Wrong original after undo");
+"""
+        run = subprocess.run(["node", "--input-type=module"], input=script, capture_output=True, text=True, timeout=30)
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_prompts_chinese_view_preview_with_original_words_keeps_chinese(self):
         with tempfile.TemporaryDirectory() as folder:
             base = Path(folder)
@@ -505,6 +525,12 @@ const field=tongue({text,swap,...way});
 text.value=S;text.dispatchEvent();
 field.prepare(S);
 await new Promise(r=>setImmediate(r));
+// Keep the first code line intact until the server can mask it.
+const paste=box(),sent=[];
+const draft=tongue({...paste,...way,post:async(a,d)=>{sent.push(d.text);return {ok:true,json:async()=>({text:"Check it."})};}});
+paste.text.value="    run_local()\n\n"+S;
+await draft.ready();
+if(sent[0]!==paste.text.value)throw Error("Lost leading indentation");
 // Click "Use the English", then send via ready().
 swap.onclick();
 const afterSwap={value:text.value,words:field.words(),said:field.said(),hidden:swap.hidden};

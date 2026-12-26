@@ -37,19 +37,27 @@ const base = {
   reports: [{ title: CONFIG.title, at: NOW - 14 * 3600, links: [] }],
   answers: [{question:"Can we proceed?", answer:"My reply", words:"My reply", said:"Original words", at:NOW},
             {question:"Why wait?", answer:"Older owner words", at:NOW}],
-  quota: { claude: { left: 6, reset: NOW + 86400, at: NOW - 60, until: NOW + 3600, old: false } },
+  quota: { codex: { left: 37, reset: NOW, at: NOW-60, until: NOW, old: true }, deepseek: { balance: { sign: "$", total: 42.02, others: [{sign:"¥", total:21}], at: NOW - 60, until: NOW + 3600 } },
+           claude: { left: 6, reset: NOW + 86400, at: NOW - 60, until: NOW + 3600, old: false } },
   git: { dirty: 0, folder: "journal", branch: "main", commit: NOW - 3600, subject: "ok", at: NOW - 60 },
   session: { model: "claude-opus-5-6", effort: "high", used: 100000, size: 500000, at: NOW - 60, health: { worked: 3600, compactions: 1, since: null } },
   versions: [{ id: 1, at: NOW - 3600 }],
 };
 globalThis.fetch = async url => {
-  const data = url.endsWith("/empty") ? { ...base, space: "empty", reports: [] } : base;
+  const data = url.endsWith("/empty") ? { ...base, space: "empty", reports: [], git: {folder:"empty", state:CONFIG.state, at:NOW} } : base;
   return { ok: true, status: 200, headers: { get: () => null }, json: async () => data };
 };
 const { briefPage } = await import("./brief.js");
 const full = await briefPage({ space: "journal", projects: { journal: "Journal App" }, toast() {} });
 const none = await briefPage({ space: "empty", projects: { empty: "Empty" }, toast() {} });
-console.log(JSON.stringify({ full: full.innerHTML, none: none.innerHTML }));
+const { tick, reading } = await import("./ui.js");
+const before = reading(base.quota.claude,"6%");
+let after = "6%";
+const value = {dataset:{renew:base.quota.claude.reset},replaceWith:v=>{after=v;}};
+document.querySelectorAll = key => key==="[data-renew]" ? [value] : [];
+Date.now = () => base.quota.claude.reset*1000;
+tick();
+console.log(JSON.stringify({ full: full.innerHTML, none: none.innerHTML, before, after }));
 """
 
 
@@ -80,13 +88,21 @@ class BriefSummary(unittest.TestCase):
                 (root/"reports.js").write_text('export const reportLinks=()=>"";')
                 (root/"package.json").write_text('{"type":"module"}')
                 page_words(root)
-                cfg = json.dumps({"lang": lang, "dataset": dataset, "goal": GOAL, "title": TITLE})
+                cfg = json.dumps({"lang": lang, "state": "Not a repository", "dataset": dataset, "goal": GOAL, "title": TITLE})
                 (root/"run.js").write_text(f"const CONFIG = {cfg};\n"+HARNESS)
                 run = subprocess.run([shutil.which("node"), "run.js"], cwd=root, capture_output=True, text=True, timeout=30)
                 self.assertEqual(run.returncode, 0, run.stderr)
                 out = json.loads(run.stdout)
                 self.assertIn("<b>Original words</b>" if wrapped else "<b>My reply</b>", out["full"])
                 self.assertIn("<b>Older owner words</b>", out["full"])
+                with self.subTest(check="balance"):
+                    self.assertIn('data-renew="1700086400"', out["before"])
+                    self.assertIn("6%", out["before"])
+                    self.assertEqual(out["after"], "—")
+                    self.assertNotIn("37%", out["full"])
+                    self.assertIn("$42.02 + ¥21.00", out["full"])
+                with self.subTest(check="git"):
+                    self.assertEqual(out["none"].count(chr(0x975E)+chr(0x4ED3)+chr(0x5E93) if wrapped else "Not a repository"), 2)
                 inner = lambda text: rf'<span data-sn="\d+">{re.escape(text)}</span>' if wrapped else re.escape(text)
                 self.assertRegex(out["full"], r"<summary><b>[^<]+</b><span>"+inner(GOAL)+r"</span></summary>")
                 time_text = r"[^<]+" if wrapped else r"14 h ago"

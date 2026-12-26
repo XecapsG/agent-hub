@@ -2,11 +2,12 @@
 // No page code in here. Times are seconds, days are those of the clock of the browser.
 // Channels are never added together. Where a channel records the context that is read again apart (Claude, Grok), its measure
 // is the rest: read for the first time, stored and written. Codex and others give one sum with the repeated context inside.
-import {english,formats,large,locale,lower,many,number,tr} from "./lang.js";
+import {english,formats,large,locale,lower,many,number,roundPercent,tr} from "./lang.js";
 export const makers=["claude","codex","grok","gemini","deepseek","openai"];
 export const short={codex:"Codex",claude:"Claude",gemini:"Gemini",grok:"Grok",deepseek:"DeepSeek",openai:"OpenAI API"};
 export const ranges={"1h":tr`Last hour`,"24h":tr`Last 24 hours`,"7d":tr`Last 7 days`,all:tr`All`};
 export const before={"1h":tr`the hour before`,"24h":tr`the 24 hours before`,"7d":tr`the 7 days before`};
+export const FORECAST_AGE=600;
 const HOUR=3600,DAY=24*HOUR,KEPT=32,LOOSE="No project";
 const plus=(a,b)=>a+b;
 const space=english?" ":"";  // Between two sentences.
@@ -16,14 +17,18 @@ export function brief(n){
   if(n<(english?1e3:1e4))return grouped(n);
   return large(n,v=>v>=1000?grouped(v):cut(v,v>=100?0:v>=10?1:2));
 }
-export const percent=(n,total)=>{const v=100*n/total;return n&&v<1?tr`under 1%`:Math.round(v)+"%";};
+export const percent=(n,total)=>{const v=100*n/total;return n&&v<1?tr`under 1%`:roundPercent(v)+"%";};
 export const span=seconds=>{
   const hours=Math.max(0,Math.round(seconds/HOUR));
   return hours>=48?tr`${Math.floor(hours/24)} ${many(Math.floor(hours/24),"day","days")}${hours%24?" "+tr`${hours%24} h`:""}`:hours?tr`${hours} h`:tr`under 1 h`;
 };
 const format=new Intl.DateTimeFormat("en-US",{hourCycle:"h23",month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",second:"2-digit"});
 const local=at=>Object.fromEntries(format.formatToParts(at*1000).map(p=>[p.type,p.value]));
-export function clock(at){const p=local(at);return p.hour+":"+p.minute;}
+const zoned=new Intl.DateTimeFormat(locale,{hourCycle:"h23",hour:"2-digit",minute:"2-digit",timeZoneName:"shortOffset"});
+export function clock(at,offset=false){
+  if(offset)return zoned.format(at*1000);
+  const p=local(at);return p.hour+":"+p.minute;
+}
 const month=new Intl.DateTimeFormat(locale,{month:"short",day:"numeric"});
 export const day=at=>month.format(at*1000);
 export function mark(at){const p=local(at);return p.month+"/"+p.day;}
@@ -76,9 +81,9 @@ function channel(data,maker,key,marks){
   const sum=name=>list.map(p=>p[name]).reduce(plus,0);
   return {maker,split,projects:list,value:sum("value"),again:sum("again"),calls:sum("calls"),context:sum("context"),was:sum("was"),
     // The time before is only compared when all of it was recorded.
-    compared:!full&&!stopped&&!source.manual&&!source.filling&&!(source.gap>earlier)&&source.since<=earlier&&sum("was")>0,
+    compared:!full&&!stopped&&!source.manual&&!source.filling&&!source.missing&&!(source.gap>earlier)&&source.since<=earlier&&sum("was")>0,
     late:!full&&!source.manual&&source.since>from,
-    stopped,incomplete:stopped||!!source.filling||source.gap>from};
+    stopped,incomplete:stopped||!!source.filling||!!source.missing||source.gap>from};
 }
 export function period(data,key){
   const starts=Object.values(data.hours||{}).flatMap(v=>Object.values(v)).flatMap(rows=>rows.length?[rows[0][0]]:[]);
@@ -89,10 +94,10 @@ export function period(data,key){
 
 // How long the rest of an account lasts at the speed seen since the last fixed point. Percentages of the maker, no Token.
 export function forecast(limit,now){
-  const w=limit?.windows?.find(w=>w.label==="7 days");
-  if(!w||limit.unavailable||limit.manual||limit.at>now+30||now-limit.at>600||!(w.reset>now))return null;
+  const w=limit?.windows?.find(w=>w.minutes===10080&&!w.family);
+  if(!w||w.observedAt!=null||limit.unavailable||limit.manual||limit.at>now+30||now-limit.at>FORECAST_AGE||!(w.reset>now))return null;
   const seen=limit.at-w.baseAt,grown=w.used-w.baseUsed,left=100-w.used;
-  const lasts=seen>=2*HOUR&&grown>=3?left/grown*seen:null;
+  const lasts=seen>=2*HOUR&&grown>=3-1e-12?left/grown*seen:null;
   return {left,seen,reset:w.reset-now,lasts,short:lasts!=null&&lasts<w.reset-now};
 }
 
@@ -111,28 +116,29 @@ export function story(data,p,c){
   if(c.compared){
     const change=(c.value-c.was)/c.was,most=c.projects.reduce((x,y)=>Math.abs(y.value-y.was)>Math.abs(x.value-x.was)?y:x);
     text=Math.abs(change)<.1?tr`About the same as ${before[p.key]}.`:change>=1?tr`${cut(c.value/c.was,1)} times as much as ${before[p.key]}.`:
-      change>0?tr`${Math.round(100*change)}% more than ${before[p.key]}.`:tr`${Math.round(-100*change)}% less than ${before[p.key]}.`;
+      change>0?tr`${roundPercent(100*change)}% more than ${before[p.key]}.`:tr`${roundPercent(-100*change)}% less than ${before[p.key]}.`;
     if(Math.abs(most.value-most.was)>=c.was/10)text+=space+(most.value>most.was?tr`The biggest change is ${most.title}, up from ${brief(most.was)} to ${brief(most.value)}.`:tr`The biggest change is ${most.title}, down from ${brief(most.was)} to ${brief(most.value)}.`);
   }
   const tail={"24h":6,"7d":2}[p.key];
-  if(tail){
+  if(tail&&!c.incomplete){
     // Faster now than earlier in the same period. The time before the first record does not count as slow.
     const n=p.marks.length-1,middle=p.marks[n-tail],early=middle-Math.max(p.from,c.late?s.since:0),recent=p.now-middle;
     const faster=early<recent?[]:c.projects.filter(x=>x.name!==LOOSE).map(x=>({x,now:x.columns.slice(-tail).reduce(plus,0)/recent,then:x.columns.slice(0,-tail).reduce(plus,0)/early}))
       .filter(v=>v.now>=1.5*v.then&&v.now*recent>=c.value/50).sort((x,y)=>(y.now-y.then)-(x.now-x.then));
     if(faster.length){
       const {x,now,then}=faster[0],[unit,word,time]=p.key==="24h"?[HOUR,tr`Per hour`,tr`6 hours`]:[DAY,tr`Per day`,tr`two days`];
-      text+=(text&&space)+tr`${x.title} is speeding up: about ${brief(now*unit)} ${lower(word)} in the last ${time}, ${then?tr`${brief(then*unit)}`:tr`no usage`} before.`;
+      text+=(text&&space)+tr`${x.title} is speeding up: about ${brief(now*unit)} ${lower(word)} in the last ${time}, ${then?tr`about ${brief(then*unit)} ${lower(word)}`:tr`no usage`} before.`;
     }
   }
   if(text)say(text);
   // Why the plain sums look so large: with every answer the model reads the whole conversation so far once more.
-  if(c.calls&&c.context)say(tr`${brief(c.calls)} ${many(brief(c.calls),"answer","answers")}, each reading ${brief(c.context/c.calls)} tokens of context on average.${c.again>=c.value?tr` Together ${brief(c.again)} were read again, ${cut(c.again/c.value,c.again>=10*c.value?0:1)} times the new content.`:""}`);
+  if(c.calls&&c.context)say(tr`${brief(c.calls)} ${many(brief(c.calls),"answer","answers")}, each reading ${brief(c.context/c.calls)} tokens of context on average.${c.again>=c.value?tr` The AI reread ${brief(c.again)} tokens, ${cut(c.again/c.value,c.again>=10*c.value?0:1)}× the amount of new content.`:""}`);
   const f=forecast(data.limits[c.maker],data.now);
-  if(f?.lasts)say(tr`${cut(f.left,1)}% of the account is left. At the speed of the last ${span(f.seen)}, ${f.short?tr`it runs out in about ${span(f.lasts)}, ${span(f.reset-f.lasts)} before the reset.`:tr`it lasts until the reset.`}`,f.short?"warn":"");
+  if(f?.lasts)say(tr`${Number(roundPercent(f.left,1))}% of the account is left. At the speed of the last ${span(f.seen)}, ${f.short?tr`it runs out in about ${span(f.lasts)}, ${span(f.reset-f.lasts)} before the reset.`:tr`it lasts until the reset.`}`,f.short?"warn":"");
   if(!c.split)notes.push(tr`These numbers include context that was read again, so they cannot be compared with Claude.`);
   if(c.late)notes.push(tr`Recording only started ${at(s.since)}, so this period is incomplete and the real usage is higher.`);
   if(s.filling)notes.push(tr`Older records are still being read, so the numbers will grow.`);
+  if(s.missing)notes.push(tr`${s.missing} without readable usage`);
   if(c.stopped)notes.push(tr`Nothing was read lately. The numbers stop at ${at(s.at)}.`);
   if(notes.length)say(notes.join(space),"note");
   return said;

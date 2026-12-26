@@ -1,7 +1,6 @@
 """Translate live Codex server requests into narrowly scoped human decisions."""
 import hashlib
 import json
-from pathlib import Path
 import re
 import secrets
 import select
@@ -118,7 +117,7 @@ def describe(method,p):
     if method == "item/permissions/requestApproval":
         permissions = {k:v for k,v in (p.get("permissions") or {}).items() if v is not None}
         if permissions == {"network":{"enabled":True}}:
-            return {"kind":"network","title":"Allow this controller to go online until this task ends?","reason":reason}
+            return {"kind":"network","title":"Allow this controller to go online until this turn ends?","reason":reason}
     return native
 
 

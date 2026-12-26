@@ -19,7 +19,7 @@ export function thumbs(log,ask,pill){
   const got=new Map(),asking=new Map(),waiting=new WeakMap(),queue=new Set();
   let busy=0;
   const near=new IntersectionObserver(seen=>{
-    for(const {target,isIntersecting} of seen)if(isIntersecting){near.unobserve(target);queue.add(target);}
+    for(const {target,isIntersecting} of seen)if(isIntersecting)queue.add(target);else queue.delete(target);
     next();
   },{root:log,rootMargin:"400px 0px"});
   // Whoever reads at the end stays there, and what is read does not move when something above it changes its height.
@@ -35,7 +35,7 @@ export function thumbs(log,ask,pill){
       try{
         const res=await ask(file,AbortSignal.timeout?.(90000),true);
         if(res?.ok)return {url:URL.createObjectURL(await res.blob())};
-        if(res&&!AGAIN.includes(res.status))return {words:res.status===404?say((await res.json().catch(()=>({}))).error)||tr`This file is gone`:""};
+        if(res&&!AGAIN.includes(res.status))return {words:res.status===404?say((await res.json().catch(()=>({}))).error)||tr`Cannot find this file`:""};
       }catch{/* A network change can also cut the body after the headers arrived. */}
       if(n===4)return {words:"",later:true};
       await new Promise(done=>setTimeout(done,1500*(n+1)));
@@ -56,7 +56,8 @@ export function thumbs(log,ask,pill){
       if(busy>=AT_ONCE)return;
       queue.delete(el);
       // Another page is open. It comes near again together with the conversation.
-      if(!el.isConnected){near.observe(el);continue;}
+      if(!el.isConnected)continue;
+      near.unobserve(el);
       const {file,show}=waiting.get(el);
       busy++;
       Promise.resolve(small(file)).then(show).finally(()=>{busy--;next();});
@@ -76,7 +77,7 @@ export function thumbs(log,ask,pill){
   }
   // One picture. `ratio` is the shape of its place when several stand side by side.
   function tile(file,label,open,ratio=0){
-    if(file.gone)return lost(file,label,tr`This file is gone`);
+    if(file.gone)return lost(file,label,tr`Cannot find this file`);
     const img=new Image(),box=make("span","cp-box",img),el=make("button","chat-picture",box),name=called(label||file.name);
     el.type="button";
     el.title=name;
@@ -99,7 +100,13 @@ export function thumbs(log,ask,pill){
         // The list did not know its size, or it was another one.
         if(!ratio&&Math.abs(img.naturalWidth/img.naturalHeight/(shape(file)||9)-1)>.04)steady(el,()=>place(file.width||img.naturalWidth,file.width?file.width*img.naturalHeight/img.naturalWidth:img.naturalHeight));
       };
-      img.onerror=()=>{got.set(file.id,{words:""});fail("");};
+      img.onerror=()=>{
+        if(got.get(file.id)===found){
+          URL.revokeObjectURL(found.url);
+          got.set(file.id,{words:""});
+        }
+        fail("");
+      };
       img.src=found.url;
     });
     return el;
@@ -133,7 +140,7 @@ export function thumbs(log,ask,pill){
   const mute=(name,words)=>make("span","cp-lost",make("span","cp-name",name),make("span","cp-why",words));
   function player(file,label){
     const name=label&&label!==file.name?label+" · "+file.name:file.name;
-    if(!file.src)return mute(name,file.gone?tr`This file is gone`:tr`This file cannot be played here: wrong format, or larger than 400 MB.`);
+    if(!file.src)return mute(name,file.gone?tr`Cannot find this file`:tr`This file cannot be played here: wrong format, or larger than 400 MB.`);
     const known=players.get(file.id);
     if(known?.src===file.src)return known.el;
     const media=document.createElement(file.play),el=make("span","chat-player "+file.play,make("span","cp-play",media),make("span","cp-line",make("span","cp-name",name)));
@@ -157,7 +164,7 @@ export function thumbs(log,ask,pill){
     media.onerror=async()=>{
       const res=await fetch(file.src,{headers:{Range:"bytes=0-0"}}).catch(()=>null);
       if(res&&!AGAIN.includes(res.status)&&(!res.ok||tries>1)){
-        const lost=mute(name,res.ok?tr`This browser cannot play this file.`:say((await res.json().catch(()=>({}))).error)||tr`This file is gone`);
+        const lost=mute(name,res.ok?tr`This browser cannot play this file.`:say((await res.json().catch(()=>({}))).error)||tr`Cannot find this file`);
         entry.el=lost;
         if(el.parentNode)steady(el,()=>el.replaceWith(lost));
       }else setTimeout(()=>close.observe(el),Math.min(15000,1500*++tries));

@@ -41,6 +41,7 @@ function splitTop(sel, sep) {
 }
 
 function matchCompound(el, comp) {
+  if(comp.endsWith(":not([hidden])"))return !el.hidden&&matchCompound(el,comp.split(":")[0]);
   let i = 0;
   while (i < comp.length) {
     const c = comp[i];
@@ -388,6 +389,7 @@ STUBS = {
         'export const say = s => s;\n'
         'export const many = (n, a, b) => Number(n) === 1 ? a : b;\n'
         'export const large = n => String(n);\n'
+        'export const roundPercent = (n, d = 0) => n.toFixed(d);\n'
         'export const starter = s => s;\n'
         'export const formats = {time: {format: () => "10:00"}, date: {format: () => "Dec 25"}, day: {format: () => "Dec 25, 10:00"}};\n'
     ),
@@ -691,13 +693,40 @@ class AsksServerTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("node"), "needs node")
 class AsksPageTests(unittest.TestCase):
+    def test_poll_from_previous_visit_cannot_drop_a_new_choice(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc,tick6,flush,now}=setup();
+const empty={asked:[],boards:[],unread:[],decided:[],hold:20};
+const {asksPage}=await import("./asks.js"),{read}=await import("./drafts.js");
+async function visit(){
+  const body=doc.createElement("div");
+  doc.body.append(body);
+  await asksPage(body,{projects:{host:"Hub"},name:s=>s,agent:()=>"",native:()=>0,count(){}});
+  return body;
+}
+globalThis.__API=async()=>empty;
+const first=await visit();
+let finish;
+globalThis.__API=()=>new Promise(done=>finish=done);
+await tick6();
+first.remove();
+globalThis.__API=async()=>({...empty,asked:[{id:1,space:"host",question:"Day?",options:["Friday"],notes:[],tasks:[],at:now()}]});
+const second=await visit();
+second.querySelector("[data-choice]").click();
+finish(empty);
+await flush();await tick6();
+console.log(JSON.stringify([read("decide/1")?.choice,second.querySelector(".dc-send").disabled]));
+''')
+        self.assertEqual(out, [1, False])
+
     def run_node(self, script, *, copy=("asks.js",), stubs=None):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root/"package.json").write_text('{"type":"module"}')
-            page_words(root)
             for name in copy:
                 shutil.copy(STATIC/name, root/name)
+            page_words(root)
             (root/"dom.js").write_text(DOM_JS)
             for name, content in {**STUBS, **(stubs or {})}.items():
                 if name not in copy:
@@ -863,6 +892,64 @@ process.exit(0);
         self.assertEqual(out["voicesForAandB"], 2)
         self.assertEqual(out["voicesAfterC"], 2)
 
+    def test_same_english_keeps_a_different_spoken_answer(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc}=setup({prompts:"en"});
+const words="Wait until Friday.";
+globalThis.__INITIAL_DRAFTS=["Please wait till Friday.","Wait till Friday."].map((said,i)=>[
+  "decide/"+(i+1),{words,about:{space:"host",seat:"host"},tongue:{pairs:[[said,words]]}}
+]);
+const decided=[1,2].map(id=>({id,words,said:"Wait till Friday.",choice:"",space:"host",seat:"host",
+  question:"When?",state:"held",decided:Date.now()/1000}));
+globalThis.__API=async()=>({asked:[],boards:[],unread:[],decided,hold:20});
+const {asksPage}=await import("./asks.js");
+const body=doc.createElement("div");
+doc.body.append(body);
+await asksPage(body,{projects:{host:"Hub"},name:s=>s,agent:()=>"",count(){},native:()=>0,toast(){}});
+console.log(JSON.stringify([...body.querySelectorAll("[data-gone]")].map(n=>n.dataset.gone)));
+''', copy=("asks.js", "prompts.js"), stubs={
+            "shown.js": STUBS["shown.js"]+"export const chineseView=false, asIs=()=>false;\n"})
+        self.assertEqual(out, ["1"])
+
+    def test_stranded_decisions_stay_in_the_selected_project(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc}=setup();
+globalThis.__INITIAL_DRAFTS=["host","map"].map((space,i)=>[
+  "decide/"+(i+1),{words:"Draft "+space,about:{space,seat:space}}
+]);
+const asked=["host","map"].map((space,i)=>({id:i+3,space,question:"Day?",options:[],notes:[],tasks:[],at:10}));
+globalThis.__API=async()=>({asked,boards:[],unread:[],decided:[],hold:20});
+const {asksPage}=await import("./asks.js");
+const body=doc.createElement("div");
+doc.body.append(body);
+await asksPage(body,{space:"map",projects:{host:"Hub",map:"Map"},name:s=>s,
+  agent:()=>"",count(){},native:()=>0,toast(){}});
+const ids=field=>[...body.querySelectorAll("[data-"+field+"]")].map(n=>n.dataset[field]);
+console.log(JSON.stringify([ids("gone"),ids("key")]));
+''')
+        self.assertEqual(out, [["2"], ["4"]])
+
+    def test_full_chat_keeps_stranded_answer_until_it_fits(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc}=setup();
+globalThis.__INITIAL_DRAFTS=[["decide/1",{words:"Later",about:{space:"host",seat:"host"}}]];
+globalThis.__API=async()=>({asked:[],boards:[],unread:[],decided:[],hold:20});
+const {asksPage}=await import("./asks.js"), {read}=await import("./drafts.js");
+const body=doc.createElement("div");
+doc.body.append(body);
+let room=false;
+await asksPage(body,{projects:{host:"Hub"},name:s=>s,agent:()=>"",count(){},
+  native:()=>0,toast(){},say:()=>room});
+const move=()=>{body.querySelector("[data-tell]").click();return read("decide/1")?.words;};
+const before=move();
+room=true;
+console.log(JSON.stringify([before,move()]));
+''')
+        self.assertEqual(out, ["Later", None])
+
     def test_closed_seat_stranded_draft_omits_tell_and_quote_guards(self):
         src = (STATIC/"ultra.js").read_text()
         start = src.index("function quote(")
@@ -1013,32 +1100,304 @@ console.log(JSON.stringify({counts,choice:body.querySelector("[data-choice]").ge
 ''')
         self.assertEqual(out, {"counts": [0, 1, 1], "choice": "true"})
 
+    def test_slow_reply_and_partial_undo_do_not_claim_a_result(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc, flush, advance, now}=setup();
+globalThis.NodeFilter={SHOW_TEXT:4};
+doc.createTreeWalker=()=>({nextNode:()=>null});
+doc.documentElement.classList={remove(){}};
+const {asksPage}=await import("./asks.js");
+const notices=[],sent=[];
+for(const delay of [19000,20000,21000]){
+  const asked=[1,2].map(id=>({id,space:"host",question:"Day "+id+"?",options:["Friday"],notes:[],tasks:[],at:now()}));
+  const state={asked,boards:[],unread:[],decided:[],hold:20};
+  globalThis.__API=async()=>structuredClone(state);
+  const body=doc.createElement("div");doc.body.append(body);
+  let back;
+  await asksPage(body,{projects:{host:"Hub"},name:s=>s,agent:()=>"",native:()=>0,count(){},
+    toast:(text,fn)=>{notices.push([text,!!fn]);back=fn;},
+    post:async (_,{answers,undo})=>{
+      if(answers){const ids=answers.map(a=>a.id);sent.push(ids);advance(delay);state.asked=[];return {saved:ids,refused:[]};}
+      if(undo===2)throw new Error("Connection lost");
+      state.asked.push(asked[0]);return {undone:undo};
+    }});
+  for(const option of body.querySelectorAll("[data-choice]"))if(option.getAttribute("aria-pressed")!=="true")option.click();
+  body.querySelector(".dc-bar button").click();
+  await flush();
+  if(back)await back();
+  body.remove();
+}
+console.log(JSON.stringify({sent,notices}));
+''', copy=("asks.js", "lang.js"))
+        self.assertEqual(out["sent"], [[1, 2]] * 3)
+        self.assertEqual(out["notices"], [["2 sent. You can undo them for 1 second.", True],
+                               ["Undo confirmed for some answers only. Check the rest in “Decisions”.", False],
+                               ["Sent · 2", False], ["Sent · 2", False]])
+
+    def test_mixed_batch_undo(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc,flush,now}=setup();
+const asked=[1,2].map(id=>({id,revision:id+3,space:"host",question:"Day?",options:["Friday"],notes:[],tasks:[],at:now()}));
+globalThis.__API=async()=>({asked,boards:[],unread:[],decided:[],hold:20});
+const {asksPage}=await import("./asks.js");
+const body=doc.createElement("div"),calls=[];
+doc.body.append(body);
+let back;
+await asksPage(body,{projects:{host:"Hub"},name:s=>s,agent:()=>"",native:()=>0,count(){},
+  toast(text,fn){if(fn&&text.includes("Changed"))back=fn;},
+  post:async(_,b)=>{if(b.answers)return {saved:[2],refused:[{id:1,reason:"Changed"}]};
+    calls.push(b);return {undone:b.undo};}});
+for(const option of body.querySelectorAll("[data-choice]"))option.click();
+body.querySelector(".dc-bar button").click();
+await flush();
+await back?.();
+console.log(JSON.stringify(calls));
+''')
+        self.assertEqual(out, [{"undo": 2, "revision": 5}])
+
+    def test_partial_decision_keeps_only_refused_choice(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc,flush,now}=setup();
+const asked=[1,2].map(id=>({id,space:"host",question:"Day?",options:["Friday"],notes:[],tasks:[],at:now()}));
+globalThis.__API=async()=>({asked,boards:[],unread:[],decided:[],hold:20});
+const {asksPage}=await import("./asks.js"), {all}=await import("./drafts.js");
+const body=doc.createElement("div");
+doc.body.append(body);
+await asksPage(body,{projects:{host:"Hub"},name:s=>s,agent:()=>"",native:()=>0,count(){},toast(){},
+  post:async()=>({saved:[1],refused:[{id:2,reason:"Changed"}]})});
+for(const option of body.querySelectorAll("[data-choice]"))option.click();
+body.querySelector(".dc-bar button").click();
+await flush();
+console.log(JSON.stringify(all("decide/").map(([key,d])=>[key,d.choice])));
+''')
+        self.assertEqual(out, [["decide/2", 1]])
+
+    def test_poll_from_previous_visit_cannot_erase_undo(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc,flush,now,tick6}=setup();
+const item={id:1,space:"host",seat:"host",question:"When?",options:["Monday"],notes:[],tasks:[],at:now()};
+const state={asked:[],boards:[],unread:[],hold:20,decided:[
+  {...item,words:"Morning",choice:"Monday",said:"",state:"held",decided:now()}]};
+const {asksPage}=await import("./asks.js"), {read}=await import("./drafts.js");
+async function visit(){
+  globalThis.__API=async()=>structuredClone(state);
+  const body=doc.createElement("div");doc.body.append(body);
+  await asksPage(body,{projects:{host:"Hub"},name:s=>s,agent:()=>"",native:()=>0,count(){},toast(){},
+    post:async()=>{state.asked=[item];state.decided=[];return {undone:1};}});
+  return body;
+}
+const first=await visit(),old=structuredClone(state);
+let release;
+globalThis.__API=()=>new Promise(done=>release=()=>done(old));
+await tick6();first.remove();
+const second=await visit();
+second.querySelector("[data-undo]").click();
+await flush();release();await flush();await tick6();
+console.log(JSON.stringify([read("decide/1")?.words,read("decide/1")?.choice,second.querySelector(".dc-send").disabled]));
+''')
+        self.assertEqual(out, ["Morning", 1, False])
+
+    def test_return_to_open_card_before_undo_reply(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc,flush,now,tick6}=setup();
+const item={id:1,space:"host",seat:"host",question:"When?",options:[],notes:[],tasks:[],at:now()};
+const state={asked:[],boards:[],unread:[],hold:20,decided:[
+  {...item,words:"Morning",choice:"",said:"",state:"held",decided:now()}]};
+globalThis.__API=async()=>structuredClone(state);
+const {asksPage}=await import("./asks.js");
+let finish;
+async function visit(){
+  const body=doc.createElement("div");doc.body.append(body);
+  await asksPage(body,{projects:{host:"Hub"},name:s=>s,agent:()=>"",native:()=>0,count(){},toast(){},
+    post:()=>new Promise(done=>{state.asked=[item];state.decided=[];finish=done;})});
+  return body;
+}
+const first=await visit();
+first.querySelector("[data-undo]").click();first.remove();
+const second=await visit();
+finish({undone:1});await flush();await tick6();
+console.log(JSON.stringify(second.querySelector("textarea").value));
+''')
+        self.assertEqual(out, "Morning")
+
+    def test_undo_keeps_words_when_refresh_fails(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc,flush,now,tick6}=setup();
+const item={id:1,space:"host",seat:"host",question:"When?",options:["Monday","Tuesday"],notes:[],tasks:[],at:now()};
+const state={asked:[],boards:[],unread:[],hold:20,decided:[
+  {...item,words:"Next week",choice:"Tuesday",said:"",state:"held",decided:now()}]};
+let offline=false,release;
+globalThis.__API=async()=>{
+  if(offline)throw new Error("Offline");
+  return structuredClone(state);
+};
+const {asksPage}=await import("./asks.js"), {read}=await import("./drafts.js");
+const body=doc.createElement("div");doc.body.append(body);
+await asksPage(body,{projects:{host:"Hub"},name:s=>s,agent:()=>"",native:()=>0,count(){},toast(){},
+  post:async()=>{state.asked=[item];state.decided=[];offline=true;return {undone:1};}});
+const api=globalThis.__API,old=structuredClone(state);
+globalThis.__API=()=>new Promise(done=>release=()=>done(old));
+await tick6();
+globalThis.__API=api;
+body.querySelector("[data-undo]").click();
+await flush();
+release();await flush();await tick6();
+const saved=read("decide/1")?.words;
+offline=false;
+await tick6();
+console.log(JSON.stringify([saved,body.querySelector("textarea").value,read("decide/1")?.choice]));
+''')
+        self.assertEqual(out, ["Next week", "Next week", 2])
+
     def test_batch_undo_covers_answers_outside_recent_list(self):
         out = self.run_node(r'''
 import {setup} from "./dom.js";
-const {doc, flush, now}=setup(), undone=[];
-const questions=Array.from({length:31},(_,i)=>({id:i+1,space:"host",question:"Day "+i+"?",options:["Friday"],notes:[],tasks:[],at:now()}));
+const {doc, flush, now}=setup(), undone=[], sent=[];
+const questions=Array.from({length:31},(_,i)=>({id:i+1,revision:i,space:"host",question:"Day "+i+"?",options:["Friday"],notes:[],tasks:[],at:now()}));
 const state={asked:questions,boards:[],unread:[],decided:[],hold:20};
 globalThis.__API=async()=>structuredClone(state);
 let undo;
 const {asksPage}=await import("./asks.js");
 const body=doc.createElement("div");doc.body.append(body);
 await asksPage(body,{projects:{host:"Hub"},name:s=>s,agent:()=>"",native:()=>0,count(){},toast:(_,fn)=>{undo=fn;},
-  post:async (_,{answers,undo})=>{
+  post:async (_,{answers,undo,revision})=>{
     if(answers){
+      sent.push(...answers.map(a=>a.revision));
       state.asked=[];
       state.decided=questions.slice(1).map(q=>({...q,words:"",choice:"Friday",state:"held",decided:now()}));
       return {saved:answers.map(a=>a.id),refused:[]};
     }
-    undone.push(undo);state.asked.push(questions[undo-1]);state.decided=state.decided.filter(q=>q.id!==undo);
+    undone.push([undo,revision]);state.asked.push(questions[undo-1]);state.decided=state.decided.filter(q=>q.id!==undo);
     return {undone:undo};
   }});
 for(const option of body.querySelectorAll("[data-choice]"))option.click();
 body.querySelector(".dc-bar button").click();
 await flush();await undo();
-console.log(JSON.stringify({undone,selected:body.querySelectorAll('[data-choice][aria-pressed="true"]').length}));
+console.log(JSON.stringify({sent,undone,selected:body.querySelectorAll('[data-choice][aria-pressed="true"]').length}));
 ''')
-        self.assertEqual(out, {"undone": list(range(1, 32)), "selected": 31})
+        self.assertEqual(out, {"sent": list(range(31)), "undone": [[i+1, i] for i in range(31)], "selected": 31})
+
+    def test_return_to_question_and_edit_before_post_finishes(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc,flush,now}=setup();
+globalThis.__API=async()=>({asked:[{id:1,revision:0,space:"host",question:"When?",options:[],notes:[],tasks:[],at:now()}],
+  boards:[],unread:[],decided:[],hold:20});
+const {asksPage}=await import("./asks.js"), {read}=await import("./drafts.js");
+let finish;
+async function visit(words){
+  const body=doc.createElement("div");doc.body.append(body);
+  await asksPage(body,{projects:{host:"Hub"},name:s=>s,agent:()=>"",native:()=>0,toast(){},count(){},
+    post:()=>new Promise(resolve=>finish=resolve)});
+  const field=body.querySelector("textarea");
+  field.focus();field.value=words;field.dispatchEvent(new Event("input"));
+  return body;
+}
+const kept=[];
+for(const button of [".dc-send",".dc-back"]){
+  const first=await visit("Friday");
+  first.querySelector(button).click();await flush();first.remove();
+  const second=await visit("Saturday");
+  finish({saved:[1],refused:[]});await flush();
+  kept.push([read("decide/1")?.words,doc.activeElement===second.querySelector("textarea")]);
+  second.remove();
+}
+console.log(JSON.stringify(kept));
+''')
+        self.assertEqual(out, [["Saturday", True], ["Saturday", True]])
+
+    def test_return_with_same_english_and_new_spoken_words(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc,flush,now}=setup();
+globalThis.__API=async()=>({asked:[{id:1,revision:0,space:"host",question:"When?",options:[],notes:[],tasks:[],at:now()}],
+  boards:[],unread:[],decided:[],hold:20});
+const {asksPage}=await import("./asks.js"), {read}=await import("./drafts.js");
+let finish;
+async function visit(words){
+  const body=doc.createElement("div");doc.body.append(body);
+  await asksPage(body,{projects:{host:"Hub"},name:s=>s,agent:()=>"",native:()=>0,toast(){},count(){},
+    post:()=>new Promise(resolve=>finish=resolve)});
+  const field=body.querySelector("textarea");
+  field.focus();
+  field.value="";
+  field.dispatchEvent(new Event("input"));
+  (await import("./prompts.js")).tongueOf(field).turned(words,"Later");
+  field.value="Later";
+  field.dispatchEvent(new Event("input"));
+  return body;
+}
+const kept=[];
+for(const button of [".dc-send",".dc-back"]){
+  const first=await visit("Wait a bit");
+  first.querySelector(button).click();await flush();first.remove();
+  const second=await visit("Please wait");
+  finish({saved:[1],refused:[]});await flush();
+  kept.push([read("decide/1")?.tongue.pairs[0][0],doc.activeElement===second.querySelector("textarea")]);
+  second.remove();
+}
+console.log(JSON.stringify(kept));
+''', copy=("asks.js", "prompts.js"), stubs={
+            "shown.js": STUBS["shown.js"]+"export const chineseView=false, asIs=()=>false;\n"})
+        self.assertEqual(out, [["Please wait", True], ["Please wait", True]])
+
+    def test_return_during_translation_does_not_send_a_new_choice(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc,flush,now}=setup();
+globalThis.__API=async()=>({asked:[{id:1,revision:0,space:"host",question:"When?",options:["Friday","Saturday"],notes:[],tasks:[],at:now()}],
+  boards:[],unread:[],decided:[],hold:20});
+const {asksPage}=await import("./asks.js"), {read}=await import("./drafts.js"), {tongueOf}=await import("./prompts.js");
+let finish, sent;
+async function visit(choice){
+  const body=doc.createElement("div");doc.body.append(body);
+  await asksPage(body,{projects:{host:"Hub"},name:s=>s,agent:()=>"",native:()=>0,toast(){},count(){},
+    post:async (_,{answers})=>{sent=answers[0];return {saved:[1],refused:[]};}});
+  body.querySelector('[data-choice="'+choice+'"]').click();
+  return body;
+}
+const first=await visit(1), field=first.querySelector("textarea");
+field.value="Morning";field.dispatchEvent(new Event("input"));
+tongueOf(field).ready=()=>new Promise(resolve=>finish=resolve);
+first.querySelector(".dc-send").click();first.remove();
+await visit(2);
+field.value="In the morning";field.dispatchEvent(new Event("input"));
+finish();await flush();
+const draft=read("decide/1");
+console.log(JSON.stringify([sent.choice,sent.words,draft?.choice,draft?.words]));
+''')
+        self.assertEqual(out, [1, "In the morning", 2, "Morning"])
+
+    def test_focused_answer_keeps_the_revision_on_screen(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc, flush, tick6, now}=setup(), sent=[];
+const q={id:1,revision:0,space:"host",question:"Which day?",options:[],notes:[],tasks:[],at:now()};
+globalThis.__API=async()=>({asked:[{...q}],boards:[],unread:[],decided:[],hold:20});
+const {asksPage}=await import("./asks.js");
+const body=doc.createElement("div");doc.body.append(body);
+await asksPage(body,{projects:{host:"Hub"},name:s=>s,agent:()=>"",native:()=>0,toast(){},count(){},
+  post:async (_,{answers})=>{
+    sent.push(answers[0].revision);
+    return {saved:[],refused:[{id:1,reason:"Changed"}]};
+  }});
+const field=body.querySelector("textarea");
+field.focus();field.value="Friday";field.dispatchEvent(new Event("input"));
+q.revision++;
+await tick6();
+body.querySelector(".dc-send").click();
+await flush();
+body.querySelector(".dc-bar button").click();
+await flush();
+console.log(JSON.stringify([sent,body.querySelector("textarea").value]));
+''')
+        self.assertEqual(out, [[0, 1], "Friday"])
 
     def test_send_all_skips_an_answer_reopened_elsewhere_until_its_card_returns(self):
         out = self.run_node(r'''
@@ -1168,7 +1527,7 @@ globalThis.__INITIAL_DRAFTS = [
   ["decide/9", {choice: null, words: "Legacy draft without seat", about: {space: "alpha", question: "Legacy question"}, tongue: {pairs: []}}],
 ];
 globalThis.__API = async () => ({
-  asked: [{id: 1, seat: "secret-agent", space: "alpha", question: "Private question?", options: ["Proceed"], recommend: null, why: "Secret reason", meanwhile: "", waits: "", costs: "", public: false, runs: [], tasks: [], pictures: [{width: 100, height: 100}], until: null, at: now() - 10, later: false, notes: []}],
+  asked: [{id: 1, seat: "secret-agent", space: "alpha", question: "Private question?", options: ["Proceed"], recommend: null, why: "Secret reason", meanwhile: "Work continues", waits: "", costs: "", public: false, runs: [], tasks: [], pictures: [{width: 100, height: 100}], until: null, at: now() - 10, later: false, notes: []}],
   boards: [], unread: [], hold: 20,
   decided: [{id: 2, seat: "secret-agent", space: "alpha", question: "Old agent question", choice: "Proceed", words: "Done", said: "", board: null, decided: now() - 5, delivered: null, state: "held"}],
 });
@@ -1180,6 +1539,7 @@ await asksPage(body, {space: "", projects: {alpha: "Alpha"}, name: s => s, agent
 // Click mic on the agent's card to check speak() -> prompts.gate(about) -> dictation(about).
 body.querySelector('[data-key="1"] .dc-mic').click();
 const card = body.querySelector('[data-key="1"]');
+if(!card.textContent.includes("Work continues"))throw Error("Missing interim plan");
 const cardAttrs = {space: card.dataset.space, seat: card.dataset.seat};
 const legacyToRead = calls.toRead.filter(([t]) => t === "Legacy question").map(([, a]) => a);
 const agentToRead = calls.toRead.filter(([t]) => t !== "Legacy question").map(([, a]) => a);
@@ -1425,6 +1785,38 @@ process.exit(0);
         ])
         self.assertEqual(out["fallbackSeen"], [["Board question?", "host"]])
 
+    def test_report_links_keep_web_and_local_files_separate(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc}=setup();
+const {reportLinks}=await import("./reports.js");
+doc.body.innerHTML=reportLinks({space:"host",id:9,links:[
+  {kind:"web",to:"https://example.com",name:"Site"},
+  {kind:"file",to:"/srv/demo/note.txt",name:"Note"}
+]});
+console.log(JSON.stringify([doc.querySelector("a")?.getAttribute("href"),
+  doc.querySelector("button")?.dataset.way]));
+''', copy=("reports.js",))
+        self.assertEqual(out, ["https://example.com", "9/link/1"])
+
+    def test_return_to_an_older_report_stops_on_a_failed_read(self):
+        out = self.run_node(r"""
+import {setup} from "./dom.js";
+const {doc}=setup();
+const {reportsPage,backTo}=await import("./reports.js");
+let calls=0, errors=0;
+globalThis.__API=async path=>{
+  if(path==="reports")return {items:[],next:7,unread:{}};
+  calls++;
+  throw Error("offline");
+};
+const root=await reportsPage({tab:"reports",projects:{},issues:[],unread(){},toast(){errors++;}});
+doc.body.append(root);
+await backTo(root,{row:'[data-report="4"]',top:0,opened:[]});
+console.log(JSON.stringify([calls,errors,root.querySelector(".rp-older").disabled]));
+""", copy=("reports.js",))
+        self.assertEqual(out, [1, 1, False])
+
     def test_report_can_be_seen_again_after_a_failed_mark(self):
         out = self.run_node(r'''
 import {setup} from "./dom.js";
@@ -1445,6 +1837,14 @@ const {reportsPage}=await import("./reports.js");
 const root=await reportsPage({tab:"reports",only:"",projects:{host:"Hub"},issues:[],unread:n=>counts.push(n)});
 doc.body.append(root);
 const title=root.querySelector("[data-report] h3");
+const timers=new Map();
+globalThis.setTimeout=(fn,ms)=>{timers.set(fn,ms);return fn;};
+globalThis.clearTimeout=id=>timers.delete(id);
+see([{target:title,isIntersecting:true,intersectionRatio:0.9}]);
+doc.hidden=true;doc.dispatchEvent(new Event("visibilitychange"));
+const hidden=timers.size;
+doc.hidden=false;doc.dispatchEvent(new Event("visibilitychange"));
+const resumed=[...timers.values()];
 globalThis.setTimeout=fn=>queueMicrotask(fn);
 see([{target:title,isIntersecting:true,intersectionRatio:0.01}]);
 await flush();
@@ -1453,9 +1853,9 @@ for(const isIntersecting of [true,false,true]){
   if(watched.has(title))see([{target:title,isIntersecting,intersectionRatio:Number(isIntersecting)}]);
   await flush();
 }
-console.log(JSON.stringify({partial,counts,calls,watching:watched.has(title)}));
+console.log(JSON.stringify({hidden,resumed,partial,counts,calls,watching:watched.has(title)}));
 ''', copy=("reports.js",))
-        self.assertEqual(out, {"partial": 0, "counts": [1, 0], "calls": 2, "watching": False})
+        self.assertEqual(out, {"hidden": 0, "resumed": [1000], "partial": 0, "counts": [1, 0], "calls": 2, "watching": False})
 
     def test_reports_morning_uses_ask_seat_for_translation(self):
         out = self.run_node(r'''
@@ -1472,6 +1872,8 @@ globalThis.__API = async () => ({
       {kind: "ask", number: "7", words: "Approve secret launch?", space: "host", seat: "secret-agent"},
       {kind: "part", part: "today"},
       {kind: "line", words: "Regular host line", space: "host"},
+      {kind: "report", number: "8", words: "Host news", space: "host"},
+      {kind: "report", number: "9", words: "Maps news", space: "maps"},
     ]},
   }],
   next: null, unread: {host: 0},
@@ -1479,11 +1881,17 @@ globalThis.__API = async () => ({
 const {reportsPage} = await import("./reports.js");
 const root = await reportsPage({tab: "reports", only: "", projects: {host: "Hub"}, states: {}, toast() {}, issues: [], unread() {}, decide: {waiting() {}}});
 const askLink = root.querySelector(".rp-to")?.dataset?.go;
-console.log(JSON.stringify({seen, askLink}));
+const links = page => page.querySelectorAll("[data-seek]").map(b=>b.dataset.seek);
+const all = links(root);
+const first = seen.splice(0);
+const filtered = await reportsPage({tab:"reports", only:"host", projects:{host:"Hub"}, issues:[], unread(){}});
+console.log(JSON.stringify({seen:first, askLink, all, local:links(filtered)}));
 process.exit(0);
 ''', copy=("reports.js",))
-        self.assertEqual(out["seen"], [["Approve secret launch?", "secret-agent"], ["Regular host line", "host"]])
+        self.assertEqual(out["seen"], [["Approve secret launch?", "secret-agent"], ["Regular host line", "host"],
+                                       ["Host news", "host"], ["Maps news", "maps"]])
         self.assertEqual(out["askLink"], "briefing/decide/host/7")
+        self.assertEqual((out["all"], out["local"]), (["8", "9"], ["8"]))
 
     def test_overview_page_passes_agent_seat_to_translation_and_search(self):
         out = self.run_node(r'''
@@ -1500,24 +1908,30 @@ globalThis.__HOOKS = {
 const t1 = {id: "T1", title: "Private feature", owner: "Claude", group: "yours", at: now(), ask: 1, waits: "open", note: "Approve private T1 change?", asker: "secret-agent"};
 const t2 = {id: "T2", title: "Board ask task", owner: "Claude", group: "yours", at: now(), ask: "a".repeat(64), waits: "open", note: "Approve board item?"};
 globalThis.__API = async path => {
-  if (path === "overview") return {at: now(), spaces: [{space: "alpha", questions: 1, counts: {done: 0, working: 0, quiet: 0, review: 0, queued: 0, yours: 2, blocked: 0, paused: 0}, total: 2, working: [], yours: 2, calls: [t1, t2], today: 0, finished: [], stuck: 0, stops: [], crew: {total: 0, ais: {}, efforts: {}, rows: []}}], helpers: {}, working: 0};
+  if (path === "overview") return {at: now(), spaces: [{space: "alpha", questions: 1, counts: {done: 0, working: 0, quiet: 0, review: 0, queued: 0, yours: 2, blocked: 0, paused: 0}, total: 2, working: [], yours: 2, calls: [t1, t2], today: 0, finished: [], stuck: 0, stops: [], crew: {total: 1, ais: {claude: 1}, efforts: {"": 1}, rows: [{key:"a", helper:true, seat:"secret-agent", name:"Read notes"}]}}], helpers: {alpha:{running:1,total:1,rows:[{title:"Check maps",tasks:[],since:now(),sign:now()}]}}, working: 0};
   return {space: "alpha", at: now(), stamp: "s1", tasks: [t1, t2]};
 };
-const {tasksPage} = await import("./overview.js");
+const {tasksPage,helpersBox} = await import("./overview.js");
 const root = tasksPage("alpha", () => "");
 doc.body.append(root);
 await flush();
+const worker = root.querySelector(".ov-task").textContent;
+const helper = toReadCalls.find(([t]) => t === "Read notes");
 const noteReads = toReadCalls.filter(([t]) => t === t1.note || t === t2.note);
 const find = root.querySelector("input");
 find.value = "private";
 find.oninput();
 await flush();
 const noteSearch = searchCalls.filter(([t]) => t === t1.note || t === t2.note);
-console.log(JSON.stringify({noteReads, noteSearch}));
+console.log(JSON.stringify({side:helpersBox("alpha",()=>""), worker, helper, noteReads, noteSearch}));
 process.exit(0);
-''', copy=("overview.js",), stubs={
+''', copy=("overview.js", "lang.js"), stubs={
             "targets.js": 'export const targets = [{id: "host", kind: "controller", title: "Hub"}, {id: "alpha", kind: "controller", title: "Alpha"}]; export const providers = [];\n',
         })
+        self.assertEqual(out["helper"], ["Read notes", "secret-agent"])
+        for place in ("side", "worker"):
+            self.assertIn("model not reported", out[place])
+            self.assertIn("not stated", out[place])
         self.assertEqual(out["noteReads"], [["Approve private T1 change?", "secret-agent"], ["Approve board item?", "alpha"]])
         self.assertEqual(out["noteSearch"], [["Approve private T1 change?", "secret-agent"], ["Approve board item?", "alpha"]])
 

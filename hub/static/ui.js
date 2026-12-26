@@ -7,9 +7,11 @@ export const empty = (msg,art="") => art ?
 export const chibi = (who,mood,label,wave=true) =>
   '<button type="button" class="chibi" data-who="'+esc(who)+'" data-mood="'+esc(mood)+'"'+(wave?' data-wave="1"':'')+
   ' title="'+esc(label)+'" aria-label="'+esc(label)+'"><img src="/img/'+esc(who)+'_'+esc(mood)+'.webp" alt="" width="256" height="256"></button>';
-export const when = at => at == null ? tr`time unknown` : formats.exact.format(at*1000);
+// A missing clock may arrive as the Unix epoch. Keep it out of live timers.
+const knownTime=at=>Number.isFinite(at)&&at>=Date.UTC(1971,0,1)/1000&&at<=8.64e12;
+export const when = at => !knownTime(at) ? tr`time unknown` : formats.exact.format(at*1000);
 export function age(at) {
-  if (at == null) return tr`unknown`;
+  if (!knownTime(at)) return tr`unknown`;
   const n = Date.now()/1000-at;
   if (n < -30) return tr`wrong time`;
   const seconds = Math.max(0,n);
@@ -18,24 +20,28 @@ export function age(at) {
   if (seconds<86400) return tr`${Math.floor(seconds/3600)} h ago`;
   return tr`${Math.floor(seconds/86400)} ${many(Math.floor(seconds/86400),"day","days")} ago`;
 }
-export const source = at => at==null ? ("<time>"+tr`time unknown`+"</time>") :
+export const source = at => !knownTime(at) ? ("<time>"+tr`time unknown`+"</time>") :
   '<time data-at="'+esc(at)+'">'+esc(when(at))+' · '+age(at)+'</time>';
 // The age alone, for values read at a glance. The full time is in the tooltip.
-export const ago = at => at==null ? ("<time>"+tr`time unknown`+"</time>") :
+export const ago = at => !knownTime(at) ? ("<time>"+tr`time unknown`+"</time>") :
   '<time data-at="'+esc(at)+'" data-brief title="'+esc(when(at))+'">'+age(at)+'</time>';
 // The age in the tooltip only. It runs on as well.
 const seen=at=>when(at)+' · '+age(at);
-export const aged=at=>`data-aged="${Number(at)}" title="${esc(seen(at))}"`;
+export const aged=at=>!knownTime(at)?`title="${esc(when(at))}"`:`data-aged="${Number(at)}" title="${esc(seen(at))}"`;
 // A number that was measured. The server says until when it counts (`until`). After that it is dimmed and says so, also on a page that
 // is only left open: tick() looks at the clock.
 export const isOld=q=>!q||!!q.old||q.until<=Date.now()/1000;
 export const holds=q=>`data-until="${q.old?0:Number(q.until)}"${isOld(q)?" data-old":""}`;
 export const stale=()=>`<i class="stale"> · ${tr`old reading`}</i>`;
-export const reading=(q,html)=>`<span ${holds(q)}>${html}${stale()}</span>`;
+export const reading=(q,html)=>{
+  const reset=q.left!=null&&q.reset;
+  if(reset&&reset<=Date.now()/1000)return "—";
+  return `<span ${holds(q)}${reset?` data-renew="${Number(reset)}"`:""}>${html}${stale()}</span>`;
+};
 // What the computer measures itself comes every few seconds. After three minutes it says nothing about now.
 export const sampled=(at,limit=180)=>({until:at&&at<=Date.now()/1000+30?at+limit:0});
-export function statePill(state,at,limit){
-  return '<span class="pill" data-original="'+esc(state)+'" data-state="'+esc(state)+'" data-signal="'+esc(at)+'" data-limit="'+esc(limit)+'">'+esc(say(state))+'</span>';
+export function statePill({state,activityCode="unknown"},at,limit){
+  return '<span class="pill" data-original="'+esc(state)+'" data-code="'+esc(activityCode)+'" data-state="'+esc(activityCode)+'" data-signal="'+esc(at)+'" data-limit="'+esc(limit)+'">'+esc(say(state))+'</span>';
 }
 export function tick(){
   document.querySelectorAll("time[data-at]").forEach(el=>{
@@ -45,11 +51,14 @@ export function tick(){
   });
   for(const el of document.querySelectorAll("[data-aged]"))el.title=seen(Number(el.dataset.aged));
   for(const el of document.querySelectorAll("[data-until]"))el.toggleAttribute("data-old",isOld({until:Number(el.dataset.until)}));
+  for(const el of document.querySelectorAll("[data-renew]")){
+    if(Number(el.dataset.renew)<=Date.now()/1000)el.replaceWith("—");
+  }
   document.querySelectorAll("[data-signal]").forEach(el=>{
     const delta=Date.now()/1000-Number(el.dataset.signal);
-    const state=delta < -30 || delta >= Number(el.dataset.limit) ? "Unknown" : el.dataset.original;
-    el.dataset.state=state;
-    el.textContent=say(state);
+    const old=delta < -30 || delta >= Number(el.dataset.limit);
+    el.dataset.state=old?"unknown":el.dataset.code;
+    el.textContent=say(old?"Unknown":el.dataset.original);
   });
 }
 export const bytes = n => {
@@ -114,11 +123,11 @@ export const priorities=["Normal","High","Low"];
 // Explain terminology without changing a message, a choice or an approval.
 export function explainTerms(text){
   const entries=[
-    [/\bhost\b|local Codex/i, tr`The host is the computer that runs these assistants. Local Codex is the AI service on it.`],
+    [/\bhost\b|local Codex/i, tr`The host runs these helpers. Local Codex is the AI service on it.`],
     [/sandbox/i, tr`A sandbox limits which files and networks a program can reach. It can also keep programs on the same computer from talking to each other.`],
     [/(effective|context) window/i, tr`The context window is how much the AI can read at once. Checking it compares the real number with the plan.`],
     [/(fixed|dedicated) script|codex-window/i, tr`A script is a list of steps written in advance. What it does here is stated in this request.`],
-    [/\bassignment|same card/i, tr`An assignment gives a task to an assistant. The same card means going on with the original work.`]
+    [/\bassignment|same card/i, tr`An assignment gives a task to a helper. The same card means the same task continues.`]
   ].filter(([pattern])=>pattern.test(text));
   if(!entries.length)return null;
   const help=document.createElement("details"), title=document.createElement("summary");

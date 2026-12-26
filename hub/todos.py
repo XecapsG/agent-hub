@@ -3,17 +3,19 @@
 The controller writes it with `bin/hub todo` while it works, so nothing depends on what it remembers. Which message a task
 came from is kept by alignment.py. The log keeps every change, and which messages needed no task or belong to an earlier one.
 """
+from contextlib import contextmanager
+import json
 import re
 import time
 
 from . import alignment, helpers
 from .names import room
-from .store import Problem, require, string
+from .store import require, string
 from .targets import BUILT_IN
 from .work import plain
 
 STATES = {"todo": "To do", "doing": "In progress", "waiting": "Waiting for you", "done": "Done", "dropped": "Dropped"}
-SAID = dict(zip(STATES.values(), ("to do", "in progress", "waits for the owner", "done", "dropped")))  # For an AI. The page has the words above.
+SAID = {"todo": "to do", "doing": "in progress", "waiting": "waits for the owner", "done": "done", "dropped": "dropped"}  # For an AI. The page has the words above.
 VERBS = {"start": "doing", "wait": "waiting", "done": "done", "drop": "dropped", "note": None}
 OPEN, CLOSED = ("doing", "waiting", "todo"), ("done", "dropped")  # In the order in which they are read.
 # How the task pages, made for project boards, name the same things.
@@ -103,7 +105,7 @@ def change(store, actor, verb, idents, note=None, who=None, message=None):
                         now if after == "doing" != old["state"] else old["started"], now, number))
             db.execute("INSERT INTO todo_log(todo,message,state,who,note,at,actor) VALUES(?,?,?,?,?,?,?)",
                        (number, message or None, state or "", who or "", note or "", now, actor))
-    return [{"id": name(n), "title": rows[n]["title"], "state": SAID[STATES[state or rows[n]["state"]]]} for n in found]
+    return [{"id": name(n), "title": rows[n]["title"], "state": SAID[state or rows[n]["state"]]} for n in found]
 
 
 def nothing(store, actor, spans):
@@ -128,9 +130,23 @@ def clock(at):
     return time.strftime("%m-%d %H:%M", time.localtime(at)) if at else None
 
 
+@contextmanager
+def snapshot(store):
+    """Read tasks, messages and their links at the same point in time."""
+    with store.db() as db:
+        started = not db.in_transaction
+        if started:
+            db.execute("BEGIN")
+        try:
+            yield db
+        finally:
+            if started:
+                db.rollback()
+
+
 def listing(store, everything=False):
     """For the controller. First the messages that are neither a task nor marked as nothing to do: number and time only."""
-    with store.db() as db:
+    with snapshot(store) as db:
         unsorted = db.execute(UNSORTED).fetchall()
         rows = db.execute("SELECT * FROM todos ORDER BY id").fetchall()
         source = {r["task"]: r["message"] for r in db.execute("SELECT task,message FROM task_origins WHERE space='host'")}
@@ -138,16 +154,18 @@ def listing(store, everything=False):
         from . import asks
         known = asks.naming(db, "host")
     # What the page tells the owner about a task that waits for them. Without a question it tells them nothing to do.
-    asking = {"open": "Question #{}", "later": "Question #{}, put off by the owner", "answered": "Question #{}, answered by the owner, go on",
+    asking = {"open": "Question #{}", "later": "Question #{}, put off by the owner", "answered": "Question #{}, answered by the owner. Wait for the answer in the chat before acting",
               None: "No question mentions it. Ask with bin/hub ask host --task, or decide it yourself, or close it"}
 
     def ask(row):
         found = known.get(name(row["id"]), {"state": None, "id": ""})
+        if row["state"] == "waiting" and found.get("stopped"):
+            return f"Question #{found['id']}, the owner stopped delivery. Do not act on this answer."
         return asking[found["state"]].format(found["id"]) if row["state"] == "waiting" else ""
     order = OPEN+CLOSED
     shown = sorted((r for r in rows if everything or r["state"] not in CLOSED), key=lambda r: (order.index(r["state"]), r["id"]))
     return {"unsorted": [{"id": r["id"], "at": clock(r["at"])} for r in unsorted],
-            "tasks": [{k: v for k, v in {"id": name(r["id"]), "title": r["title"], "state": SAID[STATES[r["state"]]], "who": r["who"],
+            "tasks": [{k: v for k, v in {"id": name(r["id"]), "title": r["title"], "state": SAID[r["state"]], "who": r["who"],
                                           "since": clock(r["changed"]), "from": source.get(name(r["id"])), "note": r["note"], "ask": ask(r)}.items() if v}
                       for r in shown],
             "closed": sum(r["state"] in CLOSED for r in rows),
@@ -171,29 +189,42 @@ def open_work(store, now=None):
         rows = db.execute("SELECT * FROM todos WHERE state IN ('doing','waiting','todo') AND at<=?", ((now or time.time())+30,)).fetchall()
     rows.sort(key=lambda r: (OPEN.index(r["state"]), r["id"]))
     return {"at": max((r["changed"] for r in rows), default=None), "total": len(rows),
-            "items": [{"id": name(r["id"]), "title": r["title"], "state": STATES[r["state"]], "owner": r["who"] or None,
+            "items": [{"id": name(r["id"]), "title": r["title"], "code": r["state"], "state": STATES[r["state"]], "owner": r["who"] or None,
                        "note": plain(r["note"], NOTE) or None, "at": r["changed"]} for r in rows]}
 
 
 def finished(store, since):
     """How many tasks were finished after this time and still are."""
     with store.db() as db:
-        return db.execute("SELECT count(*) FROM todos t WHERE state='done' AND "
-                          "(SELECT max(at) FROM todo_log WHERE todo=t.id AND state='done')>?", (since,)).fetchone()[0]
+        return db.execute("SELECT count(*) FROM todos WHERE state='done' AND id IN "
+                          "(SELECT todo FROM todo_log WHERE state='done' AND at>?)", (since,)).fetchone()[0]
 
 
-def board(store):
+def board(store, *, since=None, workers=(), selected=None, history=True):
     """The list in the shape of a project board, for the pages that show tasks."""
-    with store.db() as db:
-        started = not db.in_transaction
-        if started:
-            db.execute("BEGIN")
-        try:
+    with snapshot(store) as db:
+        if selected is not None:
+            ids = [int(t[1:]) for t in selected if len(t) <= 20 and IDENT.fullmatch(t)]
+            rows = db.execute("SELECT * FROM todos WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id",
+                              (json.dumps(ids),)).fetchall()
+        elif since is None:
             rows = db.execute("SELECT * FROM todos ORDER BY id").fetchall()
+        else:
+            # A later note can change the task time independently of its last finish.
+            # Keep old open tasks and titles still needed by a running worker.
+            rows = db.execute("""SELECT * FROM todos WHERE id IN (
+                SELECT id FROM todos WHERE state IN ('doing','waiting','todo')
+                UNION ALL SELECT id FROM todos WHERE changed>?
+                UNION ALL SELECT todo FROM todo_log WHERE state='done' AND at>?
+                UNION ALL SELECT value FROM json_each(?)) ORDER BY id""",
+                (since, since, json.dumps(workers))).fetchall()
+        if not history:
+            log = ()
+        elif selected is None and since is None:
             log = db.execute("SELECT todo,state,at FROM todo_log WHERE todo IS NOT NULL ORDER BY id").fetchall()
-        finally:
-            if started:
-                db.rollback()
+        else:
+            log = db.execute("""SELECT todo,state,at FROM todo_log WHERE todo IN
+                (SELECT value FROM json_each(?)) ORDER BY id""", (json.dumps([r["id"] for r in rows]),)).fetchall()
     # Nobody named means that the controller does it itself, once it has begun.
     owners = {r["id"]: "host" if r["who"].lower() in ITSELF else r["who"] or ("" if r["state"] == "todo" else "host") for r in rows}
     tasks = [{"id": name(r["id"]), "title": r["title"]+(GONE if r["state"] == "dropped" else ""), "owner": owners[r["id"]],

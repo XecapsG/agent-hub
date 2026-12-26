@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from controller import door
+from empty_db import fresh_store
 from hub import colours, devices, look, server, wallpapers
 from hub.store import Problem, Store
 
@@ -32,11 +33,33 @@ def body(**change):
 class Wallpapers(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.store = Store(self.root/"hub.sqlite3")
+        self.store = fresh_store(self.root/"hub.sqlite3")
         self.folder = self.root/"wallpapers"
 
     def files(self):
         return sorted(path.name for path in self.folder.iterdir()) if self.folder.exists() else []
+
+    def test_face_zero_survives_a_change_in_another_tab(self):
+        look.route(self.store, "owner", "POST", {"lead": {"codex": 0}})
+        choice = look.route(self.store, "owner", "POST", {"lead": {"claude": 1}})["choice"]
+        self.assertEqual(choice["lead"], {"codex": 0, "claude": 1})
+
+    def test_sync_error_keeps_the_picture_out_of_the_daily_list(self):
+        for step in range(4):
+            with self.subTest(step=step), patch("os.fsync", side_effect=[None]*step+[OSError(28, "full")]):
+                with self.assertRaises(OSError):
+                    wallpapers.add(self.store, body())
+                self.assertEqual(wallpapers.own(self.store), [])
+                self.assertEqual(self.files(), [])
+
+    def test_failed_add_keeps_a_file_that_was_already_there(self):
+        self.folder.mkdir()
+        old = self.folder/"own-123456789abc-l-small.webp"
+        old.write_bytes(b"old")
+        with patch.object(wallpapers.secrets, "token_hex", return_value="123456789abc"), self.assertRaises(FileExistsError):
+            wallpapers.add(self.store, body())
+        self.assertEqual(self.files(), [old.name])
+        self.assertEqual(old.read_bytes(), b"old")
 
     def test_a_picture_joins_the_list_at_its_end_in_the_form_of_the_others(self):
         first, second = (wallpapers.add(self.store, body(title=title))["picture"] for title in ("one", "two"))
@@ -96,10 +119,25 @@ class Wallpapers(unittest.TestCase):
     def test_only_a_name_of_the_list_leads_to_a_file(self):
         ident = wallpapers.add(self.store, body())["picture"]["id"]
         (self.folder/"own-ffffffffffff-l.webp").write_bytes(b"left over")
-        self.assertEqual(wallpapers.file(self.store, ident+"-l").read_bytes(), webp(2560, 1440))
-        self.assertEqual(wallpapers.file(self.store, ident+"-l-small").read_bytes(), webp(480, 270))
+        self.assertEqual(wallpapers.file(self.store, ident+"-l"), webp(2560, 1440))
+        self.assertEqual(wallpapers.file(self.store, ident+"-l-small"), webp(480, 270))
         for name in (ident+"-p", ident, "own-ffffffffffff-l", "own-"):
             self.assertIsNone(wallpapers.file(self.store, name))
+
+    def test_a_link_cannot_replace_a_listed_picture(self):
+        name = wallpapers.add(self.store, body())["picture"]["id"]+"-l"
+        place = self.folder/(name+".webp")
+        moved = place.rename(self.root/"moved.webp")
+        place.symlink_to(moved)
+        self.assertIsNone(wallpapers.file(self.store, name))
+
+    def test_add_refuses_a_linked_folder(self):
+        moved = self.root/"moved"
+        moved.mkdir()
+        self.folder.symlink_to(moved)
+        with self.assertRaises(OSError):
+            wallpapers.add(self.store, body())
+        self.assertEqual(list(moved.iterdir()), [])
 
     def test_an_own_picture_can_be_taken_out_and_put_back_like_any_other(self):
         ident = wallpapers.add(self.store, body())["picture"]["id"]

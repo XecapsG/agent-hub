@@ -32,6 +32,18 @@ class Cache(dict):
 
 
 class ReposTests(unittest.TestCase):
+    def test_git_reader_cannot_start(self):
+        child = mock.Mock()
+        with mock.patch.object(subprocess, "Popen", return_value=child), mock.patch.object(repos, "end") as end, \
+                mock.patch.object(repos.ThreadPoolExecutor, "submit", side_effect=RuntimeError):
+            try:
+                result = repos.run(self.root, "status")
+            finally:
+                end.assert_called_once_with(child)
+                child.wait.assert_called_once()
+                child.stdout.close.assert_called_once()
+        self.assertIsNone(result)
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
@@ -47,6 +59,38 @@ class ReposTests(unittest.TestCase):
             git(path, "add", ".")
             git(path, "commit", "-q", "-m", commit)
         return path
+
+    def reading(self, log, upstream=None):
+        outputs = {"rev-parse": b"true", "log": log, "status": b"", "rev-list": upstream}
+
+        def run(path, action, *args, **options):
+            return b"main" if "--abbrev-ref" in args else outputs[action]
+
+        with mock.patch.multiple(repos, present=lambda path: True, own=lambda path: True,
+                                 unfiltered=lambda path: {}, shut=lambda path: mock.Mock(), run=run):
+            return repos.read(self.root, 100)
+
+    def test_failed_log_on_a_known_branch_is_not_an_empty_project(self):
+        self.assertEqual(self.reading(None), {"at": 100, "error": True})
+
+    def test_upstream_counts_have_a_direction(self):
+        row = self.reading(b"abc\x00100\x00First\x00", b"3\t7\n")
+        self.assertEqual((row["ahead"], row["behind"]), (3, 7))
+
+    def test_second_private_read_keeps_commit_time_and_count(self):
+        row = {"last": {"at": 20}, "files": ["a"], "more": 4, "hidden": 2}
+        repos.hide_names(row)
+        repos.hide_names(row)
+        self.assertEqual((row["commit_at"], row["hidden"]), (20, 7))
+
+    def test_copy_source_does_not_count_as_another_change(self):
+        counts, files, hidden = repos.changes(b"C  copy\0original\0?? next\0", lambda name: False)
+        self.assertEqual((counts, files, hidden), ({"changed": 1, "new": 1, "deleted": 0}, ["copy", "next"], 0))
+
+    def test_private_branch_and_subject_are_hidden_independently(self):
+        with mock.patch.dict(targets.SETTINGS, claude_only=["Diary"]):
+            for field in ("branch", "subject"):
+                self.assertEqual(repos.summary("Diary", {field: "draft"}), {"branch": None, "subject": None})
 
     def test_the_runner_is_read_only_and_closed(self):
         self.assertEqual(repos.GIT[:2], ("git", "--no-optional-locks"))

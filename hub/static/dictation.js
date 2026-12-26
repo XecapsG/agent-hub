@@ -79,14 +79,16 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
     mic.style.removeProperty("--level");
     label(tr`Voice input`);
     controls();
-    const complete=s.words && !warning && !s.full;
+    if(s.unconfirmed && !warning && !s.full)warning=tr`The final check found no words. Review the draft before sending.`;
+    const complete=s.words && !!s.spoken().trim() && !warning && !s.full;
     hint(warning || (s.full?tr`The box is full, and the rest was not written. Please speak in shorter parts.`:s.unturned?tr`It could not be put into English, so the Chinese stays. Sending tries it once more.`:complete&&s.turned?s.turned:complete&&prompts.off(s.spoken(),about)?tr`ZH→EN is off, so your own words go out. Click “My words” to turn ZH→EN on.`:complete?tr`${s.idle?tr`You were quiet for a while, so recording stopped. Click the microphone to go on. `:""}Turned into text. The microphone is off.`:
       s.heard?tr`There was sound, but no words were recognized. The microphone in use is “${s.device}”. Please move closer and try again.`:
       tr`The microphone “${s.device}” sends only silence. ${phone?tr`Please check the microphone permission of your phone.`:
         tr`Check that the headset is on and not muted, then try again.`}`),complete);
     report(s,complete?"text":s.failure||(warning?"stopped":s.heard?"no-words":"silent"));
     s.resolve(complete);
-    if(text.isConnected && !document.hidden)text.focus();
+    // Recognition may finish after the owner has started typing in the other chat.
+    if(text.isConnected && !document.hidden && (document.activeElement===mic || document.activeElement===document.body))text.focus();
   }
   // Recognize whole sentences: a long mixed recording can lose one of its languages.
   function cut(s,count=s.blocks.length){
@@ -140,6 +142,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
     s.inputs=found.length;
     if(phone)return;
     for(const item of found){
+      if(active!==s || s.stopping || s.switched || s.words)return;
       if(["default","communications"].includes(item.deviceId) || known.has(item.groupId) || LOOPBACK.test(item.label))continue;
       known.add(item.groupId);
       try{
@@ -195,7 +198,9 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
       if(ticket())try{
         const res=await post("voice",{ticket:ticket(),audio},AbortSignal.any?.([s.cancel.signal,AbortSignal.timeout(STALLED)])||s.cancel.signal);
         const data=await res.json().catch(()=>({}));
+        if(active!==s)throw new DOMException("stopped","AbortError");
         if(res.ok){
+          if(typeof data?.text!=="string")throw new TypeError();
           if(s.lost){s.lost=0;hint(tr`Connected again. Please go on.`);}
           return data.text;
         }
@@ -220,32 +225,27 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
     try{
       while(active===s){
         const edits=s.edits;
-        if(s.queue.length){
-          const piece=s.queue[0];
-          if(piece.line){
-            await s.calm();
-            if(active!==s)break;
-            s.queue.shift();
-            s.insert(piece.line);
-            continue;
-          }
-          // The owner already corrected the first part of this piece. Little may be left to hear.
-          if(piece.trimmed && seconds(s,piece.blocks.filter(b=>b.level>QUIET).length)<.3){s.queue.shift();s.settle();continue;}
-          const words=await recognize(s,piece.blocks);
+        const piece=s.queue[0];
+        if(piece?.line){
           await s.calm();
           if(active!==s)break;
-          if(edits!==s.edits)continue;
           s.queue.shift();
-          s.show(words);
-          s.settle();
-        }else if(!s.stopping && s.voiced && seconds(s,s.blocks.length-s.seen)>=FRESH){
-          const count=s.seen=s.blocks.length;
-          const words=await recognize(s,s.blocks.slice());
-          await s.calm();
-          if(active!==s)break;
-          if(edits!==s.edits)continue;
-          s.show(words,count);
-        }else break;
+          s.insert(piece.line);
+          continue;
+        }
+        // The owner may have corrected everything we heard.
+        if(piece?.trimmed && !piece.blocks.some(b=>b.level>QUIET)){s.queue.shift();s.settle();continue;}
+        if(!piece && (s.stopping || !s.voiced || seconds(s,s.blocks.length-s.seen)<FRESH))break;
+        // A queued piece is final. Otherwise preview a snapshot while recording goes on.
+        const count=piece?0:s.blocks.length;
+        if(!piece)s.seen=count;
+        const words=await recognize(s,piece?piece.blocks:s.blocks.slice());
+        await s.calm();
+        if(active!==s)break;
+        if(edits!==s.edits)continue;
+        if(piece)s.queue.shift();
+        s.show(words,count);
+        if(piece && s.words)s.settle();
       }
     }catch(err){
       if(err.name!=="AbortError"){
@@ -255,7 +255,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
     }
     if(s.ended && !s.queue.length && active===s){
       await again(s).catch(()=>{});
-      await turn(s).catch(()=>{s.unturned=active===s;});
+      if(!s.unconfirmed)await turn(s).catch(()=>{s.unturned=active===s;});
       s.running=false;
       finish(s);
       return;
@@ -286,7 +286,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
     const said=s.spoken(),words=await prompts.english(said,{post,ticket,renew,about},s.cancel.signal,true);
     await s.calm();
     if(active!==s || s.spoken()!==said)return;
-    if(!s.swap(words))throw new Error();
+    if(!s.replace(words,true))throw new Error();
     s.turned=prompts.chinese(said)?tr`Now in English. Check it, then send.`:tr`Your English is polished. Check it, then send.`;
     turned(said,s.spoken());
   }
@@ -356,31 +356,23 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
       shown=0;
     };
     s.spoken=()=>text.value.slice(first,end);
-    s.swap=words=>{
-      const next=between(text.value.slice(0,first),words).slice(first);
-      if(text.value.length-(end-first)+next.length>text.maxLength)return false;
-      text.setRangeText(next,first,end,"end");
+    s.replace=(words,translated=false)=>{
+      const old=s.spoken(),next=between(text.value.slice(0,first),words).slice(first);
+      if(text.value.length-old.length+next.length>text.maxLength)return false;
+      // Only a second reading needs to retain both languages.
+      if(!translated && (next===old || !better(old,next)))return false;
+      const follow=translated || text.selectionStart===end && text.selectionEnd===end;
+      text.setRangeText(next,first,end,follow?"end":"preserve");
       from=end=first+next.length;
       last=text.value;
       text.dispatchEvent(new Event("input"));
       return true;
     };
-    s.replace=words=>{
-      const old=text.value.slice(first,end),next=between(text.value.slice(0,first),words).slice(first);
-      // A second reading that drops much of either language is worse than the first.
-      if(next===old || text.value.length-old.length+next.length>text.maxLength ||
-        !better(old,next))return;
-      const follow=text.selectionStart===end && text.selectionEnd===end;
-      text.setRangeText(next,first,end,follow?"end":"preserve");
-      from=end=first+next.length;
-      last=text.value;
-      text.dispatchEvent(new Event("input"));
-    };
     // A reference to what the owner is looking at gets its own line. Reading the whole again would lose it.
     s.insert=line=>{
       s.settle();
       const before=text.value.slice(0,end),next=(before && !before.endsWith("\n")?"\n":"")+line;
-      if(text.value.length+next.length>text.maxLength)return;
+      if(text.value.length+next.length>text.maxLength){s.full=true;return;}
       text.setRangeText(next,end,end,"end");
       from=end=end+next.length;
       last=text.value;
@@ -393,6 +385,11 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
       s.reconcile();
     };
     s.show=(words,count=0)=>{
+      // Silence cannot replace a selection or confirm a preview for direct send.
+      if(!words.trim()){
+        if(!count && s.words)s.unconfirmed=true;  // A short last word may have no preview.
+        return;
+      }
       shown=count;
       const spoken=between(text.value.slice(0,from),words).slice(from),room=text.maxLength-text.value.length+end-from;
       s.full=s.full||spoken.length>room;
@@ -447,6 +444,17 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
       let waking=true;
       const wake=s.context.resume().finally(()=>{waking=false;});
       wake.catch(()=>{});
+      // Keep the click for waking audio. Never queue a recording behind another tab.
+      if(navigator.locks){
+        const mine=await new Promise((done,fail)=>{
+          navigator.locks.request(MIC,{ifAvailable:true},lock=>{
+            done(!!lock);
+            return lock&&s.done;
+          }).catch(fail);
+        });
+        if(active!==s)return;
+        if(!mine)return finish(s,blocked.NotReadableError);
+      }
       let saved=remembered;
       try{saved=saved||localStorage.getItem(MIC);}catch{/* Use the default input. */}
       if(saved)s.stream=await open(s,{...voice,deviceId:{exact:saved}}).catch(error=>{

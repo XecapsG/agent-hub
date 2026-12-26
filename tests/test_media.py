@@ -24,6 +24,28 @@ URL = 'data:image/png;base64,' + PNG
 
 
 class MediaTests(unittest.TestCase):
+    def test_inline_image_also_obeys_the_file_limit(self):
+        with patch.object(media, "MAX_FILE", len(base64.b64decode(PNG))-1), self.assertRaises(ValueError):
+            media.inline(URL)
+
+    def test_png_filters_restore_the_actual_pixels(self):
+        header = thumbnails.chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 0, 0, 0, 0))
+        def png(rows):
+            return thumbnails.MAGIC+header+thumbnails.chunk(b"IDAT", zlib.compress(bytes(rows), 2))+thumbnails.chunk(b"IEND", b"")
+        # First row uses Sub. Paeth on the next row picks the top pixel, then the left.
+        self.assertEqual(thumbnails.resize(png([1, 10, 20, 4, 30, 10])), png([0, 10, 30, 0, 40, 50]))
+
+    def test_filtered_preview_keeps_pixels_without_the_extra_bytes(self):
+        header = thumbnails.chunk(b"IHDR", struct.pack(">IIBBBBB", 512, 128, 8, 0, 0, 0, 0))
+        # A horizontal ramp with each row one step brighter, stored with the PNG Sub filter.
+        rows = b"".join(bytes([1, y])+b"\1"*511 for y in range(128))
+        source = (thumbnails.MAGIC+header+thumbnails.chunk(b"tEXt", b"Note\0omit")
+                  + thumbnails.chunk(b"IDAT", zlib.compress(rows))+thumbnails.chunk(b"IEND", b""))
+        result = thumbnails.resize(source)
+        self.assertLess(len(result), len(source))
+        self.assertNotIn(b"tEXt", result)
+        self.assertEqual(zlib.decompress(result[41:-16]), rows)
+
     def test_input_constraints(self):
         media.validate([URL]*4)
         for invalid in ([URL]*5,[None],"x",["https://example.org/image.png"],
@@ -172,6 +194,24 @@ class MediaTests(unittest.TestCase):
             self.assertEqual((one["width"],one["height"]),(1,1))
             self.assertTrue(two["gone"])
             self.assertNotIn("width",two)
+
+    def test_linked_picture_revision_changes_on_replacement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/"docs").mkdir()
+            path = root/"docs/a.png"
+            item = {"type":"agentMessage","id":"a","text":"![a](docs/a.png)"}
+            path.write_bytes(base64.b64decode(PNG))
+            before = feed.row(item, root)["files"][0]
+            # Change one pixel without changing the dimensions.
+            data = path.read_bytes()
+            start = data.index(b"IDAT")-4
+            end = data.index(b"IEND")-4
+            replacement = thumbnails.chunk(b"IDAT", zlib.compress(b"\0\xff\xff"))
+            path.write_bytes(data[:start]+replacement+data[end:])
+            os.utime(path, (100, 100))
+            after = feed.row(item, root)["files"][0]
+            self.assertNotEqual(before.get("revision"), after.get("revision"))
 
     def test_image_sent_once_as_image_input(self):
         for expected in ("","live"):

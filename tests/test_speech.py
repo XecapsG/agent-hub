@@ -306,7 +306,7 @@ function session(initial="",{english=false,translate=s=>"EN:"+s}={}){
     const promise=new Promise((res,rej)=>{resolve=res;reject=rej;});
     signal?.addEventListener("abort",()=>reject(new DOMException("aborted","AbortError")));
     const blocks=Buffer.from(body.audio,"base64").length/4096;
-    audio.push({blocks,resolve:words=>resolve({ok:true,status:200,json:async()=>({text:words})})});
+    audio.push({blocks,reply:resolve,resolve:words=>resolve({ok:true,status:200,json:async()=>({text:words})})});
     return promise;
   };
   const way={post,ticket:()=>"t1",renew:async()=>{},about:"host"};
@@ -317,7 +317,33 @@ function session(initial="",{english=false,translate=s=>"EN:"+s}={}){
 const start=async s=>{await s.voice.start();if(!s.voice.listening())throw new Error("not listening: "+s.hints.join("; "));return nodes.at(-1);};
 const kind=process.argv[2];
 let out;
-if(kind==="offline_draft"){
+if(kind==="other_field"){
+  const a=session(),b=session();
+  a.text.focus=()=>{document.activeElement=a.text;};
+  await start(a);
+  a.voice.stop();
+  document.activeElement=b.text;
+  await advance(250);
+  out=document.activeElement===b.text;
+}else if(kind==="two_tabs"){
+  let held=false;
+  navigator.locks={async request(name,options,run){
+    if(held)return run(null);
+    held=true;
+    try{await run({name});}finally{held=false;}
+  }};
+  const a=session(),b=session();
+  const other=(await import("./dictation.js?tab")).dictation;
+  const second=other({text:b.text,mic:{querySelector:()=>({}),setAttribute(){},style:{removeProperty(){}}},
+    hint(){},controls(){},ticket:()=>"t",post:()=>ok({})});
+  await start(a);
+  await second.start();
+  out=[second.listening(),nodes.length];
+  await a.voice.stop(true);
+  await flush();
+  await second.start();
+  out.push(second.listening());
+}else if(kind==="offline_draft"){
   const calls=[];
   globalThis.fetch=async(url,options)=>{
     const body=JSON.parse(options.body);
@@ -327,6 +353,74 @@ if(kind==="offline_draft"){
   const way=prompts.gate("new project");
   await way.renew();
   out={calls,ticket:way.ticket()};
+}else if(kind==="late_devices"||kind==="filter_devices"){
+  const s=session();
+  await start(s);
+  const opened=[];
+  let list;
+  navigator.mediaDevices.enumerateDevices=()=>new Promise(r=>{list=r;});
+  navigator.mediaDevices.getUserMedia=async({audio})=>{opened.push(audio.deviceId.exact);return stream();};
+  await advance(800);
+  if(kind==="late_devices")await s.voice.stop(true);
+  const input=(deviceId,groupId=deviceId)=>({kind:"audioinput",deviceId,groupId,label:deviceId});
+  list([input("loopback"),input("duplicate","g1"),input("headset")]);
+  await flush();
+  out=opened;
+}else if(kind==="broken_body"){
+  const s=session(),node=await start(s);
+  feed(node,6,.2);await flush();
+  s.audio[0].reply({ok:true,status:200,json:async()=>{throw new SyntaxError();}});
+  await flush();await advance(700);
+  const before=s.text.value;
+  s.audio.at(-1).resolve("back");await flush();
+  out=[before,s.text.value,s.audio.map(a=>a.blocks)];
+}else if(kind==="empty_selection"){
+  const s=session("keep");
+  s.text.selectionStart=0;
+  const node=await start(s);
+  feed(node,6,.2);await flush();
+  s.audio[0].resolve("");await flush();
+  out=s.text.value;
+}else if(kind==="empty_final"||kind==="erase_preview"){
+  const s=session("draft"),node=await start(s);
+  feed(node,6,.2);await flush();
+  s.audio[0].resolve("wait");await flush();
+  if(kind==="erase_preview"){
+    s.text.setRangeText("",5,10,"end");
+    s.text.dispatchEvent(new Event("input"));
+  }
+  const done=s.voice.stop();
+  await advance(250);
+  s.audio.at(-1).resolve("");await flush();
+  out=[await done,s.text.value];
+}else if(kind==="blank_tail"){
+  const s=session(),node=await start(s);
+  await speak(node,s,"Wait.");
+  feed(node,4,.2);  // A last word too short for a preview.
+  const done=s.voice.stop();
+  await advance(250);
+  s.audio.at(-1).resolve("");await flush();
+  s.audio.at(-1).resolve("Wait.");await flush();
+  out=[await done,s.text.value];
+}else if(kind==="short_tail"){
+  const s=session(),node=await start(s);
+  feed(node,6,.2);await flush();
+  s.audio[0].resolve("read");await flush();
+  feed(node,2,.2);feed(node,7,0);await flush();
+  s.text.setRangeText("set",0,4,"end");
+  s.text.dispatchEvent(new Event("input"));
+  s.audio[1].resolve("read go");await flush();
+  s.audio.at(-1).resolve("go");await flush();
+  out=[s.text.value,s.audio.at(-1).blocks];
+}else if(kind==="quote_overflow"){
+  const s=session(),node=await start(s);
+  s.text.maxLength=10;
+  feed(node,4,.2);
+  s.text.dispatchEvent(new CustomEvent("quote",{detail:"map",cancelable:true}));
+  await flush();
+  s.audio[0].resolve("12345678");await flush();
+  const done=s.voice.stop();await advance(250);
+  out=[await done,s.text.value];
 }else if(kind==="stop_during_preview"){
   const s=session(),node=await start(s);
   feed(node,6,.2);await flush();
@@ -414,6 +508,55 @@ class DictationTests(unittest.TestCase):
             run = subprocess.run([shutil.which("node"), "run.js", kind], cwd=folder, capture_output=True, text=True, timeout=60)
         self.assertEqual(run.returncode, 0, run.stderr)
         return json.loads(run.stdout)
+
+    def test_late_stop_keeps_focus_in_other_chat(self):
+        self.assertTrue(self.run_case("other_field"))
+
+    def test_second_tab_can_record_only_after_first_stops(self):
+        self.assertEqual(self.run_case("two_tabs"), [False, 1, True])
+
+    def test_late_devices_cannot_reopen_microphone(self):
+        self.assertEqual(self.run_case("late_devices"), [])
+
+    def test_search_skips_loopback_and_current_input(self):
+        self.assertEqual(self.run_case("filter_devices"), ["headset"])
+
+    def test_broken_body_retries_the_same_audio(self):
+        self.assertEqual(self.run_case("broken_body"), ["", "back", [6, 6]])
+
+    def test_empty_preview_keeps_selected_text(self):
+        self.assertEqual(self.run_case("empty_selection"), "keep")
+
+    def test_empty_final_leaves_preview_for_review(self):
+        self.assertEqual(self.run_case("empty_final"), [False, "draft wait"])
+
+    def test_erased_preview_cannot_send_an_older_draft(self):
+        self.assertEqual(self.run_case("erase_preview"), [False, "draft"])
+
+    def test_unheard_last_word_without_preview_blocks_direct_send(self):
+        self.assertEqual(self.run_case("blank_tail"), [False, "Wait."])
+
+    def test_edit_does_not_drop_a_short_last_word(self):
+        self.assertEqual(self.run_case("short_tail"), ["set go", 9])
+
+    def test_quote_that_no_longer_fits_blocks_send(self):
+        self.assertEqual(self.run_case("quote_overflow"), [False, "12345678"])
+
+    def test_recorder_mixes_channels_and_preserves_block_edges(self):
+        script = """
+          const blocks=[];
+          globalThis.AudioWorkletProcessor=class{port={postMessage:a=>blocks.push(a.slice())};};
+          globalThis.registerProcessor=(_,Recorder)=>{
+            const r=new Recorder();
+            r.process([[]]);
+            for(let i=0;i<32;i++)r.process([[new Float32Array(128).fill(i),new Float32Array(128).fill(i+1)]]);
+            console.log(JSON.stringify(blocks.map(a=>[a.length,a[0],a.at(-1)])));
+          };
+        """
+        run = subprocess.run([shutil.which("node"), "-"], input=script+(STATIC/"recorder.js").read_text(),
+                             capture_output=True, text=True, timeout=5)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(json.loads(run.stdout), [[2048, .5, 15.5], [2048, 16.5, 31.5]])
 
     def test_draft_asks_for_a_voice_ticket(self):
         self.assertEqual(self.run_case("offline_draft"), {

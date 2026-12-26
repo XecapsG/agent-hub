@@ -6,6 +6,34 @@ The newest comes first, dates in UTC. To update, run `git pull` in the folder of
 `systemctl --user restart agents-hub` and, when a chat is not busy, the chat too, for example `systemctl --user restart agents-seat@host`
 ("agents" is `slug` in your settings). Your chats, questions, pictures and settings stay: Git does not touch `data/` and `config/hub.json`.
 
+## 26 December 2026, evening: two devices, a weak line and New Year
+
+Several hundred repairs, found by made-up weeks, broken lines and full disks, and by reading every part again.
+
+**New**
+
+- Storage says how many days the disk will last and which project grows fastest. It warns before the disk is full.
+- A project can put links of its own into the list on the left.
+
+**Repaired**
+
+- **Two devices or an old page:** a page from yesterday no longer brings back an old model, reopens a closed request or cancels a new sign-in link.
+- **Nothing is made twice** when the answer of the server gets lost: tasks, rules, requests and questions.
+- **A weak line:** the page opens sooner, a chat finds another way after a few seconds, and a restart of the Hub does not disturb it.
+- **Undo** gives you the full time, brings back your words, and also works when one of several answers was refused.
+- **Quota:** a week that starts over early shows at once. An old reading no longer comes back, and no warning comes twice.
+- **Translation** is asked again when a "not", a limit, a unit, a file name or a question gets lost. If a doubt stays, the original stands beside it.
+- **Dates** keep their year around New Year, and hours are clear when the clocks change.
+- A folder whose files come and go is measured all the same.
+- Setup finds a busy port, a missing service manager and an AI program that the services cannot see, and says what to do.
+- A sudden stop, a full disk or a locked database no longer leaves half a file or half an answer.
+
+**Better**
+
+- Pages ask the database only for what they show, and long chats need less memory. A phone loads only the pictures you look at.
+- On small tablets every view fits, and buttons are large enough for a finger.
+- The pages use the same word for the same thing more often. The word list is part of the source.
+
 ## 26 December 2026: chats, decisions, the dashboard and a self-check
 
 **New**

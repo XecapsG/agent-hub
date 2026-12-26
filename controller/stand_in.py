@@ -33,7 +33,7 @@ from hub.names import BRAND, LANGUAGE, SLUG
 from hub.store import Problem
 from hub.targets import TARGETS
 from . import decisions, handover, hook, media, seat
-from .desk import TIED, Desk, STOPPED
+from .desk import TIED, Desk, STOPPED, put
 
 CODEX = providers.place("codex")
 ACTING = seat.ROOT/".work/acting"
@@ -85,7 +85,7 @@ TOOLS = [
      "inputSchema": {"type": "object", "required": ["title", "summary"], "additionalProperties": False, "properties": {
          "title": {"type": "string", "description": f"One line in {LANGUAGE}, at most {reports.TITLE} characters"},
          "summary": {"type": "string", "description": f"Plain {LANGUAGE}, at most {reports.SUMMARY} characters"}}}}]
-WRONG = {"usageLimitExceeded": "Codex has used up its quota too", "rateLimitExceeded": "Codex has used up its quota too", "unauthorized": "Codex has been signed out",
+WRONG = {"usageLimitExceeded": "Codex has used up its quota too", "rateLimitExceeded": "Codex has used up its quota too", "unauthorized": "Codex sign-in expired",
          "serverOverloaded": "the Codex servers are too busy", "modelNotFound": "the model set for Codex cannot be used"}
 BEGUN = "Codex is standing in and Claude has stopped. Codex only prepares changes on its own branch. It does not merge, deploy, delete, publish or spend money."
 FAILED = "Codex could not take over: {}. The chat is back with Claude, and nothing was changed."
@@ -189,7 +189,7 @@ def prepare(target, number):
         for path in ("refs/heads/acting", "logs/refs/heads/acting"):
             (repo/path).mkdir(parents=True, exist_ok=True)
         (place["tmp"]/"larger-files.txt").write_text("".join(name+"\n" for name in large), errors="surrogateescape")
-        done.write_text(f"{commit} {source or '-'} {time.time():.0f} {sum(rule.added(name) for _, name in held)}")
+        put(done, f"{commit} {source or '-'} {time.time():.0f} {sum(rule.added(name) for _, name in held)}")
     base, source, at, *added = done.read_text().split(" ")
     return {**place, "base": base, "source": "" if source == "-" else source, "at": float(at), "added": int(added[0]) if added else 0}
 
@@ -236,7 +236,13 @@ def clean_commit(repo, held, words):
         finally:
             proc.stdin.close()
     writer = threading.Thread(target=feed, daemon=True)
-    writer.start()
+    try:
+        writer.start()
+    except RuntimeError:
+        proc.stdin.close()  # No writer to send EOF to git cat-file.
+        proc.stdout.close()
+        proc.wait()
+        raise
     found, seen = False, 0
     try:
         for _ in shas:
@@ -419,6 +425,26 @@ def connectors(path=None):
     return sorted(found)
 
 
+def turn_items(turn):
+    items = turn.get("items") if isinstance(turn, dict) else None
+    return [item for item in items if isinstance(item, dict)] if isinstance(items, (list, tuple)) else []
+
+
+def newest_message(items):
+    """Only a Hub message number that fits a SQLite row id can mark a receipt."""
+    newest = 0
+    for item in items:
+        ident = item.get("clientId")
+        if not isinstance(ident, str) or not ident.startswith("message-"):
+            continue
+        digits = ident[8:]
+        if len(digits) <= 19 and digits.isdecimal():
+            number = int(digits)
+            if newest < number < 2**63:
+                newest = number
+    return newest
+
+
 class StandIn(Desk):
     AUTHOR = "codex"
 
@@ -427,6 +453,7 @@ class StandIn(Desk):
         self.log.apart = True
         self.serial, self.later = 0, []
         self.thread = self.active = self.limit = self.row = self.halting = None
+        self.commentary = False
         self.into = {}  # The turn each waiting message went into.
         self.final, self.briefed = None, False  # The text of the return brief while it is written, and whether asking for it is done.
 
@@ -517,6 +544,7 @@ class StandIn(Desk):
             self.tasks, self.waiting, self.heard, self.turn, self.later = [], {}, [], False, []
             self.into, self.active, self.begun, self.halted, self.halting = {}, None, False, False, None
             self.final, self.briefed = None, False
+            self.commentary = False
             self.help([])  # Claude's helpers ended with its session.
             self.log.held.clear()
             self.engine, self.applied = ("codex", ""), None
@@ -589,50 +617,64 @@ class StandIn(Desk):
         return self.call("thread/read", 40, threadId=self.thread, includeTurns=True)["thread"].get("turns") or []
 
     def stopped(self, turns):
-        """Whether the owner stopped the last stored turn. Codex uses the same word for one that was cut off by a crash,
-        so only the Hub's own note after the newest message in the conversation tells."""
-        items = [i for t in turns if isinstance(t, dict) and isinstance(t.get("items"), (list, tuple)) for i in t["items"] if isinstance(i, dict)]
-        newest = max((int(ident[8:]) for i in items if isinstance(ident := i.get("clientId"), str)
-                      and ident.startswith("message-") and ident[8:].isdigit()), default=0)
-        return bool(turns) and isinstance(turns[-1], dict) and turns[-1].get("status") == "interrupted" and bool(
-            self.log.rows("m.role='agent' AND m.author='hub' AND m.text=? AND m.at>=? AND m.id>?", (STOPPED, self.row["at"], newest), "DESC", 1))
+        """A crash also says interrupted. Only a later Hub Stop note confirms the owner's choice."""
+        if not turns or not isinstance(turns[-1], dict) or turns[-1].get("status") != "interrupted":
+            return False
+        newest = newest_message(item for turn in turns for item in turn_items(turn))
+        return bool(self.log.rows("m.role='agent' AND m.author='hub' AND m.text=? AND m.at>=? AND m.id>?",
+                                  (STOPPED, self.row["at"], newest), "DESC", 1))
 
     def recover(self, turns, stopped=False):
         """Put on the page what Codex said while no seat was there to hear it. By text: the ids of a stored turn are not those
-        of the live one."""
+        of the live one. Return the receipts still to check against earlier turns."""
         rows = self.log.rows("m.role='agent' AND m.author='codex' AND m.at>=?", (self.row["at"],), "DESC", 500)
         missing = []
         for turn in reversed(turns):
             if not isinstance(turn, dict):
                 continue
-            items = [i for i in turn.get("items") if isinstance(i, dict)] if isinstance(turn.get("items"), (list, tuple)) else []
+            items = turn_items(turn)
             if any(isinstance(cid := item.get("clientId"), str) and "-brief-" in cid for item in items):
                 continue  # finish() asks for that one again.
-            said = [hook.fitting(text) for item in items if item.get("type") == "agentMessage" and isinstance(text := item.get("text"), str) and text.strip()]
+            replies = [i for i in items if i.get("type") == "agentMessage" and isinstance(i.get("text"), str) and i["text"].strip()]
+            said = [hook.fitting(i["text"]) for i in replies]
             # An equal text from before this turn's own messages is another answer.
-            asked = max((int(ident[8:]) for item in items if isinstance(ident := item.get("clientId"), str)
-                         and ident.startswith("message-") and ident[8:].isdigit()), default=0)
+            asked = newest_message(items)
             after = [row["text"] for row in rows if row["id"] > asked]
+            # The desk may have shown the final answer just before losing turn/completed.
+            if (asked and turn.get("status") == "completed" and said and after and after[0] == said[-1]
+                    and not rows[0]["final"] and rows[0]["ref"]
+                    and replies[-1].get("phase") == "final_answer"):
+                self.put({"ref": rows[0]["ref"], "final": True})
             if any(text == said[-1] or text.startswith(said[-1]+"\n\n"+hook.BROKEN) if said else
                    turn.get("status") == "failed" and text.startswith(hook.BROKEN) for text in after):
                 break
-            missing.append((turn, [text for text in said if text not in after]))
-        for turn, said in reversed(missing):
+            commentary = bool(replies and replies[-1].get("phase") == "commentary")
+            missing.append((turn, items, [text for text in said if text not in after], commentary))
+        # Replay each receipt just before its own answer. A later turn can still be open.
+        handed = {f"message-{n}": n for n in self.log.handed()}
+        for turn, items, said, commentary in reversed(missing):
+            for item in items:
+                if item.get("type") == "userMessage" and isinstance(cid := item.get("clientId"), str) and cid in handed:
+                    self.log.arrived(handed.pop(cid))
             for text in said:
                 self.heed(text)
             if (turn.get("status") in ENDS or stopped and turn is turns[-1]) and not (self.limit is not None and turn.get("status") == "failed"):
+                self.commentary = commentary
                 self.completed(turn)
             elif self.pending:
                 self.say(self.pending, False)
+                self.shown = None  # A later turn cannot finish this note.
+        return handed
 
     def begin(self, place, turns):
         opening = f"shift-{self.row['id']}"
-        arrived = {item.get("clientId") for turn in turns if isinstance(turn, dict)
-                   for item in (turn.get("items") if isinstance(turn.get("items"), (list, tuple)) else ())
-                   if isinstance(item, dict) and item.get("type") == "userMessage"}
+        arrived = {cid for turn in turns for item in turn_items(turn)
+                   if item.get("type") == "userMessage" and isinstance(cid := item.get("clientId"), str)}
         stopped = self.stopped(turns)
         cut = bool(turns) and isinstance(turns[-1], dict) and turns[-1].get("status") not in ENDS and not stopped
-        self.recover(turns, stopped)
+        for cid, number in self.recover(turns, stopped).items():
+            if cid in arrived:
+                self.log.arrived(number)
         if self.row["state"] != "ending":
             if opening not in arrived:
                 self.say_to(handover.opening(self.store, self.target, self.row, place), opening)
@@ -641,10 +683,6 @@ class StandIn(Desk):
                 self.say_to(CONTINUE, f"{opening}-again-{time.time_ns()}")
         if not self.row["told"]:
             self.store.note(told=time.time())
-        # Handed over by an earlier process and in the conversation already.
-        for number in self.log.handed():
-            if f"message-{number}" in arrived:
-                self.log.arrived(number)
 
     def ready(self):
         """The first sign of work. With a busy database step() repeats it. What Codex says must not wait for that."""
@@ -743,6 +781,7 @@ class StandIn(Desk):
                         self.arrive()
                 elif kind == "agentMessage" and isinstance(text := item.get("text"), str) and text.strip():
                     self.ready()
+                    self.commentary = item.get("phase") == "commentary"
                     self.heed(text)
                 elif kind == "contextCompaction":
                     with contexts.heartbeat(), self.store.db(True) as db:
@@ -771,9 +810,12 @@ class StandIn(Desk):
                     self.give_back(reason)
             elif self.final is None:
                 text = "\n\n".join(filter(None, (text, f"{hook.BROKEN}{reason}. You can press “Bring Claude back”, or write again later.")))
+        # A handover can interrupt a tool call after its progress note has already reached the page.
+        partial = self.commentary and turn.get("status") == "interrupted"
+        self.commentary = False
         if text:
-            self.say(text, True)
-        elif self.shown:
+            self.say(text, not partial)
+        elif self.shown and not partial:
             self.put({"ref": self.shown, "final": True})
         if self.final is not None:
             self.final = text or ""
@@ -852,26 +894,14 @@ class StandIn(Desk):
         super().step(wait)
 
     def drain(self):
-        """Keep what Codex said until it ended, without replying on its closed stdin."""
-        while self.later:
-            event = self.later.pop(0)
+        """Never answer requests on closed stdin."""
+        def keep_notice(event):
             if "id" not in event:
                 self.handle(event)
-        if self.child and not self.eof:
-            try:
-                while True:
-                    child, event = self.events.get(timeout=2)
-                    if child is not self.child:
-                        continue
-                    if event is None:
-                        self.eof = True
-                        break
-                    if "id" not in event:
-                        self.handle(event)
-            except queue.Empty:
-                pass
-        if self.pending:
-            self.say(self.pending, False)
+
+        while self.later:
+            keep_notice(self.later.pop(0))
+        super().drain(keep_notice)
 
     def catch(self, reply=True):
         """Handle everything already heard from Codex."""

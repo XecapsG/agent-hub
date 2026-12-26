@@ -86,7 +86,7 @@ export function startSwitcher({nav,spaces,titles,short,face,about,queue,go}){
     for(const option of options){
       const id=option.dataset.space,{asks,reports,fresh}=about(id),line=doing(id),[who,what,news]=option.children;
       face(who,id);put(what.lastChild,esc(line));
-      put(news,(asks?`<i class="sw-asks">${tr`${asks} to decide`}</i>`:"")+(reports?`<i class="sw-reports">${tr`${reports} ${many(reports,"report","reports")}`}</i>`:fresh?('<i class="sw-reports">'+tr`New answer`+"</i>"):""));
+      put(news,(asks?`<i class="sw-asks">${tr`${asks} to decide`}</i>`:"")+(reports?`<i class="sw-reports">${tr`${reports} new ${many(reports,"report","reports")}`}</i>`:fresh?('<i class="sw-reports">'+tr`New answer`+"</i>"):""));
       say(option,"aria-selected",String(id===now));
       say(option,"aria-label",[titles[id],line,...mark(option,id)].join(tr`, `));
     }

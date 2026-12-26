@@ -35,7 +35,7 @@ for module in ("boot.js", "putaway.js", "ultra.js", "ultra-host.js", "ultra-view
 for module in ("reports.js", "asks.js", "drafts.js", "stop.js", "reports.css"):
     ASSETS["/"+module] = (module, "text/css" if module.endswith(".css") else "text/javascript")
 ASSETS["/app.webmanifest"] = ("app.webmanifest", "application/manifest+json")
-for module in ("floating.js", "helper.js", "spring.js", "film.js", "touch.js", "phone.js", "manner.js", "sparks.js", "ring.js", "desktop.js", "devices.js", "glass.js", "floating.css", "ring.css", "devices.css", "phone.css"):
+for module in ("cloud.js", "floating.js", "helper.js", "spring.js", "film.js", "touch.js", "phone.js", "manner.js", "sparks.js", "ring.js", "desktop.js", "devices.js", "glass.js", "floating.css", "ring.css", "devices.css", "phone.css"):
     ASSETS["/"+module] = (module, "text/css" if module.endswith(".css") else "text/javascript")
 for size in ("192", "512"):
     ASSETS[f"/app-{size}.png"] = (f"img/app-{size}.png", "image/png")
@@ -70,13 +70,17 @@ def named(content, store):
     title = targets.BUILT_IN["host"].title
     whole = title if title == BRAND else BRAND+" "+title
     if store is not None:
+        from . import cloud
+        if cloud.installed(store):
+            content = content.replace(b' data-hub="%SLUG%"', b' data-hub="%SLUG%" data-cloud="1"', 1)
         if SETTINGS["page"] in ("en", "zh"):
             # The language for a browser that has not chosen one, see boot.js.
             content = content.replace(b' data-hub="%SLUG%"', b' data-hub="%SLUG%" data-language="'+SETTINGS["page"].encode()+b'"', 1)
-        if prompts := plugins.language(store, "prompts"):
+        choices = plugins.choices(store)
+        if prompts := choices["prompts"]:
             # What is said or typed in Chinese can go out as an English prompt, see prompts.js.
             content = content.replace(b' data-hub="%SLUG%"', b' data-hub="%SLUG%" data-prompts="'+prompts.encode()+b'"', 1)
-        if plugins.language(store, "shown"):
+        if choices["shown"]:
             # A page in Chinese shows what the AIs wrote in Chinese too, see shown.js.
             content = content.replace(b' data-hub="%SLUG%"', b' data-hub="%SLUG%" data-shown="zh"', 1)
         if SETTINGS["as_is"]:
@@ -87,14 +91,23 @@ def named(content, store):
 
 def code():
     """Changes whenever a file of the page changes."""
-    rows = [(p.name, p.stat().st_mtime_ns, p.stat().st_size) for p in (*sorted(STATIC.glob("*.*")), *sorted(OWN.glob("*.js")))]
+    rows = []
+    for folder, suffix in ((STATIC, ""), (OWN, ".js")):
+        try:
+            with os.scandir(folder) as entries:
+                files = [e for e in entries if "." in e.name and e.name.endswith(suffix)]
+        except FileNotFoundError:
+            continue  # The private folder is optional.
+        for entry in sorted(files, key=lambda e: e.name):
+            info = entry.stat()
+            rows.append((entry.name, info.st_mtime_ns, info.st_size))
     return hashlib.sha256(repr(rows).encode()).hexdigest()[:12]
 
 
-def build():
+def build(mark=None):
     """Changes with the files and with the table of workspaces, so an open page knows that it is outdated. It takes a new workspace
     in by itself, and tells by code() that nothing else is new."""
-    return hashlib.sha256((code()+targets.script()).encode()).hexdigest()[:12]
+    return hashlib.sha256(((mark or code())+targets.script()).encode()).hexdigest()[:12]
 
 
 @lru_cache(4)
@@ -111,13 +124,14 @@ def versioned(page):
     """The page with addresses that carry its version. A browser keeps those files, so only a new version loads them again. The
     modules are named at once: found one import after the other, each step costs a phone the whole way to the server and back.
     boot.js adds the words, once it knows the language."""
-    place = b"/v/"+build().encode()
+    mark = code()
+    place = b"/v/"+build(mark).encode()
     page = re.sub(rb'(href|src)="(/[a-z-]+\.(?:css|js))"', lambda m: m[1]+b'="'+place+m[2]+b'"', page)
     words = " ".join(n for n in re.findall(r'await import\("\./([a-z-]+\.js)"\)', (STATIC/"lang.js").read_text()) if "/"+n in ASSETS)
     page = page.replace(b'<html ', b'<html data-words="'+words.encode()+b'" ', 1)
     # ultra.css imports it, and nothing is drawn before both are there.
     page = page.replace(b'<link rel="stylesheet"', b'<link rel="preload" as="style" href="'+place+b'/app.css">\n<link rel="stylesheet"', 1)
-    ahead = b"".join(b'<link rel="modulepreload" href="'+place+b"/"+name.encode()+b'">\n' for name in modules(code()))
+    ahead = b"".join(b'<link rel="modulepreload" href="'+place+b"/"+name.encode()+b'">\n' for name in modules(mark))
     return page.replace(b'<script type="module"', ahead+b'<script type="module"', 1)
 
 
@@ -146,6 +160,15 @@ def references(cfg):
 
 
 def api(store, cfg, actor, method, path, body):
+    if path == "/api/cloud":
+        from . import cloud
+        require(method == "POST" and cloud.installed(store) and actor in cfg["owners"])
+        try:
+            return cloud.action(body)
+        except cloud.Stop as exc:
+            return {"fault": str(exc) if str(exc) in cloud.ERRORS else "settings"}
+        except Exception:
+            return {"fault": "settings"}
     if path.startswith("/api/ultra/"):
         from . import ultra
         return ultra.route(store, cfg, actor, method, path, body)
@@ -155,9 +178,9 @@ def api(store, cfg, actor, method, path, body):
         if method == "POST":
             return usage.limit_by_hand(store,body) if "account" in body else usage.manual(store,body)
     if path == "/api/engine":
-        require(method == "POST" and set(body) == {"space", "model", "effort"} and
+        require(method == "POST" and set(body) - {"seen"} == {"space", "model", "effort"} and
                 all(isinstance(v, str) for v in body.values()))
-        return engines.save(store, actor, body["space"], body["model"], body["effort"])
+        return engines.save(store, actor, body["space"], body["model"], body["effort"], body.get("seen"))
     if path == "/api/look":
         return look.route(store, actor, method, body)
     if path == "/api/plugins" and method == "GET":
@@ -179,10 +202,12 @@ def api(store, cfg, actor, method, path, body):
         return client.installer(store)
     if path.startswith("/api/brief/"):
         from . import briefs
-        return briefs.route(store, cfg, method, path)
+        with store.db():
+            return briefs.route(store, cfg, method, path)
     if path == "/api/contexts":
         if method == "GET":
-            return contexts.listing(store)
+            with store.db():
+                return contexts.listing(store)
         if method == "POST":
             require(set(body) == {"space", "role", "provider", "size"})
             return contexts.save(store, actor, body["space"], body["role"], body["provider"], body["size"])
@@ -244,7 +269,7 @@ def api(store, cfg, actor, method, path, body):
                 require("archived" not in body or isinstance(body["archived"], bool))
                 return store.save(actor, fields, number=number, version=body.get("version"), archive=body.get("archived"))
         if kind == "requests" and method == "PATCH":
-            store.request_status(number, body.get("status"))
+            store.request_status(number, body.get("status"), body.get("seen"))
             return {}
     raise Problem(404, "There is nothing at this address")
 
@@ -284,7 +309,7 @@ def blocks(content, size=256*1024):
 
 
 def accepts_gzip(header):
-    offers = [part.replace(" ", "").lower().split(";") for part in header.split(",")]
+    offers = [part.replace(" ", "").replace("\t", "").lower().split(";") for part in header.split(",")]
     return any(name == "gzip" and not re.fullmatch(r"q=0(\.0*)?", "".join(rest)) for name, *rest in offers)
 
 
@@ -446,9 +471,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, (STATIC/"img/bg"/(wallpaper[1]+".webp")).read_bytes(), "image/webp")
                 return
             # The owner's own ones lie beside the database.
-            if self.command == "GET" and wallpaper and wallpaper[1].startswith("own-") and (file := wallpapers.file(self.server.store, wallpaper[1])):
+            if self.command == "GET" and wallpaper and wallpaper[1].startswith("own-") and (data := wallpapers.file(self.server.store, wallpaper[1])):
                 self.cacheable = marked
-                self.reply(200, file.read_bytes(), "image/webp")
+                self.reply(200, data, "image/webp")
                 return
             # The drawn movements of the helper. Each file carries the time of its last change, so a browser may keep it.
             if self.command == "GET" and path == "/img/pet/pet.json":
@@ -472,7 +497,9 @@ class Handler(BaseHTTPRequestHandler):
             picture = re.fullmatch(r"/pictures/([a-z0-9-]{1,24})/([a-z0-9-]{1,40})/([0-9]{1,2})-([0-9]{1,2})(/small)?", path)
             if self.command == "GET" and picture:
                 space, ident, row, column, small = picture.groups()
-                mime, data = pictures.image(self.server.store, self.server.cfg, space, ident, int(row), int(column), bool(small))
+                query = urlsplit(self.path).query
+                tag = query[2:] if query.startswith("v=") else None
+                mime, data = pictures.image(self.server.store, self.server.cfg, space, ident, int(row), int(column), bool(small), tag)
                 self.cacheable = True
                 self.reply(200, data, mime)
                 return

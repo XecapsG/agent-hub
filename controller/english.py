@@ -6,6 +6,7 @@ here; the page keeps both versions, so the owner can take the Chinese back. Noth
 """
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
 from functools import partial
 import json
 import os
@@ -34,9 +35,12 @@ ADDRESS = "https://api.deepseek.com/chat/completions"
 HAN = re.compile(r"[\u3400-\u9fff]")
 # What has to arrive as it is: the name of a picture, report or task the owner looks at, with the rest of its line that the page wrote up to the colon (a version,
 # or parts with a dot between), addresses, code, a [[1]] of the owner's own, and the line that prompt() may add.
-KEEP = re.compile(r"(?:(?:Picture|Report|Task) “[^”\n]*”|(?:\u770b\u56fe|\u6c47\u62a5|\u4efb\u52a1)\u300c[^\u300d\n]*\u300d)(?:[^:\uff1a\n\u3400-\u9fff]{0,120}[:\uff1a]|[^:\uff1a\n]{0,120} · [^:\uff1a\n]{0,120}[:\uff1a])?|https?://[^\s\u3000-\u9fff\uff00-\uffef]+|`[^`\n]+`|\[\[\d+\]\]|\(Original words: [^\n]*\)(?=\n|\Z)")
+INLINE_CODE = r"``[^`\n]+(?:`[^`\n]+)*``|`[^`\n]+`"
+KEEP = re.compile(INLINE_CODE+r"|(?:(?:Picture|Report|Task) “[^”\n]*”|(?:\u770b\u56fe|\u6c47\u62a5|\u4efb\u52a1)\u300c[^\u300d\n]*\u300d)(?:[^:\uff1a\n\u3400-\u9fff]{0,120}[:\uff1a]|[^:\uff1a\n]{0,120} · [^:\uff1a\n]{0,120}[:\uff1a])?|https?://[^\s\u3000-\u9fff\uff00-\uffef]+|\[\[\d+\]\]|\(Original words: [^\n]*\)(?=\n|\Z)")
 MARK = re.compile(r"\[\[(\d+)\]\]")
-FENCE = re.compile(r"```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)", re.S)  # A block of code.
+# After the first line only a fence on its own line closes the block.
+FENCE = re.compile(r"(?P<ticks>`{3,}+)(?:[^\n]*?(?P=ticks)`*|.*?(?:\n[ \t]*(?P=ticks)`*(?=[ \t]*\r?(?:\n|\Z))|\Z))"
+                   r"|(?P<waves>~{3,}+)(?:[^\n]*?(?P=waves)~*|.*?(?:\n[ \t]*(?P=waves)~*(?=[ \t]*\r?(?:\n|\Z))|\Z))", re.S)
 ITEM = re.compile(r" *(?:[-*+\u2022]|\d+[.)])\s+(?=\S)")  # The beginning of a list item, up to its words.
 NAMES = ", ".join(dict.fromkeys((BRAND, "Agent Hub", *(t.title for t in BUILT_IN.values() if t.kind == "controller" and t.title.isascii()))))
 TERMS = SETTINGS["terms"]  # How words of this Hub are called in English, for instance the names of its pages.
@@ -71,13 +75,13 @@ WORDY = re.compile(r"[\u5341\u767e\u5343\u4e07\u4ebf\u534a\u6298\u6210\u523b]|\b
 # What somebody corrects at once is left out of the English, and rightly so. The correction follows a break: "8080 is wrong" is none.
 SLIP = re.compile(r"[^\uff0c\u3002\uff1b,;…\n]{0,80}(?:[\uff0c\u3002\uff1b,;…—]+\s*[\u554a\u54e6\u5443\u55ef\u8bf6\u54ce]?|[\u554a\u54e6\u5443\u55ef\u8bf6\u54ce])(?:\u4e0d\u5bf9(?![\u7684\u52b2\u79f0\u5e94\u9f50])|\u8bf4\u9519|\u6211\u8bf4\u9519|\u53e3\u8bef|\u5e94\u8be5\u662f|(?:no,|no wait|sorry|I mean|wait,))", re.I)
 # Money: signs and words that are surely a currency, and those that may be one (\u5757 also counts boards).
-COINS = {"dollar": (r"\$(?=\s?\d)|\bdollars?\b|\bUSD\b|\u7f8e[\u5143\u91d1]", r"\d ?\u5200|[\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341\u767e\u5343\u4e07\u51e0] ?\u5200|\bbucks?\b"),
-         "yuan": (r"\b(?:yuan|RMB|CNY|kuai)\b|\u4eba\u6c11\u5e01|[\d\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341\u767e\u5343\u4e07\u4ebf\u51e0] ?\u5143(?![\u7d20\u6570\u4ef6\u5668\u7ec4\u5e74])", r"[¥\uffe5\u5757\u6bdb]"),
-         "euro": (r"€|\beuros?\b|\bEUR\b|\u6b27\u5143", r"\u6b27"), "pound": (r"£|\bGBP\b|\u82f1\u9551", r"\bpounds?\b|\u9551"), "yen": (r"\bJPY\b|\byen\b|\u65e5[\u5143\u5706]", r"[¥\uffe5]")}
+COINS = {"dollar": (r"\$(?=\s?\d)|\bdollars?\b|(?<![a-z_])USD(?![a-z_])|\u7f8e[\u5143\u91d1]", r"\d ?\u5200|[\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341\u767e\u5343\u4e07\u51e0] ?\u5200|\bbucks?\b"),
+         "yuan": (r"\b(?:yuan|kuai)\b|(?<![a-z_])(?:RMB|CNY)(?![a-z_])|\u4eba\u6c11\u5e01|[\d\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341\u767e\u5343\u4e07\u4ebf\u51e0] ?\u5143(?![\u7d20\u6570\u4ef6\u5668\u7ec4\u5e74])", r"[¥\uffe5\u5757\u6bdb]"),
+         "euro": (r"€|\beuros?\b|(?<![a-z_])EUR(?![a-z_])|\u6b27\u5143", r"\u6b27"), "pound": (r"£|(?<![a-z_])GBP(?![a-z_])|\u82f1\u9551", r"\bpounds?\b|\u9551"), "yen": (r"(?<![a-z_])JPY(?![a-z_])|\byen\b|\u65e5[\u5143\u5706]", r"[¥\uffe5]")}
 # Denials and conditions. First what surely is one, then everything that may stand for it in the other language.
 CAME = re.compile(r"\u4e0d[\u8981\u4f1a\u80fd\u53ef\u8bb8]|\u6ca1\u6709|\u52ff|\u7981\u6b62")  # What came in: a Chinese text says \u4e0d\u7a33\u5b9a for "flaky" as well.
 DENIED = {"zh": (re.compile(r"(?<![\u5dee\u8981])\u4e0d(?![\u8fc7\u540c\u65ad\u5c11\u4e45\u4ec5\u4f46\u7ba1\u7136\u9519\u6b62\u5bf9\u8d85\u591a]|[\u8981\u80fd\u53ef]\u8d85\u8fc7)|\u6ca1(?!\u95ee\u9898|\u4e8b)|(?<![\u7279\u5206\u7ea7\u533a\u4e2a\u7c7b])\u522b(?![\u7684\u4eba\u5904\u540d\u5885])|\u52ff|\u7981\u6b62|\u672a(?!\u6765)"), re.compile(r"[\u4e0d\u6ca1\u522b\u52ff\u672a\u65e0\u975e\u514d\u505c\u5426]|\u7981\u6b62|\u62d2\u7edd|\u53d6\u6d88|\u53ea|\u5931\u8d25|\u7b97\u4e86")),
-          "en": (re.compile(r"\b(?:not|never|cannot|nothing|nobody|none)\b|n['’]t\b", re.I),
+          "en": (re.compile(r"\b(?:not|never|cannot|nothing|nobody|none)\b|\bno (?=[a-z]+ (?:was|were|is|are)\b)|n['’]t\b", re.I),
                  re.compile(r"\b(?:no|not|never|none|nothing|nobody|neither|nor|without|cannot|unable|fail\w*|avoid|stop|skip|leave|alone|hold|instead|rather|only|hard|wrong|un(?!der|it|ion|ique|til\b)\w+|in(?:correct|valid|complete|active)\w*|before|yet|cancel|forget|other than|dis(?:able|connect|agree)\w*|miss\w*|rid|too \w+ to)\b|n['’]t\b", re.I))}
 ASKED = re.compile(r"(.)[\u4e0d\u6ca1]\1|\u6709\u6ca1\u6709|\u6ca1\u6709?(?=[\u554a\u5462]?[\uff1f?\uff0c,\u3002]|$)|\u662f\u5426")  # "Is it ready?" holds no denial.
 IFS = {pair: [(re.compile(a, re.I), re.compile(b, re.I)) for a, b in rows] for pair, rows in {
@@ -162,14 +166,68 @@ def request(text, wait, ask=ASK, name="DeepSeek"):
 
 
 def by_claude(text, wait, polish=False):
-    line = [str(providers.place("claude")), "--print", "--model", SPARE, "--output-format", "json", "--tools", "", "--safe-mode", "--no-session-persistence", "--system-prompt", POLISH if polish else ASK]
-    RUN.mkdir(mode=0o700, parents=True, exist_ok=True)
-    done = subprocess.run(line, input=text, capture_output=True, text=True, timeout=wait, cwd=RUN, check=True, env={**os.environ, "DISABLE_AUTOUPDATER": "1"})
+    return claude_translation(text, wait, POLISH if polish else ASK, RUN)
+
+
+def claude_translation(text, wait, instruction, directory):
+    line = [str(providers.place("claude")), "--print", "--model", SPARE, "--output-format", "json", "--tools", "", "--safe-mode", "--no-session-persistence", "--system-prompt", instruction]
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    done = subprocess.run(line, input=text, capture_output=True, text=True, timeout=wait, cwd=directory, check=True, env={**os.environ, "DISABLE_AUTOUPDATER": "1"})
     answer = json.loads(done.stdout)
     if answer.get("is_error") or answer.get("subtype") != "success":
         raise ValueError("no answer")
     used = answer.get("usage", {})
     return answer["result"], (used.get("cache_read_input_tokens", 0), used.get("input_tokens", 0)+used.get("cache_creation_input_tokens", 0), used.get("output_tokens", 0))
+
+
+# Compare the unit attached to each number. A correct list of digits can still
+# turn a delay of seconds into hours, or trade two delays.
+MEASURES = (
+    r"\u6beb\u79d2|milliseconds?|ms", r"\u79d2\u949f?|seconds?|secs?|s", r"\u5206\u949f|minutes?|mins?",
+    r"\u5c0f\u65f6|hours?|hrs?|h", r"\u5929|days?", r"\u5468|weeks?", r"[%\uff05]|percent",
+    r"kb", r"mb", r"gb", r"tb",
+)
+UNIT = re.compile(r"(?<!\d)(\d++(?:\.\d++)?)\s*+(?:-\s*+)?(?:"+"|".join(f"({u})" for u in MEASURES)+r")(?![a-z])", re.I)
+
+
+def measures(text):
+    text = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", text)
+    return Counter((Decimal(m[1]), m.lastindex) for m in UNIT.finditer(text))
+
+
+def changed(zh, en, to_english):
+    """Clear changes that must not survive as a fallback. Both texts still have marks for code."""
+    if MARK.findall(zh) != MARK.findall(en):
+        return True
+    zh, en = (MARK.sub(" ", t) for t in (zh, en))
+    if to_english:
+        zh = SLIP.sub("", zh)
+    if to_english and zh.endswith(("?", "\uff1f")) and not re.search(r"\?|\b(?:can|could|would|should|may) (?:i|you|we)\b", en, re.I):
+        return True
+    if not to_english and en.endswith("?") and re.match(r"(?:can|could|would|should|may|is|are|do|does|did|will|why|what|where|when|how|who)\b", en, re.I):
+        if not re.search(r"[?\uff1f]|\u5417|\u5462|\u662f\u5426|\u80fd\u4e0d\u80fd|\u4e3a\u4f55|\u4e3a\u4ec0\u4e48|\u600e\u4e48|\u54ea\u91cc|\u54ea\u513f|\u4f55\u65f6|\u4ec0\u4e48", zh):
+            return True
+    # "Stop", "skip" and "only" alone cannot carry "do not stop/skip/only".
+    if re.search(r"(?<!\u8981)\u4e0d\u8981(?!\u8d85\u8fc7)|\u7981\u6b62|\u8bf7\u52ff|(?:^|[\uff0c\u3002\u8bf7])\u522b(?![\u7684\u4eba\u5904\u540d])", zh) and not re.search(
+            r"\b(?:no|not|never|cannot|avoid|without|leave|keep|hold|wait|refrain|forbid\w*|prohibit\w*|instead|alone|at most|up to)\b|n['\u2019]t\b", en, re.I):
+        return True
+    if not to_english and not re.search(r"[\u4e0d\u6ca1\u522b\u52ff\u7981\u65e0\u672a]|\u4fdd\u6301|\u7ee7\u7eed", zh):
+        if any(DENIED["en"][1].match(en, m.end()) for m in re.finditer(r"(?:\b(?:not|never|cannot)|n['\u2019]t) +", en, re.I)):
+            return True
+    # Require a clear source cue, allow a wider range of paraphrases in the translation.
+    for chinese, english, also_zh, also_en in (
+        (r"\u81f3\u5c11|\u6700\u5c11|\u4e0d\u5c11\u4e8e|\u4e0d\u4f4e\u4e8e", r"\b(?:at least|no (?:less|fewer) than)\b", r"\u8d77|\u4ee5\u4e0a|\u4e0b\u9650|\u2265", r"minimum|or more|\u2265"),
+        (r"\u6700\u591a|\u81f3\u591a|\u4e0d\u8d85\u8fc7|\u4e0d\u5f97\u8d85\u8fc7", r"\b(?:at most|no more than)\b|\bup to (?=[$\xa3\u20ac]?\d)", r"\u4e0a\u9650|\u4ee5\u5185|\u4ee5\u4e0b|\u4e0d\u591a\u4e8e|\u2264", r"up to|maximum|or less|or fewer|not exceed|limit|\bcap|\u2264"),
+        (r"(?:^|[\uff0c\u3002\s])\u9664\u4e86|\u9664\u5916", r"\b(?:except|excluding)\b", r"\u4e4b\u5916|\u4ee5\u5916|\u4e0d\u542b|\u4e0d\u5305\u62ec", r"apart from|other than|besides|\bbut\b|outside|in addition"),
+        (r"(?<!\u4e0d)\u4ec5(?!\u4ec5)|(?<![\d\u4e00\u4e0d])\u53ea(?!\u8981|\u597d|\u80fd|\u6709|\u662f|\u4e0d\u8fc7)", r"\b(?:only(?! if)|solely|exclusively)\b", r"\u53ea|\u4ec5|\u9650|\u72ec", r"\bjust\b|alone|nothing else"),
+    ):
+        if to_english:
+            if re.search(chinese, zh) and not re.search(english+"|"+also_en, en, re.I):
+                return True
+        elif re.search(english, en, re.I) and not re.search(chinese+"|"+also_zh, zh):
+            return True
+    a, b = measures(zh), measures(en)
+    return bool({n for n, _ in a-b} & {n for n, _ in b-a})
 
 
 def whole(said, kept, answer):
@@ -183,14 +241,27 @@ def whole(said, kept, answer):
     size, spoken = len(MARK.sub("", answer)), len(HAN.findall(said))
     if not spoken:  # English that was polished: about as long as before.
         return (text, not HAN.search(rest)) if .25*len(said) <= size <= 1.6*len(said)+20 else None
+    if changed(said, answer, True):
+        return None
     left, open_ = len(HAN.findall(rest)), len(HAN.findall(QUOTED.sub("", rest)))  # Words in quotes are spoken of.
     return (text, not open_) if open_ <= .2*spoken+4 and left <= .5*spoken+4 and size >= .5*spoken else None
+
+
+def amount(m):
+    return round(float(m[1])*UNITS.get(m[2], 1), 6) if m[1].count(".") < 2 else None
 
 
 def figures(text):
     """Every number of a text as it is written and, unless it is a version such as 5.6.1, what it amounts to."""
     text = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", text)
-    return [(m[1], round(float(m[1])*UNITS.get(m[2], 1), 6) if m[1].count(".") < 2 else None) for m in FIGURE.finditer(text)]
+    return [(m[1], amount(m)) for m in FIGURE.finditer(text)]
+
+
+def negatives(text):
+    """Signed amounts. A dash inside a date, range or model name is not a minus."""
+    text = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", text)
+    return Counter(value for m in re.finditer(r"(?<![0-9a-zA-Z_])(?:[-−\u8d1f]|\b(?:minus|negative) +)[$€£¥\uffe5]?", text, re.I)
+                   if (number := FIGURE.match(text, m.end())) and (value := amount(number)) is not None)
 
 
 def names(text):
@@ -255,11 +326,16 @@ def lacks(said, english, whole=True, polish=False):
     if any(name not in small for name in names(said)) or whole and SAME.search(english):
         return True
     (sure, _), (_, may), (new, now) = coins(said), coins(all_), coins(english)
+    if whole and negatives(said) != negatives(english):
+        return True
     if sure-now or (whole or may) and new-may or whole and (added(all_, english) or turned_round(said, english, polish=polish)):
         return True
-    written, worth = {n for n, _ in found}, {v for _, v in found}
+    versions = {n for n, v in found if v is None}
+    worth = {v for _, v in found if v is not None}
     for number, value in figures(said):
-        if number in written or value in worth or value in SPELT and re.search(rf"\b(?:{SPELT[value]})\b", small) or value == 1 and ONE.search(said) and re.search(r"\ban?\b", small):
+        if number in versions or value in worth:
+            continue
+        if value in SPELT and re.search(rf"\b(?:{SPELT[value]})\b", small) or value == 1 and ONE.search(said) and re.search(r"\ban?\b", small):
             continue
         if value and value <= 12 and re.search(rf"(?<![\d.]){number} ?\u6708", said) and re.search(rf"\b{MONTHS[int(value)-1]}", english):
             continue

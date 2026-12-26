@@ -173,7 +173,9 @@ which does not allow commercial use. The page is in English, and one click in th
 
 ### On the phone
 
-It is the same page with everything in it. A device signs in once, by link, QR code or a short code, and stays signed in until you remove it.
+First set up [private access](docs/security.md#ways-to-reach-the-hub). On a phone, `127.0.0.1` means the phone itself.
+Run `bin/hub login` on the server and use the link, QR code or short code in your phone browser. Each browser signs in separately.
+After 400 days without a visit, or if you clear the browser data, sign in again.
 Without a network the page says so, and a message goes out by itself once the network is back. The menu has a switch for reading in bright light.
 
 <p align="center">
@@ -188,12 +190,12 @@ Without a network the page says so, and a message goes out by itself once the ne
 bin/hub setup
 ```
 
-It looks at the computer, asks for your name, the language and the folder of your projects, helps you to sign in to each AI, makes the first
-project, starts everything and prints the link that lets your browser in. It asks before each change and shows what it will write. It installs
-nothing and needs no administrator. Stop it whenever you like: the next run does what is still missing.
+Setup asks for your language, name, projects folder and page address, and offers to sign you in to the AI programs you installed.
+**Only Claude can run chats.** If setup skips the first project, install Claude Code, sign in and run `bin/hub setup` again.
+It asks before it writes settings or starts services, and installs no packages. Without systemd, run each command it prints in a separate terminal.
+Stop with Ctrl+C whenever you like and run it again to go on. Once the page is running, open the sign-in link. `bin/hub login` prints a fresh one.
 
-[docs/setup.md](docs/setup.md) has the same way by hand, and what to do without systemd.
-
+[The setup guide](docs/setup.md) covers the first chat, the first task, the same way by hand and running without systemd.
 **This part is new.** It has been tried from start to end with stand-ins for the AI programs and for systemd, not yet on a second server with
 real accounts. The demo needs none of it.
 
@@ -201,18 +203,11 @@ real accounts. The demo needs none of it.
 
 The Hub brings no AI and sells none. It uses the accounts that you sign in to on your server, under the terms and at the costs of each provider.
 
-| | In the Hub | Sign in with |
-|---|---|---|
-| Claude | **runs the chats**, so connect it first | `claude auth login` |
-| Codex | helps, and can stand in for Claude | `codex login --device-auth` |
-| Gemini | helps | `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy login --no-browser` |
-| Grok | helps | `grok login --device-auth` |
-| DeepSeek | helps, paid by use | `bin/hub setup deepseek` |
+Connect Claude first to run your chats. See [the provider table](docs/providers.md) for roles, install pages and sign-in commands.
 
 You install the program of each AI from its official page and sign in to it yourself, in the terminal or in your browser. `bin/hub setup` starts
 these sign-ins for you, `bin/hub setup claude` only one of them. The page shows the state of each account under Settings → AI accounts. The Hub never
 sees a password, a code or a token of these programs. Only the DeepSeek key is typed into setup, which keeps it in a file that only you can read.
-[docs/providers.md](docs/providers.md) has the official install pages and says how to add another provider.
 
 ### Before you start a chat
 
@@ -247,8 +242,8 @@ The page shows the temperatures and fans that Linux reports. To choose which, an
  one process per chat                 in the folder of the project
 ```
 
-- The server uses only the Python standard library. One SQLite file, `data/hub.sqlite3`, holds everything except your attachments and your own wallpapers.
-  These lie beside it, and so do the daily copies of the database, in `data/backups`.
+- The server uses only the Python standard library. One SQLite file, `data/hub.sqlite3`, holds chats, plans and reports.
+  Back up the whole data folder for attachments, wallpapers and daily database copies. Keep settings and project folders too.
 - The page is plain HTML, CSS and JavaScript. There is no build step, and nothing is loaded from other sites.
 - The page and the chats are separate processes. You can restart the page while the AIs go on working.
 - Each project keeps its own task board, `agents/board.json` in its folder (`agents` is `slug` in the settings). The page reads it and never writes to it.

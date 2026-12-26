@@ -402,7 +402,8 @@ class UltraAccessibilityTests(unittest.TestCase):
         chat_js = (STATIC/"chat.js").read_text()
         toast_src = slice_between(ultra_js, "const LONG_AWAY=300000;\n", "\n// A field takes only")
         presence_src = slice_between(chat_js, "function presence(){", '\ndocument.addEventListener("workstatus",presence);')
-        hold_src = slice_between(chat_js, "function hold(tries,sent=false){", '\n$(".chat-back").onclick=')
+        forgo_src = slice_between(chat_js, "function forgo(){", "\n$(")
+        hold_src = slice_between(chat_js, "function hold(tries,sent=false){", "\n  if(gone && !stale")
         script = FAKE_DOM + f"""
         const document = makeDoc(
           '<dialog id="sheet"><div id="problem" role="alert"></div></dialog>' +
@@ -454,11 +455,12 @@ class UltraAccessibilityTests(unittest.TestCase):
         flushAll();
         const liveCleared = $("#toastLive").textContent;
 
-        const ai = true, target = "a1", TRIES = 3, offline = "offline";
+        const ai = true, target = "a1", TRIES = 3, expectedTurn = "", offline = "offline";
         let ticket = "t1", linkState = {{there: false, link: "offline"}}, later = null;
         const linkFor = () => linkState, away = () => ai && !linkFor(target).there;
         const knows = () => true, written = () => "draft", hint = () => {{}};
         {presence_src}
+        {forgo_src}
         {hold_src}
         presence();
         const awayText = $(".chat-away").textContent;
@@ -531,6 +533,7 @@ class UltraAccessibilityTests(unittest.TestCase):
           p2: {{prefs: {{pins: [], hidden: {{}}, tools: []}}, rows: [], pictures: {{id: "pic2", title: "Two pic", at: 1, fresh: false, away: false}}, at: 1}}
         }};
         const onDesk = s => store[s]?.pictures && !store[s].pictures.away;
+        const onShelf = () => true, pagesOf = () => [];
         const all = () => scopes.flatMap(s => store[s]?.rows || []);
         const offline = {{}}, temps = new Map(), agents = new Map(), unfolded = new Set();
         const agentsOf = () => [], agentFace = () => "", agentText = () => "", chatFace = () => "";
@@ -844,7 +847,7 @@ class UltraAccessibilityTests(unittest.TestCase):
         const languagePanel = () => {{ const s = document.createElement("section"); s.id = "language"; return s; }};
         const looksPanel = () => document.createElement("section");
         const pluginsPanel = () => document.createElement("section");
-        const devicesRow = () => [], desktopRow = () => [], settle = async () => true, route = () => {{}};
+        const devicesRow = () => [], cloudRow = () => [], desktopRow = () => [], settle = async () => true, route = () => {{}};
         const release = async t => {{ t.archived = t.closed = true; t.status = "Ended"; }};
         const report = err => {{ $("#problem").textContent = err.message; }};
         let modalCalls = 0, resumePrefs = null;

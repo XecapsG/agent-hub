@@ -176,6 +176,8 @@ def write(path, text, mode=0o644):
     try:
         with os.fdopen(fd, "w") as out:
             out.write(text)
+            out.flush()
+            os.fsync(out.fileno())
         os.chmod(draft, mode)
         os.replace(draft, path)
     except BaseException:
@@ -213,7 +215,10 @@ def a_name(text):
 
 
 def a_folder(text):
-    path = Path(text).expanduser()
+    try:
+        path = Path(text).expanduser()
+    except RuntimeError:
+        raise ValueError("Unknown home folder. Use a full path or ~/projects.") from None
     if not path.is_absolute() or not path.is_dir():
         raise ValueError("There is no such folder. Write the whole path, such as ~/projects.")
     path = path.resolve()
@@ -225,13 +230,22 @@ def a_folder(text):
 
 
 def an_address(text):
-    config.listen(text.rstrip("/"), ["me"])
+    local = config.listen(text.rstrip("/"), ["me"])
+    if local and not free(port := int(local.split(":")[1])):
+        raise ValueError(f"Port {port} is unavailable. Choose another port.")
     return text.rstrip("/")
+
+
+def checked_settings():
+    data = given()
+    if data.get("address") and (data.get("sign_in") or "device") == "device":
+        config.listen(str(data["address"]), data.get("owners") or ["me"])
+    return data
 
 
 def settings():
     head(2, "Settings (config/hub.json)")
-    data = given()
+    data = checked_settings()
     before = dict(data)
     if data.get("page") in ("en", "zh"):
         config.spoken = data["page"]
@@ -318,6 +332,9 @@ def sign_in(row, program):
     line = accounts.command(row, program)
     if not yes(f"Sign in to {row.called} now? This runs {line}", row.role == providers.CONTROLLER):
         say("     "+"You can run it later: "+line)
+        if program.parent == Path.home()/".local/bin" and shutil.which(program.name) != str(program):
+            full = line.replace(program.name+" ", "~/.local/bin/"+program.name+" ", 1)
+            say("     "+"To use the copy checked here, run: "+full)
         return
     say()
     try:
@@ -432,6 +449,12 @@ def new_project(store, cfg):
         if not folder:
             say("   "+"Type one of the names above, or a new name.")
             continue
+        if folder not in there:
+            try:
+                workspaces.check_new_folder(folder)
+            except Problem as exc:
+                say("   "+translated(str(exc)))
+                continue
         title = ask("Its name on the page", re.sub(r"[\W_]+", " ", folder).strip().title()[:16].strip())
         purpose = ask("What is it for? One sentence (Enter: you say so in the first message)")
         base = workspaces.at(cfg, folder)
@@ -502,7 +525,8 @@ def units():
             return None
         for path, text in new.items():
             write(path, text)
-        workspaces.systemctl("daemon-reload")
+        if workspaces.systemctl("daemon-reload"):
+            raise Stop("Service files written. Run systemctl --user daemon-reload. Once it succeeds, run bin/hub setup again.")
         say("   ✓ "+"written")
     return page
 
@@ -563,14 +587,14 @@ def by_hand(store, cfg, chats, unfinished):
 
 
 def begin(store, cfg, services, ready, outside=False):
-    """The project, the services and the chats."""
+    """Return whether to offer sign-in after starting or showing manual steps."""
     from hub.store import Problem
     from hub.targets import BUILT_IN, TARGETS
     from . import seat, workspaces
     head(4, "Your first project")
     if not ready:
         say("   – "+("Skipped for now: link Claude into ~/.local/bin so the services find it, then run bin/hub setup again." if outside else
-                     "Skipped for now: only Claude can run a chat today. Install it and sign in, then run bin/hub setup again."))
+                     "Skipped for now: only Claude can be the controller today. Install it and sign in, then run bin/hub setup again."))
     elif not controllers() and not begun(store):
         new_project(store, cfg)
     rows, chats, unfinished = begun(store), [], []
@@ -595,28 +619,34 @@ def begin(store, cfg, services, ready, outside=False):
                 raise Stop(translated(str(exc))) from None
         else:
             say("   ✓ "+"everything is running")
-        return
+        return True
     page = units()
     if not page:
         say("   – "+"Not written, so nothing was started.")
-        return
+        return False
     down = workspaces.systemctl("is-active", "--quiet", page) != 0
     names = ([page] if down else [])+[workspaces.unit(ident) for ident in [*chats, *(row["id"] for row in unfinished)]]
     if not names:
         say("   ✓ "+"everything is running")
-        return
+        return True
     if ready:
         rules(store, chats, unfinished)
-    say("   "+"This starts them, now and whenever this computer starts: "+", ".join(names))
+    say("   "+"Start now and when you sign in (at boot if lingering is on): "+", ".join(names))
     if not yes("Start?"):
         say("   – "+"Not started. Run bin/hub setup again when you want to.")
-        return
+        return not down
     if down:
+        where = endpoint(page, cfg["address"])
+        local = re.fullmatch(r"http://127\.0\.0\.1:([0-9]+)", where)
+        if local and not free(int(local[1])):
+            if where != cfg["address"]:
+                raise Stop(f"Port {local[1]} is unavailable. Check --tcp in {page} and the proxy settings.")
+            raise Stop(f"Port {local[1]} is unavailable. Choose another port in config/hub.json and run bin/hub setup again.")
         why = f"journalctl --user -u {page} -n 20"
         workspaces.systemctl("reset-failed", page)
         if workspaces.systemctl("enable", "--now", page):
             raise Stop(f"{page} did not start. The reason: "+why)
-        where, limit = endpoint(page, cfg["address"]), time.monotonic()+20
+        limit = time.monotonic()+20
         while not answers(where):
             if time.monotonic() > limit:
                 raise Stop(f"{page} started, but the page does not answer. The reason: "+why)
@@ -631,6 +661,7 @@ def begin(store, cfg, services, ready, outside=False):
             say("   ✓ "+f"the chat of {row['title']} is waiting for you")
     except Problem as exc:
         raise Stop(translated(str(exc))) from None
+    return True
 
 
 def entrance(store, cfg):
@@ -655,7 +686,7 @@ def entrance(store, cfg):
 
 def check():
     """What is there and what is missing. Asks nothing and changes nothing."""
-    data = given()
+    data = checked_settings()
     if data.get("page") in ("en", "zh"):
         config.spoken = data["page"]
     services = computer()
@@ -697,12 +728,15 @@ def main(argv=None):
         lead = [found[row.id] for row in providers.PROVIDERS if row.role == providers.CONTROLLER]
         ready = any(stand in ("ready", "unknown") for stand in lead)
         store, cfg = opened()
-        begin(store, cfg, services, ready, outside=not ready and "outside" in lead)
-        entrance(store, cfg)
+        if begin(store, cfg, services, ready, outside=not ready and "outside" in lead):
+            entrance(store, cfg)
         return 0
     except (KeyboardInterrupt, EOFError):
         say("\n"+"Stopped. What is done stays. Run bin/hub setup again to go on.")
         return 130
+    except subprocess.TimeoutExpired:
+        say("Timed out. Check systemctl --user status before running bin/hub setup again.")
+        return 1
     except (Stop, ValueError) as exc:
         say("\n"+str(exc))
         return 1

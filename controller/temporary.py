@@ -93,7 +93,11 @@ class PipeClient:
         self.serial, self.capture = 0, False
         self.pending = deque(maxlen=1024)
         self.lines = queue.Queue()
-        threading.Thread(target=self._read, daemon=True).start()
+        try:
+            threading.Thread(target=self._read, daemon=True).start()
+        except RuntimeError:
+            self.close()
+            raise
 
     def _read(self):
         try:
@@ -190,8 +194,9 @@ def _spawn(fn, *args, **kwargs):
     global _spawner_queue
     with _spawner_lock:
         if _spawner_queue is None:
-            _spawner_queue = queue.Queue()
-            threading.Thread(target=_spawn_loop, args=(_spawner_queue,), daemon=True).start()
+            inbox = queue.Queue()
+            threading.Thread(target=_spawn_loop, args=(inbox,), daemon=True).start()
+            _spawner_queue = inbox
         inbox = _spawner_queue
     done = queue.Queue(1)
     inbox.put((fn, args, kwargs, done))
@@ -332,13 +337,14 @@ class Consultations:
 
     def schedule(self):
         if self.timer is None and any((r.client and not r.uncertain) or r.dirty for r in self.rooms.values()):
-            self.timer = threading.Timer(min(60, self.timeout), self.sweep)
-            self.timer.daemon = True
-            self.timer.start()
+            timer = threading.Timer(min(60, self.timeout), self.sweep)
+            timer.daemon = True
+            timer.start()
+            self.timer = timer
 
     def start(self, room, target):
         if room.model not in self.available():
-            raise Problem(409, "The current subscription does not confirm this model. No other assistant was used.")
+            raise Problem(409, "This subscription does not confirm the model. No other helper was used.")
         try:
             servers = stand_in.connectors()
         except stand_in.Refused:
@@ -527,7 +533,7 @@ class Consultations:
             try:
                 if fresh:
                     if saved[0].claim_index(saved[1], saved[3]) is not None:
-                        raise Problem(409, "This quick question is already on record. No second assistant was started",
+                        raise Problem(409, "This quick question is already on record. No second helper started",
                                       uncertain=False, recorded=False)
                 else:
                     saved[0].cache_put(*saved[1:])
@@ -552,7 +558,7 @@ class Consultations:
         except Problem as exc:
             raise Problem(exc.status, str(exc), uncertain=room.uncertain, recorded=True) from None
         except (OSError, sqlite3.Error, subprocess.SubprocessError, TypeError, ValueError, KeyError, AttributeError):
-            raise Problem(503, "The connection or the result could not be confirmed. No other assistant was used. Please do not send it twice.",
+            raise Problem(503, "Could not confirm the connection or result. No other helper was used. Do not send again.",
                           uncertain=room.uncertain, recorded=True) from None
         finally:
             channel = None

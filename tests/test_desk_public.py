@@ -36,6 +36,9 @@ class DeskPermissionTests(unittest.TestCase):
             self.assertEqual(flag_values(cmd, flag), ["sid-1"])
             self.assertEqual(flag_values(cmd, "--permission-mode"), ["auto"])
             self.assertEqual(flag_values(cmd, "--permission-prompts"), ["none"])
+            role = cmd[cmd.index("--append-system-prompt")+1]
+            with self.subTest(known=known):
+                self.assertEqual([word for word in ("--meanwhile", "--link", "|WHO") if word not in role], [])
             disallowed = flag_values(cmd, "--disallowedTools")
             for tool in ADMIN:
                 self.assertIn(tool, disallowed)

@@ -3,6 +3,7 @@ import {readable,uploads} from "./uploads.js";
 
 // Build nodes from a narrow link grammar. Never evaluate chat HTML or load a remote image.
 function linkNode(label,raw){
+  if(!/^https?:\/\/[^/]/i.test(raw) || /[\\\x00-\x20\x7f]/.test(raw))return null;
   let url;
   try{url=new URL(raw);}catch{return null;}
   if(!/^https?:$/.test(url.protocol) || url.username || url.password)return null;
@@ -63,11 +64,15 @@ function inline(text,ctx){
   for(const match of text.matchAll(INLINE)){
     const [whole,ticks,code,label,dest,bold]=match;
     let node,size=whole.length;
-    if(ticks)node=element("code",code.trim());
+    if(ticks)node=element("code",code.startsWith(" ") && code.endsWith(" ") && code.trim()?code.slice(1,-1):code);
     else if(bold!==undefined)node=element("strong",inline(bold,ctx));
     else{
       let raw=dest||whole.replace(/[.,;:!?\]]+$/,"");
-      if(!dest && raw.endsWith(")") && !raw.includes("("))raw=raw.slice(0,-1);
+      if(!dest && raw.endsWith(")")){
+        let balance=0;
+        for(const c of raw)balance+=c==="("?1:c===")"?-1:0;
+        while(balance<0 && raw.endsWith(")")){raw=raw.slice(0,-1);balance++;}
+      }
       const file=ctx.files.find(f=>f.link===raw);
       // With or without the mark of a picture. A second link to the same file is only its name: one player cannot stand twice.
       node=!file?linkNode(label||raw,raw):file.play && ctx.thumbs?ctx.used.has(file.key)?document.createTextNode(label||file.name):ctx.thumbs.player(file,label):!file.image || !ctx.thumbs?attachment(file,ctx.open,label):
@@ -83,13 +88,13 @@ function inline(text,ctx){
   return result;
 }
 const ITEM=/^(\s*)([-*+•]|\d{1,3}[.)\u3001])\s+(.*)$/;
-const RULE=/^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+const RULE=/^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?$/;
 function cellsOf(line){
   // A bar inside code or after a backslash is text.
   const cells=[""];
-  let code=false;
-  for(const part of line.trim().replace(/^\|/,"").replace(/(^|[^\\])\|$/,"$1").split(/(\\\||`|\|)/)){
-    if(part==="`")code=!code;
+  let code="";
+  for(const part of line.trim().replace(/^\|/,"").replace(/(^|[^\\])\|$/,"$1").split(/(\\\||`+|\|)/)){
+    if(part.startsWith("`"))code=code===part?"":code||part;
     if(part==="|" && !code)cells.push("");
     else cells[cells.length-1]+=part==="\\|"?"|":part;
   }
@@ -122,7 +127,7 @@ export function richText(body,text,files,open,format=true,thumbs=null){
   const result=document.createDocumentFragment(),ctx={files,open,thumbs,used:new Set(),shown:[]};
   if(!format)result.append(words(inline(text,ctx)));
   else{
-    const lines=text.replace(/\r/g,"").split("\n");
+    const lines=text.replace(/\r\n?/g,"\n").split("\n");
     let plain=[];
     const alone=line=>onlyPictures(line.replace(ITEM,"$3"),ctx);
     const flush=()=>{
@@ -131,7 +136,7 @@ export function richText(body,text,files,open,format=true,thumbs=null){
       plain=[];
     };
     for(let i=0;i<lines.length;i++){
-      const line=lines[i],pictures=alone(line),fence=line.match(/^\s*(`{3,}|~{3,})/),head=line.match(/^\s{0,3}(#{1,6})\s+(.*?)\s*#*$/);
+      const line=lines[i],pictures=alone(line),fence=line.match(/^\s*(`{3,}(?=[^`]*$)|~{3,})/),head=line.match(/^\s{0,3}(#{1,6})\s+(.*)$/s);
       if(pictures){
         flush();
         // Lines of pictures that follow each other, with or without blank lines, make one row.
@@ -144,17 +149,22 @@ export function richText(body,text,files,open,format=true,thumbs=null){
       }else if(fence){
         flush();
         const code=[];
-        while(++i<lines.length && !lines[i].trim().startsWith(fence[1]))code.push(lines[i]);
+        while(++i<lines.length){
+          const end=lines[i].trim();
+          if(end.startsWith(fence[1]) && /^(`+|~+)$/.test(end))break;
+          code.push(lines[i]);
+        }
         result.append(element("pre",element("code",code.join("\n"))));
       }else if(head){
         flush();
-        result.append(element(head[1].length<3?"h3":"h4",words(inline(head[2],ctx))));
-      }else if(line.includes("|") && lines[i+1]?.includes("-") && RULE.test(lines[i+1]) && cellsOf(line).length>1){
+        result.append(element(head[1].length<3?"h3":"h4",words(inline(head[2].trimEnd().replace(/(\S)\s+#+$/,"$1"),ctx))));
+      }else if(line.includes("|") && lines[i+1]?.includes("-") && RULE.test(lines[i+1].trim()) && cellsOf(line).length>1){
         flush();
         const heads=cellsOf(line),rows=element("tbody");
         for(i++;lines[i+1]?.includes("|") && lines[i+1].trim();i++){
           const cells=cellsOf(lines[i+1]);
-          rows.append(element("tr",...heads.map((h,n)=>element("td",inline(cells[n]||"",ctx)))));
+          while(cells.length<heads.length)cells.push("");
+          rows.append(element("tr",...cells.map(cell=>element("td",inline(cell,ctx)))));
         }
         const box=element("div",element("table",element("thead",element("tr",...heads.map(h=>element("th",inline(h,ctx))))),rows));
         box.className="chat-table";
@@ -293,6 +303,7 @@ export function picker(form,zone,hint,controls,transfer,whom=tr`Controller`){
   const scale=form.querySelector(".review-scale"),mode=form.querySelector(".review-mode");
   const receipts=new Map();
   let items=[],loading=false,enabled=false,locked=true;
+  const restored=new WeakSet();
   const others=uploads(transfer,()=>render());
   let edge=512,raw=false;
   // `coming`: files that are being prepared. `later`: what came while nothing could be added. `gone`: names of what this browser did not
@@ -376,7 +387,6 @@ export function picker(form,zone,hint,controls,transfer,whom=tr`Controller`){
     // Small pictures go inside the message. Everything else, and any picture that does not fit, goes as a file.
     const spare=replace?[]:files.filter(f=>!RASTER.includes(f.type) || f.size>20*1024*1024);
     files=files.filter(f=>!spare.includes(f));
-    gone=gone.filter(g=>![...files,...spare].some(f=>f.name===g.name));
     loading=true;
     coming=[...files,...spare];
     controls();
@@ -416,6 +426,12 @@ export function picker(form,zone,hint,controls,transfer,whom=tr`Controller`){
       const note=!globalThis.crypto?.subtle?tr`This browser cannot check for duplicates.`:duplicates?tr`${duplicates} repeated ${many(duplicates,"picture was","pictures were")} merged.`:"";
       const problem=spare.length?others.add(spare):"";
       if(problem)refused=problem;
+      // Only a fresh pick can replace a missing file, once per file actually added.
+      if(!replace&&gone.length)for(const file of new Set(coming)){
+        if(restored.has(file)||!prepared.some(i=>i.file===file)&&!others.list().includes(file))continue;
+        const index=gone.findIndex(g=>g.name===file.name&&g.size===file.size);
+        if(index>=0)gone.splice(index,1);
+      }
       gone.push(...lost);
       if(lost.length)hint(tr`An attachment cannot be read. Add it again or remove it.`);
       else if(!items.length && !spare.length)hint(note,true);
@@ -486,6 +502,7 @@ export function picker(form,zone,hint,controls,transfer,whom=tr`Controller`){
     },
     restore(files,missing){
       awaited=[];
+      for(const file of files)restored.add(file);
       later.push(...files);gone.push(...missing);
       render();
     },

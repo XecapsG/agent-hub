@@ -342,7 +342,7 @@ def command(store, cfg, args, out=sys.stdout):
     require(WAY == "device", "This server does not use bin/hub login: sign_in in config/hub.json is not device.")
     listen(ORIGIN, cfg["owners"])
     devices.prepare(store)
-    if args.remove:
+    if args.remove is not None:
         require(args.remove == "all" or re.fullmatch("[1-9][0-9]{0,15}", args.remove), "Give a number from --list, or all.")
         devices.remove(store, None if args.remove == "all" else int(args.remove))
     if args.remove or args.list:
@@ -351,7 +351,9 @@ def command(store, cfg, args, out=sys.stdout):
         return 0
     code = devices.make_code(store)
     link = ORIGIN+"/login#"+code
-    print(f"Open this link on the computer or phone that you want to sign in. It works once, for {devices.LIFE//60} minutes, and the device is remembered:"+f"\n\n  {link}\n", file=out)
+    if ORIGIN.startswith("http://127.0.0.1:"):
+        print("This link works only on this computer or through an SSH tunnel. For a phone or another computer, see docs/security.md first.", file=out)
+    print(f"Open this link in the browser you want to sign in. It works once, for {devices.LIFE//60} minutes, and the device is remembered:"+f"\n\n  {link}\n", file=out)
     if out.isatty() and (drawn := qr.terminal(link)):
         print(drawn+"\n", file=out)
     print(f"Or open {ORIGIN}/login and type the code {code}. {BRAND} has to be running.", file=out)

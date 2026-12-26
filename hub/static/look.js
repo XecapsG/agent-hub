@@ -10,7 +10,7 @@ export const look=blank(),usual=blank();
 // The pictures, and every face by model and number with a mark of its drawing.
 export const index={defaults:{},pictures:[],faces:{}};
 const listeners=[];
-let unsent={},older=false,known=false,busy=false;
+let unsent={},older=false,known=false,busy=null,revision=0;
 
 const table=v=>v&&typeof v==="object"&&!Array.isArray(v)?v:{};
 // An entry set to null is taken out.
@@ -25,7 +25,10 @@ function merge(into,change,keepNull=false){
   }
 }
 function keep(){
-  try{localStorage.setItem(KEY,JSON.stringify({...look,index,unsent,older}));}catch{/* Private window: the server still has it. */}
+  // Closing during a second edit must keep the first, still unconfirmed edit too.
+  const pending={...busy};
+  merge(pending,unsent,true);
+  try{localStorage.setItem(KEY,JSON.stringify({...look,index,unsent:pending,older}));}catch{/* Private window: the server still has it. */}
 }
 const tell=()=>listeners.forEach(fn=>fn());
 export const onLook=fn=>listeners.push(fn);
@@ -47,7 +50,7 @@ async function send(){
   if(busy||!known||!Object.keys(unsent).length)return;
   const change=unsent;
   let sent=false,refused=false;
-  busy=true;unsent={};
+  revision++;busy=change;unsent={};
   try{
     const {choice}=await api("look","POST",change);
     sent=true;
@@ -60,7 +63,7 @@ async function send(){
       unsent=change;merge(unsent,newer,true);
     }
   }
-  busy=false;
+  busy=null;
   keep();
   if(sent)send();
   // Then this page shows what the server holds.
@@ -68,14 +71,16 @@ async function send(){
 }
 async function refresh(){
   if(busy)return;
+  const request=++revision;
   const [list,saved]=await Promise.allSettled([fetch("/img/bg/index.json").then(r=>r.ok?r.json():Promise.reject()),api("look")]);
+  if(request!==revision)return;
   let changed=!known;
   if(list.status==="fulfilled"){
     const before=JSON.stringify(index);
     Object.assign(index,list.value);
     changed=before!==JSON.stringify(index)||changed;
   }
-  if(saved.status==="fulfilled"&&!busy){
+  if(saved.status==="fulfilled"){
     const {choice}=saved.value;
     // An earlier version kept the background in each browser. The first such browser hands its choice over.
     if(older&&!["daily","picks"].some(part=>part in choice)){

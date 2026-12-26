@@ -54,6 +54,58 @@ class PeerSocket(socket.socket):
         return super().getsockopt(level, optname, *args)
 
 
+class MarkdownTests(unittest.TestCase):
+    def test_plan_link_keeps_parentheses_in_the_path_like_chat(self):
+        url = "https://example.com/a(b)"
+        self.assertEqual(render(f"[open]({url})"), f'<p><a href="{url}" rel="noreferrer">open</a></p>')
+        self.assertEqual(render(f"[open]({url}"), f"<p>[open]({url}</p>")
+
+    def test_plan_links_with_a_user_or_bad_port_stay_text(self):
+        for host in ("user@example.com", "example.com:x", "example.com:65536"):
+            text = f"[open](https://{host})"
+            self.assertEqual(render(text), f"<p>{text}</p>")
+
+    def test_markup_inside_a_plan_line_stays_text(self):
+        line = '<start> **<bold>** [<label>](https://example.com/a"b)'
+        self.assertEqual(render(line), '<p>&lt;start&gt; <strong>&lt;bold&gt;</strong> '
+                         '<a href="https://example.com/a&quot;b" rel="noreferrer">&lt;label&gt;</a></p>')
+
+
+class BootTests(unittest.TestCase):
+    def test_boot_cursors_are_per_reader(self):
+        from hub.dashboard import boot_cursor
+        self.assertNotEqual(boot_cursor("one"), boot_cursor("two"))
+
+
+class CommandChecks(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch("hub.__main__.load_config", return_value={"project_root": "/srv"}))
+        self.store = self.enterContext(patch("hub.__main__.Store")).return_value
+        self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+
+    def test_oversized_withdraw_id(self):
+        with patch("hub.asks.withdraw", return_value={}) as withdraw:
+            self.assertEqual(main(["ask", "host", "--withdraw", "9"*30]), 1)
+        withdraw.assert_not_called()
+
+    def test_plan_retry_keeps_key_and_target(self):
+        self.store.save.return_value = {}
+        self.assertEqual(main(["plan", "add", "Review", "--key", "first", "--target", "2027-01-01"]), 0)
+        call = self.store.save.call_args
+        self.assertEqual((call.kwargs["key"], call.args[1]["target"]), ("first", "2027-01-01"))
+
+    def test_empty_retry_key_cannot_create_a_plan(self):
+        self.store.save.return_value = {}
+        self.assertEqual(main(["plan", "add", "Review", "--key", ""]), 1)
+        self.store.save.assert_not_called()
+
+    def test_add_links_cannot_silently_drop_a_task(self):
+        with patch("hub.reports.add_links", return_value={}) as save:
+            self.assertEqual(main(["report", "--add", "1", "--task", "A", "--link", "chat/host"]), 1)
+        save.assert_not_called()
+
+
 class DashboardTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -266,6 +318,25 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(change({"version":4,"fields":{"bogus":"a"}})[0],400)
         self.assertEqual(self.store.detail(item["id"])["version"],4)
 
+    def test_retry_after_edit_returns_the_current_plan(self):
+        fields = {"title": "First"}
+        number = self.store.save("owner", fields, key="request")["id"]
+        changed = self.store.save("owner", {"title": "Updated"}, number=number, version=1)
+        self.assertEqual(self.store.save("owner", fields, key="request"), changed)
+        self.assertEqual(len(self.store.detail(number)["history"]), 2)
+
+    def test_edit_does_not_restore_an_archived_plan(self):
+        number = self.store.save("owner", {"title": "Old"}, key="old")["id"]
+        self.store.save("owner", {}, number=number, version=1, archive=True)
+        self.store.save("owner", {"body": "Correction"}, number=number, version=2)
+        self.assertEqual(self.store.detail(number)["archived"], 1)
+
+    def test_growth_uses_a_full_week(self):
+        for day, size in ((1, 10), (7, 35), (8, 40)):
+            self.store.size_put("lab", f"2026-01-{day:02}", day*86400, size, [])
+        row = self.store.sizes()["lab"]
+        self.assertEqual((row["growth"], row["base_at"]), (30, 86400))
+
     def test_parallel_create_and_stale_edit(self):
         with ThreadPoolExecutor(max_workers=6) as pool:
             def create(_):
@@ -352,6 +423,9 @@ class DashboardTests(unittest.TestCase):
             [issue] = report(web())
             self.assertIn("1 unconfirmed start", issue["evidence"])
             self.http("POST","/api/briefing/seen",self.headers(True),{"until":issue["at"]})
+            # An older tab cannot rewind this reader or acknowledge a future boot.
+            self.http("POST", "/api/briefing/seen", self.headers(True), {"until": now-day})
+            self.assertEqual(self.http("POST", "/api/briefing/seen", self.headers(True), {"until": now+31})[0], 400)
             self.assertEqual(report(web()), [])
             self.assertEqual(web()["hardware"]["boots"], history)
             first = brief(self.store, self.cfg, "boots")
@@ -711,7 +785,8 @@ class DashboardTests(unittest.TestCase):
                 self.assertNotIn("bridge-test", [r["id"] for r in client.status(self.store)["targets"]])
 
     def test_thresholds_boot_seen_and_cursor_independence(self):
-        now=self.now
+        now = 1800000000
+        self.enterContext(patch("hub.dashboard.time.time", return_value=now))
         Sampler(self.store,self.cfg,collect_fn=lambda _cfg,_at:self.snapshot(now)).sample()
         for offset in (-2,7,8):
             target=(datetime.fromtimestamp(now).date()+timedelta(days=offset)).isoformat()

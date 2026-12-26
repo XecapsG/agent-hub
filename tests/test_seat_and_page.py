@@ -56,7 +56,7 @@ class SeatIndexTests(unittest.TestCase):
         with real_db() as db:
             for sql in msg_queries:
                 plan = [r["detail"] for r in db.execute("EXPLAIN QUERY PLAN "+sql).fetchall()]
-                self.assertTrue(any("INDEX seat_history" in line or "INDEX seat_by_time" in line for line in plan), (sql, plan))
+                self.assertTrue(any(f"INDEX {name}" in line for name in ("seat_history", "seat_by_time", "seat_waiting") for line in plan), (sql, plan))
                 self.assertFalse(any(line.startswith("SCAN ") for line in plan), (sql, plan))
                 if "role='agent' AND at>" in sql:
                     self.assertTrue(any("seat_by_time" in line for line in plan), (sql, plan))
@@ -172,7 +172,7 @@ class BackupTests(unittest.TestCase):
                 patch.object(Path, "rename", watched_rename):
             copy = self.store.backup()
 
-        self.assertEqual(events, [("backup", "off", 0, "exclusive"), ("db_closed",), ("fsync",), ("rename",)])
+        self.assertEqual(events, [("backup", "off", 0, "exclusive"), ("db_closed",), ("fsync",), ("rename",), ("fsync",)])
         self.assertEqual([p.name for p in copy.parent.iterdir()], [copy.name])
         with contextlib.closing(sqlite3.connect(copy)) as check:
             self.assertEqual(check.execute("PRAGMA quick_check").fetchone()[0], "ok")
@@ -191,6 +191,17 @@ class BackupTests(unittest.TestCase):
             self.assertEqual(other.execute("SELECT value FROM cache WHERE name='keep'").fetchone()[0], '{"ok": true}')
             other.execute("BEGIN IMMEDIATE")
             other.rollback()
+
+    def test_codes_without_a_socket(self):
+        devices.prepare(self.store)
+        code = devices.make_code(self.store)
+        self.assertIsNone(devices.redeem(self.store, "!", ""))
+        with patch.object(devices.time, "time", return_value=devices.time.time()+devices.LIFE+1):
+            self.assertIsNone(devices.redeem(self.store, code, ""))
+        self.assertEqual(devices.listing(self.store), [])
+        self.assertTrue(devices.redeem(self.store, code, ""))
+        self.assertIsNone(devices.redeem(self.store, code, ""))
+        self.assertEqual(len(devices.listing(self.store)), 1)
 
     def test_lock_keeps_the_signed_in_device_and_does_not_spend_a_new_code(self):
         devices.prepare(self.store)

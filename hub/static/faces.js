@@ -164,7 +164,7 @@ function facePanel({id,title,who}){
   const root=document.createElement("section"),mine=who.toLowerCase(),key="chat/"+id,lone=table.find(t=>t.id===id)?.kind!=="controller";
   const models=Object.keys(titles).filter(model=>numbers(model).length);
   root.id="faces";
-  const image=(model,n)=>`<img alt="" src="${file(model,n)}">`;
+  const image=(model,n)=>`<img loading="lazy" alt="" src="${file(model,n)}">`;
   const tile=(model,n)=>`<div class="face-tile" data-model="${model}" data-n="${n}"><button type="button" data-switch>${image(model,n)}</button></div>`;
   root.innerHTML=!models.length?"<p>"+tr`The list of faces did not load. Please refresh the page.`+"</p>":`<div class="face-for">${face(who,key)}<div><b>${esc(title)}</b><small>${tr`Click a face to use it here only.`}${table.find(t=>t.id===id)?.ai?"":tr` For ${esc(titles[mine]||"")} on duty.`}</small></div><button type="button" class="soft" data-auto>${tr`Reset`}</button></div>
     <div class="face-grid face-pick">${numbers(mine).map(n=>`<div class="face-tile" data-n="${n}"><button type="button" data-give>${image(mine,n)}</button><small></small></div>`).join("")}</div>

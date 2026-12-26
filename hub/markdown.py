@@ -3,14 +3,15 @@ import html
 import re
 from urllib.parse import urlsplit
 
-INLINE = re.compile(r"`([^`]+)`|\*\*([^*]+)\*\*|\[([^\[\]]+)\]\(([^()\s]+)\)")
+INLINE = re.compile(r"`([^`]+)`|\*\*([^*]+)\*\*|\[([^\[\]]+)\]\(([^()\s]+(?:\([^()\s]*\)[^()\s]*)*)\)")
 CHECK = re.compile(r"^\s*[-*] \[([ xX])\]\s*(.*)$")
 
 
 def web_url(url):
     try:
         parts = urlsplit(url)
-        return (parts.scheme in ("http", "https") and bool(parts.hostname)
+        parts.port  # Reading the port checks its syntax and range.
+        return (parts.scheme in ("http", "https") and bool(parts.hostname) and "@" not in parts.netloc
                 and not any(ord(c) < 33 or c == "\\" for c in url))
     except ValueError:
         return False

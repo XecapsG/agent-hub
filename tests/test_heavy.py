@@ -90,6 +90,44 @@ class HeavyTests(unittest.TestCase):
         self.addCleanup(clean)
         return gate, jobs
 
+    def test_settings_survive_setup_formatting(self):
+        import json
+        import shutil
+        from controller import setup
+        tool = self.memory/"bin/heavy"
+        tool.parent.mkdir()
+        shutil.copy(TOOL, tool)
+        settings = self.memory/"config/hub.json"
+        settings.parent.mkdir()
+        config = {"slug": "studio", "heavy": {"always": 1, "most": 2, "spare": 17}}
+        env = {"HOME": str(self.memory), "PATH": "/usr/bin:/bin", "HEAVY_PAUSE": "1"}
+        for text in (setup.printed(config), json.dumps(config)):
+            with self.subTest(text=text):
+                settings.write_text(text)
+                status = subprocess.check_output([tool, "--status"], env=env, text=True, timeout=15)
+                self.assertIn("always allowed: 1, up to 2 ", status)
+                self.assertIn("17 GB of memory", status)
+                self.assertTrue((self.memory/".local/run/studio-hub-heavy/slot-2").exists())
+                self.assertFalse((self.memory/".local/run/agents-hub-heavy").exists())
+
+    def test_zero_maximum_refuses_work_instead_of_waiting_forever(self):
+        env = {**self.env, "HEAVY_MOST": "0"}
+        check = subprocess.run([TOOL, "--status"], env=env, capture_output=True, text=True, timeout=5)
+        self.assertNotEqual(check.returncode, 0)
+        self.assertIn("maximum", check.stderr)
+        job = subprocess.run([TOOL, "true"], env=env, capture_output=True, timeout=5)
+        self.assertEqual(job.returncode, check.returncode)
+
+    def test_lower_maximum_caps_the_busy_slots(self):
+        env = {**self.env, "HEAVY_MOST": "1"}
+        status = subprocess.check_output([TOOL, "--status"], env=env, text=True, timeout=15)
+        self.assertIn("always allowed: 1, up to 1 ", status)
+        gate, jobs = self.hold(env, 2)
+        self.running(1, env)
+        gate.touch()
+        self.assertEqual([job.wait(15) for job in jobs], [0, 0])
+        self.assertFalse((Path(env["HEAVY_DIR"])/"slot-2").exists())
+
     def test_only_two_run_at_once_and_exit_codes_pass_through(self):
         log = Path(self.env["HEAVY_DIR"]+".log")
         gate, jobs = self.hold(self.env, 5, 'echo + >> "$2"; while [ ! -e "$1" ]; do sleep .05; done; echo - >> "$2"', str(log))

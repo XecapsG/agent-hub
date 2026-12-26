@@ -233,6 +233,15 @@ class ProjectsTests(unittest.TestCase):
         self.assertEqual(data["projects"][0]["panes"][0]["state"], "Disconnected")
         self.assertIn("agent/app", [i["key"] for i in data["issues"]])
 
+        pane = data["projects"][0]["panes"][0]
+        pane["state"] = "Session ended"
+        self.assertIn("agent/app", [i["key"] for i in dashboard.blockers(data, self.cfg, NOW)])
+        self.assertEqual(pane["activityCode"], "disconnected")
+        for short in (True, False):
+            for age, expected in ((0, True), (601, False)):
+                view = dashboard.dashboard(self.store, self.cfg, NOW+age, short=short)
+                self.assertEqual(any(i["key"] == "agent/app" for i in view["issues"]), expected)
+
     def test_non_agent_tmux_pane_is_not_disconnected(self):
         idle_shell = {"session": "dev", "pane": "%9", "cwd": "/srv/u/app", "pid": 200, "at": NOW, "agent": False, "agent_pids": []}
         busy_shell = {"session": "dev", "pane": "%10", "cwd": "/srv/u/app", "pid": 201, "at": NOW, "agent": False, "agent_pids": [300]}

@@ -27,11 +27,13 @@ def chosen(store, space):
     return (row["model"], row["effort"]) if row and row["model"] in MODELS and row["effort"] in EFFORTS else default(space)
 
 
-def save(store, actor, space, model, effort):
+def save(store, actor, space, model, effort, seen=None):
     require(space in TARGETS and not bridged(space), "There is no such controller, or it is not started from here")
     if model not in MODELS or effort not in EFFORTS:
         raise Problem(400, f"Models: {', '.join(MODELS)}. Reasoning efforts: {', '.join(EFFORTS)}.")
     with store.db(True) as db:
+        if seen is not None and seen != "/".join(chosen(store, space)):
+            raise Problem(409, "It was changed somewhere else")
         db.execute("INSERT OR REPLACE INTO seat_engines VALUES(?,?,?,?,?)", (space, model, effort, time.time(), actor))
     return state(store, space)
 
@@ -41,8 +43,13 @@ def started(store, space, engine):
     store.cache_put("engine/live/"+space, time.time(), list(engine))
 
 
-def state(store, space):
-    model, effort = chosen(store, space)
+def applied(store, space):
+    require(space in TARGETS and not bridged(space), "There is no such controller, or it is not started from here")
     _, live = store.cache("engine/live/"+space)
     # A seat started before this setting existed runs the default.
-    return {"model": model, "effort": effort, "waiting": tuple(live or default(space)) != (model, effort)}
+    return tuple(live or default(space))
+
+
+def state(store, space):
+    model, effort = chosen(store, space)
+    return {"model": model, "effort": effort, "waiting": applied(store, space) != (model, effort)}

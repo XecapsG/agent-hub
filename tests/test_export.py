@@ -13,13 +13,13 @@ from demo import export, record
 
 ROOT = Path(__file__).resolve().parents[1]
 STATIC = ROOT/"hub/static"
-# A public copy has no pictures with figures and no tool that keeps them back.
+# Only the host has the full gallery and its drawing tool.
 here = unittest.skipUnless((ROOT/"tools/public_copy.py").is_file(), "only where the pictures of this server are")
 # What the page asks for by name. alone.js answers these. A new one has to be taught there first, and to alone_check.mjs.
 API = {"alignment", "asks", "brief", "briefing", "client", "contexts", "engine", "files", "git", "health", "load", "look", "mcp", "overview", "pictures", "plans", "plugins", "reports", "requests", "rules", "ultra", "usage"}
 CONTROLLER = {"accounts", "answer", "asset", "consult", "decide", "history", "plugins", "project", "send", "shift", "status", "task", "voice", "watch", "upload", ""}
 # The page only asks for these where the list of pictures says "add" and where the server offers Chinese (`data-shown`). The demo does neither.
-QUIET = {"wallpaper", "shown"}
+QUIET = {("backgrounds.js", "wallpaper"), ("shown.js", "shown")}
 
 
 class Export(unittest.TestCase):
@@ -28,7 +28,14 @@ class Export(unittest.TestCase):
         cls.folder = Path(tempfile.mkdtemp())
         cls.addClassCleanup(shutil.rmtree, cls.folder)
         cls.recordings, ends = {}, {}
-        run = lambda *more: subprocess.Popen([sys.executable, "-s", "-E", "-B", "-m", "demo.record", *more], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        direct = """import os, runpy, socket, sys
+sys.path[0] = os.getcwd()
+def unexpected(*args):
+    raise AssertionError("recording opened a listening socket")
+socket.socket.__init__ = unexpected
+runpy.run_module("demo.record", run_name="__main__")
+"""
+        run = lambda *more: subprocess.Popen([sys.executable, "-s", "-E", "-B", "-c", direct, *more], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         # All four at once: they mostly wait for the clock of the demo.
         started = {language: [run(language, "--only", only, "--ends"), run(language, "--probe")] for language, only in (("en", "send/weather"), ("zh", "decide/2/1"))}
         for language, both in started.items():
@@ -59,16 +66,20 @@ class Export(unittest.TestCase):
         self.assertGreater(out["asked"], 300)
 
     def test_every_call_of_the_page_is_known(self):
-        text = "\n".join(content.decode() for name, content in self.files.items() if name.endswith(".js") and name not in ("alone.js", "english.js", "chinese.js"))
-        self.assertEqual({m.split("/")[0] for m in re.findall(r'\bapi\(\s*["`]([a-z/]+)', text)}-API, set())
-        self.assertEqual(set(re.findall(r'["`]/controller/([a-z]*)', text))-CONTROLLER-QUIET, set())
+        scripts = {name: content.decode() for name, content in self.files.items()
+                   if name.endswith(".js") and name not in ("alone.js", "english.js", "chinese.js")}
+        text = "\n".join(scripts.values())
+        self.assertEqual(set(re.findall(r"""\bapi\(\s*["'`]([\w-]+)""", text))-API, set())
+        extra = [(name, route) for name, code in scripts.items()
+                 for route in re.findall(r"""["'`]/controller/([\w-]*)""", code) if route not in CONTROLLER]
+        self.assertCountEqual(extra, QUIET)
         # A file behind the link of a report is only on a server. The story has no such link, and alone.js says that the part is missing.
-        self.assertEqual({m for m in re.findall(r'fetch\(["`]/([a-z]+)', text)}-{"api", "controller", "login", "reports"}, set())
+        self.assertEqual(set(re.findall(r"""\bfetch\(\s*["'`]/([\w-]+)""", text))-{"api", "controller", "login", "reports"}, set())
         for now, _ in self.recordings.values():
             self.assertEqual([link for item in now["docs"]["reports"]["items"] for link in item["links"] if link["kind"] == "file"], [])
 
     def test_the_folder_can_go_out(self):
-        self.assertEqual([line for line in export.wrong(self.files) if "names.txt" not in line], [])
+        self.assertEqual(list(export.wrong(self.files)), [])
         page = self.files["index.html"].decode()
         self.assertTrue(page.startswith("<!DOCTYPE html>"))
         self.assertRegex(page, r'<title>[^<]+</title>\n<meta name="claude:search" content="[^"]{50,600}">')
@@ -80,6 +91,28 @@ class Export(unittest.TestCase):
                 self.assertNotRegex(content.decode(), r"(?m)^(?:export )?(?:const|let|var)[^\n=]*=\s*\(?await |^await ")
             for used in re.findall(r"url\(([^)\"']+)\)", content.decode()) if name.endswith(".css") else ():
                 self.assertTrue(used.startswith(("data:", "#")) or used in self.files, f"{name}: {used}")
+
+    def test_git_can_publish_the_whole_folder(self):
+        # A Pages folder in a clone inherits the Hub's ignore rules.
+        with tempfile.TemporaryDirectory() as place:
+            repo = Path(place)
+            shutil.copy(ROOT/".gitignore", repo)
+            shutil.copytree(self.folder/"out", repo/"docs/demo")
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            ignored = subprocess.check_output(["git", "ls-files", "--others", "--ignored",
+                                               "--exclude-per-directory=.gitignore", "docs/demo"], cwd=repo)
+            self.assertEqual(ignored, b"")
+
+    def test_default_export_uses_simple_figures(self):
+        art = {path.read_bytes() for path in (STATIC/"img").glob("*.webp")
+               if re.match(r"face_|(?:claude|codex|gemini|grok|deepseek|whale)_", path.name)}
+        self.assertTrue(art)
+        self.assertFalse([name for name, data in self.files.items() if data in art])
+        faces = json.loads(self.files["img/bg/index.json"])["faces"]
+        self.assertTrue(faces)
+        for model, numbers in faces.items():
+            for number in numbers:
+                self.assertIn(f"img/face_{model}_{number}.webp", self.files)
 
     @here
     def test_figures_are_only_there_when_asked_for(self):
@@ -96,7 +129,7 @@ class Export(unittest.TestCase):
         other = {name for name in {*self.files, *with_them} if self.files.get(name) != with_them.get(name)}
         self.assertEqual({name for name in other if not name.startswith("img/")}, {"index.html", "alone.js", "app-192.png"})
         self.assertIn(b'name="robots" content="noindex', with_them["index.html"])
-        self.assertEqual([line for line in export.wrong(with_them) if "names.txt" not in line], [])
+        self.assertEqual(list(export.wrong(with_them)), [])
         self.assertTrue(all(p["who"] in ([], ["", ""]) for p in json.loads(with_them["img/bg/index.json"])["pictures"]))
         self.assertTrue(set(export.WALLS.values()) <= set(export.LANDSCAPES))
 
@@ -107,13 +140,16 @@ class Export(unittest.TestCase):
             if picture["id"] in export.LANDSCAPES+export.OLDER+export.WITH_FIGURES:
                 self.assertIn(f'"{picture["title"]}":', english)
 
+
+class Destination(unittest.TestCase):
     def test_a_foreign_folder_is_left_alone(self):
-        place = self.folder/"mine"
-        place.mkdir()
-        (place/"letter.txt").write_text("x")
-        with self.assertRaises(SystemExit):
-            export.write(place, {"index.html": b""})
-        self.assertTrue((place/"letter.txt").exists())
+        with tempfile.TemporaryDirectory() as folder:
+            place = Path(folder)
+            for name in ("letter.txt", "alone.js"):
+                (place/name).write_text("mine")
+                with self.assertRaises(SystemExit):
+                    export.write(place, {"index.html": b""})
+                self.assertEqual((place/"letter.txt").read_text(), "mine")
 
 
 class Differences(unittest.TestCase):

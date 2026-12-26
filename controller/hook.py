@@ -97,10 +97,10 @@ def arrived(db, target, ended, now, up=None, live=True):
         db.execute("UPDATE cache SET value=json_set(value,?,?) WHERE name=? AND coalesce(json_extract(value,?),0)<? "
                    "AND EXISTS(SELECT 1 FROM seat_messages WHERE seat=? AND role='owner' AND delivered IS NULL AND handed IS NOT NULL AND steered IS NULL)",
                    (field, up, "context/live/"+target, field, up, target))
-        db.execute(f"UPDATE seat_messages SET delivered=CASE steered WHEN 0 THEN handed ELSE ? END WHERE seat=? AND role='owner' AND delivered IS NULL AND {which} "
+        db.execute(f"UPDATE seat_messages SET delivered=CASE steered WHEN 0 THEN handed ELSE ? END WHERE seat=? AND role='owner' AND stopped IS NULL AND delivered IS NULL AND {which} "
                    "AND CASE WHEN handed_up IS NOT NULL THEN handed_up<=? ELSE handed<=? END", (now, target, up, now))
         return
-    db.execute(f"UPDATE seat_messages SET delivered=CASE steered WHEN 0 THEN handed ELSE ? END WHERE seat=? AND role='owner' AND delivered IS NULL AND {which} "
+    db.execute(f"UPDATE seat_messages SET delivered=CASE steered WHEN 0 THEN handed ELSE ? END WHERE seat=? AND role='owner' AND stopped IS NULL AND delivered IS NULL AND {which} "
                "AND (? OR handed_up IS NULL) AND handed<=?", (now, target, live, now))
 
 
@@ -108,7 +108,7 @@ def began(db, target, text, rest, now):
     """Page messages that waited until the last turn had ended, at `rest`, and begin this one. That turn never had them."""
     said, mark = " ".join(text.split()), "(?:"+"|".join(map(re.escape, MARKS))+")"
     # The time of that end went through JSON, which rounds it.
-    recent = "SELECT id,text FROM seat_messages WHERE seat=? AND role='owner' AND steered=1 AND delivered "
+    recent = "SELECT id,text FROM seat_messages WHERE seat=? AND role='owner' AND steered=1 AND stopped IS NULL AND delivered "
     for ident, words in db.execute(recent+"IS NULL UNION ALL "+recent+">=?", (target, target, rest-.01)).fetchall():
         # What controller/terminal.py typed: the mark, the words, then maybe pictures or a note. Several may come as one text.
         if re.search(mark+" ?"+re.escape(" ".join(words.split()))+rf"( ?Pictures:| \(System note| ?{mark}| ?</|$)", said):
@@ -163,7 +163,12 @@ def cut(db, target, now):
 
 def piece(db, target, event, now):
     """Collect streamed lines. Return the whole message once every part is here."""
-    ident, position = target+"/"+str(event["message_id"]), int(event["index"])
+    key, position = event.get("message_id"), event.get("index")
+    if isinstance(position, str) and position.isdecimal() and len(position) <= 19:
+        position = int(position)
+    if not isinstance(key, str) or not key or type(position) is not int or not 0 <= position < 2**63:
+        return None
+    ident = target+"/"+key
     db.execute("DELETE FROM seat_parts WHERE at<?", (now-3600,))
     db.execute("INSERT OR IGNORE INTO seat_parts VALUES(?,?,?,?,?)",
                (ident, position, str(event.get("delta") or ""), int(event.get("final") is True), now))
@@ -196,10 +201,14 @@ def short(event):
     name, ident = event.get("hook_event_name"), event.get("agent_id")
     if name == "Stop":
         return {**{k: v for k, v in event.items() if k not in ("background_tasks", "session_crons")}, "helpers": alive(event)}
+    if not isinstance(name, str):
+        return {}
     if name not in HELPERS:
         return event
     if name == "PostToolUse":
-        told, got = event.get("tool_input") or {}, event.get("tool_response")
+        told, got = event.get("tool_input"), event.get("tool_response")
+        if not isinstance(told, dict):
+            told = {}
         ident = got.get("agentId") if isinstance(got, dict) else None
         changed = [helper(ident, told.get("subagent_type"), told.get("description"), run=got.get("status") == "async_launched")] if ident else []
     else:
@@ -238,6 +247,12 @@ def begin(db, target, h, now, again=True):
         db.execute("UPDATE helpers SET started=?,ended=NULL WHERE seat=? AND ident=? AND ended IS NOT NULL", (now, target, h["id"]))
 
 
+def refusal(db, now, note, live):
+    """A queued event from one chat must not undo newer account news from another."""
+    db.execute("INSERT INTO cache VALUES('claude/refused',?,?) ON CONFLICT(name) DO UPDATE "
+               "SET at=excluded.at,value=excluded.value WHERE ? OR cache.at<=excluded.at", (now, json.dumps(note), live))
+
+
 def handle(db, target, event, now=None, ref=None, up=None):
     """Store one event. `ref` names an event that was kept, so that storing it twice changes nothing."""
     # A supplied event time without a boot clock is historical. Never date it at replay.
@@ -250,10 +265,15 @@ def handle(db, target, event, now=None, ref=None, up=None):
         return None
     if name == "UserPromptSubmit":
         text = str(event.get("prompt") or "")
+        typed = PASTED.sub("", text, count=1)
+        if event.get("prompt_id") and text.strip() and not typed.lstrip().startswith(MARKS):
+            # The app may report the same prompt live and again from the spool.
+            ref = "prompt/"+hashlib.sha256((str(event["prompt_id"])+"\0"+text).encode()).hexdigest()
+            if db.execute("SELECT 1 FROM seat_messages WHERE seat=? AND ref=?", (target, ref)).fetchone():
+                return None
         rest = db.execute("SELECT json_extract(value,'$.turned') FROM cache WHERE name=? AND NOT json_extract(value,'$.busy')",
                           ("context/live/"+target,)).fetchone()
         busy(db, target, True, now, up, live)
-        typed = PASTED.sub("", text, count=1)
         if NOTED.match(typed):
             return None
         if typed.lstrip().startswith(MARKS):
@@ -269,6 +289,8 @@ def handle(db, target, event, now=None, ref=None, up=None):
             db.execute("UPDATE seat_messages SET final=1 WHERE seat=? AND ref=?", (target, event["ref"]))
     elif name == "MessageDisplay":
         text = piece(db, target, event, now)
+        if text is None:
+            return
         # The session answers. It has the message that started this turn. One typed meanwhile may still wait.
         arrived(db, target, False, now, up, live)
         told(db, target, now, False, up, live)
@@ -285,7 +307,7 @@ def handle(db, target, event, now=None, ref=None, up=None):
         busy(db, target, False, now, up, live)
         helpers(db, target, now, live=event.get("helpers"))
         # A finished turn ends an earlier refusal of the account. See suggestion() in hub/shifts.py.
-        db.execute("UPDATE cache SET at=?,value='null' WHERE name='claude/refused' AND value!='null'", (now,))
+        refusal(db, now, None, live)
     elif name == "Helpers":
         helpers(db, target, now, event.get("changed") or (), event.get("named"), event.get("live"))
     elif name in ("StopFailure", "Interrupt"):
@@ -294,7 +316,7 @@ def handle(db, target, event, now=None, ref=None, up=None):
         if name == "StopFailure":
             from hub import shifts
             if why := shifts.REFUSALS.get(str(event.get("error"))):
-                db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", (shifts.REFUSED, now, json.dumps({"why": why, "reset": None})))
+                refusal(db, now, {"why": why, "reset": None}, live)
         arrived(db, target, True, now, up, live)
         told(db, target, now, True, up, live)
         busy(db, target, False, now, up, live)
@@ -375,6 +397,8 @@ def write(path, target, event, now, ref=None, patience=5, up=None):
 
 def store(path, target, event, patience=5, *, now=None, up=None):
     """Store one event now, after those kept before it. A busy or full database only delays it."""
+    if isinstance(event, dict) and event.get("agent_id"):
+        return  # Ignore helper messages before they can enter the queue on disk.
     now, up = (time.time() if now is None else now), (uptime() if up is None else up)
     try:
         catch_up(path, target, patience)
@@ -387,9 +411,15 @@ def store(path, target, event, patience=5, *, now=None, up=None):
     folder = spool(path, target, create=True)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     name = f"{time.time_ns()}-{os.getpid()}"
-    with open(os.open(folder/(name+".part"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
-        json.dump([now, {**event, "_up": up} if isinstance(event, dict) else event], file)
-    (folder/(name+".part")).rename(folder/(name+".json"))
+    part = folder/(name+".part")
+    fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with open(fd, "w") as file:
+            json.dump([now, {**event, "_up": up} if isinstance(event, dict) else event], file)
+        part.rename(folder/(name+".json"))
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
     print("kept for later:", reason, file=sys.stderr, flush=True)
 
 

@@ -4,7 +4,7 @@ import re
 import time
 from .config import ROOT
 from .names import SETTINGS
-from .store import Problem, require, string
+from .store import Problem, create_once, require, string
 
 # A new installation begins with these. The file that `rules` in config/hub.json names has its own instead, with links to longer guides.
 USUAL = [
@@ -72,6 +72,7 @@ def listing(store, key=None):
 
 def save(store, actor, payload, key=None):
     payload=dict(payload)
+    request = payload.pop("key", None) if key is None else None
     explicit="profile" in payload
     profile=payload.pop("profile",None)
     if profile is not None:
@@ -92,10 +93,15 @@ def save(store, actor, payload, key=None):
                     profile=json.loads(old["profile"])
             version=current+1
         else:
-            key=db.execute("SELECT COALESCE(MAX(id),0)+1 FROM general_rules").fetchone()[0]
             version=1
-        db.execute("INSERT INTO general_rules VALUES(?,?,?,?,?,?,?,?,?,?)",
-                   (key,version,*values,time.time(),actor))
-        if profile is not None:
-            db.execute("INSERT INTO rule_profiles VALUES(?,?,?)",(key,version,json.dumps(profile,ensure_ascii=False)))
+
+        def insert():
+            number = key or db.execute("SELECT COALESCE(MAX(id),0)+1 FROM general_rules").fetchone()[0]
+            db.execute("INSERT INTO general_rules VALUES(?,?,?,?,?,?,?,?,?,?)",
+                       (number,version,*values,time.time(),actor))
+            if profile is not None:
+                db.execute("INSERT INTO rule_profiles VALUES(?,?,?)",(number,version,json.dumps(profile,ensure_ascii=False)))
+            return number
+
+        key = create_once(db, actor, "rules", request, [values, profile], insert)
     return {"id":key,"version":version}

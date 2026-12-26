@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import sqlite3
 import sys
 import uuid
 
@@ -15,25 +16,55 @@ from .store import PRIORITIES, REQUEST_FIELDS, STATUSES, Problem, Store, require
 from .targets import AIS, BUILT_IN, EXAMPLE, TARGETS
 
 
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse quotes the rejected words, which may be part of a private note.
+        if message.startswith(("unrecognized arguments:", "ambiguous option:")):
+            message = "Unexpected words or options"
+        elif message.startswith("argument "):
+            field, _, reason = message.partition(": ")
+            choices = reason.startswith("invalid choice:") and reason.rpartition("(choose from ")[2].rstrip(")")
+            if choices:
+                message = f"{field} must be one of {choices}"
+            elif not reason.startswith("expected "):
+                message = field + (" needs a whole number" if reason.startswith("invalid int value") else " has an invalid value")
+        self.exit(2, f"{self.prog}: {message}. See {self.prog} --help.\n")
+
+
 def main(argv=None, root=ROOT):
     # Added projects are known to this call only, not to whoever imported the module.
     with TARGETS.attached(None):
-        return run(argv, root)
+        try:
+            try:
+                return run(argv, root)
+            finally:
+                sys.stdout.flush()
+        except BrokenPipeError:
+            # Do not flush a broken pipe a second time at interpreter shutdown.
+            with open(os.devnull, "w") as sink:
+                os.dup2(sink.fileno(), sys.stdout.fileno())
+            print("Output pipe closed. Check the result before trying again.", file=sys.stderr)
+            return 1
 
 
 def run(argv, root):
-    parser = argparse.ArgumentParser(prog="hub")
+    parser = Parser(prog="hub")
     subs = parser.add_subparsers(dest="cmd", required=True)
+    subs.add_parser("cloud", help="Show cloud copy status")
     subs.add_parser("serve").add_argument("--tcp", metavar="127.0.0.1:8190")
     # bin/hub starts these two itself, because this program cannot be loaded without settings. Here they are only named.
     subs.add_parser("demo", help="Look around first, with invented projects and no account: bin/hub demo")
-    subs.add_parser("setup", help="Connect your AIs, make the first project and start everything: bin/hub setup")
-    login = subs.add_parser("login", help="With `sign_in: device`: a link that signs one browser in, once and for ten minutes")
+    subs.add_parser("setup", help="Connect your AIs and set up the page and chats: bin/hub setup")
+    login = subs.add_parser("login", help="With `sign_in: device`: a single-use link valid for ten minutes. The browser stays signed in")
     login.add_argument("--list", action="store_true", help="Show the devices that are signed in")
     login.add_argument("--remove", metavar="ID", help="Remove a device, or all of them: --remove all")
     subs.add_parser("health")
+    subs.add_parser("storage", help="Disk space and growth").add_argument("--all", action="store_true")
     subs.add_parser("rules")
-    size = subs.add_parser("context", help="Show or set context sizes: context [space role provider [400k|1m|default]]")
+    from . import contexts
+    limits = ", ".join(f"{name} {low//1000}k to {high//1000}k" for name, (low, high) in contexts.LIMITS.items())
+    size = subs.add_parser("context", help="Show or set context sizes: context [space role provider [size|default]]",
+                           description="Choose manager, worker or reviewer. Context limits in tokens: "+limits+".")
     size.add_argument("choice", nargs="*")
     engine = subs.add_parser("engine", help="Show or set a controller's or agent's model and effort: engine space [model effort]")
     engine.add_argument("space")
@@ -74,6 +105,7 @@ def run(argv, root):
                         ("drop", "It will not be done"), ("note", "Add to it without moving it")):
         todo.add_parser(verb, help=about).add_argument("ids", nargs="+", metavar="ID")
     for verb in ("add", "start", "wait", "done", "drop", "note"):
+        todo.choices[verb].add_argument("--all", action="store_true", help="Include task titles in the receipt")
         todo.choices[verb].add_argument("--from", type=int, dest="source", metavar="MESSAGE",
                                         help="Number of the owner's message. 0 for a task that no message asked for")
         todo.choices[verb].add_argument("--who", metavar="NAME", help="Who does it. Nobody named: the controller itself")
@@ -125,6 +157,7 @@ def run(argv, root):
     verbs["state"].add_argument("state", choices=("idle", "busy", "offline"))
     subs.add_parser("wallpapers", help="The wallpapers that the owner deleted from the gallery")
     usage_command = subs.add_parser("usage")
+    usage_command.add_argument("--all", action="store_true", help="Include history, estimates and all counters beyond limits and 24-hour project totals")
     usage_command.add_argument("--refresh",action="store_true")
     usage_command.add_argument("--grok",nargs=2,metavar=("USED","RESET"),help="What /usage shows inside grok-xai: percent used, and the reset as 2026-12-23T20:04Z")
     usage_command.add_argument("--read-at",metavar="TIME",help="When --grok was read, as 2026-12-22T06:50Z. Default: now")
@@ -161,15 +194,26 @@ def run(argv, root):
     requests.add_parser("list")
     project = subs.add_parser("project", help="Workspaces the owner asked for on the page. The host controller runs open and close")
     project.add_argument("verb", choices=("list", "add", "open", "close"))
-    project.add_argument("id", nargs="?", default="", help="For add: the folder in the home directory")
+    project.add_argument("id", nargs="?", default="", help="For add: the folder name under project_root (defaults to your home folder)")
     project.add_argument("--from", type=int, dest="source", metavar="MESSAGE", help="For add: the owner's message that asks for it")
     project.add_argument("--title")
     project.add_argument("--model", default="claude-opus-5-6")
     project.add_argument("--effort", default="xhigh")
     args = parser.parse_args(argv)
+    if args.cmd == "cloud":
+        from . import cloud
+        try:
+            print(json.dumps(cloud.status()))
+        except cloud.Stop:
+            parser.error("Cannot read cloud copy status")
+        return
     if args.cmd in ("demo", "setup"):
         parser.error("start it as bin/hub "+args.cmd)
     try:
+        for name, value in vars(args).items():
+            if type(value) is int:
+                option = "from" if name == "source" else name
+                require(-2**63 <= value < 2**63, f"Number too large for --{option}. Check the number and try again.")
         cfg = load_config(root)
         store = Store(root/"data/hub.sqlite3")
         TARGETS.attach(store, Path(cfg["project_root"]))
@@ -186,6 +230,11 @@ def run(argv, root):
         if args.cmd == "login":
             from controller import door
             return door.command(store, cfg, args)
+        if args.cmd == "storage":
+            import time
+            from .storage import report
+            print(report(store, time.time(), args.all))
+            return 0
         if args.cmd == "usage":
             from . import metering,usage
             if args.refresh:
@@ -198,15 +247,14 @@ def run(argv, root):
                 at=metering.stamp(args.read_at) if args.read_at else None
                 require(at or not args.read_at,"The time of the reading is wrong")
                 usage.limit_by_hand(store,{"account":"grok-xai","used":used,"reset":metering.stamp(args.grok[1])},at)
-            result=usage.report(store)
+            result=usage.report(store, short=not args.all)
         elif args.cmd == "context":
-            from . import contexts
             if len(args.choice) == 3:
                 result = contexts.size(store, *args.choice)
             elif len(args.choice) == 4:
                 result = contexts.save(store, actor, *args.choice[:3], contexts.parse(args.choice[3]))
             else:
-                contexts.require(not args.choice, "Usage: hub context ["+"|".join(SPACES)+" manager|worker|reviewer claude|codex [400k|default]]"+"".join(
+                contexts.require(not args.choice, "Usage: hub context ["+"|".join(SPACES)+" manager|worker|reviewer claude|codex [size|default]]"+"".join(
                     f", for an agent {t.id} manager claude" for t in BUILT_IN.values() if t.kind == "agent"))
                 result = contexts.listing(store)
         elif args.cmd == "report":
@@ -226,6 +274,7 @@ def run(argv, root):
         elif args.cmd == "ask":
             from . import asks
             asks.require(args.space in TARGETS, "There is no such chat.")
+            asks.require(args.withdraw is None or 0 < args.withdraw < 2**63, "The id is a number, see --list.")
             noted = args.explain or args.answered
             asks.require((args.question is not None)+args.list+(args.withdraw is not None)+bool(args.explain)+bool(args.answered) == 1,
                          "Give exactly one of --question, --list, --explain, --answered or --withdraw.")
@@ -245,6 +294,9 @@ def run(argv, root):
         elif args.cmd == "todo":
             from . import todos
             result = todos.run(store, actor, args)
+            if args.verb in ("add", "start", "wait", "done", "drop", "note") and not args.all:
+                for task in result:
+                    del task["title"]
         elif args.cmd == "session":
             from controller import bridge
             result = bridge.run(store, cfg, actor, args)
@@ -285,6 +337,7 @@ def run(argv, root):
             result = briefs.write(store, actor, args.space, given) if given else briefs.versions(store, args.space)
         elif args.cmd == "plan" and args.verb == "add":
             fields = {k: getattr(args, k) for k in ("title", "body", "status", "priority", "project", "target")}
+            require(args.key != "", "Give a non-empty retry key or leave out --key.")
             result = store.save(actor, {**fields, "tags": args.tag}, key=args.key or uuid.uuid4().hex)
         elif args.cmd == "plan":
             result = [p for p in store.plans() if bool(p["archived"]) == args.archived]
@@ -305,8 +358,15 @@ def run(argv, root):
             result = {"id": store.request_add(actor, {k: getattr(args, k) for k in REQUEST_FIELDS})}
         else:
             result = store.requests()
-        print(json.dumps(result, ensure_ascii=False))
+        print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
         return 0
+    except BrokenPipeError:
+        raise
+    except sqlite3.OperationalError as exc:
+        if (getattr(exc, "sqlite_errorcode", 0) & 255) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise
+        print("The database is busy. Check the result before trying again.", file=sys.stderr)
+        return 1
     except (Problem, ValueError, OSError) as exc:
         # Some sentences are the page's own, which has them in Chinese and translates them itself.
         print(english(str(exc)), file=sys.stderr)

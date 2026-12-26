@@ -65,11 +65,17 @@ def digest(data, space):
     return rows, sorted(notes, key=lambda n: -n["at"])
 
 
-def read(store, cfg, space):
+def read(store, cfg, space, now=None, workers=()):
     if space == "host":
         # Only what the controller has taken on. The plan pages in the same table are the owner's ideas.
-        taken, events = todos.board(store)
-        return digest({"hub": True, "tasks": taken, "events": events}, space)
+        # Read a fresh snapshot even on a hit. A change to a note or event counts too.
+        needed = [int(m[1]) for p in workers if p["space"] == space
+                  if (m := re.match(r"T([0-9]{1,19})", p.get("task") or ""))]
+        board = todos.board(store, since=now-RECENT if now is not None else None, workers=needed)
+        seen = getattr(store, "_host_board", None)
+        if not seen or seen[0] != board:
+            seen = store._host_board = board, digest({"hub": True, "tasks": board[0], "events": board[1]}, space)
+        return seen[1]
     path = collaboration.root_for(cfg, space)/extra(space).board
     state, seen = file_state(path), known.get(path)
     if not seen or seen[0] != state:
@@ -129,7 +135,7 @@ def helped(store, cfg, space, seen, help, now, board=None):
     for kind in ("service", "thread"):
         # A review with no separate ticket belongs beside its parent, but is not work by the parent owner.
         if kind in seen:
-            seen[kind] = {crew.ticket(i, ids) for i in seen[kind] if i and (i in ids or not re.fullmatch(r".*\dR", i))}
+            seen[kind] = {crew.ticket(i, ids) for i in seen[kind] if i and (i in ids or not crew.REVIEW.fullmatch(i))}
     crew.match(help, board, seen)
     return {**seen, "helper": {t["id"] for h in help if crew.helping(h, now) for t in h["tasks"]}}
 
@@ -169,7 +175,7 @@ def waiting(row, kind, named, handled, later, now):
 
 def tasks(store, cfg, space, now, seen, *, board=None, asked=None):
     """All open tasks and those finished in the last seven days, as the page shows them."""
-    rows, notes = read(store, cfg, space) if board is None else board
+    rows, notes = read(store, cfg, space, now) if board is None else board
     load = Counter(row["owner"] for row in rows if row["state"] == "active" and not row["held"])
     if asked is None:
         with store.db() as db:
@@ -265,37 +271,38 @@ def present(store, space, note, now):
     from .briefs import latest
     brief = latest(store, space)
     said = [note] if note else []
-    if brief and brief["state"]:
+    if brief and brief["state"] and brief["checked"] <= now+AHEAD:
         said.append({"at": brief["checked"], "text": brief["state"][0], "next": brief["next"][0] if brief["next"] else ""})
     newest = max(said, key=lambda n: n["at"], default=None)
     return newest if newest and now-newest["at"] < DAY else None
 
 
-def card(store, cfg, space, now, seen, help=None, *, asked=None):
+def team(store, space, now):
+    return {t.id: helpers.view(store, t.id, now) for t in shown() if space in (t.id, t.parent)}
+
+
+def card(store, cfg, space, now, seen, help=None, *, asked=None, running=0):
     more = {"items": hub(store, cfg, now, latest=True)} if space == "host" else {}
-    board = read(store, cfg, space)
-    seen = helped(store, cfg, space, seen, help or (), now, board[0])
+    workers = crew.workers.current() if help is not None else ()
+    board = read(store, cfg, space, now, workers)
+    near = help if help is not None else [h for view in team(store, space, now).values() for h in view["rows"]]
+    seen = helped(store, cfg, space, seen, near, now, board[0])
     rows, note = tasks(store, cfg, space, now, seen, board=board, asked=asked)
+    if running:
+        more["running"] = [t for t in rows if t["group"] in ("working", "quiet")][:running]
+    if asked is not None and space != "host":
+        more["board_questions"] = board_questions(board[0], now)
     counts = {kind: sum(t["group"] == kind for t in rows) for kind in GROUPS}
     today = [t for t in rows if t["group"] == "done" and now-t["at"] < DAY]
     yours = sorted((t for t in rows if "ask" in t), key=lambda t: -t["at"])
     stuck = sorted((t for t in rows if t["group"] == "blocked"), key=lambda t: (WAITS.index(t["waits"]), -t["at"]))
     dropped = counts.pop("dropped")
     if help is not None:
-        more["crew"] = crew.join(space, crew.workers.current(), board[0], rows, help, now)
+        more["crew"] = crew.join(space, workers, board[0], rows, help, now)
     # Somebody is there, but has several tasks. That is more than silence and less than a task in work.
     more["unsure"] = sum(t["group"] == "quiet" and "open" in t for t in rows)
     return {**more, "now": present(store, space, note, now), "counts": counts, "total": len(rows)-dropped, "working": rows[:min(FEW, counts["working"])],
             "yours": len(yours), "calls": yours[:LINES], "today": len(today), "finished": today[:LINES], "stuck": len(stuck), "stops": stuck[:LINES]}
-
-
-def questions(store):
-    """Open questions by workspace, counted like the number at the top: without those the owner put off."""
-    seats = {t.id: t.parent or t.id for t in shown()}
-    with store.db() as db:
-        later, _ = asks.asides(db)
-        rows = db.execute(f"SELECT id,seat FROM asks WHERE board IS NULL AND {asks.WAITING}").fetchall()
-    return Counter(seats[r["seat"]] for r in rows if r["seat"] in seats and str(r["id"]) not in later)
 
 
 def guarded(call, *args, **kwargs):
@@ -308,20 +315,27 @@ def guarded(call, *args, **kwargs):
         return {"problem": "The task board has a format that cannot be read. Please ask this project’s controller to check."}
 
 
-def summary(store, cfg, now=None, stamp=None):
+def board_questions(rows, now):
+    """Use the same keys and time limit as the decision page, even for a task still in work."""
+    return {r["key"]: r["asks"] for r in rows if r["asks"] and r["at"] <= now+AHEAD}
+
+
+def summary(store, cfg, now=None, stamp=None, *, for_report=False):
     now = now or time.time()
     # Projects first, the host last.
     order = sorted(workspaces(), key=lambda s: s == "host")
-    waiting = questions(store)
     with store.db() as db:
-        handled = {r["board"] for r in db.execute("SELECT board FROM asks WHERE board IS NOT NULL AND cleared IS NULL")}
         later = {r["entry"] for r in db.execute("SELECT entry FROM ask_later")}
+        waiting = Counter(space for space, _ in asks.direct(db, later))
+        handled = {r["board"] for r in db.execute("SELECT board FROM asks WHERE board IS NOT NULL AND cleared IS NULL")}
         named = asks.naming(db, later=later)
     help = {t.id: helpers.view(store, t.id, now) for t in shown()}
     for chat, view in help.items():
         crew.level(chat, crew.workers.current(), view["rows"])
     spaces = []
     for space in order:
+        if space not in help:  # Closed between the two lists.
+            continue
         views = [help[t.id] for t in shown() if (t.parent or t.id) == space and t.id in help]
         near = [h for view in views for h in view["rows"]]
         found = guarded(card, store, cfg, space, now, signals(store, space, help[space], now), near,
@@ -329,7 +343,9 @@ def summary(store, cfg, now=None, stamp=None):
         if "problem" in found:  # Without its board the workers are still known.
             found["crew"] = crew.join(space, crew.workers.current(), (), (), near, now)
         found["crew"]["omitted"] = sum(view["running"] for view in views)-sum(h["ended"] is None for h in near)
-        spaces.append({"space": space, "questions": waiting[space], **found})
+        questions = found.get("board_questions", {}) if for_report else found.pop("board_questions", {})
+        total = waiting[space]+len(questions.keys()-handled-later)
+        spaces.append({"space": space, "questions": waiting[space], "waiting": total, **found})
     result = {"spaces": spaces, "helpers": {seat: h for seat, h in help.items() if h["total"]}, "working": sum(s.get("counts", {}).get("working", 0) for s in spaces),
               "agents": sum(s["crew"]["total"] for s in spaces)}
     mark = deliveries.fingerprint(result)
@@ -340,8 +356,8 @@ def listed(store, cfg, space, stamp=None, now=None):
     now = now or time.time()
 
     def rows():
-        help = {t.id: helpers.view(store, t.id, now) for t in shown() if space in (t.id, t.parent)}
-        board = read(store, cfg, space)
+        help = team(store, space, now)
+        board = read(store, cfg, space, now)
         seen = helped(store, cfg, space, signals(store, space, help[space], now), [h for view in help.values() for h in view["rows"]], now, board[0])
         return {"tasks": tasks(store, cfg, space, now, seen, board=board)[0], **({"items": hub(store, cfg, now)} if space == "host" else {})}
     result = {"space": space, **guarded(rows)}

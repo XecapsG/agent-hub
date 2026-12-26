@@ -344,7 +344,9 @@ class Gateway:
             for event in self.run({**payload, "thread": grant[2]}):
                 if event.get("locked"):
                     with self.lock:
-                        self.grants[body["ticket"]] = grant  # Nothing was stored, so the page may try again with it.
+                        # A refresh in another tab may already have revoked this ticket.
+                        if self.thread == grant[2]:
+                            self.grants[body["ticket"]] = grant
                 yield event
         finally:
             with self.lock:
@@ -441,7 +443,8 @@ class OwnerHandler(Handler):
         require(isinstance(target, str) and set(body) == {"target", "op"}|({"number"} if op != "form" else set()))
         if op == "form":
             require(shifts.offered(target), "Codex cannot stand in for this chat yet.")
-            return shifts.form(self.server.store, target, seat.alive(target), accounts.probe("codex", None))
+            state, login = accounts.probe("codex", None)
+            return {**shifts.form(self.server.store, target, seat.alive(target), state), "login": login}
         return shifts.ask(self.server.store, self.actor, target, op, body["number"])
 
     def stored(self, target, body):

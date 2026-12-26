@@ -55,7 +55,7 @@ export function uploads(transfer,changed){
         if(items.length>=COUNT){problem=tr`Up to ${COUNT} files at a time. The rest were not added.`;break;}
         if(file.size>LIMIT){problem=tr`“${file.name}” is over 500 MB and was not added.`;continue;}
         if(!file.size){problem=tr`“${file.name}” is an empty file or a folder. Please zip a folder first.`;continue;}
-        if(items.some(i=>i.file.name===file.name && i.file.size===file.size && i.file.lastModified===file.lastModified))continue;
+        if(items.some(i=>i.file===file))continue;
         const item={file,name:file.name};
         items.push(item);
         start(item);
@@ -93,22 +93,23 @@ export function sender(target,ticket,renew,stopped=()=>false){
     const http=new XMLHttpRequest();
     http.open("POST","/controller/upload");
     for(const [key,value] of Object.entries({"X-Hub":"1","Content-Type":"application/octet-stream",
-      "X-Target":target,"X-Ticket":ticket(),"X-Name":encodeURIComponent(file.name.slice(-200))}))http.setRequestHeader(key,value);
+      "X-Target":target,"X-Ticket":ticket(),"X-Name":encodeURIComponent([...file.name].slice(-200).join(""))}))http.setRequestHeader(key,value);
     const lost=()=>reject(Object.assign(Error(tr`The network dropped. Please try again.`),{lost:true}));
-    let moved=Date.now(),sent=false;
-    const watch=setInterval(()=>{if(Date.now()-moved>(sent?STORING:STILL)){lost();http.abort();}},2000);
-    http.onloadend=()=>clearInterval(watch);
-    http.upload.onprogress=e=>{moved=Date.now();sent=e.loaded>=e.total;progress(e.loaded);};
+    let moved=performance.now(),sent=false;
+    const watch=setInterval(()=>{if(performance.now()-moved>(sent?STORING:STILL)){lost();http.abort();}},2000);
+    const abort=()=>http.abort();
+    http.onloadend=()=>{clearInterval(watch);signal.removeEventListener("abort",abort);};
+    http.upload.onprogress=e=>{moved=performance.now();sent=e.loaded>=e.total;progress(e.loaded);};
     http.onload=()=>{
       let data={};
-      try{data=JSON.parse(http.responseText);}catch{/* Not from the Hub. */}
+      try{data=JSON.parse(http.responseText)??{};}catch{/* Not from the Hub. */}
       if(http.status===200 && data.id)resolve(data);
       else reject(Object.assign(Error(say(data.error)||tr`Not uploaded. Please try again.`),{status:http.status}));
     };
     http.onerror=lost;
     http.onabort=()=>reject(Error(tr`Cancelled`));
-    signal.addEventListener("abort",()=>http.abort());
-    http.send(file);
+    signal.addEventListener("abort",abort);
+    try{http.send(file);}catch(err){http.onloadend();throw err;}
   });
   return async(file,signal,progress)=>{
     for(let n=0;;n++){

@@ -26,6 +26,14 @@ class HubRepairTests(unittest.TestCase):
         self.enterContext(TARGETS.attached(self.store, self.home))
         self.cfg = {"project_root": str(self.home), "exclude": [], "projects": {}}
 
+    def test_only_tidy_updates_last(self):
+        from hub.ultra import profile
+        cards = [dict(id="A", revision="r", state="done", decision=False, awaitingReview=False, held=False, at=1)]
+        p = profile(self.store, "owner", "host", cards, 10)
+        for at, op, value, last in [(11, "frequency", 0, 10), (12, "organize", ["A"], 10), (13, "organize", [], 13)]:
+            p = profile(self.store, "owner", "host", cards, at, dict(version=p["version"], op=op, value=value))
+            self.assertEqual(p["last"], last)
+
     def test_pinning_an_archived_task_leaves_the_rest_for_undo(self):
         from hub.ultra import profile
         cards = [dict(id=uid, revision="r", state="done", decision=False, awaitingReview=False, held=False, at=1)
@@ -109,6 +117,72 @@ class HubRepairTests(unittest.TestCase):
                     rows = readonly.read_rows(path, "SELECT v FROM t")
                 self.assertEqual(rows, [(1,)])
                 confine.assert_called_once()
+
+    def command(self, *args, out=None):
+        err = io.StringIO()
+        with (patch("hub.__main__.load_config", return_value=self.cfg),
+              patch("hub.__main__.Store", return_value=self.store),
+              contextlib.redirect_stdout(out or io.StringIO()), contextlib.redirect_stderr(err)):
+            code = main(list(args), root=self.root)
+        return code, err.getvalue()
+
+    def test_pasted_id_too_large_for_sqlite(self):
+        for args in (("morning", "--paid"), ("todo", "add", "Test", "--from"),
+                     ("report", "--link", "x=https://example.com", "--add"),
+                     ("project", "add", "Test", "--title", "Test", "--from")):
+            with self.subTest(args=args):
+                code, error = self.command(*args, str(2**63))
+                self.assertEqual(code, 1)
+                self.assertIn(args[-1], error)
+        self.assertEqual(todos.listing(self.store, True)["tasks"], [])
+
+    def test_locked_plan_has_no_receipt_or_row(self):
+        with patch.object(self.store, "patience", 0), self.store.db(True):
+            code, error = self.command("plan", "add", "Test")
+        self.assertEqual(code, 1)
+        self.assertIn("busy", error)
+        self.assertEqual(self.store.plans(), [])
+
+    def test_pipe_closed_on_flush(self):
+        with contextlib.ExitStack() as stack:
+            import os
+            reader, writer = os.pipe()
+            os.close(reader)
+            out = stack.enter_context(os.fdopen(writer, "w"))
+            code, error = self.command("plan", "list", out=out)
+            self.assertEqual(code, 1)
+            self.assertIn("pipe", error)
+
+    def test_help_matches_project_root_and_context_limits(self):
+        from hub import contexts
+        for command, expected in (("project", ["project_root"]),
+                                  ("context", [f"{name} {low//1000}k to {high//1000}k"
+                                               for name, (low, high) in contexts.LIMITS.items()])):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as stopped:
+                main([command, "--help"], root=self.root)
+            self.assertEqual(stopped.exception.code, 0)
+            for text in expected:
+                with self.subTest(text=text):
+                    self.assertIn(text, " ".join(out.getvalue().split()))
+
+    def test_parse_errors_keep_owner_words_private(self):
+        for args in (["todo", "list", "PRIVATE"], ["morning", "--paid", "PRIVATE"], ["shift", "host", "PRIVATE"]):
+            err = io.StringIO()
+            with self.subTest(args=args), contextlib.redirect_stderr(err):
+                with self.assertRaises(SystemExit) as stopped:
+                    main(args, root=self.root)
+                self.assertEqual(stopped.exception.code, 2)
+                self.assertNotIn("PRIVATE", err.getvalue())
+                self.assertIn("--help", err.getvalue())
+
+    def test_paid_respects_a_named_workspace(self):
+        other, own = (str(morning.owe(self.store, "host", "Test")["owed"]) for _ in range(2))
+        with self.store.db(True) as db:
+            db.execute("UPDATE owed SET space='other' WHERE id=?", (other,))
+        self.assertEqual(self.command("morning", "host", "--paid", other)[0], 1)
+        self.assertEqual(self.command("morning", "host", "--paid", own)[0], 0)
+        self.assertEqual(self.command("morning", "--paid", other)[0], 0)
 
     def test_morning_show_reports_problem_when_unconfigured(self):
         (self.root/"config").mkdir()

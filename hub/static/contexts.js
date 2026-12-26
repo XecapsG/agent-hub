@@ -39,15 +39,17 @@ export async function contextsPage(toast=()=>{}){
     if(!box)return;
     const [space,role,provider]=box.dataset.key.split("/"),size=Number(box.value);
     const base=[...box.options].find(o=>o.textContent.endsWith(tr`Default`));
-    box.disabled=true;
+    // Each reply replaces all rows. Keep two saves from repainting them in reverse order.
+    const controls=root.querySelectorAll("select");
+    for(const control of controls)control.disabled=true;
     try{
       draw(await api("contexts","POST",{space,role,provider,size:base===box.selectedOptions[0]?null:size}));
       toast(tr`Saved`);
     }catch(error){
       toast(error.message);
       // What was not saved must not look chosen.
-      await api("contexts").then(draw,()=>{box.value=[...box.options].find(o=>o.defaultSelected).value;box.disabled=false;});
-    }
+      await api("contexts").then(draw,()=>{box.value=[...box.options].find(o=>o.defaultSelected).value;});
+    }finally{for(const control of controls)control.disabled=false;}
   };
   return root;
 }

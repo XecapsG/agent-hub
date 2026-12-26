@@ -70,7 +70,8 @@ def listen(origin, owners, tcp=None):
             raise ValueError("config/hub.json is wrong: "+what)
     fits(len(owners) == 1, "with the sign-in `device` there is one person, so owners holds one name.")
     local = re.fullmatch(r"http://(127\.0\.0\.1:([1-9][0-9]{0,4}))", origin)
-    fits(local and int(local[2]) <= 65535 or re.fullmatch(r"https://[a-z0-9][a-z0-9.-]*(:[1-9][0-9]{0,4})?", origin),
+    secure = re.fullmatch(r"https://[a-z0-9][a-z0-9.-]*(?::([1-9][0-9]{0,4}))?", origin)
+    fits(local and int(local[2]) <= 65535 or secure and int(secure[1] or 443) <= 65535,
          "with the sign-in `device`, address is https://NAME, or http://127.0.0.1:PORT for this server alone or an SSH tunnel. Plain http is not for other computers.")
     fits(not origin.endswith(":443" if origin.startswith("https") else ":80"), "leave the usual port 443 or 80 out of address, because a browser does not send it.")
     if local:

@@ -499,6 +499,52 @@ class LocalTests(Base):
 
 
 class SettingsTests(unittest.TestCase):
+    def test_busy_write_keeps_the_latest_visit(self):
+        state = SimpleNamespace(lock=threading.Lock(), seen={1: 10, 2: 20}, store=object())
+
+        def busy(store, seen):
+            state.seen[1] = 30
+            raise sqlite3.OperationalError("busy")
+
+        with patch.object(devices, "used", busy):
+            door.Door.note(state)
+        self.assertEqual(state.seen, {1: 30, 2: 20})
+        with patch.object(devices, "used") as used:
+            door.Door.note(state)
+        used.assert_called_once_with(state.store, {1: 30, 2: 20})
+        self.assertEqual(state.seen, {})
+
+    def test_only_an_overdue_request_is_closed(self):
+        state = SimpleNamespace(lock=threading.Lock(), open={"slow": ("a", 8), "new": ("b", 12), "reply": ("c", 7)})
+        door.Door.complete(state, "reply")
+        with patch.object(door.time, "monotonic", return_value=10), patch.object(door, "end") as end:
+            door.Door.tidy(state)
+        end.assert_called_once_with("slow")
+
+    def test_second_removal_leaves_a_new_link_alone(self):
+        store = Store(Path(self.enterContext(tempfile.TemporaryDirectory()))/"test.sqlite3")
+        devices.prepare(store)
+        with store.db(True) as db:
+            db.execute("INSERT INTO devices VALUES(1,'one','Phone',1,1)")
+        devices.make_code(store)
+        devices.remove(store, 1)
+        self.assertFalse(devices.waiting(store))
+        devices.make_code(store)
+        devices.remove(store, 1)
+        self.assertTrue(devices.waiting(store))
+        devices.remove(store)
+        self.assertFalse(devices.waiting(store))
+
+    def test_device_order_and_current_device_after_a_tie(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        db.executescript(devices.TABLES)
+        db.executemany("INSERT INTO devices(key,name,made,used) VALUES(?,?,1,?)",
+                       [("a", "Phone", 10), ("b", "Desk", 10), ("c", "Tablet", 5)])
+        store = SimpleNamespace(db=lambda: db)
+        self.assertEqual([(r["id"], r["here"]) for r in devices.listing(store, 1)], [(2, False), (1, True), (3, False)])
+
     def test_where_the_server_may_listen(self):
         for address, tcp, place in ((LOCAL, None, "127.0.0.1:8190"), (LOCAL, "127.0.0.1:8190", "127.0.0.1:8190"), (HTTPS, None, None), (HTTPS, "127.0.0.1:9000", "127.0.0.1:9000"),
                                     ("https://hub.example.net", None, None)):
@@ -527,6 +573,8 @@ class SettingsTests(unittest.TestCase):
                 self.assertNotIn("▀", out.getvalue())  # Drawn only for eyes, not into a file.
                 run(list=True)
                 self.assertIn("1  Chrome · Linux", out.getvalue())
+                with self.assertRaises(Problem):
+                    run(remove="")
                 run(remove="1")
                 self.assertEqual(devices.listing(store), [])
                 with self.assertRaises(Problem):
@@ -548,7 +596,16 @@ const answer={json:async()=>({known:process.argv[3]==="in"})},run=Object.getProt
 const tongues=["zh","en"].map(value=>({...element(),value})),heading=element(),kept={...JSON.parse(process.argv[5]||"{}")};
 const page={title:"Hub",documentElement:{dataset:{hub:"agents"}},querySelector:what=>what==="h1"?heading:form,querySelectorAll:()=>tongues};
 const store={getItem:key=>kept[key]??null,setItem:(key,value)=>{kept[key]=value;}};
-await new run("document","location","history","fetch","addEventListener","navigator","localStorage",readFileSync(process.argv[1],"utf8"))(page,location,history,async()=>answer,()=>{},{language:process.argv[4]||"zh-CN"},store);
+let read,reply;
+const fetchPage=url=>url==="/login"?new Promise(resolve=>{reply=resolve;}):Promise.resolve(answer);
+await new run("document","location","history","fetch","addEventListener","navigator","localStorage",readFileSync(process.argv[1],"utf8"))(page,location,history,fetchPage,(_,fn)=>{read=fn;},{language:process.argv[4]||"zh-CN"},store);
+if(process.argv[3]==="late"){
+  box.value="first";
+  const pending=form.onsubmit({preventDefault(){}});
+  location.hash="#TEST-LINK-0001";read();
+  reply({status:403,json:async()=>({error:"expired"})});
+  await pending;
+}
 const before=heading.textContent;tongues[1].onclick();
 console.log(JSON.stringify(process.argv[4]?{before,after:heading.textContent,title:page.title,lang:page.documentElement.lang,kept}:{went,code:box.value}));
 """
@@ -574,6 +631,10 @@ class PageTests(unittest.TestCase):
         for browser, kept, before in (("zh-TW", "{}", "Sign in"), ("en-US", "{}", "Sign in"), ("zh", '{"agents-language":"en"}', "Sign in")):
             seen = self.opened("", "out", browser, kept)
             self.assertEqual((seen["before"], seen["after"], seen["title"], seen["lang"], seen["kept"]), (before, "Sign in", "Sign in · Hub", "en", {"agents-language": "en"}))
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_late_reply_keeps_the_new_link(self):
+        self.assertEqual(self.opened("", "late")["code"], "TEST-LINK-0001")
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_a_code_never_stays_in_the_address(self):

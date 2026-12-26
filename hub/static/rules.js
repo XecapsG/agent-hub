@@ -1,6 +1,6 @@
-import {formats,many,number,say,tr} from "./lang.js";
+import {formats,many,number,roundPercent,say,tr} from "./lang.js";
 import {age,api,esc,opt,when,notice} from "./ui.js";
-import {formDraft} from "./drafts.js";
+import * as drafts from "./drafts.js";
 import {providers,targets} from "./targets.js";
 import {alsoCalled,other,toRead} from "./shown.js";
 
@@ -70,7 +70,7 @@ function windowReading(stats){
   const fresh=hasWindow && stats.currentReceipt!==false && !cached && Number.isFinite(at) && elapsed>=-30 && elapsed<=600;
   const mismatch=fresh && Number.isSafeInteger(expected) && w!==expected;
   const ratio=Number.isSafeInteger(n) && n>=0 && n<=w && hasWindow?
-    tr` (${(100*n/w).toFixed(1)}%)`:"";
+    tr` (${roundPercent(100*n/w,1)}%)`:"";
   const status=mismatch?tr`Differs from the plan`:!fresh?(hasWindow?tr`Last record, waiting for an update`:tr`Waiting for current data`):
     expected?tr`As planned`:tr`No plan to compare with yet`;
   const input=tr`Last read ${count(n)}${ratio}`;
@@ -106,8 +106,10 @@ export function sessionNote(id){
 }
 // A new session in an old chat, for a day. The chat itself keeps a line where it began, see timeline.js.
 export function newSession(id){
-  const since=sessions.get(id)?.newSince,today=new Date(since).toDateString()===new Date().toDateString();
-  return since&&Date.now()-since<86400000?tr`New session since ${(today?formats.time:formats.day).format(since)}`:"";
+  const since=sessions.get(id)?.newSince,now=Date.now();
+  if(!since||since>now+30000||now-since>=86400000)return "";
+  const today=new Date(since).toDateString()===new Date(now).toDateString();
+  return tr`New session since ${(today?formats.time:formats.day).format(since)}`;
 }
 export function paintSessions(){
   for(const el of document.querySelectorAll("[data-context]")){
@@ -254,7 +256,8 @@ function edit(item,reload,profiles){
   for(const key of ["title","category","body","source","status"])form.elements[key].value=item?.[key]??(key==="status"?"On trial":"");
   const profile=formProfile(form,item,profiles);
   // The Escape key and a reload keep what was written. Cancel throws it away.
-  const kept=formDraft(form,"rule/"+(item?.id||item?.source||"new")),version=form.elements.version;
+  const place="rule/"+(item?.id||item?.source||"new");
+  const kept=drafts.formDraft(form,place),version=form.elements.version;
   profile.refresh();
   if(kept.found)form.querySelector("[role=status]").textContent=version&&Number(version.value)!==item.version?
     tr`What you had not saved is back. The rule has a newer version since then, so compare before you save. “Cancel” throws your words away.`:tr`What you had not saved is back. “Cancel” throws it away.`;
@@ -263,18 +266,20 @@ function edit(item,reload,profiles){
   form.onsubmit=async e=>{
     e.preventDefault();
     const submit=form.querySelector(".primary");
-    submit.disabled=true;
+    const key=item?.id?null:kept.creationKey(),sent=kept.snapshot();
+    submit.disabled=form.inert=true;
     const data=Object.fromEntries([...new FormData(form)].filter(([name])=>!name.startsWith("profile")));
     data.profile=profile.read();
-    if(item?.id)data.version=item.version;
+    if(item?.id)data.version=item.version;else data.key=key;
     try{
       await api(item?.id?"rules/"+item.id:"rules",item?.id?"PATCH":"POST",data);
-      kept.sent();
+      // Escape can leave a newer draft in another dialog while this save is on the way.
+      if(kept.snapshot()===sent)kept.sent();
       dialog.close();
       await reload();
     }catch(err){
       form.querySelector('[role="alert"]').textContent=err.message;
-      submit.disabled=false;
+      submit.disabled=form.inert=false;
     }
   };
   document.body.append(dialog);

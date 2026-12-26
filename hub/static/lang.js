@@ -104,3 +104,13 @@ export function large(n,cut){
   const [size,unit]=english?n>=999.5e6?[1e9,"B"]:n>=999.5e3?[1e6,"M"]:[1e3,"K"]:n>=99995000?[1e8,own.units[1]]:[1e4,own.units[0]];
   return cut(n/size)+unit;
 }
+
+// Keep a partial reading distinct from full and empty, even on a narrow label.
+export function roundPercent(value,digits=0){
+  const text=value.toFixed(digits);
+  if(value>0&&value<100&&(+text===0||+text===100)){
+    const finer=Number(value.toFixed(4));
+    return String(finer>0&&finer<100?finer:value);
+  }
+  return text;
+}

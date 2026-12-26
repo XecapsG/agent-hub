@@ -32,6 +32,46 @@ class WorkspaceTests(unittest.TestCase):
             "title": title, "folder": folder, "fresh": fresh, "purpose": purpose or "Build "+title,
             "model": model, "effort": effort}, asked=True)["id"]
 
+    def test_project_brief_disk_full(self):
+        ident = self.submit("Kestrel", "kestrel-ws")
+        note = seat.pin(ident).with_name("first.md")
+        write = Path.write_text
+
+        def full(path, text, **options):
+            if path == note:
+                path.write_bytes(b"partial\xc3")
+                raise OSError(28, "full")
+            return write(path, text, **options)
+
+        with patch.object(Path, "write_text", full), patch("os.replace", side_effect=OSError(28, "full")), self.assertRaises(Problem):
+            workspaces.furnish(self.store, self.cfg, ident)
+        workspaces.furnish(self.store, self.cfg, ident)
+        self.assertIn("Kestrel", note.read_text())
+
+    def test_quiet_pin_disk_full(self):
+        ident = self.submit("Kestrel", "kestrel-ws")
+        workspaces.furnish(self.store, self.cfg, ident)
+        pin = seat.pin(ident)
+        old = pin.read_text()
+        session = desk.folder(self.projects/"kestrel-ws")/(old+".jsonl")
+        session.parent.mkdir(parents=True)
+        session.touch()
+        write = Path.write_text
+
+        def full(path, text, **options):
+            if path == pin:
+                write(path, "")
+                raise OSError(28, "full")
+            return write(path, text, **options)
+
+        row = workspaces.find(self.store, ident)
+        with patch.object(Path, "write_text", full), patch("os.replace", side_effect=OSError(28, "full")), self.assertRaises(OSError):
+            workspaces.prepare(self.store, self.cfg, row, lambda _: None)
+        self.assertEqual(pin.read_text(), old)
+        workspaces.prepare(self.store, self.cfg, row, lambda _: None)
+        self.assertEqual(len(pin.read_text()), 36)
+        self.assertNotEqual(pin.read_text(), old)
+
     def test_opening_a_quiet_project_clears_quiet_and_answers(self):
         ident = self.submit("Kestrel", "kestrel-ws", purpose="I will say so in my first message.")
         workspaces.furnish(self.store, self.cfg, ident)

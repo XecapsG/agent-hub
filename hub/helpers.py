@@ -10,7 +10,7 @@ import time
 
 from .names import room
 from .plugins import spoken
-from .store import Problem, require
+from .store import require
 from .work import plain
 
 DAY, MANY = 86400, 40
@@ -46,13 +46,18 @@ def engine(place, ident):
 
 def rows(store, seat, now, running=False):
     with store.db() as db:
+        # A stop between the live and past queries must not list the same helper twice.
+        if not running and not db.in_transaction:
+            db.execute("BEGIN")
         live = db.execute("SELECT * FROM helpers WHERE seat=? AND ended IS NULL ORDER BY started DESC, ident LIMIT ?", (seat, -1 if running else MANY)).fetchall()
         if running:
             return live, len(live), len(live)
         left = MANY-len(live)
-        past = db.execute("SELECT * FROM helpers WHERE seat=? AND ended>? ORDER BY ended DESC, ident LIMIT ?", (seat, now-DAY, left)).fetchall() if left else []
+        recent = "FROM helpers WHERE seat=? AND ended>? AND ended<=?"
+        bounds = seat, now-DAY, now+30
+        past = db.execute(f"SELECT * {recent} ORDER BY ended DESC, ident LIMIT ?", (*bounds, left)).fetchall() if left else []
         up = len(live) if len(live) < MANY else db.execute("SELECT count(*) FROM helpers WHERE seat=? AND ended IS NULL", (seat,)).fetchone()[0]
-        gone = len(past) if len(past) < left else db.execute("SELECT count(*) FROM helpers WHERE seat=? AND ended>?", (seat, now-DAY)).fetchone()[0]
+        gone = len(past) if len(past) < left else db.execute(f"SELECT count(*) {recent}", bounds).fetchone()[0]
         return live+past, up, up+gone
 
 

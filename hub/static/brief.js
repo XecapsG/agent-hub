@@ -1,5 +1,5 @@
 // Brief: one page per workspace. Three lines for the owner, everything else folded, one file for a successor.
-import {english,large,many,say,starter,tr} from "./lang.js";
+import {english,large,many,roundPercent,say,starter,tr} from "./lang.js";
 import {ago as told,api,esc,reading,scrollStrip,when} from "./ui.js";
 import {sayThis} from "./floating.js";
 import {reportLinks} from "./reports.js";
@@ -22,7 +22,7 @@ function lines(d){
 }
 export const freshly=(d,age=told)=>esc(say(d.running)).replace(/\[(\d+)\]/g,(_,at)=>age(Number(at)));
 const fresh=d=>`<p class="bf-fresh" data-behind="${d.behind}"><span>${freshly(d)}${d.brief?"":{board:tr` The two lines above come from the task board.`,todo:tr` The two lines above come from the to-do list.`,report:tr` The first line is the latest report.`}[d.lines.from]||""}</span>${
-  d.behind?sayThis(d.space,renew,tr`Ask for an update`):""}</p>`;
+  d.behind?sayThis(d.space,renew,tr`Ask controller to update`):""}</p>`;
 
 const fold=(name,hint,html)=>`<details><summary><b>${name}</b><span>${hint}</span></summary><div>${html}</div></details>`;
 const list=(rows,kind="ul",none=tr`None.`)=>rows.length?`<${kind}>${rows.map(r=>`<li>${r}</li>`).join("")}</${kind}>`:`<p>${none}</p>`;
@@ -45,7 +45,7 @@ function seen(d){
   return add(tr`Current work`,d.work,w=>{
     const count=(names,mark)=>names.filter(k=>w.counts[k]).map(k=>`${kinds[k]} ${w.counts[k]}`).join(mark);
     if(w.open)return [Object.entries(w.states).map(([name,n])=>`${esc(say(name))} ${n}`).join(" · ")||tr`Nothing unfinished`,
-      list(w.open.slice(0,5).map(t=>`<b>${own(t.title)}</b>${esc(say(t.state))}${t.state==="Waiting for you"&&t.note?tr`: ${own(t.note)}`:""} · ${esc(t.owner||tr`the controller itself`)} · ${told(t.at)}`))+go("tasks/"+d.space,tr`${w.total>5?tr`${w.total-5} more. `:""}See the task list →`)];
+      list(w.open.slice(0,5).map(t=>`<b>${own(t.title)}</b>${esc(say(t.state))}${t.code==="waiting"&&t.note?tr`: ${own(t.note)}`:""} · ${esc(t.owner||tr`the controller itself`)} · ${told(t.at)}`))+go("tasks/"+d.space,tr`${w.total>5?tr`${w.total-5} more. `:""}See the task list →`)];
     return w.counts?[count(["working","yours","blocked","review"]," · ")||(w.total?tr`Nothing in progress`:tr`No tasks yet`),
       list(w.working.map(t=>`<b>${own(t.title||t.id)}</b>${esc(t.owner||tr`nobody named`)} · ${told(t.at)}`))+`<p>${count(Object.keys(kinds),tr`, `)}</p>`+go("tasks/"+d.space,tr`See the task list →`)]:
       [w.total?tr`${w.total} ${many(w.total,"entry","entries")} in 7 days`:tr`No entries`,"<p>"+tr`This workspace has no task board.`+"</p>"+go("tasks/"+d.space,tr`See reports and marks →`)];
@@ -54,16 +54,16 @@ function seen(d){
   )+add(tr`Your latest answers`,d.answers,a=>[a.length?told(a[0].at):tr`None`,list(a.map(i=>`${toRead(i.question,i.seat||d.space)} <b>${reply(i)}</b>${told(i.at)}`))]
   )+add(tr`Quota`,d.quota,q=>{
     const all=Object.entries(q).filter(([,a])=>"left" in a),name=k=>makers[k]||esc(k),b=q.deepseek?.balance;
-    const money=b?[`<b>DeepSeek</b>${reading(b,tr`balance ${esc(b.sign)}${b.total.toFixed(2)}`)} · ${tr`read ${told(b.at)}`}`]:[];
-    return [all.map(([k,a])=>`${name(k)} ${a.reset&&a.reset*1000<=Date.now()?tr`out of date`:reading(a,tr`${Math.round(a.left)}% left`)}`).join(" · ")||tr`unknown`,
+    const money=b?[`<b>DeepSeek</b>${reading(b,tr`balance`+" "+[b,...b.others||[]].map(m=>esc(m.sign)+m.total.toFixed(2)).join(" + "))} · ${tr`read ${told(b.at)}`}`]:[];
+    return [all.map(([k,a])=>`${name(k)} ${a.reset&&a.reset*1000<=Date.now()?tr`out of date`:reading(a,tr`${roundPercent(a.left)}% left`)}`).join(" · ")||tr`unknown`,
       list([...all.map(([k,a])=>`<b>${name(k)}</b>${reading(a,tr`${a.left}% left`)} · ${a.reset?tr`resets ${esc(when(a.reset))}`:tr`reset time unknown`} · ${told(a.at)}${a.manual?tr` entered by hand`:tr` read`}`),...money],"ul",tr`No reading.`)];
-  })+add(tr`Version`,d.git,g=>[g.dirty==null?esc(g.state||tr`unknown`):g.dirty?tr`${g.dirty} uncommitted`:tr`All committed`,
-    list([tr`Folder ~/${esc(g.folder)}`,g.branch&&tr`Branch ${esc(g.branch)}`,g.commit?(g.subject?tr`Last commit ${told(g.commit)}: ${esc(g.subject)}`:tr`Last commit ${told(g.commit)}`):esc(g.state||tr`Status unknown`),
+  })+add(tr`Version`,d.git,g=>[g.dirty==null?esc(say(g.state)||tr`unknown`):g.dirty?tr`${g.dirty} uncommitted`:tr`All committed`,
+    list([tr`Folder ~/${esc(g.folder)}`,g.branch&&tr`Branch ${esc(g.branch)}`,g.commit?(g.subject?tr`Last commit ${told(g.commit)}: ${esc(g.subject)}`:tr`Last commit ${told(g.commit)}`):esc(say(g.state)||tr`Status unknown`),
       g.dirty!=null&&tr`${g.dirty} uncommitted ${many(g.dirty,"change","changes")}`,g.at?tr`read ${told(g.at)}`:tr`not read yet`].filter(Boolean))]
   )+add(tr`Controller’s session`,d.session,s=>{
     if("began" in s)return [tr`Codex standing in`,list([s.began?tr`Codex has been standing in since ${told(s.began)}`:tr`You asked Codex to stand in. It has not started yet`])];
     const known=s.used&&s.size;
-    return [`${esc(s.model)} · ${known?tr`${Math.round(100*s.used/s.size)}% of context used`:tr`context unknown`}`,
+    return [`${esc(s.model)} · ${known?tr`${roundPercent(100*s.used/s.size)}% of context used`:tr`context unknown`}`,
       list([tr`${esc(s.model)}, reasoning effort ${esc(s.effort)}`,known?tr`Context ${tokens(s.used)}, compacted at ${tokens(s.size)}`:tr`context unknown`,s.at?tr`last active ${told(s.at)}`:tr`no recorded activity`,
         worn(s.health,"worked",()=>tr`Worked`,n=>tr`${(n/3600).toFixed(1)} h`),worn(s.health,"compactions",()=>tr`Context compacted`,n=>tr`${n} ${many(n,"time","times")}`)])+go("tasks/sessions",tr`See all sessions →`)];
   });
@@ -90,12 +90,16 @@ export async function briefPage({space,projects,toast}){
     ${d.versions.length>1?`<details class="bf-old"><summary>${tr`Earlier versions`} · ${d.versions.length-1}</summary><div class="bf-links">${d.versions.slice(1).map(v=>
       `<button type="button" class="soft" data-version="${v.id}">${esc(when(v.at))}</button>`).join("")}</div><div class="bf-cols"></div></details>`:""}`;
   scrollStrip(root.querySelector(".bf-filter"));
+  let selected=0;
   root.addEventListener("click",async e=>{
     const act=e.target.closest("[data-act]")?.dataset.act,old=e.target.closest("[data-version]");
     if(!act&&!old)return;
+    const turn=old?++selected:0;
     try{
       if(old){
-        root.querySelector(".bf-old>.bf-cols").innerHTML=`<section class="panel"><h2>${tr`Version of ${esc(old.textContent)}`}</h2>${written(await api("brief/"+space+"/"+old.dataset.version),space)}</section>`;
+        const version=await api("brief/"+space+"/"+old.dataset.version);
+        if(turn!==selected)return;
+        root.querySelector(".bf-old>.bf-cols").innerHTML=`<section class="panel"><h2>${tr`Version of ${esc(old.textContent)}`}</h2>${written(version,space)}</section>`;
         return;
       }
       if(act==="copy"){
@@ -110,7 +114,7 @@ export async function briefPage({space,projects,toast}){
       const link=document.createElement("a");
       link.href=URL.createObjectURL(new Blob([text],{type:"text/markdown"}));link.download=name;link.click();
       setTimeout(()=>URL.revokeObjectURL(link.href),1000);
-    }catch(err){toast(err.message||tr`That did not work. Please try again.`);}
+    }catch(err){if(!old||turn===selected)toast(err.message||tr`That did not work. Please try again.`);}
   });
   return root;
 }

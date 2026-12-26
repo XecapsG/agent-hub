@@ -1,10 +1,11 @@
 """Standing in: returning to Claude after config changes, checking Codex sign-in, and picking an active quota window."""
-from contextlib import contextmanager, redirect_stdout
+from contextlib import closing, contextmanager, nullcontext, redirect_stdout
 import io
 import json
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import struct
 import subprocess
 import tempfile
@@ -118,7 +119,7 @@ class ShiftTests(unittest.TestCase):
             with patch.object(accounts, "connect", side_effect=err), patch.object(accounts, "installed", return_value=Path("/fake/codex")) as find:
                 for rc, state in ((0, "Signed in"), (1, "Signed out"), (2, "Not confirmed")):
                     with patch.object(accounts.subprocess, "run", return_value=subprocess.CompletedProcess([], rc)) as run:
-                        self.assertEqual(accounts.probe("codex", None), state, (err, rc))
+                        self.assertEqual(accounts.probe("codex", None)[0], state, (err, rc))
                         self.assertEqual(run.call_args.args[0], ["/fake/codex", "login", "status"])
                 self.assertTrue(find.called)
         with patch.object(seat, "alive", return_value=True), patch.object(accounts, "connect", side_effect=FileNotFoundError), \
@@ -127,13 +128,14 @@ class ShiftTests(unittest.TestCase):
                 with patch.object(accounts.subprocess, "run", return_value=subprocess.CompletedProcess([], rc)):
                     code, data = self.post("/controller/shift", {"target": "host", "op": "form"})
                     self.assertEqual((code, data["signedIn"]), (200, state))
+                    self.assertEqual(data["login"], "out" if rc else "ready")
         with patch.object(accounts, "connect", side_effect=FileNotFoundError), patch.object(accounts, "installed", return_value=None), \
                 patch.object(accounts.subprocess, "run") as run:
-            self.assertEqual(accounts.probe("codex", None), "Not confirmed")
+            self.assertEqual(accounts.probe("codex", None)[0], "Not confirmed")
             run.assert_not_called()
         with patch.object(accounts, "connect", side_effect=ConnectionRefusedError), patch.object(accounts, "installed") as find, \
                 patch.object(accounts.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
-            self.assertEqual(accounts.probe("codex", Path("/given/codex")), "Signed in")
+            self.assertEqual(accounts.probe("codex", Path("/given/codex"))[0], "Signed in")
             find.assert_not_called()
             self.assertEqual(run.call_args.args[0], ["/given/codex", "login", "status"])
 
@@ -141,9 +143,16 @@ class ShiftTests(unittest.TestCase):
         def live():
             yield SimpleNamespace(call=lambda method, params: {"account": {"type": "chatgpt"}})
         with patch.object(accounts, "connect", live), patch.object(accounts, "installed") as find, patch.object(accounts.subprocess, "run") as run:
-            self.assertEqual(accounts.probe("codex", None), "Signed in · ChatGPT")
+            self.assertEqual(accounts.probe("codex", None)[0], "Signed in · ChatGPT")
             find.assert_not_called()
             run.assert_not_called()
+
+    def test_suggestion_ends_when_the_reading_expires(self):
+        now = 1797923000
+        usage.observe_claude(self.store, {"seven_day": (98, now+86400)}, now)
+        self.assertTrue(shifts.suggestion(self.store, now+1799))
+        self.assertTrue(shifts.quota(self.store, "claude", now+1800)["old"])
+        self.assertIsNone(shifts.suggestion(self.store, now+1800))
 
     def test_quota_skips_expired_windows_in_favour_of_active_ones(self):
         reset = 1797923000
@@ -189,7 +198,7 @@ class ShiftTests(unittest.TestCase):
                     json.dumps(note, allow_nan=False)
                     code, status = self.post("/controller/status", {"target": "host"})
                     self.assertEqual((code, status["duty"]["suggest"]["kind"], status["duty"]["suggest"]["reset"]), (503, "quota", None))
-                    with patch.object(seat, "alive", return_value=True), patch.object(accounts, "probe", return_value="Signed in"):
+                    with patch.object(seat, "alive", return_value=True), patch.object(accounts, "probe", return_value=("Signed in", "ready")):
                         code, form = self.post("/controller/shift", {"target": "host", "op": "form"})
                         self.assertEqual((code, form["suggest"]["kind"], form["suggest"]["reset"]), (200, "quota", None))
                     with patch.object(accounts, "installed", return_value=None):
@@ -263,6 +272,42 @@ class ShiftTests(unittest.TestCase):
                          {"left": 55.0, "window": "7 days", "reset": week, "at": t0+2210, "old": False, "until": t0+2210+1800})
         self.assertEqual(shifts.quota(self.store, "codex", t0+2215),
                          {"left": 80.0, "window": "5 hours", "reset": five, "at": t0+2200, "old": False, "until": t0+2200+1800})
+
+
+class ShiftBoundaries(unittest.TestCase):
+    def test_shift_requires_one_holder_name(self):
+        with self.assertRaises(Problem) as error:
+            shifts.ask(None, "owner", "host", [], 0)
+        self.assertEqual(error.exception.status, 400)
+
+    def test_old_tab_cannot_end_a_later_shift(self):
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("CREATE TABLE shifts(id, seat, holder, state)")
+            db.execute("INSERT INTO shifts VALUES(8, 'host', 'codex', 'on')")
+            store = SimpleNamespace(db=lambda write=False: nullcontext(db))
+            with patch.object(shifts, "view"), self.assertRaises(Problem) as error:
+                shifts.ask(store, "owner", "host", "claude", 6)
+            self.assertEqual(error.exception.status, 409)
+            self.assertEqual(shifts.mark(store, "host"), (8, "on"))
+
+    def test_refusal_after_clock_change(self):
+        store = SimpleNamespace(cache=lambda key: (1031, {"why": "login"}))
+        with patch.object(shifts, "limits", return_value=None):
+            self.assertIsNone(shifts.suggestion(store, now=1000))
+            self.assertEqual(shifts.suggestion(store, now=1001)["kind"], "login")
+
+    def test_refusal_expires_at_six_hours(self):
+        store = SimpleNamespace(cache=lambda key: (100, {"why": "quota"}))
+        with patch.object(shifts, "limits", return_value=None):
+            self.assertIsNone(shifts.suggestion(store, now=100+6*3600))
+
+    def test_tightest_quota_outside_the_next_hour(self):
+        windows = [{"used": 96, "label": "week", "reset": 9000},
+                   {"used": 99, "label": "day", "reset": 4600},
+                   {"used": 100, "label": "hour", "reset": 4599}]
+        with patch.object(shifts, "limits", return_value={"at": 1000, "windows": windows}):
+            self.assertEqual(shifts.suggestion(SimpleNamespace(cache=lambda key: (None, None)), now=1000)["window"], "day")
 
 
 if __name__ == "__main__":

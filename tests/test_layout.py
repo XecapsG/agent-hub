@@ -146,6 +146,40 @@ def px(val):
 
 
 class Layout(unittest.TestCase):
+    def test_folded_shortcuts_scroll_in_short_windows(self):
+        # Controller, six agents, pictures, tasks, search and settings at 962 x 600.
+        strip = cascade(("ultra.css", "phone.css"), lambda s: s == "#strip", 962, coarse=True, height=600)
+        item = cascade(("ultra.css", "phone.css"), lambda s: s == "#strip :is(button,a)", 962, coarse=True, height=600)
+        needed = 11*px(item["height"]) + 10*px(strip["gap"]) + px(strip["padding-top"]) + px(strip["padding-bottom"])
+        self.assertGreater(needed, 600-64)
+        self.assertEqual(strip.get("overflow-y"), "auto")
+        self.assertEqual(item.get("flex"), "none")
+
+    def test_files_leave_room_for_the_preview(self):
+        body = cascade(("files.css",), lambda s: s == ".fl-body", 800)
+        self.assertEqual(body["grid-template-columns"], "min(40%,340px) minmax(0,1fr)")
+        self.assertEqual(cascade(("files.css",), lambda s: s == ".fl-body", 600)["display"], "block")
+
+    def test_tablet_controls(self):
+        scope = "@supports not (-webkit-touch-callout:none) {\n  @media (any-pointer:coarse) and (min-width:491px) {"
+        css = (STATIC/"ultra.css").read_text()
+        self.assertIn(scope, css)
+        block = css.split(scope)[1].split("\n  }")[0]
+        for selector, rule in [
+            ("dialog #settings [type=range]", "height:40px"),
+            ("header #status", "overflow-x:auto"),
+            ("header #status>button", "flex:none"),
+            ("header[data-bar] #status #connections", "min-width:36px"),
+            (".hs-page button.hs-task", "min-width:36px"),
+            (".extraTools .original", "min-height:36px"),
+            ('a[href^="#projects/"]', "min-height:36px"),
+            ('a[href^="#plan/"]', "min-height:36px"),
+            ('a[href="#plan"]', "min-height:36px"),
+            ("#settings #desktopRow a.soft", "min-height:36px"),
+        ]:
+            with self.subTest(selector=selector):
+                self.assertRegex(block, re.escape(selector) + r"[^{}]*\{[^}]*" + rule)
+
     def test_viewer_chat_ends_at_the_visible_bottom_with_a_keyboard(self):
         for width in (320, 390, 730):
             got = cascade(("floating.css", "phone.css"), lambda s: s == ".typing dialog>#floating", width, coarse=True)

@@ -65,9 +65,15 @@ def label(name, args):
     if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]+", program) or "/.claude/" in (words[0] if words else ""):
         program = "claude"
     program = program or name
-    for word in words[1:]:
-        if not word.startswith("-") and SCRIPT.search(word):
-            return program+" "+SCRIPT.search(word).group(0)
+    # Only a known interpreter's script position can name a file. A later
+    # argument or inline command may contain private text ending in .py.
+    if re.fullmatch(r"python[\d.]*|node|nodejs|bash|sh|dash", program):
+        for word in words[1:]:
+            if word in ("-u", "-B") or word.startswith("--max-old-space-size="):
+                continue
+            if not word.startswith("-") and (script := SCRIPT.search(word)):
+                return program+" "+script[0]
+            break
     return program
 
 
@@ -99,6 +105,8 @@ def graphics(run):
             pid = int(row["pid"])
             for kept, key in ((memory, "fb"), (shares, "sm")):
                 kept[pid] = kept.get(pid, 0)+(int(row[key]) if row.get(key, "").isdigit() else 0)
+    if not cards:
+        return gpu_memory(run), None
     return memory, {pid: share/len(cards) for pid, share in shares.items()}
 
 
@@ -140,14 +148,16 @@ def queue(proc, folder):
                 text = small(entry.path).strip()
                 running.append((int(text) if text.isdigit() else None, info.st_mtime))
         except OSError:
-            continue
+            return None  # A missing slot would count as a finished job.
     for entry in line:
         try:
             at, _, pid = entry.name.partition("-")
             if at.isdigit() and pid.isdigit() and mine(entry):
                 waiting.append((int(pid), int(at)/1e6))
+        except FileNotFoundError:
+            continue  # The ticket left the line.
         except OSError:
-            continue
+            return None
     return {"running": running, "waiting": waiting}
 
 
@@ -264,7 +274,7 @@ class Reader:
                 try:
                     p.shared = int(small(f"{self.proc}/{pid}/statm").split(None, 3)[2])
                 except (OSError, ValueError, IndexError):
-                    p.shared = pages
+                    p.pages, p.shared = -1, 0  # Retry even if RSS stays the same.
             p.cores, p.past = own-(p.own if p.looks else 0), ended-(p.ended if p.looks else 0)
             p.own, p.ended, p.looks = own, ended, p.looks+1
         return found
@@ -280,13 +290,21 @@ class Reader:
                 self.used[group] = int(small(f"{self.groups}{group}/cpu.stat").split(None, 2)[1])/1e6
             except (OSError, ValueError, IndexError):
                 continue
+        # Each counter already includes its descendants. Charge its delta
+        # only to the nearest ancestor for which we have both readings.
+        inner = {}
+        for group in self.used.keys() & before.keys():
+            parent = group.rpartition("/")[0]
+            while parent:
+                if parent in self.used and parent in before:
+                    inner[parent] = inner.get(parent, 0)+max(0, self.used[group]-before[group])
+                    break
+                parent = parent.rpartition("/")[0]
         found = []
         for group, used in self.used.items() if elapsed else ():
             if group not in before:
                 continue
-            # A unit may hold smaller ones, which count for themselves.
-            inner = sum(self.used[g]-before.get(g, self.used[g]) for g in self.used if g.startswith(group+"/"))
-            cores = (used-before[group]-inner)/elapsed-sum(p.cores for p in members[group])
+            cores = (used-before[group]-inner.get(group, 0))/elapsed-sum(p.cores for p in members[group])
             if cores > 0:
                 votes = [p.project for p in members[group]]
                 found.append((max(set(votes), key=votes.count), ENDED, cores))
@@ -321,11 +339,15 @@ class Reader:
         """Busy and all ticks since the start, and the memory in bytes."""
         try:
             ticks = [int(v) for v in small(self.proc+"/stat").split(b"\n", 1)[0].split()[1:9]]
+        except (OSError, ValueError, IndexError):
+            ticks = []
+        cpu = (sum(ticks)-ticks[3]-ticks[4], sum(ticks)) if len(ticks) >= 5 else None
+        try:
             memory = dict(line.split(":", 1) for line in small(self.proc+"/meminfo").decode().splitlines() if ":" in line)
             total, free = (int(memory[k].split()[0])*1024 for k in ("MemTotal", "MemAvailable"))
         except (OSError, ValueError, KeyError, IndexError):
-            return None, None
-        return (sum(ticks)-ticks[3]-ticks[4], sum(ticks)), {"total": total, "used": total-free}
+            return cpu, None
+        return cpu, {"total": total, "used": total-free}
 
     # -- one look
 
@@ -334,6 +356,7 @@ class Reader:
         if projects != self.projects:
             self.projects = projects
             self.folders.clear()
+            self.mounts.clear()
         elapsed = now-self.at if self.at and now > self.at else None
         found = self.scan()
         for p in found.values():
@@ -376,7 +399,10 @@ class Reader:
             folder = folder if folder in rows else None
             rows[folder]["cpu"] += cores
             programs.setdefault((folder, name), [0.0, 0, 0])[0] += cores
-        self.shares.append(used)
+        if shares is None:
+            self.shares.clear()
+        else:
+            self.shares.append(used)
         cards = card(self.run)
         whole = threads, cards, memory
         # Small differences between the two clocks must not make more than the whole.
@@ -418,19 +444,22 @@ class Reader:
 
     def remember(self, now, rows, elapsed):
         minute = int(now//60)
-        slot = self.minutes.setdefault(minute, {"n": 0, "rows": {}})
+        slot = self.minutes.setdefault(minute, {"n": 0, "rows": {}, "gpu_counts": {}})
         if elapsed:
             for folder, row in rows.items():
-                mine = slot["rows"].setdefault(folder or "", [0.0, 0.0])
+                mine = slot["rows"].setdefault(folder or "", [0.0, None])
                 mine[0] = round((mine[0]*slot["n"]+row["cpu"])/(slot["n"]+1), 1)
-                mine[1] = round((mine[1]*slot["n"]+(row["share"] or 0))/(slot["n"]+1), 1)
+                if row["share"] is not None:
+                    count = slot["gpu_counts"].get(folder, 0)
+                    mine[1] = round(((mine[1] or 0)*count+row["share"])/(count+1), 1)
+                    slot["gpu_counts"][folder] = count+1
             slot["n"] += 1
         self.minutes = {m: s for m, s in self.minutes.items() if minute-MINUTES < m <= minute}
 
     def recall(self, saved, now):
         """Go on with the hour that an earlier run of the Hub has stored."""
         try:
-            self.minutes = {int(m): {"n": 1, "rows": {str(k): [float(a), float(b)] for k, (a, b) in rows.items()}}
+            self.minutes = {int(m): {"n": 1, "gpu_counts": {}, "rows": {str(k): [float(a), None if b is None else float(b)] for k, (a, b) in rows.items()}}
                             for m, rows in saved.items() if int(now//60)-MINUTES < int(m) < int(now//60)}
         except (AttributeError, TypeError, ValueError):
             self.minutes = {}

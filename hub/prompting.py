@@ -44,9 +44,9 @@ def finish(box):
     return {**box, "dollars": round(box["dollars"], 5)}
 
 
-def summed(db, since):
+def summed(db, since, until):
     box = empty()
-    for r in db.execute("SELECT at,kind,ai,cached,fresh,written FROM prompt_calls WHERE at>?", (since,)):
+    for r in db.execute("SELECT at,kind,ai,cached,fresh,written FROM prompt_calls WHERE at>? AND at<=?", (since, until)):
         tokens = r["cached"]+r["fresh"]+r["written"]
         tally(box, r["kind"], tokens, dollars(r["at"], r["cached"], r["fresh"], r["written"], r["ai"]) if r["ai"] in PRICE else None)
     return finish(box)
@@ -56,8 +56,8 @@ def day(store, now=None):
     """Since when it has been counted and the last 24 hours. None where nobody uses it."""
     now = now or time.time()
     with store.db() as db:
-        first = db.execute("SELECT min(at) FROM prompt_calls").fetchone()[0]
-        return first and {"since": first, **summed(db, now-DAY)}
+        first = db.execute("SELECT min(at) FROM prompt_calls WHERE at<=?", (now+30,)).fetchone()[0]
+        return first and {"since": first, **summed(db, now-DAY, now+30)}
 
 
 def view(store, now=None):
@@ -66,7 +66,7 @@ def view(store, now=None):
     cut_day, cut_week, first = now-DAY, now-7*DAY, None
     boxes = {"day": empty(), "week": empty(), "all": empty()}
     with store.db() as db:
-        for r in db.execute("SELECT at,kind,ai,cached,fresh,written FROM prompt_calls"):
+        for r in db.execute("SELECT at,kind,ai,cached,fresh,written FROM prompt_calls WHERE at<=?", (now+30,)):
             at = r["at"]
             if first is None or at < first:
                 first = at

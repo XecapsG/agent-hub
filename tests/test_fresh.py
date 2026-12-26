@@ -1,12 +1,17 @@
 """A fresh installation: the program without private/, with config/example.json as its settings and one ordinary project."""
+from contextlib import closing, redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 from hub.server import STATIC
 
@@ -48,6 +53,60 @@ out = {"pages": {p: get(p) for p in paths}, "assets": {p: get(p)[0] for p in ser
        "title": terminal.title("host"), "private": sorted(m for m in sys.modules if m.split(".")[0] == "private")}
 print(json.dumps(out))
 '''
+
+
+@unittest.skipIf((ROOT/"tools/public_copy.py").exists(), "check the finished public tree")
+class Package(unittest.TestCase):
+    def test_readme_links(self):
+        for name in ("README.md", "README.zh.md"):
+            text = (ROOT/name).read_text()
+            for link in re.findall(r'(?:\]\(|src="|href=")([^)"#]+)', text):
+                if ":" not in link:
+                    self.assertTrue((ROOT/link).is_file(), link)
+
+    def test_page_files(self):
+        from controller.door import OPEN, MARK
+        from hub.server import ASSETS
+        routes = {**OPEN, **ASSETS}
+        for path, (name, _) in routes.items():
+            self.assertTrue((STATIC/name).is_file(), name)
+            if name.endswith(".js"):
+                for module in re.findall(r"""(?:from\s*|import\s*\(?\s*)["']\./([\w-]+\.js)""", (STATIC/name).read_text()):
+                    if module not in ("own-chinese.js", "ultra-studio.js", "targets.js"):
+                        self.assertIn("/"+module, OPEN if path in OPEN else routes, name)
+        for name in ("ultra.html", "login.html", "403.html"):
+            html = (STATIC/name).read_text() + (MARK.decode() if name == "ultra.html" else "")
+            for link in re.findall(r'(?:src|href)="(/[^"]+)"', html):
+                self.assertIn(link, routes if name == "ultra.html" else OPEN)
+        manifest = json.loads((STATIC/"app.webmanifest").read_text())
+        self.assertIn(manifest["start_url"], ASSETS)
+        for icon in manifest["icons"]:
+            self.assertIn(icon["src"], OPEN)
+        self.assertEqual(manifest["lang"], re.search(r'<html lang="([^"]+)"', (STATIC/"ultra.html").read_text())[1])
+
+    @unittest.skipUnless((ROOT/"bin/hub.cmd").exists(), "Windows branch only")
+    def test_windows_jobs_cover_the_public_tests(self):
+        from annotate import GROUPS
+        workflow = (ROOT/".github/workflows/windows.yml").read_text()
+        matrix = re.search(r"tests:\s*\[([^]]+)\]", workflow)[1]
+        jobs = [name for group in matrix.replace(",", " ").split() for name in GROUPS.get(group, [group])]
+        # annotate.py explicitly omits the private Android suite.
+        files = [path.stem[5:] for path in (ROOT/"tests").glob("test_*.py")]
+        self.assertCountEqual([name for name in jobs if name != "android"], files)
+
+    def test_gallery(self):
+        index = json.loads((STATIC/"img/bg/index.json").read_text())
+        pictures = {p["id"] for p in index["pictures"]}
+        self.assertLessEqual(set(index["defaults"].values()), pictures)
+        for name in pictures:
+            for shape in ("p", "l"):
+                for size in ("", "-small"):
+                    path = STATIC/f"img/bg/{name}-{shape}{size}.webp"
+                    self.assertTrue(path.is_file(), path.name)
+        for model, numbers in index["faces"].items():
+            for number in numbers:
+                path = STATIC/f"img/face_{model}_{number}.webp"
+                self.assertTrue(path.is_file(), path.name)
 
 
 class FreshTests(unittest.TestCase):
@@ -122,6 +181,183 @@ class FreshTests(unittest.TestCase):
             self.assertEqual(self.run_hub("-m", "hub", "login", "--list").stdout, "No device is signed in.\n")
         self.settings.write_text("{}")
         self.assertIn("names no owners", self.run_hub("-m", "hub", "serve").stderr)
+
+
+@unittest.skipUnless((ROOT/"tools/ready.py").is_file(), "host checks only")
+class ReleaseChecks(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.output = self.enterContext(redirect_stdout(io.StringIO()))
+
+    def test_empty_suite(self):
+        from tools import tests
+        with patch.object(sys, "path", sys.path.copy()), patch.object(tests, "ROOT", self.root), patch.object(tests, "TIMES", self.root/"times"):
+            self.assertTrue(tests.main([]))
+        self.assertNotIn("OK", self.output.getvalue())
+
+    def group(self, code, text):
+        from tools import tests
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], code, stderr=text)):
+            return tests.group(1, ["sample"], self.root)[0]
+
+    def test_fast_cases_do_not_leave_an_empty_group(self):
+        from tools import tests
+        times = self.root/"times"
+        times.write_text('{"first":0,"second":0}')
+        with patch.object(sys, "path", sys.path.copy()), patch.object(tests, "TIMES", times), \
+                patch.object(tests, "group", return_value=([], [], "")) as run:
+            self.assertFalse(tests.main(["first", "second"]))
+        self.assertEqual(sorted(c.args[1] for c in run.call_args_list), [["first"], ["second"]])
+
+    def test_group_reports_skipped_checks(self):
+        self.assertFalse(self.group(0, "Ran 3 tests in 0.001s\n\nOK (skipped=2)"))
+        self.assertIn("2 skipped", self.output.getvalue())
+
+    def test_empty_group(self):
+        self.assertTrue(self.group(0, "Ran 0 tests in 0.000s\n\nOK"))
+
+    def test_abnormal_exit_after_summary(self):
+        self.assertTrue(self.group(2, "Ran 1 test in 0.100s\n\nOK"))
+        self.assertIn("FAILED", self.output.getvalue())
+
+    def test_unfinished_group(self):
+        self.assertTrue(self.group(0, "stopped before summary"))
+
+    def test_busy_copy_after_closed_descriptor(self):
+        from tools import ready
+        copy = self.root/"copy"
+        folder = Mock()
+        folder.iterdir.return_value = ["gone", "open"]
+        with patch.object(Path, "glob", return_value=[folder]), patch.object(os, "readlink", side_effect=[FileNotFoundError(), str(copy)+"-wal"]):
+            self.assertTrue(ready.held(copy))
+
+    def test_failed_probe_after_summary(self):
+        from tools import ready
+        tree = self.root/"tree"
+        tree.mkdir()
+        done = subprocess.CompletedProcess([], 1, '{"wrong": []}', "private detail")
+        with patch.object(Path, "home", return_value=self.root), patch.object(subprocess, "run", return_value=done):
+            result = ready.box(tree, tree, self.root, "new")
+        self.assertTrue(result["wrong"])
+        self.assertNotIn("private detail", str(result))
+
+    def test_copy_with_a_quoted_name(self):
+        from tools import ready
+        copy = self.root/"batch#2.sqlite"
+        with closing(sqlite3.connect(copy)) as db:
+            db.execute("CREATE TABLE sample(id)")
+        self.assertEqual(ready.counts(copy), (True, {"sample": 0}))
+
+    def test_detached_attachment_cannot_prove_an_upgrade(self):
+        from tools import ready
+        from hub.store import Store
+        path = self.root/"copy"
+        store = Store(path)
+        with store.db() as db:
+            db.execute("PRAGMA foreign_keys=OFF")
+            db.execute("INSERT INTO seat_files VALUES(42,1,x'00')")
+        self.assertFalse(ready.counts(path)[0])
+
+    def test_empty_copy_cannot_prove_an_upgrade(self):
+        from tools import ready
+        copy = self.root/"empty.sqlite"
+        copy.touch()
+        self.assertFalse(ready.counts(copy)[0])
+
+    def test_copy_with_a_detached_write_ahead_log(self):
+        from tools import ready
+        live = self.root/"live"
+        (live/"data").mkdir(parents=True)
+        (live/"data/hub.sqlite3").touch()
+        copy = self.root/"copy"
+        with closing(sqlite3.connect(self.root/"source")) as db:
+            db.execute("CREATE TABLE plans(title)")
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("INSERT INTO plans VALUES('saved')")
+            db.commit()
+            shutil.copyfile(self.root/"source", copy)
+            shutil.copyfile(self.root/"source-wal", self.root/"copy-wal")
+        errors = io.StringIO()
+        with patch.object(ready, "held", return_value=False), patch("sys.stderr", errors), self.assertRaises(SystemExit):
+            ready.main([str(copy), "--live", str(live)])
+        self.assertIn("copy has a journal", errors.getvalue())
+        self.assertEqual(ready.counts(copy), (True, {"plans": 1}))
+
+    def rehearsal(self, second=None, changed=False, added=False):
+        from tools import ready
+        live = self.root/"live"
+        for folder in (live, self.root):
+            (folder/"config").mkdir(parents=True)
+            (folder/"config/hub.json").write_text('{"workspaces":[]}')
+        (live/"data").mkdir()
+        (live/"data/hub.sqlite3").touch()
+        copy = self.root/"copy"
+        copy.touch()
+        reply = dict(wrong=[], answers=1, chats=1, spaces=["one"], address="example.com")
+        counts = [(True, {"rows": n}) for n in (1, 1, 0 if changed else 1)]
+        if added:
+            counts[1][1]["new_table"] = 1
+        with patch.object(ready, "ROOT", self.root), patch.object(ready, "held", return_value=False), \
+                patch.object(ready, "counts", side_effect=counts), patch.object(ready, "box", side_effect=[reply, second or reply]):
+            return ready.main([str(copy), "--live", str(live)])
+
+    def test_rollback_lost_row(self):
+        self.assertTrue(self.rehearsal(changed=True))
+        self.assertIn("FAIL  ", self.output.getvalue())
+        self.assertIn("NOT READY", self.output.getvalue())
+        self.assertIn("rows: 1, now 0", self.output.getvalue())
+
+    def test_rollback_drops_table_added_on_upgrade(self):
+        self.assertTrue(self.rehearsal(added=True))
+        self.assertIn("new_table: 1, now gone", self.output.getvalue())
+
+    def test_clean_rollback(self):
+        self.assertFalse(self.rehearsal())
+        self.assertEqual(self.output.getvalue().splitlines()[-1], "READY")
+
+    def test_empty_rollback(self):
+        self.assertTrue(self.rehearsal(dict(wrong=[], address="example.com")))
+
+    def test_empty_public_suite(self):
+        from tools import public_copy
+        good, summary, _ = public_copy.run_tests(self.root)
+        self.assertFalse(good)
+        self.assertIn("FAILED", summary)
+
+    def test_missing_public_files(self):
+        from tools import public_copy
+        with patch.object(public_copy, "TAKE", ["README.md"]):
+            issues = public_copy.check(self.root, re.compile("absent"), [], {"hub/words.py"})
+            self.assertEqual([issue.split(":")[0] for issue in issues], ["README.md", "hub/words.py"])
+
+    def test_private_match_stays_out_of_log(self):
+        from tools import public_copy
+        issues = list(public_copy.look("sample.py", b"sample_person", re.compile("sample_person")))
+        self.assertTrue(issues)
+        self.assertNotIn("sample_person", str(issues))
+        (self.root/"sample_person.py").touch()
+        issues = public_copy.check(self.root, re.compile("sample_person"), [], set())
+        self.assertTrue(issues)
+        self.assertNotIn("sample_person", str(issues))
+
+    def test_project_link_only_in_the_two_readmes(self):
+        from tools import public_copy
+        with patch.object(public_copy, "HOME", "https://example.com/sample_person/project"):
+            def issues(name):
+                return list(public_copy.look(name, public_copy.HOME.encode(), re.compile("sample_person")))
+            self.assertEqual(issues("README.md")+issues("README.zh.md"), [])
+            self.assertEqual(issues("sample.js"), ["sample.js:1: name"])
+
+    def test_picture_notes(self):
+        from tools import public_copy
+        self.assertTrue(list(public_copy.look("sample.png", b"prefix iTXt note", re.compile("absent"))))
+
+    def test_demo_keeps_each_value(self):
+        from tools.english_source import Texts
+        texts = Texts.__new__(Texts)
+        texts.problems, texts.choose, texts.twice = [], {}, {}
+        texts.table("demo/chinese.py", {"{0} {1}": "Only {1}"})
+        self.assertIn("leaves out {0}", " ".join(texts.problems))
 
 
 if __name__ == "__main__":

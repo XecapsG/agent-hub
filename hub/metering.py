@@ -1,8 +1,6 @@
 """Read numeric accounting fields only. No session logs, provider secrets or message content."""
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
 import json
-import math
 from pathlib import Path
 import os
 import re
@@ -16,7 +14,7 @@ from .extras import coded
 from .providers import place
 from .readonly import read_rows
 from .system import discover, sensitive
-from .usage import Counter, INTERVAL, NAMES, PAID, UNKNOWN, valid, save_sample
+from .usage import Counter, INTERVAL, NAMES, PAID, UNKNOWN, claude_limits, percentage, valid, save_sample, stamp
 
 ERRORS = (OSError, sqlite3.Error, ValueError, KeyError, TypeError, AttributeError,
           OverflowError, subprocess.SubprocessError)
@@ -106,21 +104,10 @@ def grok_build(home,projects,root=None):
     return {"rows":rows,"missing":missing}
 
 
-def stamp(raw):
-    if isinstance(raw,(int,float)) and math.isfinite(raw) and raw>0:
-        return int(raw/1000 if raw>10**11 else raw)
-    if isinstance(raw,str):
-        try:
-            return int(datetime.fromisoformat(raw.replace("Z","+00:00")).timestamp())
-        except ValueError:
-            pass
-    return None
-
-
-def window(label,used,reset):
+def window(label,used,reset,**facts):
     if type(used) not in (float,int) or not 0<=used<=100:
         raise ValueError("invalid usage fraction")
-    return {"label":label,"used":round(used,2),"reset":stamp(reset)}
+    return {"label":label,"used":percentage(used),"reset":stamp(reset),**facts}
 
 
 def codex_limits():
@@ -134,12 +121,18 @@ def parse_codex(data):
     windows=[]
     for k in ("primary","secondary"):
         item=limits.get(k)
-        if item:
-            minutes=item.get("windowDurationMins")
-            label={10080:"7 days",300:"5 hours",1440:"24 hours"}.get(minutes)
-            if not label:
-                label=f"{minutes} min" if valid(minutes) else "Current period"
-            windows.append(window(label,item["usedPercent"],item.get("resetsAt")))
+        if not isinstance(item,dict):
+            continue
+        minutes=item.get("windowDurationMins")
+        if not valid(minutes):
+            minutes=None
+        label={10080:"7 days",300:"5 hours",1440:"24 hours"}.get(minutes)
+        if not label:
+            label=f"{minutes} min" if minutes else "Current period"
+        try:
+            windows.append(window(label,item.get("usedPercent"),item.get("resetsAt"),minutes=minutes))
+        except ValueError:
+            continue
     return windows or None
 
 
@@ -147,15 +140,22 @@ def parse_gemini(data):
     windows=[]
     for group in data["command"]["data"]["groups"]:
         # Groups in this account can cover more than one underlying model.
-        name=group.get("name","").lower()
-        model=("Gemini" if "gemini" in name else "Claude / GPT" if "claude" in name and "gpt" in name
-               else "Claude" if "claude" in name else "Other models")
+        if not isinstance(group,dict) or not isinstance(group.get("buckets"),list):
+            continue
+        name=group.get("name","")
+        name=name.lower() if isinstance(name,str) else ""
+        family=("gemini" if "gemini" in name else "mixed" if "claude" in name and "gpt" in name
+                else "claude" if "claude" in name else "other")
+        model={"gemini":"Gemini", "mixed":"Claude / GPT", "claude":"Claude", "other":"Other models"}[family]
         for b in group["buckets"]:
+            if not isinstance(b,dict) or not isinstance(b.get("window"),(str,type(None))):
+                continue
             remaining=b.get("remaining_fraction")
             if type(remaining) not in (int,float) or not 0<=remaining<=1:
                 continue
-            period={"weekly":"7 days","5h":"5 hours","daily":"24 hours"}.get(b.get("window"),"Current period")
-            windows.append(window(model+" · "+period,(1-remaining)*100,b.get("reset_time")))
+            minutes={"weekly":10080,"5h":300,"daily":1440}.get(b.get("window"))
+            period={10080:"7 days",300:"5 hours",1440:"24 hours"}.get(minutes,"Current period")
+            windows.append(window(model+" · "+period,(1-remaining)*100,b.get("reset_time"),minutes=minutes,family=family))
     return windows or None
 
 
@@ -190,16 +190,12 @@ def xai_limits(store,home):
     return windows
 
 
-def claude_limits(store):
-    from .usage import claude_limits as latest
-    return latest(store)
-
-
 def collect(store,cfg):
     root=Path(cfg["project_root"])
     home=Path(cfg.get("home") or root)
     projects={p["name"]:NAMES.get(p["name"],p["name"]) for p in discover(cfg)
               if not sensitive(p["name"]) and p["name"] not in PAID["skip"]}
+    started=time.time()
     with ThreadPoolExecutor(max_workers=3) as pool:
         waiting={"codex":pool.submit(attempt,codex_limits),
                  "gemini":pool.submit(attempt,cli_limits,home,"gemini"),
@@ -214,4 +210,4 @@ def collect(store,cfg):
     from controller import deepseek
     attempt(deepseek.renew)
     build=attempt(grok_build,home,projects,root)
-    save_sample(store,readings,limits,projects.values(),time.time(),build)
+    save_sample(store,readings,limits,projects.values(),time.time(),build,started=started)

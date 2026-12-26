@@ -34,19 +34,28 @@ class PageTests(unittest.TestCase):
             """
 globalThis.document={documentElement:{lang:"en",classList:{remove(){}}}};
 const {server,storage,projects}=await import("./views.js");
-const {isOld,sampled}=await import("./ui.js");
+const {isOld,sampled,source}=await import("./ui.js");
+const unknown=[0,1,true,1e300].map(source);
+const almost=storage({storage:{disks:[{path:"/srv",pct:100,total:10000,free:1,used:9999}],devices:[]},projects:[]});
 const now=1700000000;
 Date.now=()=>now*1000;
 const sample=at=>server({hardware:{monitor:{latest:{at},history:[]},boots:[],mem:{},gpus:[],at:now},services:[],queues:[],spool:{set:false}});
 const disk=storage({storage:{disks:[{path:"/",pct:null}],devices:[]},projects:[]});
+const parts=[{name:"slower",bytes:30,daily:2,at:now,folders:[]},{name:"faster",bytes:20,daily:4,at:now,folders:[{name:"<unsafe>",bytes:9}]}];
+const split=storage({storage:{disks:[{path:"/",pct:60,total:100,free:40,used:60,parts,days:5,daily:8,at:now}],devices:[]},projects:[]});
 const project={name:"map",title:"Map",at:now,git:{},proc_ok:false,panes_ok:false,processes:[],panes:[],units:[],claude:{},codex:{threads:[]}};
 const detail=projects({projects:[project],unmatched:[]},"map").html;
-console.log(JSON.stringify({old:sample(now-61),fresh:sample(now-59),ahead:isOld(sampled(now+31)),disk,detail}));
+console.log(JSON.stringify({old:sample(now-61),fresh:sample(now-59),ahead:isOld(sampled(now+31)),disk,detail,split,almost,unknown}));
 """)
         self.assertIn('data-old', got["old"])
         self.assertNotIn('data-old', got["fresh"])
         self.assertTrue(got["ahead"])
         self.assertIn('aria-label="unknown"', got["disk"])
+        self.assertIn("&gt;99%", got["almost"])
+        self.assertEqual(got["unknown"], ["<time>time unknown</time>"]*4)
+        self.assertIn("<rect", got["split"])
+        self.assertLess(got["split"].index("faster"), got["split"].index("slower"))
+        self.assertIn("&lt;unsafe&gt;", got["split"])
         self.assertGreaterEqual(got["detail"].count("Cannot be read right now"), 3)
 
     def test_incomplete_or_unknown_work_never_claims_nobody_is_working(self):
@@ -86,6 +95,21 @@ console.log(JSON.stringify({good,failure,old:drawList()}));
         self.assertEqual(out["good"][0]["key"], "none")
         self.assertEqual([p["key"] for p in out["failure"]], ["map/problem"])
         self.assertEqual([p["key"] for p in out["old"]], ["map/failed"])
+
+    def test_search_matches_report_notes_and_excludes_other_reports(self):
+        source = (STATIC/"overview.js").read_text()
+        code = source[source.index("  function drawList(){"):]
+        code = code[:code.index("\n  }")+4]
+        out = self.run_module(("lang.js",), {}, """
+globalThis.document={documentElement:{lang:"en",classList:{remove(){}}}};
+const {tr,say}=await import("./lang.js");
+const space="host",query="DISK",summary={spaces:[]},groups=[],titles={},esc=x=>x;
+const lists={host:{stamp:"ok",items:[{title:"One",note:"disk full"},{title:"Two",note:"busy"}]}};
+const item=i=>i.title,section=(key,name,rows)=>rows.map(r=>r[1]()),alsoCalled=()=>"",search={};
+""" + code + """
+console.log(JSON.stringify(drawList()));
+""")
+        self.assertEqual(out, [["One"]])
 
     def test_closed_project_discuss_does_not_render_or_throw(self):
         ultra = (STATIC/"ultra.js").read_text()
@@ -201,16 +225,19 @@ const agent=helpersBox("paint",()=>""),controller=helpersBox("pixel",()=>"");
 let redraws=0;
 events.addEventListener("helpers",()=>redraws++);
 globalThis.fetch=async()=>{throw new Error("offline");};
-const again=async()=>{events.dispatchEvent(new Event("visibilitychange"));await new Promise(done=>setTimeout(done,0));return [redraws,helpersBox("pixel",()=>"")!=="",nodes["#tasksCount"].textContent];};
+const again=async()=>{events.dispatchEvent(new Event("visibilitychange"));await new Promise(done=>setImmediate(done));return [redraws,helpersBox("pixel",()=>"")!=="",nodes["#tasksCount"].textContent];};
 const lost=await again();
 Date.now=()=>(NOW+599)*1000;
 const late=await again();
+Date.now=()=>(NOW+600)*1000;
+const boundary=await again();
 Date.now=()=>(NOW+601)*1000;
 const old=await again();
-process.stdout.write(JSON.stringify({agent,controller,lost,late,old})+"\\n",()=>process.exit(0));
+process.stdout.write(JSON.stringify({agent,controller,lost,late,boundary,old})+"\\n",()=>process.exit(0));
 """,
         )
         self.assertEqual((out["lost"], out["late"], out["old"]), ([0, True, 3], [0, True, 3], [1, False, "–"]))
+        self.assertEqual(out["boundary"], [1, False, "–"])
         self.assertEqual(re.findall(r'data-go="([^"]+)"', out["agent"]), ["task/pixel/P6", "tasks/pixel"])
         self.assertEqual(re.findall(r'data-go="([^"]+)"', out["controller"]), ["task/pixel/P6"])
 

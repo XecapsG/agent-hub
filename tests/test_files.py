@@ -68,6 +68,21 @@ class Case(unittest.TestCase):
 
 
 class ListTests(Case):
+    def test_private_project_never_returns_a_cached_list(self):
+        key = files.mark("one", size=12)
+        (self.home/"one").mkdir()
+        self.cfg["projects"]["one"] = {}
+        files.kept.rows[key] = (100, {"state": "open", "files": {"one": "keep.txt"}})
+        with mock.patch.object(targets, "private", return_value=True), mock.patch("time.time", return_value=101):
+            self.assertEqual(files.view(self.store, self.cfg, key)["files"], [])
+            self.assertEqual(files.listing(self.cfg)["projects"][0]["state"], "private")
+
+    def test_changed_work_tree_discards_the_list(self):
+        row = {"path": self.root, "name": "one", "private": False}
+        with (mock.patch.object(repos, "present", return_value=True), mock.patch.object(repos, "own", side_effect=[True, False]),
+              mock.patch.object(files, "shut", return_value=mock.Mock()), mock.patch.object(repos, "run", return_value=b"one.txt\0")):
+            self.assertEqual(files.names(row), {"state": "error"})
+
     def test_missing_git_reports_a_read_error(self):
         path = self.make()
         with mock.patch.object(repos.subprocess, "Popen", side_effect=FileNotFoundError):
@@ -346,6 +361,23 @@ class ListTests(Case):
 
 
 class OpenTests(Case):
+    def test_failed_file_checks_close_the_file(self):
+        path = self.home/"image.png"
+        path.write_bytes(PNG)
+        with mock.patch.object(os, "fstat", side_effect=OSError("disk error")) as check:
+            with self.assertRaisesRegex(OSError, "disk error"):
+                files.opened(self.home, Path(path.name))
+        with self.assertRaises(OSError):
+            os.fstat(check.call_args.args[0])
+
+    def test_failed_picture_read_closes_the_file(self):
+        picture = mock.Mock()
+        picture.read.side_effect = OSError("disk error")
+        with mock.patch.object(files, "chosen", return_value=(picture, "image.png")):
+            with self.assertRaisesRegex(OSError, "disk error"):
+                files.picture(self.cfg, "project", "image")
+        picture.close.assert_called_once_with()
+
     def test_opened_never_leaves_its_folder(self):
         path = self.make()
         (self.home/"outside.txt").write_text("outside")

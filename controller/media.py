@@ -8,7 +8,7 @@ import re
 import struct
 from urllib.parse import unquote
 
-from hub.files import opened
+from hub.files import opened, raster as mime
 from hub.store import Problem
 
 MIB = 1024 * 1024
@@ -26,16 +26,6 @@ PUBLIC_DIRS = {"docs","out","art","artifacts","reports","public","assets","scree
                "references","test-results","dist","prototypes","concept"}
 BLOCKED = re.compile(r"(?i)(?:^\.|credential|password|secret|token|api[-_]?key|private|auth\.json|^id_rsa|^node_modules$)")
 LINK = re.compile(r'!?\[[^\]\n]{0,512}\]\(([^()\n]{1,2048})\)')
-
-
-def mime(data):
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if data.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return "image/webp"
-    return None
 
 
 def size(head):
@@ -112,6 +102,10 @@ def described(info, source, root):
             f.close()
             return {**info, "mark": mark}
         with opened(root, source) as f:
+            if not info.get("upload"):
+                # A project can replace a linked picture between two reads of the same answer.
+                stat = os.fstat(f.fileno())
+                info = {**info, "revision": f"{stat.st_mtime_ns:x}-{stat.st_ctime_ns:x}"}
             return measured(info, f.read(HEAD))
     except FileNotFoundError:
         return {**info, "gone": True}
@@ -205,9 +199,10 @@ def local_file(root,path):
             raise ValueError("not a document")
         data.decode("utf-8")
         return "text/plain",data
-    if not mime(data) or mime(data)!=RASTER.get(ext):
+    kind = mime(data)
+    if not kind or kind != RASTER.get(ext):
         raise ValueError("image type mismatch")
-    return mime(data),data
+    return kind, data
 
 
 def sources(item,root,play=False):
