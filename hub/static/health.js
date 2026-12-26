@@ -2,7 +2,8 @@
 // The limits and the verdict come with the answer. Unknown is said as such and never counts as fine.
 // Controllers and agents with a chat go on, so they can hand over to a new session. A worker ends with its task: it stands in a
 // list of its own and never asks for a handover.
-import {english,formats,large,many,say,tr} from "./lang.js";
+import {serverNow} from "./clock.js";
+import {english,formats,large,many,roundPercent,say,tr} from "./lang.js";
 import {ago,api,esc,when} from "./ui.js";
 import {face} from "./faces.js";
 import {sayThis} from "./floating.js";
@@ -40,7 +41,7 @@ function reason(s,limits,unit){
   const words={
     worked:()=>tr`Worked ${least(s,hours(s.worked))}${from(limit.worked&&hours(limit.worked))}`,
     compactions:()=>tr`Compacted ${(s.since||english?"":" ")+least(s,tr`${s.compactions} ${many(s.compactions,"time","times")}`)}${from(limit.compactions&&tr`${limit.compactions} ${many(limit.compactions,"time","times")}`)}`,
-    used:()=>tr`Context is at ${unit==="tokens"?tokens(s.used):Math.round(100*share(s))+"%"}${from(limit.used&&(unit==="tokens"?tokens(limit.used):Math.round(100*limit.used)+"%"))}`};
+    used:()=>tr`Context is at ${unit==="tokens"?tokens(s.used):roundPercent(100*share(s))+"%"}${from(limit.used&&(unit==="tokens"?tokens(limit.used):roundPercent(100*limit.used)+"%"))}`};
   return (s.reasons||[]).filter(r=>words[r]).map(r=>words[r]()).join(tr`; `);
 }
 // The sentence goes into the controller's draft. Only the owner sends it.
@@ -52,10 +53,12 @@ export async function healthPage({projects,agents}){
   root.className="workspace hs-page";
   root.innerHTML=`<p class="hs-guide">${tr`Each time the context is compacted, rules that were only said in the chat can get lost, so put important ones into the brief or a task. Sessions that reach the limit are marked here. Whether to switch is up to you.`}</p>
     <p class="hs-warning" hidden></p>
+    <p class="hs-warning hs-cloud" hidden>${tr`No confirmed cloud copy in three days, or sign-in needed. Check Settings.`}</p>
+    <p class="hs-warning hs-copy" hidden>${tr`No verified second copy in the past two days. Check the backup disk.`}</p>
     <div class="hs-tools"><div class="hs-pick" role="group" aria-label="${tr`Show only`}"></div><div class="hs-pick" role="group" aria-label="${tr`Sort by`}">${Object.entries(orders).map(([key,[name]])=>`<button type="button" data-order="${key}">${name}</button>`).join("")}</div></div>
     <section class="hs-part"><h2>${tr`Controllers and permanent agents`}&nbsp;<i></i></h2><p>${tr`You talk with them, and they go on. After many compactions they can hand over to a new session.`}</p><div class="hs-list"></div></section>
     <section class="hs-part"><h2>${tr`Workers and reviewers`}&nbsp;<i></i></h2><p>${tr`A controller sent them to do one thing. They end with it, so there is nothing to hand over.`}</p><div class="hs-list"></div></section>
-    <p class="empty" hidden>${tr`No sessions are running right now.`}</p>
+    <p class="empty" hidden>${tr`No running sessions found.`}</p>
     <details class="hs-more" hidden><summary></summary><div class="hs-list"></div></details><details class="hs-more" hidden><summary></summary><div class="hs-list"></div></details>`;
   const pick=root.querySelector(".hs-pick"),parts=root.querySelectorAll(".hs-part"),empty=root.querySelector(".empty"),[blank,gone]=root.querySelectorAll(".hs-more");
   const fold=(box,name,rows)=>{box.hidden=!rows.length;box.firstElementChild.textContent=`${name} · ${rows.length}`;box.lastElementChild.innerHTML=rows.join("");};
@@ -72,14 +75,16 @@ export async function healthPage({projects,agents}){
       <dl><div><dt>${tr`Running since`}</dt><dd>${s.started==null?unknown:`<time title="${esc(when(s.started))}">${esc(formats.day.format(s.started*1000))}</time>`}</dd></div>
         <div><dt>${tr`Worked`}</dt><dd>${s.worked==null?unknown:least(s,hours(s.worked))}</dd></div>
         <div title="${(s.compacted||[]).map(at=>esc(when(at))).join("\n")}"><dt>${tr`Compacted`}</dt><dd>${s.compactions==null?unknown:least(s,tr`${s.compactions} ${many(s.compactions,"time","times")}`)}</dd></div>
-        <div><dt>${tr`Context`}</dt><dd>${part==null?s.used==null?unknown:tokens(s.used):`<meter min="0" max="1" value="${Math.min(1,part)}"></meter>${Math.round(100*part)}%`}</dd></div>
+        <div><dt>${tr`Context`}</dt><dd>${part==null?s.used==null?unknown:tokens(s.used):`<meter min="0" max="1" value="${Math.min(1,part)}"></meter>${roundPercent(100*part)}%`}</dd></div>
         <div><dt>${tr`Last active`}</dt><dd>${s.sign==null?unknown:ago(s.sign)}</dd></div></dl>
       <div class="hs-end"><i class="hs-level" title="${level?"":tr`Not enough records, which does not mean all is well`}">${level||tr`Not known yet`}</i>${stays(s)&&s.state!=="gone"&&["fresh","watch"].includes(s.level)&&projects[s.space]?relieve(s):""}</div>
       ${why?`<p>${esc(why)}</p>`:""}</article>`;
   }
   function showWarning(){
+    root.querySelector(".hs-cloud").hidden=!data.cloud_late;
+    root.querySelector(".hs-copy").hidden=!data.copy_late;
     if(warning){
-      const age=Date.now()/1000-data.at;
+      const age=serverNow()/1000-data.at;
       const stale=failed||!data.at||age< -30||age>90;
       warning.hidden=!stale&&data.codex_ok!==false;
       if(!warning.hidden)warning.innerHTML=(stale?tr`Cannot be read right now`:tr`Cannot read the Codex session list`)+(data.at?" · "+ago(data.at):"");
@@ -113,11 +118,18 @@ export async function healthPage({projects,agents}){
     if(level||order)draw();
   });
   draw();
+  // A request can outlast the poll interval. Keep the newest reply, including errors.
+  let sent=0,received=0;
   const timer=setInterval(async()=>{
     if(!root.isConnected)return clearInterval(timer);
     if(document.hidden)return;
-    try{data=await api("health/sessions");failed=false;}
-    catch{failed=true;showWarning();return;}
+    const turn=++sent;
+    const next=await api("health/sessions").catch(()=>null);
+    if(turn<received)return;
+    received=turn;
+    failed=!next;
+    if(failed){showWarning();return;}
+    data=next;
     draw();
   },PERIOD);
   return root;

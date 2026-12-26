@@ -201,7 +201,9 @@ which does not allow commercial use. The page is in English, and one click in th
 
 ### On the phone
 
-It is the same page with everything in it. A device signs in once, by link, QR code or a short code, and stays signed in until you remove it.
+First set up [private access](docs/security.md#ways-to-reach-the-hub). On a phone, `127.0.0.1` means the phone itself.
+Run `bin/hub login` on the server and use the link, QR code or short code in your phone browser. Each browser signs in separately.
+After 400 days without a visit, or if you clear the browser data, sign in again.
 Without a network the page says so, and a message goes out by itself once the network is back. The menu has a switch for reading in bright light.
 
 <p align="center">
@@ -216,12 +218,12 @@ Without a network the page says so, and a message goes out by itself once the ne
 bin/hub setup
 ```
 
-It looks at the computer, asks for your name, the language and the folder of your projects, helps you to sign in to each AI, makes the first
-project, starts everything and prints the link that lets your browser in. It asks before each change and shows what it will write. It installs
-nothing and needs no administrator. Stop it whenever you like: the next run does what is still missing.
+Setup asks for your language, name, projects folder and page address, and offers to sign you in to the AI programs you installed.
+**Only Claude can run chats.** If setup skips the first project, install Claude Code, sign in and run `bin/hub setup` again.
+It asks before it writes settings or starts services, and installs no packages. Without systemd, run each command it prints in a separate terminal.
+Stop with Ctrl+C whenever you like and run it again to go on. Once the page is running, open the sign-in link. `bin/hub login` prints a fresh one.
 
-[docs/setup.md](docs/setup.md) has the same way by hand, and what to do without systemd.
-
+[The setup guide](docs/setup.md) covers the first chat, the first task, the same way by hand and running without systemd.
 **This part is new.** It has been tried from start to end with stand-ins for the AI programs and for systemd, not yet on a second server with
 real accounts. The demo needs none of it.
 
@@ -229,18 +231,11 @@ real accounts. The demo needs none of it.
 
 The Hub brings no AI and sells none. It uses the accounts that you sign in to on your server, under the terms and at the costs of each provider.
 
-| | In the Hub | Sign in with |
-|---|---|---|
-| Claude | **runs the chats**, so connect it first | `claude auth login` |
-| Codex | helps, and can stand in for Claude | `codex login --device-auth` |
-| Gemini | helps | `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy login --no-browser` |
-| Grok | helps | `grok login --device-auth` |
-| DeepSeek | helps, paid by use | `bin/hub setup deepseek` |
+Connect Claude first to run your chats. See [the provider table](docs/providers.md) for roles, install pages and sign-in commands.
 
 You install the program of each AI from its official page and sign in to it yourself, in the terminal or in your browser. `bin/hub setup` starts
 these sign-ins for you, `bin/hub setup claude` only one of them. The page shows the state of each account under Settings → AI accounts. The Hub never
 sees a password, a code or a token of these programs. Only the DeepSeek key is typed into setup, which keeps it in a file that only you can read.
-[docs/providers.md](docs/providers.md) has the official install pages and says how to add another provider.
 
 ### Before you start a chat
 
@@ -275,8 +270,8 @@ The page shows the temperatures and fans that Linux reports. To choose which, an
  one process per chat                 in the folder of the project
 ```
 
-- The server uses only the Python standard library. One SQLite file, `data/hub.sqlite3`, holds everything except your attachments and your own wallpapers.
-  These lie beside it, and so do the daily copies of the database, in `data/backups`.
+- The server uses only the Python standard library. One SQLite file, `data/hub.sqlite3`, holds chats, plans and reports.
+  Back up the whole data folder for attachments, wallpapers and daily database copies. Keep settings and project folders too.
 - The page is plain HTML, CSS and JavaScript. There is no build step, and nothing is loaded from other sites.
 - The page and the chats are separate processes. You can restart the page while the AIs go on working.
 - Each project keeps its own task board, `agents/board.json` in its folder (`agents` is `slug` in the settings). The page reads it and never writes to it.
@@ -307,3 +302,61 @@ The page, the demo, the terminal and the code are in English. The page and the d
 
 The code: [MIT](LICENSE). The wallpapers, faces and small figures: [CC BY-NC-SA 4.0](LICENSE-PICTURES.md), after characters of
 [ZipZipPipe](https://space.bilibili.com/4168597) and, for the whale girl, [Shangshan Wuxing](https://space.bilibili.com/4456176). Claude, Codex, Gemini, Grok and DeepSeek are names of their makers. This project is not connected with them.
+
+## A daily copy on another disk
+
+Mount a trusted Linux disk before running `bin/hub setup` in your Git clone.
+Use ext4 or XFS and a writable mount point with no spaces. You must arrange the mount and access yourself.
+With user services and enough space, setup asks once. Say yes only if you can keep the disk safe.
+It stores plain files, including signing keys. Write down the folder shown as `copy_folder` in
+`config/hub.json`. Choosing no saves `false`. Remove that entry to ask again. Run `bin/hub setup --check`
+to see the age of the last good copy. The timer runs at 11:30 UTC and catches up after downtime.
+
+Each day holds the latest finished daily database, uploads, wallpapers, films, installers,
+settings, private rules, holds, handover, signing keys, user units and committed Git history.
+Changes since that database may be missing. Keep separate copies of projects and uncommitted code.
+AI sign-ins and device logins do not come back. Never edit a day, as unchanged files may share space.
+
+A missing disk, another partition on the same drive, low space or a shared folder stops the job.
+Keep at least 20 GB or 5% free after copying, whichever is larger. Use a folder you own with mode 700. Others must have no write access to its parent.
+Some USB formats cannot keep permissions, make hard links or sync folders. Use a different disk.
+Leave old days alone. Reconnect the right disk or free space elsewhere. For the default name check
+`systemctl --user status agents-copy.service` (replace agents with your slug).
+
+### Recover on a new computer
+
+Use Bash in a fresh Linux home with Git, Python 3.12 and ionice. Keep workers off.
+Mount your original trusted disk read-only if possible. Anyone who could change the script could also
+change the checksums. Enter the full copy folder and a day before the fault. Stop at any error.
+
+<!-- disk restore -->
+```bash
+(
+set -eu
+umask 077
+cd "$HOME"
+read -r -p 'Copy folder  ' disk
+read -r -p 'Day YYYY-MM-DD  ' day
+[[ $disk = /* && $day =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || exit 1
+test ! -e agent-hub && test ! -L agent-hub || exit 1
+mkdir hub-rescue
+/usr/bin/python3 -I -B "$disk/$day/second_copy.py" "$disk" --restore "$day" "$HOME/hub-rescue"
+git clone hub-rescue/hub.bundle agent-hub
+git -C agent-hub fsck --full
+for name in config private data .work; do
+    if test -d "hub-rescue/$name"; then cp -a "hub-rescue/$name" agent-hub/; fi
+done
+cd agent-hub
+set -- data/backups/hub-????-??-??.sqlite3
+test "$#" = 1 && test -s "$1" || exit 1
+for file in data/hub.sqlite3{,-wal,-journal,-shm}; do
+    test ! -e "$file" && test ! -L "$file" || exit 1
+done
+install -m 600 "$1" data/hub.sqlite3
+)
+```
+
+Keep `~/hub-rescue`. Check the saved units there, restore projects to their old paths and check
+`~/agent-hub/config/hub.json`, sign-in and holds. Keep timers off until the disk is ready.
+After reviewing unfinished work and pending sends, run `cd ~/agent-hub` then `bin/hub setup`
+to sign in again and set up services. Check your last chat and attachments. Never resend on a guess.

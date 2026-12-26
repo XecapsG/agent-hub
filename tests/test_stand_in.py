@@ -16,6 +16,7 @@ from controller.desk import Desk
 from controller.stand_in import StandIn
 from hub import machine, contexts, shifts
 from hub.store import Store
+from empty_db import fresh, fresh_store
 
 
 class Sink:
@@ -81,7 +82,7 @@ class StandInTests(unittest.TestCase):
 
     def seated_codex(self, name="test.sqlite3", state="on", began=1010.0, at=1000.0):
         path = self.folder/name
-        store = shifts.Seated(path, "host")
+        store = shifts.Seated(fresh(path), "host")
         with store.db(True) as db:
             shifts.begin(db, "host", "codex", "owner", "me", now=at)
         store.take()
@@ -102,6 +103,145 @@ class StandInTests(unittest.TestCase):
         if clock is not None:
             desk.events = ClockQueue(clock, step=step)
         return desk
+
+    def test_restarted_stand_in_warns_of_possible_redelivery(self):
+        desk = self.make_stand_in(self.seated_codex())
+        with patch.object(desk, "say_to", return_value="turn") as send:
+            desk.send({"id": 5, "text": "Once", "again": True, "files": []})
+        send.assert_called_once_with("Once"+seat.AGAIN, "message-5", [])
+
+    def test_user_echo_is_not_proof_the_stand_in_began_work(self):
+        desk = self.make_stand_in(self.seated_codex(state="asked", began=None))
+        desk.limit = 200
+        desk.handle({"method": "item/started", "params": {"item": {"type": "userMessage"}}})
+        self.assertFalse(desk.begun)
+        self.assertFalse(desk.claimable())
+
+    def test_only_the_confirmed_message_leaves_the_queue(self):
+        desk = self.make_stand_in(self.seated_codex())
+        first, second = (desk.log.add("owner", text) for text in ("First", "Second"))
+        desk.waiting = {"one": first, "two": second}
+        desk.into = {"one": "turn", "two": "turn"}
+        desk.handle({"method": "item/completed", "params": {"item": {"type": "userMessage", "clientId": "one"}}})
+        self.assertEqual(desk.log.waiting(), second)
+        self.assertEqual((desk.waiting, desk.into), ({"two": second}, {"two": "turn"}))
+
+    def test_restart_skips_bad_receipt_ids_without_losing_the_next_answer(self):
+        for index, bad in enumerate(({}, [], "message-²", "message-"+"9"*5000, f"message-{2**63}")):
+            with self.subTest(index=index):
+                store = self.seated_codex(f"receipt-{index}.sqlite3")
+                stand = self.make_stand_in(store)
+                number = stand.log.add("owner", "Check files")
+                stand.log.claim()
+                stand.tell(stand_in.STOPPED, author="hub")
+                stand.begin({}, [{"status": "interrupted", "items": [
+                    {"type": "userMessage", "clientId": f"shift-{store.number}"},
+                    {"type": "userMessage", "clientId": bad},
+                    {"type": "userMessage", "clientId": f"message-{number}"},
+                    {"type": "agentMessage", "text": "Checked"}]}])
+                self.assertFalse(stand.log.open())
+                self.assertEqual(len(stand.log.rows("m.text='Checked'", (), "ASC", 2)), 1)
+                self.assertEqual(stand.child.written, [])
+
+    def test_restart_records_receipt_before_recovered_answer(self):
+        store = self.seated_codex()
+        log = seat.Log(store)
+        number = log.add("owner", "Check files")
+        self.assertEqual(log.claim()["id"], number)
+        turns = [{"status": "completed", "items": [
+            {"type": "userMessage", "clientId": f"shift-{store.number}"},
+            {"type": "userMessage", "clientId": f"message-{number}"},
+            {"type": "agentMessage", "text": "Checked"}]}]
+        start = int(time.time())+1
+        with patch.object(time, "time", side_effect=iter(range(start, start+100))):
+            self.make_stand_in(store).begin({}, turns)
+            self.make_stand_in(store).begin({}, turns)
+        self.assertFalse(log.open())
+        self.assertEqual(len(log.rows("m.text='Checked'", (), "ASC", 2)), 1)
+        self.assertEqual(handover.unanswered(log, start+100), "")
+
+    def test_restart_finishes_an_answer_already_shown_before_exit(self):
+        store = self.seated_codex(state="ending")
+        stand = self.make_stand_in(store)
+        number = stand.log.add("owner", "Check files")
+        stand.log.arrived(number)
+        stand.say("Checked", False)
+        turns = [{"status": "completed", "items": [
+            {"type": "userMessage", "clientId": f"message-{number}"},
+            {"type": "agentMessage", "phase": "final_answer", "text": "Checked"}]}]
+        for _ in range(2):
+            self.make_stand_in(store).begin({}, turns)
+        self.assertEqual(handover.unanswered(stand.log, time.time()+1), "")
+        self.assertEqual([r["final"] for r in stand.log.rows("m.text='Checked'", (), "ASC", 2)], [1])
+
+    def test_restart_does_not_finish_progress_from_an_interrupted_turn(self):
+        stand = self.make_stand_in(self.seated_codex(state="ending"))
+        number = stand.log.add("owner", "Check files")
+        stand.log.arrived(number)
+        stand.begin({}, [{"status": "interrupted", "items": [
+            {"type": "userMessage", "clientId": f"message-{number}"},
+            {"type": "agentMessage", "phase": "commentary", "text": "Checking"}]},
+            {"status": "completed", "items": []}])
+        self.assertEqual(handover.unanswered(stand.log, time.time()+1), "> Check files")
+
+    def test_recovery_keeps_next_interrupted_request_open(self):
+        store = self.seated_codex(state="ending")
+        log = seat.Log(store)
+        turns = []
+        for text, status in (("First", "completed"), ("Second", "interrupted")):
+            number = log.add("owner", text)
+            self.assertEqual(log.claim()["id"], number)
+            turns.append({"status": status, "items": [{"type": "userMessage", "clientId": f"message-{number}"}]})
+        turns[0]["items"].append({"type": "agentMessage", "text": "First done"})
+        self.make_stand_in(store).begin({}, turns)
+        self.assertEqual(handover.unanswered(log, time.time()+1), "> Second")
+
+    def test_recovered_commentary_after_stop_cannot_close_a_new_request(self):
+        stand = self.make_stand_in(self.seated_codex(state="ending"))
+        number = stand.log.add("owner", "First")
+        stand.log.arrived(number)
+        stand.tell(stand_in.STOPPED, author="hub")
+        stand.log.arrived(stand.log.add("owner", "Next"))
+        stand.begin({}, [{"status": "interrupted", "items": [
+            {"type": "userMessage", "clientId": f"message-{number}"},
+            {"type": "agentMessage", "phase": "commentary", "text": "Checking"}]}])
+        self.assertEqual(handover.unanswered(stand.log, time.time()+1), "> Next")
+        self.assertEqual(stand.log.rows("m.text='Checking'", (), "ASC", 1)[0]["final"], 0)
+
+    def test_stop_before_first_word_survives_handover(self):
+        stand = self.make_stand_in(self.seated_codex())
+        stand.log.arrived(stand.log.add("owner", "Stop this task"))
+        stand.active, stand.halted = "t", True
+        stand.completed({"id": "t", "status": "interrupted"})
+        stand.log.arrived(stand.log.add("owner", "Next task"))
+        self.assertEqual(handover.unanswered(stand.log, time.time()+1), "> Next task")
+
+    def test_interrupted_commentary_is_not_an_answer(self):
+        stand = self.make_stand_in(self.seated_codex(state="ending"))
+        stand.log.arrived(stand.log.add("owner", "Check files"))
+        stand.active = "t"
+        stand.handle({"method": "item/completed", "params": {"item": {
+            "type": "agentMessage", "phase": "commentary", "text": "Checking"}}})
+        stand.completed({"id": "t", "status": "interrupted"})
+        self.assertEqual(handover.unanswered(stand.log, time.time()+1), "> Check files")
+        self.assertEqual(stand.log.rows("m.text='Checking'", (), "ASC", 1)[0]["final"], 0)
+
+    def test_progress_and_hub_notes_do_not_settle_owner_work(self):
+        log = seat.Log(fresh_store(self.folder/"chat.sqlite3"))
+        with log.store.db(True) as db:
+            db.executemany("INSERT INTO seat_messages(role,text,at,final,delivered,author) VALUES(?,?,?,?,?,?)",
+                           [("owner", "Check files", 10, 1, 10, None), ("agent", "Reading", 11, 0, None, "claude"),
+                            ("owner", "Reminder", 12, 1, 12, "hub")])
+        self.assertEqual(handover.unanswered(log, 20), "> Check files")
+
+    def test_return_names_only_helpers_of_this_chat(self):
+        store = fresh_store(self.folder/"chat.sqlite3")
+        with store.db(True) as db:
+            db.executemany("INSERT INTO helpers(seat,ident,kind,title,started,ended) VALUES(?,?,'worker',?,10,25)",
+                           [("host", "one", "Files"), ("other", "two", "Private")])
+        text = handover.stopped(store, "host", {"at": 20}, 30)
+        self.assertIn("Files (one)", text)
+        self.assertNotIn("Private", text)
 
     def test_stand_in_does_not_consume_reminders_or_write_claude_json(self):
         store = self.seated_codex()
@@ -172,7 +312,7 @@ class StandInTests(unittest.TestCase):
         self.assertEqual([m["method"] for m in stand.child.written], ["turn/interrupt"])
 
         # Claude subagent events neither write SQLite nor stall Stop.
-        plain = Store(self.folder/"claude.sqlite3")
+        plain = fresh_store(self.folder/"claude.sqlite3")
         claude = Desk("host", plain)
         claude.child = FakeChild()
         claude.applied, claude.engine = claude.wanted()
@@ -297,7 +437,7 @@ class StandInTests(unittest.TestCase):
         self.assertIn("Recovered text", texts)
         self.assertIn("Still alive", texts)
 
-        plain = Store(self.folder/"claude_bad.sqlite3")
+        plain = fresh_store(self.folder/"claude_bad.sqlite3")
         claude = Desk("host", plain)
         claude.sid = str(uuid.UUID(int=1))
         claude.child = FakeChild()
@@ -417,7 +557,7 @@ class StandInTests(unittest.TestCase):
 
     def test_returning_prompt_omits_pre_shift_messages_answered_by_codex(self):
         # Case A: Codex stood in, answered the pre-shift message, and handed back cleanly.
-        store = Store(self.folder/"handover_clean.sqlite3")
+        store = fresh_store(self.folder/"handover_clean.sqlite3")
         with store.db(True) as db:
             db.execute("INSERT INTO seat_messages(seat,role,text,at,final,handed,delivered) VALUES('host','owner','Fix the parser',100,1,100,101)")
             db.execute("INSERT INTO seat_messages(seat,role,text,at,final,author) VALUES('host','agent',?,105,1,'claude')", (hook.BROKEN+"rate_limit",))
@@ -435,7 +575,7 @@ class StandInTests(unittest.TestCase):
         self.assertIn("Return brief.", prompt)
 
         # Case B: Codex stood in, never answered the pre-shift message (only wrote the return brief).
-        store2 = Store(self.folder/"handover_unanswered.sqlite3")
+        store2 = fresh_store(self.folder/"handover_unanswered.sqlite3")
         with store2.db(True) as db:
             db.execute("INSERT INTO seat_messages(seat,role,text,at,final,handed,delivered) VALUES('host','owner','Fix the parser',100,1,100,101)")
             s1 = shifts.begin(db, "host", "codex", "owner", "me", now=200.0)
@@ -448,7 +588,7 @@ class StandInTests(unittest.TestCase):
         self.assertIn("> Fix the parser", prompt2)
 
         # Case C: Codex never began -> Claude still gets the pre-shift unfinished-messages warning.
-        store3 = Store(self.folder/"handover_never_began.sqlite3")
+        store3 = fresh_store(self.folder/"handover_never_began.sqlite3")
         with store3.db(True) as db:
             db.execute("INSERT INTO seat_messages(seat,role,text,at,final,handed,delivered) VALUES('host','owner','Fix the parser',100,1,100,101)")
             db.execute("INSERT INTO helpers(seat,ident,kind,title,started,ended) VALUES('host','h1','worker','Old helper',150,250)")
@@ -461,7 +601,7 @@ class StandInTests(unittest.TestCase):
         self.assertIn("Old helper (h1)", prompt3)
 
     def test_handover_prompts_exclude_or_mark_stopped_messages(self):
-        store = Store(self.folder/"handover_stopped.sqlite3")
+        store = fresh_store(self.folder/"handover_stopped.sqlite3")
         with store.db(True) as db:
             db.execute("INSERT INTO seat_messages(seat,role,text,at,final,handed,delivered) VALUES('host','owner','Keep going',100,1,100,101)")
             db.execute("INSERT INTO seat_messages(seat,role,text,at,final,stopped) VALUES('host','owner','Cancelled before shift',110,1,111)")
@@ -485,7 +625,7 @@ class StandInTests(unittest.TestCase):
 
     def test_step_does_not_drop_201st_queued_event(self):
         # Claude: 201 queued events leave #201 in the queue for the next pass instead of dropping it.
-        plain = Store(self.folder/"burst_claude.sqlite3")
+        plain = fresh_store(self.folder/"burst_claude.sqlite3")
         claude = Desk("host", plain)
         claude.child = FakeChild()
         claude.applied, claude.engine = claude.wanted()

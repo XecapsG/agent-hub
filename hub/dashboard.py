@@ -1,6 +1,7 @@
 """Background sampling, evidence-based briefing and independent reader cursors."""
 import json
 import logging
+import sqlite3
 import threading
 import time
 from datetime import date, datetime, timezone
@@ -8,7 +9,7 @@ from pathlib import Path
 
 from . import projects as agents
 from . import repos, resources, work
-from . import machine, system
+from . import machine, system, storage
 from .config import english
 from .markdown import progress
 from .store import dump, require, string
@@ -36,33 +37,45 @@ class Sampler:
     def sample(self):
         at = time.time()
         data = self.collect_fn(self.cfg, at, git=repos.view(self.store)) if self.collect_fn is collect else self.collect_fn(self.cfg, at)
-        self.store.cache_put("overview", at, data)
+        with self.store.db(True) as db:
+            storage.measure(db, data, at)
+            db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", ("overview", at, dump(data)))
 
     def size_pass(self):
-        for p in system.discover(self.cfg):
+        if machine.WINDOWS and self.size_fn is system.size_project:
+            return
+        for name, path in storage.locations(self.cfg):
             if self.stop.is_set():
                 break
-            if system.sensitive(p["name"]):
-                continue
             at = time.time()
-            key = "du/"+p["name"]
+            key = "du/"+name
             with self.store.db(True) as db:
-                last = db.execute("SELECT at FROM cache WHERE name=?", (key,)).fetchone()
-                if last and at-last["at"] < 21600:
+                last = db.execute("SELECT at,value FROM cache WHERE name=?", (key,)).fetchone()
+                # Nobody else measures: one that is still under way was cut off by a restart.
+                if last and at-last["at"] < {"Collecting": 0, "Collecting failed": 3600}.get(json.loads(last["value"]), 21600):
                     continue
                 db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", (key, at, '"Reading"'))
-            result = self.size_fn(p["path"])
+            result = self.size_fn(path) if path else (0, [])
             if result is not None:
                 finished = time.time()
                 day = datetime.fromtimestamp(finished, timezone.utc).date().isoformat()
-                self.store.size_put(p["name"], day, finished, *result)
+                self.store.size_put(name, day, finished, *result)
             self.store.cache_put(key, at, "Collected" if result is not None else "Collecting failed")
 
     def loop(self, fn, interval):
+        last_error = None
         while not self.stop.is_set():
             try:
                 fn()
+                last_error = None
+            except (OSError, sqlite3.OperationalError) as exc:
+                # Keep polling, but log the same outage only once per collector.
+                error = type(exc), getattr(exc, "errno", None), getattr(exc, "sqlite_errorcode", None)
+                if error != last_error:
+                    logging.exception("Collector failed: %s", fn.__name__)
+                last_error = error
             except Exception:
+                last_error = None
                 logging.exception("Collector failed: %s", fn.__name__)
             self.stop.wait(interval)
 
@@ -186,7 +199,13 @@ def blockers(data, cfg, now, boots_seen=0):
                 add("service/"+s["scope"]+"/"+s["unit"], s["unit"]+" "+problem, "Work that depends on this service may be held up",
                     "Check what the service is for and its log", evidence, s["at"], level="Warning")
         for d in data["storage"]["disks"]:
-            if d.get("pct", -1) >= t["disk_warn"]:
+            if not system.fresh(d["at"], now, 120):
+                continue
+            if d.get("warning"):
+                add("disk/"+d["path"], storage.warning(d), "Jobs that write files may stop", "Check what takes the space and plan a clean-up",
+                    f'{d["pct"]}%', d["at"], level="Warning")
+                rows[-1]["storage"] = True
+            elif (d.get("pct") or 0) >= t["disk_warn"]:
                 add("disk/"+d["path"], f"{d['path']} is almost full", "Jobs that write files may stop", "Check what takes the space and plan a clean-up",
                     f'{d["pct"]}%', d["at"], level="Warning")
         spool = data["spool"]
@@ -196,7 +215,7 @@ def blockers(data, cfg, now, boots_seen=0):
         add("overview", "Waiting for the first reading", "The state of the server is unknown", "Check the collector’s health", "No snapshot yet", None)
     for p in data["projects"]:
         disconnected = [c.get("name") or c["session"]+" "+c["pane"] for c in [*p["units"], *p["panes"]]
-                        if c["state"] == "Disconnected" and c.get("agent", True)]
+                        if c["activityCode"] == "disconnected" and c.get("agent", True)]
         # All tmux sessions share one tmux server, so a live agent can sit in another
         # unit's cgroup. Only report a disconnect when the project has no live agent at all.
         if disconnected and not p["processes"]:
@@ -218,10 +237,11 @@ def dashboard(store, cfg, now=None, *, boots_seen=0, short=False):
     at, snapshot = store.cache("overview")
     data = dict(snapshot or {"projects": [], "unmatched": [], "services": [], "queues": []}, at=at)
     seconds = min(600, cfg["thresholds"]["activity_seconds"])
+    for p in data["projects"]:
+        for c in [*p["panes"], *p["units"]]:
+            c["activityCode"] = agents.session_activity(p, c, now, seconds)
+            c["state"] = agents.ACTIVITY[c["activityCode"]]
     if short:
-        for p in data["projects"]:
-            for c in [*p["panes"], *p["units"]]:
-                c["state"] = agents.session_state(p, c, now, seconds)
         with store.db() as db:
             data["plans"] = [dict(r) for r in db.execute(
                 "SELECT id,archived,updated,json_extract(fields,'$.title') AS title,json_extract(fields,'$.status') AS status,"
@@ -235,15 +255,19 @@ def dashboard(store, cfg, now=None, *, boots_seen=0, short=False):
     _, load = store.cache("load")
     data["resources"] = load and {k: load[k] for k in ("at", "threads", "projects")}
     sizes = store.sizes()
+    for disk in data.get("storage", {}).get("disks", ()):
+        for part in disk.get("parts", ()):
+            part["folders"] = storage.visible(part.get("folders", ()))
     attempts = store.size_attempts()
     for p in data["projects"]:
-        p["state"], p["state_at"] = agents.state(p, now, seconds)
+        p["activityCode"], p["state_at"] = agents.activity(p, now, seconds)
+        p["state"] = agents.ACTIVITY[p["activityCode"]]
         p["activity_limit"] = seconds
         if "git" in p:
             p["git"] = repos.summary(p["name"], p["git"])
-        for c in [*p["panes"], *p["units"]]:
-            c["state"] = agents.session_state(p, c, now, seconds)
         p["size"] = sizes.get(p["name"])
+        if p["size"]:
+            p["size"]["folders"] = storage.visible(p["size"]["folders"])
         p["size_attempt"] = attempts.get(p["name"])
         p["storage_visible"] = not system.sensitive(p["name"])
     data["plans"] = []
@@ -266,11 +290,13 @@ def waiting(store):
 
 
 def web_dashboard(store, cfg, actor, short=False):
-    _, seen = store.cache(boot_cursor(actor))
-    from .server import build, code
-    from .usage import PAID, quota
-    return {**dashboard(store, cfg, boots_seen=seen or 0, short=short), "quota": quota(store), "payer": PAID["payer"], "build": build(), "code": code(),
-            "revision": getattr(store, "loaded_revision", None), "opening": waiting(store), **({"lacks": machine.LACKS} if machine.LACKS else {})}
+    with store.db():
+        _, seen = store.cache(boot_cursor(actor))
+        from .server import build, code
+        from .usage import PAID, quota
+        mark = code()
+        return {**dashboard(store, cfg, boots_seen=seen or 0, short=short), "quota": quota(store), "payer": PAID["payer"], "build": build(mark), "code": mark,
+                "revision": getattr(store, "loaded_revision", None), "opening": waiting(store), **({"lacks": machine.LACKS} if machine.LACKS else {})}
 
 
 def mark_boot(store, actor, until):
@@ -333,6 +359,8 @@ def brief(store, cfg, name):
 
 
 def health(store):
+    from . import cloud
+    from .health import second_copy
     now = time.time()
     at, snap = store.cache("overview")
     latest = snap["hardware"]["monitor"]["latest"] if snap else None
@@ -341,10 +369,12 @@ def health(store):
                 "fresh": system.fresh(at, now, limit)}
     with store.db() as db:
         integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
+        # Include copies on other disks. Only disk totals end in a slash.
+        sizes = dict(db.execute("SELECT project,max(at) FROM sizes WHERE project NOT LIKE '%/' GROUP BY project"))
     attempts = store.size_attempts()
-    sizes = store.sizes()
-    return {"integrity": integrity, "overview": freshness(at, 120),
+    copy = second_copy(store, now)
+    return {**cloud.warning(store), **({"second_copy": copy} if copy else {}), "integrity": integrity, "overview": freshness(at, 120),
             "monitor": {**freshness(latest["at"] if latest else None, 60),
                         "fresh": system.monitor_fresh(latest["at"] if latest else None, now)},
-            "sizes": {k: {**freshness(sizes.get(k, {}).get("at"), 21600), **attempts.get(k, {})}
+            "sizes": {k: {**freshness(sizes.get(k), 28800), **attempts.get(k, {})}
                       for k in (sizes.keys() | attempts.keys())}}

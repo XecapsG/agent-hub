@@ -28,7 +28,7 @@ def arguments(argv):
     parser.add_argument("--export", metavar="FOLDER", help="Do not start a server. Write the demo in both languages as plain files that any place for web pages can "
                         "hand out, and end")
     parser.add_argument("--figures", action="store_true", help="With --export: take the characters of this server along. Never for a public place, see "
-                        "docs/picture-origins.md")
+                        "LICENSE-PICTURES.md")
     args = parser.parse_args(argv)
     if args.figures and not args.export:
         parser.error("--figures belongs to --export")
@@ -115,7 +115,7 @@ def play(args, home, closed):
         server = web.Server(args.port, life, home.parent.name, args.address, args.owners, args.lang)
     except OSError:
         life.close()
-        print(f"Port {args.port} is in use. Try another one: bin/hub demo --port 8191", file=sys.stderr)
+        print(f"Port {args.port} is in use. Try another one: {machine.HUB} demo --port 0", file=sys.stderr)
         return 1
 
     def leave(*_):

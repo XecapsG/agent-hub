@@ -21,7 +21,8 @@ from controller import door, english, gateway, stand_in, temporary, windows
 from controller.temporary import Consultations
 from hub import machine, devices, plugins, targets
 from hub.server import STATIC
-from hub.store import Problem, Store
+from hub.store import Problem
+from empty_db import fresh_store
 from hub.targets import Target
 from page_words import page_words
 
@@ -212,6 +213,38 @@ class Factory:
 
 
 class TemporaryTests(unittest.TestCase):
+    def test_model_change_during_start_stops_before_the_question(self):
+        self.factory.specs.append({"start_reply":{"model":"other"}})
+        with self.assertRaises(Problem):
+            self.consult.call("owner", "host", ask_body(1))
+        self.assertEqual(self.factory.rooms[-1].turn, 0)
+
+    def test_consultation_requires_empty_readable_roots(self):
+        box = {"type":"readOnly", "networkAccess":False, "readableRoots":["/srv/project"]}
+        self.factory.specs.append({"start_reply":{"sandbox":box}})
+        with self.assertRaises(Problem):
+            self.consult.call("owner", "host", ask_body(1))
+        self.assertEqual(self.factory.rooms[-1].turn, 0)
+
+    def test_consultation_ignores_another_room_and_previous_turn(self):
+        def events(thread):
+            for source, turn in (("other", "turn-1"), (thread, "old")):
+                yield {"method":"item/completed", "params":{"threadId":source, "turnId":turn,
+                       "item":{"type":"agentMessage", "text":"wrong"}}}
+            yield {"method":"turn/completed", "params":{"threadId":thread, "turn":{"id":"old", "status":"failed"}}}
+        self.factory.specs.append({"events":events})
+        self.assertEqual(self.consult.call("owner", "host", ask_body(1))["text"], "Answer")
+
+    def test_failed_turn_never_returns_partial_text_as_an_answer(self):
+        def events(thread):
+            yield {"method":"item/completed", "params":{"threadId":thread, "turnId":"turn-1",
+                   "item":{"type":"agentMessage", "text":"partial"}}}
+            yield {"method":"turn/completed", "params":{"threadId":thread, "turn":{"id":"turn-1", "status":"failed"}}}
+        self.factory.specs.append({"events":events})
+        with self.assertRaises(Problem) as caught:
+            self.consult.call("owner", "host", ask_body(1))
+        self.assertEqual(caught.exception.status, 503)
+
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.codex_home = self.root/"codex"
@@ -248,7 +281,7 @@ class TemporaryTests(unittest.TestCase):
         self.assertEqual(self.factory.starts[-1]["cwd"], str(targets.TARGETS["host"].folder))
 
     def test_rejected_turn_can_be_archived_but_a_bad_reply_stays_unknown(self):
-        store = Store(self.root/"turn.sqlite3")
+        store = fresh_store(self.root/"turn.sqlite3")
         original = FakeClient.call
         for i, (response, uncertain) in enumerate((({"error": {"code": -1}}, False), ({"result": None}, True)), 1):
             def rpc(client, method, params):
@@ -272,7 +305,7 @@ class TemporaryTests(unittest.TestCase):
                     self.assertEqual(self.consult.call("owner", "host", release, store), {"state": "closed"})
 
     def test_uncertain_failures_close_channels_and_do_not_exhaust_slots(self):
-        store = Store(self.root/"uncertain.sqlite3")
+        store = fresh_store(self.root/"uncertain.sqlite3")
         timeout = lambda: (self.clock.advance(200), None)[1]
         permission = lambda tid: [{"id": 1, "method": "item/commandExecution/requestApproval", "params": {"threadId": tid}}]
         failures = [
@@ -329,7 +362,7 @@ class TemporaryTests(unittest.TestCase):
 
     def test_sweep_survives_sqlite_and_close_errors_and_reschedules(self):
         with self.subTest("sqlite_busy"):
-            store = Store(self.root/"sweep-db.sqlite3")
+            store = fresh_store(self.root/"sweep-db.sqlite3")
             clock, factory = Clock(), Factory()
             consult = Consultations(factory=factory, clock=clock, timeout=1800)
             r1, r2, r3 = hex_id(1), hex_id(2), hex_id(3)
@@ -381,7 +414,7 @@ class TemporaryTests(unittest.TestCase):
                 raise OSError("lost")
 
             for uncertain in (False, True):
-                store = Store(self.root/f"sweep-only-{uncertain}.sqlite3")
+                store = fresh_store(self.root/f"sweep-only-{uncertain}.sqlite3")
                 clock = Clock()
                 spec = [{"on_unsubscribe": fail_unsub}] if uncertain else []
                 consult = Consultations(factory=Factory(spec), clock=clock, timeout=1800)
@@ -411,7 +444,7 @@ class TemporaryTests(unittest.TestCase):
                     self.assertTrue(store.cache(temporary.prefix("owner", "host")+r1)[1]["archived"])
 
         with self.subTest("close_oserror"):
-            store = Store(self.root/"sweep-close.sqlite3")
+            store = fresh_store(self.root/"sweep-close.sqlite3")
             clock = Clock()
 
             def fail_close():
@@ -442,7 +475,7 @@ class TemporaryTests(unittest.TestCase):
             self.assertTrue(consult.timer.started)
 
     def test_release_does_not_hold_lock_during_rpc_or_sqlite_and_writes_once(self):
-        store = Store(self.root/"lock-release.sqlite3")
+        store = fresh_store(self.root/"lock-release.sqlite3")
         entered_rpc, proceed_rpc = threading.Event(), threading.Event()
         entered_db, proceed_db = threading.Event(), threading.Event()
 
@@ -506,7 +539,7 @@ class TemporaryTests(unittest.TestCase):
         self.assertEqual(self.consult.call("owner", "host", {"op": "status", "room": r1}), {"state": "closed"})
 
     def test_sweep_does_not_hold_lock_and_keeps_refreshed_room_open(self):
-        store = Store(self.root/"lock-sweep.sqlite3")
+        store = fresh_store(self.root/"lock-sweep.sqlite3")
         entered_rpc, proceed_rpc = threading.Event(), threading.Event()
         locked_during_db = []
         real_put, real_claim = store.cache_put, store.claim_index
@@ -563,7 +596,7 @@ class TemporaryTests(unittest.TestCase):
         self.assertEqual(store.cache(temporary.prefix("owner", "host")+r1)[1]["archived"], True)
 
     def test_failed_followup_cache_write_preserves_dirty_answered_state(self):
-        store = Store(self.root/"followup-dirty.sqlite3")
+        store = fresh_store(self.root/"followup-dirty.sqlite3")
         r1 = hex_id(1)
         with patch.object(store, "cache_put", side_effect=sqlite3.OperationalError("database is locked")):
             first = self.consult.call("owner", "host", ask_body(1, room=r1, req=hex_id(101)), store)
@@ -815,7 +848,7 @@ class TemporaryTests(unittest.TestCase):
             "    print(json.dumps({'id': rid, 'result': res}), flush=True)\n"
         )
         fake_codex.chmod(0o755)
-        store = Store(self.root/"real-proc.sqlite3")
+        store = fresh_store(self.root/"real-proc.sqlite3")
         consult = Consultations(factory=self.factory, clock=self.clock, timeout=1800, runner=temporary.launch)
         r1 = hex_id(1)
         out1, out2 = {}, {}
@@ -866,7 +899,7 @@ class TemporaryTests(unittest.TestCase):
 
     @unittest.skipIf(machine.WINDOWS, "Linux child lifetime or UNIX peer credentials")
     def test_post_start_pre_send_and_turn_failures_close_subprocess_and_allow_archiving(self):
-        store = Store(self.root/"post-start-fail.sqlite3")
+        store = fresh_store(self.root/"post-start-fail.sqlite3")
         consult = self.consult
 
         class LocalOwner(gateway.OwnerHandler):
@@ -918,7 +951,7 @@ class TemporaryTests(unittest.TestCase):
                          (200, {"state": "closed"}))
 
     def test_device_handler_sqlite_lock_marks_consult_not_uncertain(self):
-        store = Store(self.root/"device-lock.sqlite3")
+        store = fresh_store(self.root/"device-lock.sqlite3")
         devices.prepare(store)
         key = devices.redeem(store, devices.make_code(store), "test", ())
         gate_door = door.Door(store, "http://127.0.0.1:8190")
@@ -970,7 +1003,7 @@ class TemporaryTests(unittest.TestCase):
 
     @unittest.skipIf(machine.WINDOWS, "Linux child lifetime or UNIX peer credentials")
     def test_consult_error_flags_and_pre_send_archiving(self):
-        store = Store(self.root/"error-flags.sqlite3")
+        store = fresh_store(self.root/"error-flags.sqlite3")
         consult = self.consult
 
         class LocalOwner(gateway.OwnerHandler):
@@ -1033,7 +1066,7 @@ class TemporaryTests(unittest.TestCase):
 
     @unittest.skipIf(machine.WINDOWS, "Linux child lifetime or UNIX peer credentials")
     def test_offline_draft_ticket_only_admits_speech_and_its_own_translation(self):
-        store = Store(self.root/"draft.sqlite3")
+        store = fresh_store(self.root/"draft.sqlite3")
         class Offline(gateway.OwnerHandler):
             gateway = gateway.Gateway(lambda payload: self.fail("asked for a live seat"))
 
@@ -1067,7 +1100,7 @@ class TemporaryTests(unittest.TestCase):
 
     @unittest.skipIf(machine.WINDOWS, "Linux child lifetime or UNIX peer credentials")
     def test_consult_tickets_work_without_a_controller_seat(self):
-        store = Store(self.root/"no-claude.sqlite3")
+        store = fresh_store(self.root/"no-claude.sqlite3")
         consult = self.consult
 
         class OfflineSeat(gateway.OwnerHandler):
@@ -1166,7 +1199,7 @@ globalThis.setTimeout = (fn, ms = 0, ...args) => {{
   return realSetTimeout(fn, ms, ...args);
 }};
 const {{tr, say}} = await import("./lang.js");
-const {{answer, patience, reach}} = await import("./ui.js");
+const {{answer, patience, reach}} = await import("./ui.js"), serverNow = () => Date.now();
 const {{gate, promptSwitch, tongue}} = await import("./prompts.js");
 
 const calls = [], toasts = [];
@@ -1238,7 +1271,7 @@ globalThis.fetch = async (url, opts) => {{
 
 const makeRoom = (n, draft = "Question " + n) => ({{
   id: String(n).padStart(32, "0"), space: "host", model: "gpt-6.3-astra",
-  title: "New question", messages: [], draft, status: "No assistant started",
+  title: "New question", messages: [], draft, status: "No helper started",
 }});
 const runAsk = async (t, nextMode) => {{
   calls.length = 0; pauses.length = 0; mode = nextMode;
@@ -1320,15 +1353,15 @@ process.exit(0);
 
         self.assertEqual((out["pre503"]["status"], out["pre503"]["uncertain"], out["pre503"]["closed"], out["pre503"]["started"]),
                          ("Not started", False, True, False))
-        self.assertEqual(out["rel503"], {"ok": True, "archived": True, "status": "No assistant started", "serverCalled": False, "lastOp": "ask"})
+        self.assertEqual(out["rel503"], {"ok": True, "archived": True, "status": "No helper started", "serverCalled": False, "lastOp": "ask"})
 
         self.assertEqual((out["pre401"]["status"], out["pre401"]["uncertain"], out["pre401"]["closed"], out["pre401"]["started"]),
                          ("Not started", False, True, False))
-        self.assertEqual(out["rel401"], {"ok": True, "archived": True, "status": "No assistant started", "serverCalled": False, "lastOp": "ask"})
+        self.assertEqual(out["rel401"], {"ok": True, "archived": True, "status": "No helper started", "serverCalled": False, "lastOp": "ask"})
 
         self.assertEqual((out["pre400"]["status"], out["pre400"]["uncertain"], out["pre400"]["closed"], out["pre400"]["started"]),
                          ("Not started", False, True, False))
-        self.assertEqual(out["rel400"], {"ok": True, "archived": True, "status": "No assistant started", "serverCalled": False, "lastOp": "ask"})
+        self.assertEqual(out["rel400"], {"ok": True, "archived": True, "status": "No helper started", "serverCalled": False, "lastOp": "ask"})
 
         self.assertEqual((out["follow400"]["status"], out["follow400"]["uncertain"], out["follow400"]["closed"], out["follow400"]["started"]),
                          ("Answered", False, True, True))
@@ -1342,7 +1375,7 @@ process.exit(0);
 
     @unittest.skipIf(machine.WINDOWS, "Linux child lifetime or UNIX peer credentials")
     def test_sqlite_lock_on_post_ask_metadata_keeps_answer_and_flushes_later(self):
-        store = Store(self.root/"locked-meta.sqlite3")
+        store = fresh_store(self.root/"locked-meta.sqlite3")
         consult = self.consult
 
         class LocalOwner(gateway.OwnerHandler):

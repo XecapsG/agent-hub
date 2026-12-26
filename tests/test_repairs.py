@@ -56,6 +56,28 @@ class RepairTests(unittest.TestCase):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.store = Store(self.folder/"hub.sqlite3")
 
+    def test_project_alignment_seeks_only_its_own_chat(self):
+        from hub import alignment
+        tasks = [{"id": "first", "created": 10}, {"id": "second", "created": 12}]
+        with self.store.db(True) as db:
+            db.executemany("INSERT INTO seat_messages(seat,role,text,at,final) VALUES(?,'owner','Hi',?,1)",
+                           [("maps", 11), ("maps", 11), ("host", 12)])
+        with patch.object(alignment, "listed", return_value=tasks):
+            rows, queries = trace_queries(self.store, lambda: alignment.linked(self.store, {}, "maps", 20))
+        self.assertEqual(rows, {None: tasks[:1], 2: tasks[1:]})
+        lookups = [q for q in queries if "FROM seat_messages" in q]
+        self.assertTrue(lookups)
+        for query in lookups:
+            self.assertIn("seat_origin", " ".join(plan(self.store, query)))
+
+    def test_pet_poll_reuses_a_connection_across_chats(self):
+        from hub.server import api
+        chats = [SimpleNamespace(id=f"room{i}", title="Room", ai="") for i in range(10)]
+        with (patch("hub.client.shown", return_value=chats), patch.object(seat, "seated", return_value=False),
+              patch.object(sqlite3, "connect", wraps=sqlite3.connect) as connections):
+            self.assertEqual(len(api(self.store, {}, "owner", "GET", "/api/pet", {})["targets"]), 10)
+            self.assertEqual(connections.call_count, 1)
+
     def test_seat_messages_queries_use_indexes(self):
         now = 2_000_000.0
         with self.store.db(True) as db:
@@ -92,6 +114,9 @@ class RepairTests(unittest.TestCase):
                   patch.object(chinese, "shown", side_effect=lambda _s, about, kind, texts: asked.append((about, kind, texts)))):
                 _, q_ahead = trace_queries(self.store, lambda: chinese.ahead(self.store, now=now))
             self.assertEqual(asked, [("host", "text", ["recent answer"])])
+            for table in ("asks", "reports"):
+                query = next(q for q in q_ahead if "FROM "+table+" " in q)
+                self.assertIn("INDEX "+table+"_at", " ".join(plan(self.store, query)))
             sqls = [q for q in q_ahead if "FROM seat_messages" in q]
             self.assertEqual(len(sqls), 1)
             details = " | ".join(plan(self.store, sqls[0]))
@@ -257,6 +282,14 @@ class RepairTests(unittest.TestCase):
             self.assertEqual(out["at"], now+step)
             row, = out["sessions"]
             self.assertEqual((row["id"], row["state"], row["started"]), (ref1, "busy", now-300))
+
+    def test_prompt_windows_after_a_clock_correction(self):
+        now = 1_798_000_000
+        for offset in (30, 3600):
+            prompting.add(self.store, "english", "Claude", 1, 2, 3, now+offset)
+        report = prompting.view(self.store, now)
+        self.assertEqual([prompting.day(self.store, now)["tokens"], report["day"]["tokens"], report["week"]["tokens"]], [6]*3)
+        self.assertEqual(prompting.day(self.store, now+3600)["tokens"], 12)
 
     def test_prompt_calls_index_and_day_and_single_pass_view(self):
         now, day = 1_798_000_000.0, prompting.DAY

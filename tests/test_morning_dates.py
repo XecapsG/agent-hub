@@ -4,14 +4,53 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from hub import machine
 
-from hub import morning
+from hub import machine, morning
 from hub.store import Store
 from hub.targets import TARGETS
 
 ZONE = "America/Los_Angeles"
 LA = machine.zone(ZONE)
+
+
+class QuotaText(unittest.TestCase):
+    def test_old_balance_and_nonweekly_reset_survive_the_report(self):
+        now = 1800000000
+        data = {"deepseek": {"balance": {"sign": "$", "total": 5, "old": True}},
+                "claude": {"left": 10, "reset": now-60, "old": True}}
+        with patch.object(morning.usage, "quota", return_value=data), patch.dict(morning.SETTINGS, morning={"zone":"UTC"}):
+            money, reset = morning.quota(None, now)
+        def read(line):
+            return morning.rows("**Quota**\n- "+line)[-1]
+        with self.subTest("balance"):
+            self.assertEqual(money, "DeepSeek $5.00 left (old reading)")
+            self.assertTrue(read(money)["old"])
+            self.assertNotIn("old", read("DeepSeek $5.00 left"))
+        with self.subTest("window"):
+            self.assertNotIn("week", reset)
+            previous = "Claude: a new week began on Jan 15, 07:59, no reading since"
+            self.assertEqual(read(reset)["kind"], read(previous)["kind"])
+            self.assertEqual(read(previous)["when"], "Jan 15, 07:59")
+            expected = "2027-01-15T07:59+00:00" if machine.zone("UTC") else datetime.fromtimestamp(now-60).astimezone().isoformat(timespec="minutes")
+            self.assertEqual(read(reset)["when"], expected)
+
+    @unittest.skipIf(LA is None, "Los Angeles time zone data is missing")
+    def test_promises_keep_the_year_and_both_fall_back_hours(self):
+        with patch.dict(morning.SETTINGS, morning={"zone": ZONE}):
+            for hour in ("2026-12-31T23:59-08:00", "2027-11-07T01:30-07:00", "2027-11-07T01:30-08:00"):
+                stamp = morning.clock(datetime.fromisoformat(hour).timestamp())
+                number = 8
+                body = f"**{morning.OWED}**\n- Meadow: Result (promised {stamp}, question {number})"
+                row = morning.rows(body)[-1]
+                self.assertEqual((row["when"], row["number"]), (hour, str(number)))
+
+    def test_small_shares_still_read_as_percentages(self):
+        for left, expected in [(99.99999, "99.99999"), (0.00001, "0.00001"), (0.0, "0")]:
+            row = {"left": left, "old": False, "reset": None}
+            with patch.object(morning.usage, "quota", return_value={"claude": row}):
+                line = morning.quota(None, 1800000000)[0]
+            result = morning.rows("**Quota**\n- "+line)[-1]
+            self.assertEqual((result["kind"], result["left"]), ("left", expected))
 
 
 @unittest.skipIf(LA is None, "Los Angeles time zone data is missing")
@@ -24,7 +63,7 @@ class MorningTests(unittest.TestCase):
                        "VALUES('meadow','Meadow','meadow',0,'','claude','medium',0,'open',1,'test',1,1)")
         self.enterContext(TARGETS.attached(self.store, self.root))
         self.enterContext(patch.dict(morning.SETTINGS, {"morning": {"at": "08:00", "zone": ZONE}}))
-        spaces = lambda *_: {"spaces": [{"space": s, "questions": 0, "counts": {}, "today": 0, "finished": [], "stops": []} for s in ("meadow", "host")]}
+        spaces = lambda *_, for_report=False: {"spaces": [{"space": s, "questions": 0, "counts": {}, "today": 0, "finished": [], "stops": []} for s in ("meadow", "host")]}
         self.enterContext(patch.object(morning.overview, "summary", side_effect=spaces))
         self.enterContext(patch.object(morning, "quota", return_value=[]))
         self.enterContext(patch("controller.seat.alive", return_value=True))

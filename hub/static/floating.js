@@ -41,6 +41,8 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
   // Whether it is open belongs to this tab and survives a reload.
   const spot=read(()=>localStorage,{x:1,y:1,w:440,h:620,target:"",space:""});
   const live=read(()=>sessionStorage,{open:false,line:false,back:"briefing"});
+  // Another tab can change the shared default while this chat is open.
+  if(live.open)Object.assign(spot,read(()=>sessionStorage,{target:spot.target,space:spot.space}));
   if(!find(spot.target))live.open=false;
   // The target whose chat fills the page, the workspace of the page, and the chat that was last in the window.
   // turned is another chat she stands for on such a page, until the page changes.
@@ -71,8 +73,13 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
   const seen=id=>id===showing||!box.hidden&&id===spot.target;
   const next=()=>turned||showing||(spot.space===space&&find(spot.target)?spot.target:space);
 
-  function keep(){
-    try{localStorage.setItem(KEY,JSON.stringify(spot));sessionStorage.setItem(KEY,JSON.stringify(live));}
+  function keep(change){
+    try{sessionStorage.setItem(KEY,JSON.stringify({...live,target:spot.target,space:spot.space}));}
+    catch{/* The open chat lasts until this page closes. */}
+    // Navigation belongs to this tab. Only a deliberate switch or drag changes the shared defaults.
+    if(!change)return;
+    const shared=read(()=>localStorage,{...spot});
+    try{localStorage.setItem(KEY,JSON.stringify({...shared,...change}));}
     catch{/* Private window: this page still remembers. */}
   }
   const share=(n,free)=>free>0?within(n/free,0,1):1;
@@ -121,7 +128,7 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
     if(box.hidden||narrow.matches)return;
     const {left:x,top:y,width:w,height:h}=box.getBoundingClientRect(),area=room(x,x+w);
     Object.assign(spot,{x:share(x-area.left,area.width-w),y:share(y-area.top,area.height-h)});
-    keep();
+    keep({x:spot.x,y:spot.y});
   }
   // Without an argument the window makes room for the helper if it can. With push she gives way to the window, and
   // the answer is whether she had to.
@@ -236,7 +243,7 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
     if(!find(target))return;
     Object.assign(spot,{target,space});
     Object.assign(live,{open:true,line:small});
-    keep();place();
+    keep({target,space});place();
   }
   function shut(){
     live.open=false;turned="";
@@ -258,7 +265,7 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
     if(talking()&&held!==showing){toast(tr`The mini chat is recording for ${name(held)}. Please finish that first.`);return;}
     Object.assign(spot,{target:showing,space});
     Object.assign(live,{open:true,line:false});
-    keep();go(live.back);
+    keep({target:showing,space});go(live.back);
   }
 
   function choose(target){
@@ -277,7 +284,7 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
     if(talking()&&held!==target){toast(tr`Recording for ${name(held)}. Please finish that before you switch.`);return;}
     turned=showing&&target!==showing?target:"";
     if(live.open||!showing)Object.assign(spot,{target,space});
-    keep();
+    keep(live.open||!showing?{target,space}:null);
     if(live.open)place();else paint();
   }
   select.onchange=()=>choose(select.value);
@@ -362,7 +369,10 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
   box.addEventListener("dragstart",e=>{if(drag)e.preventDefault();});
   function release(){
     slid=drag.on;
-    if(slid)keep();
+    if(slid){
+      const {x,y,w,h}=spot;
+      keep(drag.edge?{x,y,w,h}:{x,y});
+    }
     if(drag.pushed)helper.rest();
     drag=null;
   }

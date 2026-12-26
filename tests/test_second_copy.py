@@ -1,0 +1,558 @@
+import unittest
+from hub import machine
+
+if machine.WINDOWS:
+    raise unittest.SkipTest("Linux backup jobs require systemd and POSIX file locks")
+
+import fcntl
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import tempfile
+from datetime import date, timedelta
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from hub import dashboard, health
+from hub.store import Store
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class Warning(unittest.TestCase):
+    def test_off_then_late(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder)/"hub.sqlite3")
+            self.assertNotIn("second_copy", dashboard.health(store))
+            self.assertNotIn("copy_late", health.route(store, []))
+            path = Path(folder)/"second-copy.json"
+            path.write_text(json.dumps(dict(good=100, days=1, bytes=32, at=110, error="disk")))
+            with patch("time.time", return_value=172900):
+                self.assertFalse(health.route(store, []).get("copy_late"))
+            with patch("time.time", return_value=172901):
+                self.assertTrue(health.route(store, [])["copy_late"])
+                self.assertEqual(dashboard.health(store)["second_copy"]["days"], 1)
+            path.write_text("{")
+            self.assertTrue(health.route(store, [])["copy_late"])
+
+
+class Disk(unittest.TestCase):
+    def test_failed_status_sync_keeps_only_last_status(self):
+        path = self.disk/"status"
+        path.write_text("old")
+        with patch.object(self.copy, "sync", side_effect=OSError):
+            with self.assertRaises(OSError):
+                self.copy.save(path, {"good": 10})
+        self.assertEqual(path.read_text(), "old")
+        self.assertEqual(list(self.disk.iterdir()), [path])
+
+    def setUp(self):
+        from ops import second_copy as copy
+        self.copy = copy
+        room = tempfile.TemporaryDirectory()
+        self.addCleanup(room.cleanup)
+        base = Path(room.name)
+        self.root, self.disk, self.units = base/"hub", base/"disk", base/"units"
+        self.disk.mkdir(mode=0o700)
+        self.units.mkdir()
+        (self.units/"agents-hub.service").write_text("unit")
+        for name in ("data/backups", "data/uploads", "config", "private", ".work/keys"):
+            (self.root/name).mkdir(parents=True)
+        self.upload = self.root/"data/uploads/file"
+        self.upload.write_text("first")
+        (self.root/"private/link").symlink_to(self.units)
+        (self.root/".work/keys/file").write_text("closed")
+        self.db = self.root/"data/backups/hub-2026-01-02.sqlite3"
+        with sqlite3.connect(self.db) as db:
+            db.execute("create table seat_messages(id)")
+        self.db.with_suffix(".part").write_text("unfinished")
+        (self.root/"data/hub.sqlite3").write_text("live")
+        self.git("init", "-q", "-b", "master")
+        self.git("add", "config", "data/uploads/file")
+        self.git("-c", "user.name=Test", "-c", "user.email=t@example.com", "commit", "-qm", "first")
+        self.git("branch", "other")
+        self.today = date(2026, 1, 3)
+        self.enterContext(patch.object(copy, "date", wraps=date)).today.return_value = self.today
+
+    def git(self, *args):
+        subprocess.run(["git", *args], cwd=self.root, check=True)
+
+    def run_day(self, n=0):
+        return self.copy.backup(self.root, self.disk, self.units, self.today+timedelta(days=n),
+                                mounted=lambda root, disk: disk == self.disk and disk != root)
+
+    def test_unsupported_disk_preserves_day(self):
+        first = self.run_day()
+        sync = self.copy.sync
+        def folder_sync(path):
+            if Path(path).is_dir() and self.disk in Path(path).parents:
+                raise OSError
+            sync(path)
+        for fault, word in ((patch.object(os, "link", side_effect=OSError), "hard links"),
+                            (patch.object(self.copy, "sync", side_effect=folder_sync), "sync")):
+            with fault, self.assertRaisesRegex(self.copy.Stop, word):
+                self.run_day(1)
+            self.assertEqual(list(self.disk.iterdir()), [first])
+        self.disk.chmod(0o755)
+        with self.assertRaisesRegex(self.copy.Stop, "private"):
+            self.run_day(1)
+        self.disk.chmod(0o700)
+        with patch.object(shutil, "disk_usage", return_value=(100, 99, 1)), self.assertRaisesRegex(self.copy.Stop, "space"):
+            self.run_day(1)
+        self.copy.verify(first, self.copy.manifest(first)["files"])
+
+    def test_same_drive(self):
+        drive = self.disk/"drive"
+        (drive/"slaves").mkdir(parents=True)
+        (drive/"device").mkdir()
+        for name in ("p1", "p2"):
+            (drive/name).mkdir()
+            (drive/name/"partition").touch()
+        parts = [self.copy.drives(drive/name) for name in ("p1", "p2")]
+        self.assertEqual(parts, [{drive}, {drive}])
+        with patch.object(Path, "is_mount", return_value=True), patch.object(self.copy, "drives", side_effect=parts):
+            self.assertFalse(self.copy.mounted(self.root, self.disk))
+
+    def test_shared_parent(self):
+        mount = self.disk/"shared"
+        mount.mkdir()
+        mount.chmod(0o777)
+        folder = mount/"copy"
+        folder.mkdir(mode=0o700)
+        with self.assertRaisesRegex(self.copy.Stop, "private"):
+            self.copy.destination(self.root, folder, lambda *_: True)
+
+    def test_off_despite_old_status(self):
+        from hub import config
+        self.run_day()
+        (self.root/"config/hub.json").write_text("{}")
+        with patch.object(config, "ROOT", self.root):
+            store = SimpleNamespace(path=self.root/"data/hub.sqlite3")
+            self.assertIsNone(health.second_copy(store, 0))
+            (self.root/"data/second-copy.json").write_text("{")
+            self.assertIsNone(health.second_copy(store, 0))
+
+    def test_candidate(self):
+        from controller import setup
+        line = f"4 3 8:1 / {self.disk} rw - ext4 /dev/sample rw"
+        with (patch.object(setup, "ROOT", self.root), patch.object(Path, "read_text", return_value=line),
+              patch.object(self.copy, "mounted", return_value=True),
+              patch.object(shutil, "disk_usage", return_value=(10**11, 0, 20*10**9)) as space):
+            self.assertIsNone(setup.candidate("studio"))
+            space.return_value = (10**11, 0, 30*10**9)
+            self.assertEqual(setup.candidate("studio"), self.disk/"studio-copy")
+
+    def test_offer(self):
+        from controller import setup, workspaces
+        from hub import names
+        (self.root/"ops").mkdir()
+        (self.root/"ops/second_copy.py").touch()
+        folder = self.disk/"studio-copy"
+        path = self.root/"config/hub.json"
+        path.write_text('{"slug":"studio"}')
+        with (patch.object(setup.config, "spoken", "en"), patch.object(setup, "ROOT", self.root),
+              patch.object(setup, "SETTINGS", path),
+              patch.object(setup, "UNITS", self.units), patch.object(names, "SLUG", "studio"),
+              patch.object(setup, "candidate", return_value=folder),
+              patch.object(self.copy, "mounted", return_value=True),
+              patch.object(workspaces, "systemctl", return_value=0) as run,
+              patch.object(setup, "yes", return_value=False) as ask, patch.object(setup, "say") as say):
+            setup.copy_setup()
+            setup.copy_setup()
+            ask.assert_called_once()
+            run.assert_not_called()
+            self.assertFalse(folder.exists())
+            path.write_text('{"slug":"studio"}')
+            ask.return_value = True
+            setup.copy_setup()
+            self.assertEqual(setup.given()["copy_folder"], str(folder))
+            self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
+            self.assertIn(str(folder), (self.units/"studio-copy.service").read_text())
+            self.assertIn("Persistent=true", (self.units/"studio-copy.timer").read_text())
+            run.assert_any_call("enable", "--now", "studio-copy.timer")
+            self.run_day()
+            with patch("time.time", return_value=int((self.disk/self.today.isoformat()/"manifest.json").stat().st_mtime)+7200):
+                setup.copy_check(setup.given())
+            self.assertIn("2 h", str(say.call_args_list))
+            with patch.object(setup.config, "spoken", "zh"):
+                setup.copy_check(setup.given())
+                self.assertTrue(any(ord(c) > 127 for c in say.call_args.args[0]))
+
+            run.reset_mock()
+            say.reset_mock()
+            with patch.object(self.copy, "mounted", return_value=False):
+                setup.copy_setup()
+                run.assert_not_called()
+                self.assertIn("mount", str(say.call_args_list))
+
+    def test_guide(self):
+        commands = []
+        for name in ("README.md", "README.zh.md"):
+            guide = ((ROOT/"docs/public" if (ROOT/"tools/public_copy.py").exists() else ROOT)/name).read_text()
+            commands.append(guide.split("<!-- disk restore -->\n```bash\n")[1].split("```")[0])
+        self.assertEqual(*commands)
+        day = self.run_day()
+        home = self.disk.parent/"home"
+        home.mkdir()
+        subprocess.run(["bash", "-c", commands[0]], cwd=home, env=dict(os.environ, HOME=str(home)),
+                       input=f"{self.disk}\n{day.name}\n", text=True, check=True)
+        clone = home/"agent-hub"
+        self.assertEqual((clone/"data/hub.sqlite3").read_bytes(), self.db.read_bytes())
+        self.assertEqual((clone/"data/uploads/file").read_text(), "first")
+        self.assertTrue((clone/".work/keys/file").is_file())
+
+    def test_restore_daily_files(self):
+        import io
+        from controller import seat, uploads
+        from empty_db import fresh_store
+        from hub import client, wallpapers
+        from test_wallpapers import body
+
+        store = fresh_store(self.root/"data/live.sqlite3")
+        upload = uploads.save(store, "host", "sample.txt", 5, io.BytesIO(b"first"))
+        number = seat.Log(store).add("owner", "sample", attached=[upload["id"]])
+        picture = wallpapers.add(store, body())["picture"]["id"]+"-l"
+        client.folder(store).mkdir()
+        for name, _ in client.FILES.values():
+            (client.folder(store)/name).write_text(name)
+        extra = ("data/films/movie.webm", "private/rules", seat.pin("host").relative_to(seat.ROOT))
+        for name in extra:
+            path = self.root/name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("saved")
+        with patch("hub.store.date", wraps=date) as calendar:
+            calendar.today.return_value = self.today
+            daily = store.backup()
+
+        # Missing or damaged files must stop publication, even a same-size edit to an attachment.
+        for path, bad in ((uploads.path(store, upload), b"other"),
+                          (wallpapers.folder(store)/(picture+"-small.webp"), b"x")):
+            original = path.read_bytes()
+            path.unlink()
+            with self.assertRaises(self.copy.Stop):
+                self.run_day()
+            path.write_bytes(bad)
+            with self.assertRaises(self.copy.Stop):
+                self.run_day()
+            path.write_bytes(original)
+
+        into = self.disk.parent/"restored"
+        self.copy.restore(self.disk, self.run_day().name, into)
+        shutil.copyfile(into/daily.relative_to(self.root), into/"data/hub.sqlite3")
+        restored = Store(into/"data/hub.sqlite3")
+        with restored.db() as db:
+            row, = uploads.of(db, number)
+            self.assertEqual(uploads.path(restored, row).read_bytes(), b"first")
+        for suffix in ("", "-small"):
+            self.assertEqual(wallpapers.file(restored, picture+suffix), wallpapers.file(store, picture+suffix))
+        for route, (name, _) in client.FILES.items():
+            with client.download(restored, route)[0] as stream:
+                self.assertEqual(stream.read().decode(), name)
+        for name in extra:
+            self.assertEqual((into/name).read_text(), "saved")
+
+    def test_setup_units_follow_the_installed_slug(self):
+        from controller import setup, workspaces
+        from hub import names
+        settings = self.root/"config/hub.json"
+        settings.write_text(json.dumps({"slug": "studio", "copy_folder": str(self.disk)}))
+        installed = self.units/"systemd/user"
+        with patch.multiple(setup, ROOT=self.root, UNITS=installed), patch.object(setup, "yes", return_value=True), \
+                patch.object(names, "SLUG", "studio"), patch.object(names, "SEAT", "studio-seat"), \
+                patch.object(workspaces, "systemctl", return_value=0), patch("builtins.print"):
+            page = setup.units()
+        override = installed/(page+".d")/"local.conf"
+        override.parent.mkdir()
+        override.write_text("[Service]\nCPUWeight=500\n")
+        expected = {p.relative_to(installed) for p in installed.rglob("*") if p.is_file()}
+        self.assertEqual(len(expected), 3)
+        (installed/"other-hub.service").touch()
+        # Run the same argument and directory selection as the scheduled job.
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.units)}), patch("sys.argv", ["copy", str(self.disk)]), \
+                patch.object(self.copy, "__file__", self.root/"ops/second_copy.py"), patch.object(self.copy, "backup") as backup, patch("os.umask"), patch("os.nice"), \
+                patch("os.sched_setaffinity"), patch("subprocess.run"):
+            self.copy.main()
+        self.units = backup.call_args.args[2]
+        self.assertEqual(self.units, installed)
+        into = self.disk.parent/"recovered"
+        self.copy.restore(self.disk, self.run_day().name, into)
+        self.assertEqual((into/"config/hub.json").read_bytes(), settings.read_bytes())
+        self.assertEqual({p.relative_to(into/"units") for p in (into/"units").rglob("*") if p.is_file()}, expected)
+        for name in expected:
+            self.assertEqual((into/"units"/name).read_bytes(), (installed/name).read_bytes())
+
+    def test_daily_with_journal_cannot_publish(self):
+        # The recovery guide refuses this file. A WAL can contain the last committed rows.
+        with sqlite3.connect(self.db) as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("INSERT INTO seat_messages VALUES(1)")
+            db.commit()
+            self.assertTrue(Path(str(self.db)+"-wal").stat().st_size)
+            with self.assertRaises(self.copy.Stop):
+                self.run_day()
+        self.assertFalse(list(self.disk.iterdir()))
+
+    def test_stalled_daily_job_cannot_refresh_health(self):
+        self.db.rename(self.db.with_name("hub-2025-12-30.sqlite3"))
+        with self.assertRaises(self.copy.Stop):
+            self.run_day()
+        self.assertFalse(list(self.disk.iterdir()))
+        self.assertFalse(json.loads((self.root/"data/second-copy.json").read_text())["good"])
+
+    def test_day(self):
+        day = self.run_day()
+        self.assertFalse((day/"private/link").exists())
+        self.assertFalse((day/"data/hub.sqlite3").exists())
+        self.assertEqual((day/"units/agents-hub.service").read_text(), "unit")
+        self.assertEqual((day/".work/keys/file").stat().st_mode & 0o777, 0o600)
+        self.assertEqual(list((day/"data/backups").iterdir()), [day/"data/backups"/self.db.name])
+        # Checking the same day again makes no newer copy, so its age stays.
+        os.utime(day/"manifest.json", (1000, 1000))
+        self.assertEqual(self.run_day(), day)
+        self.assertEqual(json.loads((self.root/"data/second-copy.json").read_text())["good"], 1000)
+
+    def test_clock_correction_keeps_the_current_database(self):
+        future = self.db.with_name("hub-2026-01-04.sqlite3")
+        shutil.copyfile(self.db, future)
+        files = dict(self.copy.sources(self.root, self.units))
+        self.assertEqual(files.get("data/backups/"+self.db.name), self.db)
+        self.db.unlink()
+        with self.assertRaises(self.copy.Stop):
+            dict(self.copy.sources(self.root, self.units))
+
+    def test_guards(self):
+        with self.assertRaises(self.copy.Stop):
+            self.copy.backup(self.root, self.disk, self.units, self.today)
+        self.disk.chmod(0o755)
+        with self.assertRaises(self.copy.Stop):
+            self.run_day()
+        self.disk.chmod(0o700)
+        with patch("shutil.disk_usage", return_value=(10**12, 0, 30*10**9)):
+            with self.assertRaises(self.copy.Stop):
+                self.run_day()
+        with patch("shutil.disk_usage", return_value=(10**11, 0, 19*10**9)):
+            with self.assertRaises(self.copy.Stop):
+                self.run_day()
+        fd = os.open(self.disk, os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            with self.assertRaises(BlockingIOError):
+                self.run_day()
+        finally:
+            os.close(fd)
+
+    def test_changes(self):
+        a = self.run_day()/"data/uploads/file"
+        b = self.run_day(1)/"data/uploads/file"
+        self.assertTrue(a.samefile(b))
+        self.upload.write_text("other")
+        c = self.run_day(2)/"data/uploads/file"
+        self.assertFalse(a.samefile(c))
+        self.assertEqual(a.read_text(), "first")
+        self.db.write_text("broken")
+        with self.assertRaises(self.copy.Stop):
+            self.run_day(3)
+        self.assertFalse((self.disk/"2026-01-06").exists())
+        self.assertEqual(c.read_text(), "other")
+        self.assertTrue(json.loads((self.root/"data/second-copy.json").read_text())["good"])
+
+    def test_retention(self):
+        dates = [self.today-timedelta(days=n) for n in range(500)]
+        keep = self.copy.keep(dates)
+        self.assertTrue(set(dates[:14]) <= keep)
+        self.assertEqual(len({d.isocalendar()[:2] for d in keep if d in dates[:50]}), 8)
+        self.assertEqual(len({(d.year, d.month) for d in keep}), 12)
+        first = self.run_day()
+        foreign = self.disk/"2020-01-01"
+        shutil.copytree(first, foreign)
+        extra = first/"unrelated"
+        extra.touch()
+        for n in range(1, 18):
+            self.run_day(n)
+        self.assertTrue(extra.exists())
+        self.assertTrue(foreign.exists())
+        self.assertFalse((self.disk/"2026-01-05").exists())
+
+    def test_restore(self):
+        day = self.run_day()
+        into = self.disk.parent/"empty"
+        into.mkdir()
+        self.copy.restore(self.disk, day.name, into)
+        self.assertEqual((into/"data/uploads/file").read_text(), "first")
+        self.assertEqual((into/"data/backups"/self.db.name).read_bytes(), self.db.read_bytes())
+        with self.assertRaises(self.copy.Stop):
+            self.copy.restore(self.disk, day.name, into)
+        with self.assertRaises(self.copy.Stop):
+            self.copy.restore(self.disk, "../hub", into.parent/"other")
+        (day/"data/uploads/file").write_text("wrong")
+        with self.assertRaises(self.copy.Stop):
+            self.copy.restore(self.disk, day.name, into.parent/"other")
+        self.assertFalse((into.parent/"other").exists())
+
+    def test_standalone(self):
+        day = self.run_day()
+        into = self.disk.parent/"rescue"
+        shutil.rmtree(self.root)
+        subprocess.run(["/usr/bin/python3", "-I", "-B", day/"second_copy.py", self.disk,
+                        "--restore", day.name, into], check=True)
+        clone = into.parent/"new"
+        subprocess.run(["git", "clone", "-q", "-b", "master", into/"hub.bundle", clone], check=True)
+        subprocess.run(["git", "-C", clone, "rev-parse", "--verify", "origin/other"], check=True)
+        self.assertEqual((clone/"data/uploads/file").read_text(), "first")
+        shutil.copyfile(into/"data/backups"/self.db.name, clone/"data/hub.sqlite3")
+        with sqlite3.connect(clone/"data/hub.sqlite3") as db:
+            self.assertEqual(db.execute("select count(*) from seat_messages").fetchone(), (0,))
+
+    def test_retry(self):
+        dest = self.disk/"out"
+        stream = self.copy.stream
+        def changing(src, *args, **kwargs):
+            record = stream(src, *args, **kwargs)
+            self.upload.write_text(self.upload.read_text()+"!")
+            return record
+        with patch.object(self.copy, "stream", changing):
+            with self.assertRaisesRegex(self.copy.Stop, "Changed twice: file"):
+                self.copy.transfer(self.upload, dest)
+        self.assertFalse(dest.exists())
+        self.assertEqual(self.upload.read_text(), "first!!")
+
+    def test_interruption_and_newest(self):
+        older = self.db.with_name("hub-2026-01-01.sqlite3")
+        older.write_text("old")
+        first = self.run_day()
+        with patch.object(self.copy, "bundle", side_effect=OSError("private data")):
+            with self.assertRaisesRegex(self.copy.Stop, "^OSError$"):
+                self.run_day(1)
+        self.assertEqual([first], list(self.disk.iterdir()))
+        self.assertNotIn("private data", (self.root/"data/second-copy.json").read_text())
+        self.assertTrue(self.run_day(1).is_dir())
+        self.copy.restore(self.disk, first.name, self.disk.parent/"saved")
+
+    def test_refuse_links_and_signins(self):
+        (self.root/"data/wallpapers").symlink_to(self.units)
+        with self.assertRaises(self.copy.Stop):
+            self.run_day()
+        (self.root/"data/wallpapers").unlink()
+        with sqlite3.connect(self.db) as db:
+            db.execute("create table devices(id)")
+        with self.assertRaises(self.copy.Stop):
+            self.run_day()
+        self.assertEqual(list(self.disk.iterdir()), [])
+
+    def test_a_folder_on_the_way_need_not_be_listed(self):
+        # Under the service even "/" cannot be opened for reading, only passed.
+        way = self.disk.parent/"way"
+        way.mkdir()
+        (way/"file").write_text("words")
+        way.chmod(0o311)
+        self.addCleanup(way.chmod, 0o700)
+        with self.copy.reader(way/"file") as f:
+            self.assertEqual(f.read(), b"words")
+        (self.disk.parent/"link").symlink_to(way)
+        with self.assertRaises(OSError), self.copy.reader(self.disk.parent/"link"/"file"):
+            pass
+
+    @unittest.skipUnless((ROOT/"private").is_dir() or (ROOT/"config/systemd").exists(), "Private services only")
+    def test_units(self):
+        from configparser import ConfigParser
+        from shlex import split
+        from controller import desk
+        from demo.__main__ import arguments
+        from hub import cloud
+        from ops import cloud_copy
+
+        def unit(name):
+            path = ROOT/"config/systemd"/(cloud.SLUG+"-"+name)
+            config = ConfigParser(interpolation=None, strict=name != "seat@.service")  # Two Environment lines.
+            config.read_string(path.read_text())
+            return config
+
+        def service(name):
+            section = unit(name+".service")["Service"]
+            self.assertEqual(section["WorkingDirectory"], "%h/"+cloud.SLUG+"-hub")
+            return section, split(section["ExecStart"])
+
+        for name, hour in (("copy", "11:30"), ("cloud", "13:00")):
+            timer = unit(name+".timer")
+            target = cloud.SLUG+"-"+name+".service"
+            self.assertEqual(timer["Timer"].get("Unit", target), target)
+            self.assertTrue(timer.getboolean("Timer", "Persistent"))
+            self.assertEqual(timer["Timer"]["OnCalendar"], f"*-*-* {hour}:00 UTC")
+            self.assertEqual(timer["Install"]["WantedBy"], "timers.target")
+            job, command = service(name)
+            self.assertEqual(job["Type"], "oneshot")
+            self.assertEqual(job["ProtectSystem"], "strict")
+            self.assertEqual(job["CPUQuota"], "100%")
+            self.assertEqual(job["MemoryMax"], "2G")
+            self.assertIn("TimeoutStartSec", job)
+            writable = {Path(p.lstrip("-").replace("%h", str(Path.home()))) for p in job["ReadWritePaths"].split()}
+            self.assertEqual(len(writable), len(job["ReadWritePaths"].split()))
+            if name == "copy":
+                self.assertEqual(writable, {cloud_copy.DISK, Path.home()/(cloud.SLUG+"-hub")/"data"})
+                self.assertEqual(command, ["/usr/bin/python3", "-I", "-B", str(Path(self.copy.__file__).relative_to(ROOT)), str(cloud_copy.DISK)])
+            else:
+                self.assertEqual(writable, {cloud_copy.DISK, cloud_copy.REPO, cloud.HOME})
+                self.assertEqual(command, ["/usr/bin/python3", "-s", "-E", "-B", "-m", cloud_copy.__name__])
+                self.assertIn(cloud.SLUG+"-copy.service", unit("cloud.service")["Unit"]["After"].split())
+
+        seat, command = service("seat@")
+        self.assertEqual(seat["Restart"], "on-failure")
+        self.assertEqual(command, ["/usr/bin/python3", "-B", "-m", desk.__name__, "%i"])
+        with patch.object(desk, "missing", return_value=""), patch.object(desk, "work") as work, \
+                patch.dict(os.environ, {cloud.SLUG.upper()+"_SEAT": ""}), patch("sys.argv", [command[-2], "host"]):
+            self.assertEqual(desk.main(), 0)
+            work.assert_called_once_with("host", desk.Desk)
+        demo, command = service("demo")
+        self.assertEqual(demo["Restart"], "always")
+        self.assertEqual(command[:2], [demo["WorkingDirectory"]+"/bin/hub", "demo"])
+        self.assertTrue(os.access(ROOT/"bin/hub", os.X_OK))
+        self.assertTrue(arguments(command[2:]).owners)
+        speech, command = service("speech")
+        self.assertEqual(speech["Restart"], "on-failure")
+        self.assertEqual(command, [speech["WorkingDirectory"]+"/.work/speech/venv/bin/python", "-I", "-B", "controller/speech_engine.py"])
+        self.assertTrue((ROOT/command[-1]).is_file())
+
+    def test_damaged_previous_file(self):
+        prior = self.run_day()/"data/uploads/file"
+        prior.write_text("wrong")
+        new = self.run_day(1)/"data/uploads/file"
+        self.assertEqual(new.read_text(), "first")
+        self.assertEqual(prior.read_text(), "wrong")
+
+    def test_truncated_bundle(self):
+        self.enterContext(patch("os.fsync"))
+        self.enterContext(patch("time.sleep"))
+        day = self.run_day()
+        bundle = day/"hub.bundle"
+        bundle.write_bytes(bundle.read_bytes()[:-20])
+        files = self.copy.manifest(day)["files"]
+        files["hub.bundle"] = self.copy.measure(bundle)
+        with self.assertRaisesRegex(self.copy.Stop, "Invalid Git bundle"):
+            self.copy.verify(day, files)
+
+    def test_bad_old_record(self):
+        self.enterContext(patch("os.fsync"))
+        self.enterContext(patch("time.sleep"))
+        prior, dest = self.disk/"old", self.disk/"new"
+        prior.write_text("other")
+        self.copy.transfer(self.upload, dest, (prior, []))
+        self.assertEqual(dest.read_text(), "first")
+        self.assertEqual(prior.read_text(), "other")
+
+    def test_nested_holds(self):
+        path = self.root/".work/seats/project/hold"
+        path.parent.mkdir(parents=True)
+        path.write_text("hold")
+        self.assertEqual(dict(self.copy.sources(self.root, self.units))[".work/seats/project/hold"], path)
+
+    def test_unlisted_link(self):
+        (self.disk/"link").symlink_to(self.upload)
+        with self.assertRaisesRegex(self.copy.Stop, "Unexpected link"):
+            self.copy.inventory(self.disk)
+
+    def test_recent_days_in_same_week(self):
+        dates = [date(2026, 1, 20)-timedelta(days=n) for n in range(14)]
+        self.assertEqual(self.copy.keep(dates), set(dates))

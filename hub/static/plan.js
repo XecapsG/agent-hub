@@ -1,6 +1,6 @@
 import {english,formats,say,tr} from "./lang.js";
 import {esc,empty,chibi,source,section,card,pill,opt,table,api,notice,statuses,priorities} from "./ui.js";
-import {formDraft} from "./drafts.js";
+import {formDraft,read as readDraft} from "./drafts.js";
 import {alsoCalled,toRead} from "./shown.js";
 
 const prefs={layout:"board",query:"",status:"",project:"",priority:"",archived:false};
@@ -34,11 +34,6 @@ async function put(id,version,fields,words,back,toast){
   const show=()=>{if(location.hash==="#plan")dispatchEvent(new HashChangeEvent("hashchange"));};
   if(location.hash==="#plan/"+id)location.hash="plan";else show();
   toast(words,()=>api("plans/"+id,"PATCH",{...back,version:next}).then(show).catch(err=>toast(err.message)));
-}
-let intent=null;
-function createKey(){
-  if(crypto.randomUUID)return crypto.randomUUID();
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,"0")).join("");
 }
 export function planList(data,toast){
   const projects=[...new Set([...data.projects.map(p=>p.name),...data.plans.map(p=>p.project).filter(Boolean)])];
@@ -79,10 +74,20 @@ export function planList(data,toast){
     const kept=formDraft(document.querySelector("#new-plan"),"new-plan");
     document.querySelector("#new-plan").onsubmit=async e=>{
       e.preventDefault();const f=e.target,title=f.elements.title.value;
-      if(!intent||intent.title!==title)intent={title,key:createKey()};
+      const key=kept.creationKey();
       const b=f.querySelector("button");b.disabled=true;
-      try{const p=await api("plans","POST",{key:intent.key,fields:{title}});intent=null;kept.sent();location.hash="plan/"+p.id;}
-      catch(err){notice(err.message);b.disabled=false;}
+      try{
+        const p=await api("plans","POST",{key,fields:{title}});
+        // A slow reply can arrive after another title was typed or the owner left the board.
+        if(readDraft("new-plan")?.creationKey===key){
+          kept.sent();
+          // Back may have restored the same draft into a new form.
+          const active=document.querySelector("#new-plan")?.elements.title;
+          if(!f.isConnected&&active?.value===title)active.value="";
+        }
+        if(f.isConnected&&location.hash==="#plan"&&f.elements.title.value===title)location.hash="plan/"+p.id;
+      }catch(err){if(f.isConnected)notice(err.message);}
+      finally{b.disabled=false;}
     };
     draw();
   }};
@@ -101,10 +106,12 @@ export function planEditor(p,data,toast){
   const field=(key,type="text",attrs="")=>'<label>'+labels[key]+'<input name="'+key+'" type="'+type+'" value="'+esc(p[key])+'" '+attrs+'></label>';
   const select=(key,choices)=>'<label>'+labels[key]+'<select name="'+key+'">'+selectOptions(choices,p[key])+'</select></label>';
   const html='<div class="row"><a href="#plan">'+tr`← All plans`+"</a><span>"+source(p.updated)+'</span></div><form class="editor" id="editor">'+field("title","text",'required maxlength="300"')+'<div class="form-grid">'+select("status",statuses)+select("priority",priorities)+field("project","text",'maxlength="300" list="project-names"')+'<datalist id="project-names">'+data.projects.map(x=>opt(x.name)).join("")+"</datalist>"+field("target","date")+"<label>"+tr`Tags (separated by commas)`+'<input name="tags" value="'+esc(p.tags.join(", "))+'"></label></div><label>'+tr`Text`+' · Markdown<textarea name="body" maxlength="100000">'+esc(p.body)+'</textarea></label><div class="toolbar"><button class="primary" type="submit">'+tr`Save now`+'</button><small role="status" id="save-state"></small><button type="button" id="reread" hidden>'+tr`Discard my changes and reload`+"</button></div></form>"+section(tr`Preview`,'<div class="markdown card" id="preview">'+(p.html||empty(tr`No text yet`))+'</div><small id="check-progress">'+tr`Checklist ${p.checklist.join(" / ")}`+"</small>")+section(tr`History`,'<div id="history" class="stack">'+history(p.history)+'</div>')+'<button id="archive">'+(p.archived?tr`Restore plan`:tr`Move to archive`)+"</button>";
-  let timer,flight,blocked=false,dirty=false,version=p.version,form,note;
+  let timer,flight,blocked=false,dirty=false,version=p.version,form,note,initial;
   const read=()=>{
     const values=Object.fromEntries(new FormData(form));
-    values.tags=values.tags.split(/[,\uff0c]/).map(s=>s.trim()).filter(Boolean);
+    // Single-line inputs and comma-separated tags cannot represent every value the CLI accepts.
+    for(const key of ["title","project","body"])if(values[key]===initial[key])values[key]=p[key];
+    values.tags=values.tags===initial.tags?p.tags:values.tags.split(/[,\uff0c]/).map(s=>s.trim()).filter(Boolean);
     return values;
   };
   async function saveLoop(){
@@ -141,6 +148,7 @@ export function planEditor(p,data,toast){
   }
   return {html,flush,pending:()=>dirty||!!flight,wire:()=>{
     form=document.querySelector("#editor");note=document.querySelector("#save-state");note.textContent=tr`Version ${version}`;
+    initial=Object.fromEntries(new FormData(form));
     form.oninput=()=>{dirty=true;if(blocked)return;note.textContent=tr`Waiting to save…`;clearTimeout(timer);timer=setTimeout(flush,650);};
     form.onsubmit=e=>{e.preventDefault();flush();};
     document.querySelector("#reread").onclick=()=>{dirty=false;blocked=false;location.reload();};

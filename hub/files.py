@@ -6,6 +6,7 @@
 - Lists live in the memory of this process. The database and its copies never hold them, and neither does a log.
 """
 import codecs
+from contextlib import contextmanager
 import hmac
 import os
 from pathlib import Path
@@ -30,16 +31,35 @@ DRAWN_MAX, LINE_MAX = 128 << 10, 2000  # Longer Markdown shows as text: a made-u
 SALT = secrets.token_bytes(16)  # New for each process, so nobody can work out a mark.
 
 
+@contextmanager
+def directory(path, *, parent=None):
+    """Keep one folder open for relative writes and their cleanup."""
+    if machine.WINDOWS:
+        path = Path(path)
+        if machine.led_away(path) or not path.is_dir():
+            raise OSError("not a plain directory")
+        yield None
+        return
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=parent)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
 def opened(root, path, limit=None):
     """Open one regular file below root. Every folder on the way is opened without following a link, and so is the file."""
     if not path.parts or path.is_absolute() or ".." in path.parts:
         raise ValueError("file unavailable")
     file_fd = machine.beneath(root, path)
     # A folder opens as well, and os.fdopen would raise for it and leave it open.
-    st = os.fstat(file_fd)
-    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or limit is not None and st.st_size > limit:
+    try:
+        st = os.fstat(file_fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or limit is not None and st.st_size > limit:
+            raise ValueError("file unavailable")
+    except BaseException:
         os.close(file_fd)
-        raise ValueError("file unavailable")
+        raise
     return os.fdopen(file_fd, "rb")
 
 
@@ -55,8 +75,9 @@ class Kept:
             old = max(FRESH, 10*self.took.get(key, 0)) if old is None else old
             done = self.busy.get(key)
             if not done and (at is None or not 0 <= time.time()-at < old):
-                done = self.busy[key] = threading.Event()
+                done = threading.Event()
                 threading.Thread(target=self.look, args=(key, look, done), daemon=True).start()
+                self.busy[key] = done  # The worker takes this lock before it can finish.
         if done:
             done.wait(PATIENCE if patience is None else patience)
         with self.lock:
@@ -159,17 +180,21 @@ def chosen(cfg, key, ident):
         raise Problem(404, "This file cannot be opened, or it is gone.") from None
 
 
-def mime(head):
-    """The kind of a picture from its first bytes, never from its name."""
-    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+def raster(data):
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
         return "image/png"
-    if head.startswith(b"\xff\xd8\xff"):
+    if data.startswith(b"\xff\xd8\xff"):
         return "image/jpeg"
-    if head.startswith((b"GIF87a", b"GIF89a")):
-        return "image/gif"
-    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp"
     return None
+
+
+def mime(head):
+    """The Files page also accepts GIF, which chat images exclude."""
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    return raster(head)
 
 
 def content(cfg, key, ident):
@@ -198,8 +223,11 @@ def content(cfg, key, ident):
 
 def picture(cfg, key, ident):
     file, _ = chosen(cfg, key, ident)
-    kind = mime(file.read(12))
-    if not kind or os.fstat(file.fileno()).st_size > PICTURE_MAX:
+    try:
+        kind = mime(file.read(12))
+        if not kind or os.fstat(file.fileno()).st_size > PICTURE_MAX:
+            raise Problem(404, "This file cannot be opened, or it is gone.")
+        return file, kind
+    except BaseException:
         file.close()
-        raise Problem(404, "This file cannot be opened, or it is gone.")
-    return file, kind
+        raise

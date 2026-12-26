@@ -536,7 +536,7 @@
   // Pictures that the server gives out by the number of a report, a question or a review.
   const shape=/^(\/(?:pictures|reports|asks)\/.+?)(\/small)?$/,plain=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,"src");
   function place(address){
-    const [,name,small]=shape.exec(address),found=story.assets[name];
+    const [,name,small]=shape.exec(address.split("?")[0]),found=story.assets[name];
     if(!found)story.missing.push("picture "+address);
     return found?found[small?"small":"full"]:"";
   }
@@ -556,7 +556,7 @@
   // ---- the beginning. start.js calls this when the language is known.
 
   let ready=new Promise(()=>{}),rest;
-  const more=()=>rest||=(async()=>{story.more=await (await native(`data/${language()}-more.json`)).json();})();
+  const more=()=>rest||=(async()=>{story.more=await (await native(`story/${language()}-more.json`)).json();})();
   const clock=()=>{
     const now=()=>story.zero*1000+Real.now()-story.began;
     globalThis.Date=class extends Real{
@@ -572,7 +572,7 @@
       try{for(const store of [localStorage,sessionStorage])for(const name of Object.keys(store))if(name.startsWith(HUB+"-")&&name!==HUB+"-language")store.removeItem(name);}catch{/* Nothing was kept. */}
       kept={began:Real.now(),journal:[]};
     }
-    const data=await (await native(`data/${language()}.json`)).json();
+    const data=await (await native(`story/${language()}.json`)).json();
     Object.assign(story,{began:kept.began,docs:data.docs,waves:data.waves,assets:data.assets,following:data.following,known:data.known,targets:data.targets,say:data.say,defaults:data.defaults});
     const [year,month,day,hour,minute]=data.zero.split(/\D/).map(Number);
     story.zero=new Real(year,month-1,day,hour,minute).getTime()/1000;

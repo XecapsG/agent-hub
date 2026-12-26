@@ -125,7 +125,7 @@ capsule.children.push(makeEl(),makeEl());
 const row=makeEl(),list=makeEl(),addBtn=makeEl();
 addBtn.children.push(makeEl(),{lastChild:makeEl()});
 const panel={
-  id:"",popover:"",innerHTML:"",setAttribute(){},addEventListener(){},
+  id:"",popover:"",innerHTML:"",setAttribute(){},addEventListener(){},showPopover(){},hidePopover(){},
   querySelector(sel){if(sel==="#spaceList")return list;if(sel===".sw-add")return addBtn;return null;}
 };
 const nav={innerHTML:"",querySelector(sel){if(sel==="#switch")return capsule;if(sel==="#recent")return row;return null;}};
@@ -216,6 +216,7 @@ const node=sel=>{
 let modalHtml="",controllerState="offline";
 const make=new Function("env",`
   const {Date,AbortSignal,document,$,fill,words,tr,say,esc,when,age,isOld,plan,grokPlan,money,prompted,permits,tabTitle,accounts,makers,scopes,projects,store,agentFor,controllerStatus,newSession,gathered,liveMark,statusText,agentText,switcher,modal,sheet,panel,post,checkProviders,face,empty,propose,askNew}=env;
+  const serverNow=Date.now,patience=()=>undefined;
   let dashboard=null,availability=null,space="host",undecided=0;
   const drawn=new WeakMap();
   ${cut("function providerState(key){")}
@@ -234,7 +235,7 @@ const api=make({
   tr:(s,...v)=>String.raw({raw:s},...v),
   gathered:Promise.resolve(),
   say:x=>x,esc:x=>String(x),when:()=>"now",age:()=>"1m",isOld:()=>false,
-  plan:(q,s)=>[/Signed out/.test(s)?"Signed out":"—","",false],
+  plan:(q,s)=>[s==="out"?"Signed out":"—","",false],
   grokPlan:()=>["—",""],money:()=>["—","",false],prompted:()=>"",permits:()=>0,tabTitle(){},
   accounts:{claude:"Claude",codex:"Codex",neon:"Gemini",grok:"Grok",deepseek:"DeepSeek"},
   makers:{claude:"Claude",codex:"Codex",neon:"Gemini",grok:"Grok",deepseek:"DeepSeek"},
@@ -270,31 +271,32 @@ if(data.mode==="temps"){
     await api.chooseAgent();
     return {
       states:{
-        claude:api.providerState("claude"),codex:api.providerState("codex"),neon:api.providerState("neon"),
-        grok:api.providerState("grok"),deepseek:api.providerState("deepseek")
+        claude:api.providerState("claude").state,codex:api.providerState("codex").state,neon:api.providerState("neon").state,
+        grok:api.providerState("grok").state,deepseek:api.providerState("deepseek").state
       },
       dots:dots(node("#connections").innerHTML),
       workers:workers(modalHtml)
     };
   };
+  const renamed=await runCase(data.now,[{id:"claude",state:"Access confirmed",login:"ready"},{id:"codex",state:"Signed in yesterday",login:"out"}]);
   const missingAndApi=await runCase(
     data.now,
-    [{id:"claude",state:"Client not found"},{id:"codex",state:"Set up · API"},{id:"neon",state:"Not checked"},{id:"grok",state:"Client not found"},{id:"deepseek",state:"Key not accepted"}],
+    [{id:"claude",state:"Client not found",login:"missing"},{id:"codex",state:"Set up · API",login:"ready"},{id:"neon",state:"Not checked"},{id:"grok",state:"Client not found",login:"missing"},{id:"deepseek",state:"Key not accepted",login:"rejected"}],
     "offline",{deepseek:{day:500}},"Weather"
   );
   const deepseekAndGrok=await runCase(
     data.now,
-    [{id:"claude",state:"Signed in"},{id:"codex",state:"Signed in · ChatGPT"},{id:"neon",state:"Signed out"},{id:"grok",state:"Check in the client"},{id:"deepseek",state:"Set up · API"}],
+    [{id:"claude",state:"Signed in",login:"ready"},{id:"codex",state:"Signed in · ChatGPT",login:"ready"},{id:"neon",state:"Signed out",login:"out"},{id:"grok",state:"Check in the client"},{id:"deepseek",state:"Set up · API",login:"ready"}],
     "offline",{grok:{left:80,at:data.now,manual:false},deepseek:{day:0}}
   );
   const projectDeepseek=await runCase(
     data.now,
-    [{id:"deepseek",state:"Client not found"},{id:"grok",state:"Check in the client"}],
+    [{id:"deepseek",state:"Client not found",login:"missing"},{id:"grok",state:"Check in the client"}],
     "offline",{deepseek:{day:120}},"Weather"
   );
-  const fallback=await runCase(data.now-700,[{id:"claude",state:"Signed in"}],"idle");
-  const disconnected=await runCase(data.now,[{id:"claude",state:"Disconnected"},{id:"codex",state:"Connected"},{id:"neon",state:"Not confirmed"}]);
-  console.log(JSON.stringify({missingAndApi,deepseekAndGrok,projectDeepseek,fallback,disconnected}));
+  const fallback=await runCase(data.now-700,[{id:"claude",state:"Signed in",login:"ready"}],"idle");
+  const disconnected=await runCase(data.now,[{id:"claude",state:"Disconnected"},{id:"codex",state:"Connected",login:"ready"},{id:"neon",state:"Not confirmed"}]);
+  console.log(JSON.stringify({renamed,missingAndApi,deepseekAndGrok,projectDeepseek,fallback,disconnected}));
 }
 """
 
@@ -303,6 +305,7 @@ class PageTests(unittest.TestCase):
     def run_node(self, files, entry="run.js"):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
+            shutil.copy(STATIC/"clock.js", root)
             (root/"package.json").write_text('{"type":"module"}')
             for name, content in files.items():
                 if isinstance(content, Path):
@@ -372,6 +375,8 @@ class PageTests(unittest.TestCase):
             "run.js": ULTRA_RUN,
         })
         ready, wait = "Ask the controller to check the model", "Waiting for a check. No work before that"
+        self.assertIn(ready, out["renamed"]["workers"]["Claude"])
+        self.assertIn(wait, out["renamed"]["workers"]["Codex"])
         self.assertEqual(out["missingAndApi"]["states"]["deepseek"], "Key not accepted")
         self.assertEqual(out["missingAndApi"]["states"]["grok"], "Client not found")
         self.assertEqual(out["missingAndApi"]["dots"], {"Claude": "wrong", "Codex": "online", "Gemini": "unknown", "Grok": "wrong", "DeepSeek": "wrong"})

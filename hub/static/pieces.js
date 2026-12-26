@@ -1,6 +1,7 @@
 // Pieces of work in the chat of a controller. A piece is everything after one answer up to the next answer. Its notes stand
 // in folds, so none of them looks like the reply to a question. When the owner writes meanwhile, the notes from then on get
 // a fold of their own below that message: the work goes on where the owner looks.
+import {serverNow} from "./clock.js";
 import {formats,many,tr} from "./lang.js";
 import {ownFirst,whenShown} from "./shown.js";
 const clock=formats.time;
@@ -23,7 +24,12 @@ function lasted(ms){
 }
 // The first words of an owner message, as a reminder of which one it was.
 function words({text,said,files=[]}){
-  const line=ownFirst(text,said).split("\n").map(flat).find(Boolean)||files[0]?.name||tr`Message`;
+  let line;
+  for(const part of ownFirst(text,said).split("\n")){
+    line=flat(part);
+    if(line)break;
+  }
+  line||=files[0]?.name||tr`Message`;
   return (files.some(f=>f.image)?"▧ ":files.length?"▤ ":"")+line.slice(0,80);
 }
 // Put these elements into the box in this order and move only what stands elsewhere.
@@ -35,7 +41,7 @@ export function pieces(log,about,translated){
   let folds=new Set(),busy=false,running=null,timer=0,due=0,pending=[];
   function arm(){
     clearTimeout(timer);timer=0;due=0;
-    const now=Date.now();
+    const now=serverNow();
     for(const {turn,during} of pending){
       const {step}=turn.message;
       const at=step==="stored"&&!during?turn.at+SOON+1:!busy&&step!=="stored"?turn.at+LONG+1:0;
@@ -55,7 +61,7 @@ export function pieces(log,about,translated){
   timed.add(()=>{
     clearTimeout(timer);timer=0;
     if(document.hidden||!due)return;
-    if(Date.now()>=due)recheck();else timer=setTimeout(recheck,due-Date.now());
+    if(serverNow()>=due)recheck();else timer=setTimeout(recheck,due-serverNow());
   });
   // While the running fold is in view, the line over the conversation need not say the same.
   const said=on=>log.closest(".conversation")?.classList.toggle("shows-work",on);
@@ -105,7 +111,7 @@ export function pieces(log,about,translated){
 
   // How far a message of the owner got. Only what the server knows, and nothing where the answer stands right below.
   function mark(turn,{during,passed,answer,named}){
-    const {step}=turn.message,age=Date.now()-turn.at;
+    const {step}=turn.message,age=serverNow()-turn.at;
     let text="";
     if(step==="stopped")text=tr`Stopped by you.`;
     else if(answer)text=named?tr`See the answer ↓`:"";

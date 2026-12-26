@@ -8,8 +8,22 @@ import {targets as table} from "./targets.js";
 
 const titles={claude:"Claude",codex:"ChatGPT",gemini:"Gemini",grok:"Grok",deepseek:"DeepSeek"};
 const nobody='<svg class="i duo" aria-hidden="true" viewBox="0 0 24 24"><path d="M4.6 5.3c0-.9 1-1.3 1.6-.8L9.1 7a9.8 9.8 0 0 1 5.8 0l2.9-2.5c.6-.5 1.6-.1 1.6.8v7.3c0 4-3.3 7-7.4 7s-7.4-3-7.4-7zM9.3 12.1v1.1M14.7 12.1v1.1M10.6 15.6q.7.8 1.4 0 .7.8 1.4 0"/></svg>';
-const sheet=new CSSStyleSheet();
-document.adoptedStyleSheets=[...document.adoptedStyleSheets,sheet];
+// Each caller writes one rule per line. Older Safari can edit a same-origin sheet.
+// Give each writer its own group so a redraw cannot remove the other one's rules.
+export function styleSheet(){
+  if(document.adoptedStyleSheets){
+    const own=new CSSStyleSheet();
+    document.adoptedStyleSheets=[...document.adoptedStyleSheets,own];
+    return own;
+  }
+  const base=document.styleSheets[document.styleSheets.length-1];
+  const group=base.cssRules[base.insertRule("@media all {}",base.cssRules.length)];
+  return {replaceSync(text){
+    while(group.cssRules.length)group.deleteRule(group.cssRules.length-1);
+    for(const rule of text.split("\n"))if(rule)group.insertRule(rule,group.cssRules.length);
+  }};
+}
+const sheet=styleSheet();
 let written="",near=[],rest=[],home="host",section=null,open="backgrounds";
 const guests={};  // Temporary consultations live in this page only.
 const plains={};  // What an agent with a conversation shows until the owner gives it a face.
@@ -164,7 +178,7 @@ function facePanel({id,title,who}){
   const root=document.createElement("section"),mine=who.toLowerCase(),key="chat/"+id,lone=table.find(t=>t.id===id)?.kind!=="controller";
   const models=Object.keys(titles).filter(model=>numbers(model).length);
   root.id="faces";
-  const image=(model,n)=>`<img alt="" src="${file(model,n)}">`;
+  const image=(model,n)=>`<img loading="lazy" alt="" src="${file(model,n)}">`;
   const tile=(model,n)=>`<div class="face-tile" data-model="${model}" data-n="${n}"><button type="button" data-switch>${image(model,n)}</button></div>`;
   root.innerHTML=!models.length?"<p>"+tr`The list of faces did not load. Please refresh the page.`+"</p>":`<div class="face-for">${face(who,key)}<div><b>${esc(title)}</b><small>${tr`Click a face to use it here only.`}${table.find(t=>t.id===id)?.ai?"":tr` For ${esc(titles[mine]||"")} on duty.`}</small></div><button type="button" class="soft" data-auto>${tr`Reset`}</button></div>
     <div class="face-grid face-pick">${numbers(mine).map(n=>`<div class="face-tile" data-n="${n}"><button type="button" data-give>${image(mine,n)}</button><small></small></div>`).join("")}</div>

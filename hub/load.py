@@ -216,7 +216,9 @@ class Watch:
 # ---- the page
 
 def share(part, whole):
-    return round(100*part/whole, 1) if whole else 0.0
+    value = 100*part/whole if whole else 0.0
+    rounded = round(value, 1)
+    return value if 0 < value < 100 and rounded in (0, 100) else rounded
 
 
 def view(store, now=None):
@@ -279,9 +281,15 @@ def view(store, now=None):
     rest["memory"] = max(rest["memory"], memory["used"]-sums["memory"]) if memory else rest["memory"]
     rest["video"] = max(rest["video"], video["used"]-sums["video"]) if video else rest["video"]
     rest["title"], rest["small"] = "Other", small
+
+    def average(minute, folders, index, scale):
+        saved = hour.get(str(minute), {})
+        values = [saved[f][index] for f in folders if f in saved]
+        return round(sum(values)/scale, 1) if values and None not in values else None
+
     for mine in (*rows, rest):
-        mine["hour"] = {name: [None if str(m) not in hour else round(sum(hour[str(m)].get(f, (0, 0))[i] for f in mine["folders"])/scale, 1)
-                               for m in minutes] for i, (name, scale) in enumerate((("cpu", threads), ("graphics", 1)))}
+        mine["hour"] = {name: [average(m, mine["folders"], i, scale) for m in minutes]
+                        for i, (name, scale) in enumerate((("cpu", threads), ("graphics", 1)))}
         mine["share"] = {"cpu": None if busy is None else share(mine["cpu"], threads),
                          "memory": share(mine["memory"], memory["total"]) if memory and memory["total"] else None,
                          "graphics": round(mine["graphics"], 1) if readable else None,

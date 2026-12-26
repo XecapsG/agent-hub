@@ -194,12 +194,19 @@ def say(store, cfg, ident, text, pictures=(), final=True, to=None, key=""):
     text = string(text, 10*LENGTH, True).strip()
     require(len(text) <= LENGTH, f"The text may have at most {LENGTH} characters. Nothing was saved.")
     require(not key or plain_name(key, 100), "--key is one line of at most 100 characters. Nothing was saved.")
-    if key and (old := log.rows("m.ref=?", ("say/"+key,), "ASC", 1)):
-        require(old[0]["text"] == text, "This --key was already used for a different text. This one was not saved.")
-        return {"id": old[0]["id"], "pictures": old[0]["files"], "already": True}
+
+    def repeated(old):
+        require(old["text"] == text, "This --key was already used for a different text. This one was not saved.")
+        return {"id": old["id"], "pictures": old["files"], "already": True}
+
+    ref = "say/"+key if key else None
+    if ref and (old := log.rows("m.ref=?", (ref,), "ASC", 1)):
+        return repeated(old[0])
     require(to is None or log.rows("m.id=? AND m.role='owner'", (to,), "ASC", 1), "--to is not a message of the owner in this session. Nothing was saved.")
     files = reports.load(cfg, row["parent"], pictures)
-    number = log.add("agent", text, [f["data"] for f in files], final=final, ref="say/"+key if key else None, answers=to)
+    number = log.add("agent", text, [f["data"] for f in files], final=final, ref=ref, answers=to, new_only=True)
+    if number is None:
+        return repeated(log.rows("m.ref=?", (ref,), "ASC", 1)[0])
     sign(store, ident, log.opened)
     return {"id": number, "pictures": len(files), "already": False}
 

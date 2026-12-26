@@ -1,5 +1,6 @@
 // One page with three tabs. Reports: milestone reports the controllers wrote with `bin/hub report`.
 // Requests: the owner's own words next to the tasks each board created after them. Decisions is in asks.js.
+import {serverNow} from "./clock.js";
 import {english,formats,many,say,tr} from "./lang.js";
 import {ago,api,esc,when} from "./ui.js";
 import {targets} from "./targets.js";
@@ -14,7 +15,7 @@ const date=at=>formats.date.format(at*1000);
 const short=Object.fromEntries(targets.filter(t=>t.short).map(t=>[t.id,t.short]));
 const total=counts=>Object.values(counts).reduce((a,b)=>a+b,0);
 function day(at){
-  const d=new Date(at*1000).toDateString(),now=new Date(),y=new Date(now.getFullYear(),now.getMonth(),now.getDate()-1,12);
+  const d=new Date(at*1000).toDateString(),now=new Date(serverNow()),y=new Date(now.getFullYear(),now.getMonth(),now.getDate()-1,12);
   return d===now.toDateString()?tr`Today`:d===y.toDateString()?tr`Yesterday`:date(at);
 }
 const go=(path,html,cls="soft")=>`<button type="button" class="${cls}" data-go="${esc(path)}">${html}</button>`;
@@ -44,27 +45,32 @@ document.addEventListener("click",e=>{
 // The morning report, see rows() in hub/morning.py. What the program says stands here in both languages, and the words of each AI are shown
 // for the project they come from.
 const heads={done:tr`Finished and checked`,tried:tr`Tried, and what came out`,stuck:tr`Stuck or late, and why`,today:tr`Today`,waits:tr`Waits for you`,news:tr`Reports of the last day`,
-  owed:tr`Results you were promised and do not have yet`,quota:tr`Quota`};
-// The server writes the time of the owner's zone, "Dec 29, 14:00". The year does not show.
-const moment=text=>{const at=new Date(text.replace(",",", 2024"));return isNaN(at)?esc(text):formats.day.format(at);};
+  owed:tr`Results you were promised and do not have yet`,quota:tr`Quota`,storage:tr`Storage`};
+// Older reports have only the owner's wall time, "Dec 29, 14:00". In UTC no clock change moves it, and the year does not show.
+const wall=()=>new Intl.DateTimeFormat(english?"en-US":"zh-CN",{...formats.day.resolvedOptions(),timeZone:"UTC"});
+const moment=text=>{
+  const full=/^\d{4}-/.test(text),at=Date.parse(full?text:text.replace(",",", 2024")+" UTC");
+  return Number.isNaN(at)?esc(text):(full?formats.exact:wall()).format(at);
+};
 function morningLine(r,n,seek){
   const words=`<span data-words="${n}"></span>`,number=esc(r.number||"");
+  if(r.kind==="disk")return esc(say(`${r.path} has ${r.free} free · Days left ${r.days} · Fastest growth ${r.leader}`));
   if(r.kind==="ask")return `${go(`briefing/decide/${r.space||""}/${number}`,"#"+number,"rp-to")} ${words}`;
   if(r.kind==="report")return words+" "+(seek?`<button type="button" class="rp-to" data-seek="${number}">${tr`report ${number}`}</button>`:`<small>${tr`report ${number}`}</small>`);
   if(r.kind==="owed")return `<b>${esc(r.name)}</b> ${words} <small>${tr`promised ${moment(r.when)}`}</small>${number?` <small>#${number}</small>`:""}`;
-  if(r.kind==="week")return tr`${esc(r.name)}: a new week began on ${moment(r.when)}, no reading since`;
+  if(r.kind==="week")return tr`${esc(r.name)}: quota reset on ${moment(r.when)}, no reading since`;
   if(r.kind==="left")return tr`${esc(r.name)} ${esc(r.left)}% left`+(r.when?tr`, resets ${moment(r.when)}`:"")+(r.old?tr` (old reading)`:"");
-  if(r.kind==="money")return tr`${esc(r.name)} ${esc(r.left)} left`;
+  if(r.kind==="money")return tr`${esc(r.name)} ${esc(r.left)} left`+(r.old?tr` (old reading)`:"");
   return r.kind==="more"?tr`${number} more`:words;
 }
 const notes={silent:tr`The controller gave no lines. This is what its board says.`,broken:tr`Its board could not be read, so finished and stuck work is missing here.`};
-function morningBody(box,report,seek){
+function morningBody(box,report,space){
   let html="<section>",list=false;
   report.morning.rows.forEach((r,n)=>{
     const item=!["name","part","same","silent","broken"].includes(r.kind);
     if(item!==list)html+=item?"<ul>":"</ul>";
     list=item;
-    html+=item?`<li>${morningLine(r,n,seek)}</li>`:r.kind==="name"?`</section><section data-space="${esc(r.space||"")}"><h4>${esc(r.words)}</h4>`:
+    html+=item?`<li>${morningLine(r,n,!space||space===r.space)}</li>`:r.kind==="name"?`</section><section data-space="${esc(r.space||"")}"><h4>${esc(r.words)}</h4>`:
       r.kind==="part"?`<h5>${heads[r.part]}</h5>`:r.kind==="same"?`</section><section><p>${tr`Nothing new: ${esc(english?r.words:r.words.replaceAll(", ","\u3001"))}`}</p>`:`<p>${notes[r.kind]}</p>`;
   });
   box.innerHTML=html+(list?"</ul>":"")+"</section>";
@@ -93,8 +99,7 @@ export async function backTo(root,{top,row,off,opened}){
   const part=row.startsWith(".ta-space")?root.querySelector(row.split(" ")[0]):root;
   for(let n=0;row&&part&&n<20&&!root.querySelector(row);n++){
     const older=part.querySelector(".rp-older:not([hidden])");
-    if(!older)break;
-    await older.onclick();
+    if(!older||older.disabled||await older.onclick()===false)break;
   }
   if(!root.isConnected)return;
   for(const name of opened){
@@ -164,17 +169,26 @@ function reports(body,page,{projects,name,toast,count,space,issues}){
   count(page.unread);
 
   // Read means the title stayed on screen for a second. The "new" mark stays until the next visit.
-  const timers=new Map();
+  const timers=new Map(),end=new AbortController();
+  function wait(title){
+    clearTimeout(timers.get(title));
+    timers.set(title,document.hidden?0:setTimeout(()=>read(title),1000));
+  }
+  // Count a full second in sight after the screen wakes.
+  document.addEventListener("visibilitychange",()=>{
+    for(const title of timers.keys())wait(title);
+  },{signal:end.signal});
   let marks=Promise.resolve();
   const watch=new IntersectionObserver(entries=>{
     for(const {target,isIntersecting,intersectionRatio} of entries){
-      clearTimeout(timers.get(target));
-      if(isIntersecting&&intersectionRatio>=.9)timers.set(target,setTimeout(()=>read(target),1000));
+      if(isIntersecting&&intersectionRatio>=.9&&target.isConnected)wait(target);
+      else{clearTimeout(timers.get(target));timers.delete(target);}
     }
   },{threshold:.9});
   async function read(title){
+    if(document.hidden)return;
+    timers.delete(title);
     if(!title.isConnected)return;
-    if(document.hidden){timers.set(title,setTimeout(()=>read(title),1000));return;}
     const item=items.find(i=>i.id===Number(title.closest("[data-report]").dataset.report));
     if(item.read)return watch.unobserve(title);  // Redrawn while the mark was on its way.
     if(item.marking)return;
@@ -199,6 +213,8 @@ function reports(body,page,{projects,name,toast,count,space,issues}){
     ${r.tasks.length?`<div class="rp-links">${r.tasks.map(t=>taskLink(r.space,t)).join("")}</div>`:""}</article>`;
   };
   function draw(){
+    for(const timer of timers.values())clearTimeout(timer);
+    timers.clear();
     let name="";
     const heading=r=>day(r.at)===name?"":`<h2 class="rp-day" data-day="${r.at}">${name=day(r.at)}</h2>`;
     list.innerHTML=items.map(r=>heading(r)+card(r)).join("")||
@@ -209,7 +225,7 @@ function reports(body,page,{projects,name,toast,count,space,issues}){
       if(item.fresh&&!item.read)watch.observe(node.querySelector("h3"));
       const long=node.querySelector(".rp-morning");
       if(long){
-        morningBody(long,item,!space);
+        morningBody(long,item,space);
         node.querySelector("[data-other]").outerHTML=other("report/"+item.id);
       }
       node.querySelector("[data-gallery]")?.replaceWith(gallery("/reports/"+item.id,item.title,item.space,item.pictures));
@@ -220,13 +236,13 @@ function reports(body,page,{projects,name,toast,count,space,issues}){
     try{
       const more=await api("reports"+(space?"/"+space:"")+"/before/"+next);
       items=[...items,...more.items];next=more.next;draw();
-    }catch(err){toast(err.message);}
-    older.disabled=false;
+    }catch(err){toast(err.message);return false;}
+    finally{older.disabled=false;}
   };
   draw();
   // The word for today becomes the one for yesterday on a page that stays open over midnight.
   const timer=setInterval(()=>{
-    if(!body.isConnected)return clearInterval(timer);
+    if(!body.isConnected){end.abort();watch.disconnect();return clearInterval(timer);}
     for(const h of list.querySelectorAll("[data-day]"))if(h.textContent!==day(h.dataset.day))h.textContent=day(h.dataset.day);
   },60000);
 }
@@ -244,7 +260,7 @@ async function alignment(body,spaces,{projects,states,toast,single}){
     ${tasks.slice(0,FEW).map(t=>line(space,t)).join("")}${tasks.length>FEW?`<div hidden>${tasks.slice(FEW).map(t=>line(space,t)).join("")}</div><button type="button" class="ta-more" data-rest>${tr`Show ${tasks.length-FEW} more`}</button>`:""}</div>`:"";
   const row=(space,m,problem)=>{
     const sure=m.tasks.filter(t=>t.confirmed),timed=m.tasks.filter(t=>!t.confirmed);
-    return `<div class="ta-row" data-message="${m.id}"><div class="ta-said"><time title="${esc(when(m.at))}">${day(m.at)} ${clock(m.at)}</time>
+    return `<div class="ta-row" data-message="${m.id}"><div class="ta-said"><time>${esc(when(m.at))}</time>
         <p class="clamp">${esc((m.text.startsWith("Assigned task: ")?say(m.text):ownFirst(m.text,m.said))||tr`(no text)`)}</p>${m.files?`<small>${tr`with ${m.files} ${many(m.files,"picture or file","pictures or files")}`}</small>`:""}<button type="button" class="ta-more" data-all hidden>${tr`Show all`}</button></div>
       <div class="ta-tasks">${m.understood?`<p class="ta-understood"><span class="ta-how sure">${tr`As the controller understood it`}</span>${toRead(m.understood,space)}</p>`:""}
         ${group(space,tr`Confirmed by the controller`,sure,true)}${group(space,tr`Matched by time`,timed)}
@@ -279,20 +295,23 @@ async function alignment(body,spaces,{projects,states,toast,single}){
       if(waiting.length){const ready=waiting;waiting=[];show(ready,data.problem);return;}
       older.disabled=true;
       try{const more=await api("alignment/"+space+"/before/"+next);next=more.next;show(more.messages,more.problem);}
-      catch(err){toast(err.message);}
-      older.disabled=false;
+      catch(err){toast(err.message);return false;}
+      finally{older.disabled=false;}
     };
     box.append(rows,older);
     if(data.others.total){
       const rest=document.createElement("details");
       rest.className="ta-others";
       rest.innerHTML=`<summary>${tr`Other sources`} · ${tr`${data.others.total}${space==="host"?"":tr`, ${data.others.open} unfinished`}`}</summary><p class="ta-note">${tr`From before your first message, or marked by the controller as not asked for by you. Unfinished ones come first.`}</p><div></div>`;
+      let loading=false;
       rest.ontoggle=async()=>{
         const list=rest.lastElementChild;
-        if(!rest.open||list.childElementCount)return;
+        if(!rest.open||loading||list.childElementCount)return;
+        loading=true;
         list.textContent=tr`Loading…`;
         try{list.innerHTML=(await api("alignment/"+space+"/others")).tasks.map(t=>line(space,t)).join("");}
         catch(err){list.textContent="";toast(err.message);rest.open=false;}
+        finally{loading=false;}
       };
       box.append(rest);
     }

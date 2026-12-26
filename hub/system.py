@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 from datetime import datetime, timezone
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
@@ -13,11 +14,14 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 from . import machine
 
 
-def command(args, timeout=8, cwd=None):
+def command(args, timeout=8, moving=False, cwd=None):
+    """The output of a program that succeeded. `moving`: files may also vanish while it reads them."""
     try:
         result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, timeout=timeout, check=False, cwd=cwd, env=machine.environment(), **machine.QUIET)
-        if result.returncode == 0:
+                                stderr=subprocess.PIPE if moving else subprocess.DEVNULL, timeout=timeout, check=False,
+                                cwd=cwd, env=machine.environment(), **machine.QUIET)
+        gone = moving and result.returncode == 1 and all(line.endswith(b": No such file or directory") for line in result.stderr.splitlines())
+        if result.returncode == 0 or gone:
             return result.stdout.decode(errors="replace")
     except (OSError, subprocess.TimeoutExpired):
         pass
@@ -91,7 +95,7 @@ def monitor(path, now, more=()):
                     continue
                 row = dict(zip(extended if len(values) > len(header) else header, values))
                 at = timestamp(row.get("utc"))
-                if at is None:
+                if at is None or at > now+30:
                     continue
                 # The file has a row every few seconds and a day is read each time, but only one row in five minutes is shown.
                 had = history.get(int(at//300))
@@ -102,14 +106,13 @@ def monitor(path, now, more=()):
                 has_board = bool(more) and sensors[more[0]] is not None
                 if latest is None:
                     latest = sample
-                if board is None and has_board and at <= now+30:
+                if board is None and has_board:
                     board = {"at": at, **sensors}
                 if at < now-86400:
                     break
-                if at <= now+30:
-                    kept = history.setdefault(int(at//300), {**sample, **dict.fromkeys(more)})
-                    if has_board and kept[more[0]] is None:
-                        kept.update(sensors)
+                kept = history.setdefault(int(at//300), {**sample, **dict.fromkeys(more)})
+                if has_board and kept[more[0]] is None:
+                    kept.update(sensors)
     except (OSError, UnicodeError):
         pass
     return {"latest": latest, "board": board, "history": sorted(history.values(), key=lambda s: s["at"])}
@@ -192,15 +195,19 @@ def disks(cfg, now, run=command):
         lines = (df or "").splitlines()
         values = lines[-1].split(None, 4) if len(lines) > 1 else []
         row = {"path": path, "at": now}
-        if len(values) == 5 and all(v.rstrip("%").isdigit() for v in values[:4]):
+        if len(values) == 5 and values[4] == path and all(v.rstrip("%").isdigit() for v in values[:4]):
             row.update(zip(("total", "used", "free", "pct"), (int(v.rstrip("%")) for v in values[:4])))
             row["mount"] = values[4]
         result.append(row)
     try:
-        devices = json.loads(run(["lsblk", "-bJd", "-o", "NAME,TYPE,MODEL,SIZE"]) or "{}").get("blockdevices", [])
-    except ValueError:
-        devices = []
-    return {"at": now, "disks": result, "devices": [d for d in devices if d.get("type") == "disk"]}
+        devices = json.loads(run(["lsblk", "-bJd", "-o", "NAME,TYPE,MODEL,SIZE"]) or "{}")["blockdevices"]
+    except (ValueError, TypeError, KeyError, RecursionError):
+        devices = None
+    if not isinstance(devices, list):
+        return {"at": now, "disks": result, "devices": [], "skipped": None}
+    valid = [d for d in devices if isinstance(d, dict) and isinstance(d.get("type"), str)]
+    return {"at": now, "disks": result, "devices": [d for d in valid if d["type"] == "disk"],
+            "skipped": len(devices) - len(valid)}
 
 
 def sensitive(name):
@@ -242,7 +249,7 @@ def links(value):
 def size_project(path, run=command):
     # One traversal gives the same total as du -sx and also the immediate directories.
     out = run(["nice", "-n", "19", "ionice", "-c", "3", "du", "-x", "-B1",
-               "--max-depth=1", "--null", "--", path], timeout=1800)
+               "--max-depth=1", "--null", "--", path], timeout=1800, moving=True)
     if out is None:
         return None
     total = None
@@ -330,14 +337,16 @@ def queues(cfg, now, fetch=queue):
             if not isinstance(running, list) or not isinstance(pending, list):
                 raise ValueError
             row.update(state="Running", running=len(running), pending=len(pending))
-        except (URLError, OSError) as err:
+        except (URLError, OSError, HTTPException) as err:
             refused = isinstance(getattr(err, "reason", err), ConnectionRefusedError)
             row["state"] = "Not running" if optional and refused else "Cannot be read"
         except (ValueError, KeyError, TypeError):
             row["state"] = "Cannot be read"
         result.append(row)
-    root = Path(cfg["spool"])
     spool = {"at": now, "set": bool(cfg["spool"]), "name": cfg["spool_name"]}
+    if not spool["set"]:
+        return result, dict(spool, incoming=None, running=None, failed=None)
+    root = Path(cfg["spool"])
     for key in ("incoming", "running", "failed"):
         try:
             spool[key] = sum(p.is_file() and not p.is_symlink() for p in (root/key).iterdir())

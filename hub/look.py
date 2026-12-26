@@ -1,5 +1,4 @@
 """What the owner chose for backgrounds and avatars. Kept here so every browser shows the same."""
-import json
 import re
 import threading
 import time

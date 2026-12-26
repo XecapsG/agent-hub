@@ -42,7 +42,7 @@ def sets(cfg, space):
     try:
         rows = read_json(root_for(cfg, space)/BASE/"index.json")["sets"]
         return [{"id": row["id"], "title": line(row.get("title")) or row["id"], "at": moment(row.get("at"))}
-                for row in rows[:50] if isinstance(row, dict) and IDENT.fullmatch(str(row.get("id")))]
+                for row in rows[:50] if isinstance(row, dict) and isinstance(row.get("id"), str) and IDENT.fullmatch(row["id"])]
     except (OSError, ValueError, KeyError, TypeError, RecursionError, Problem):
         return []
 
@@ -80,13 +80,15 @@ def review(cfg, space, ident):
                        for c in range(len(columns))] for r in range(len(rows))]}
 
 
-def image(store, cfg, space, ident, row, column, small):
+def image(store, cfg, space, ident, row, column, small, tag=None):
     from controller import media
     item = cell(manifest(cfg, space, ident)[3], row, column)
     root = root_for(cfg, space)
     path = media.relative(item["path"], root) if item else None
     if not path or path.parts[0] != "artifacts":
         raise Problem(404, "There is no such picture.")
+    if tag is not None and tag != line(item.get("sha256"), 12):
+        raise Problem(409, "The picture does not match its list, so it is not shown. Please ask the project’s controller to check.")
     name = "picture/v1/"+str(item.get("sha256"))
     if small:
         _, kept = store.cache(name)

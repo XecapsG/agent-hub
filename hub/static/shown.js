@@ -23,12 +23,14 @@ let queue=[],timer=0,running=0,placeId=0,placeTimer=0,textChars=0,placeChars=0;
 
 // English that somebody would have to read: two words that are no code, address or path, and not in the middle of Chinese, or one alone such as
 // "Delete" (but "maker" is the id of somebody). As in controller/chinese.py, which also knows the names.
-const KEEP=/```[^]*?(?:```|$)|`[^`\n]+`|https?:\/\/[^\s<>)\]\u3000-\u9fff\uff00-\uffef]+|(?<![\w/.<])[~.]*\/[\w@./-]+|(?=[\w@./-]*(?:\d|[._@-]\w)|[\w@.-]+\/(?:[\w@.-]+\/|(?![\w@.-])))[\w@.-]+\/[\w@./-]*/g;
+const KEEP=/```[^]*?(?:```|$)|`[^`\n]+`|https?:\/\/[^\s<>)\]\u3000-\u9fff\uff00-\uffef]+|(^|[^\w/.<])[~.]*\/[\w@./-]+|(?=[\w@./-]*(?:\d|[._@-]\w)|[\w@.-]+\/(?:[\w@.-]+\/|(?![\w@.-])))[\w@.-]+\/[\w@./-]*/g;
 function foreign(text){
-  const bare=text.replace(KEEP,""),words=(bare.match(/[A-Za-z][a-z'’]+/g)||[]).length;
+  const bare=text.replace(KEEP,"$1"),words=(bare.match(/[A-Za-z][a-z'’]+/g)||[]).length;
   const signs=(bare.match(/[\u3400-\u9fff]/g)||[]).length;
   return words>=2&&signs<2*words||words===1&&!signs&&!/^\s*[a-z]+\s*$/.test(bare)&&bare.trim().split(/\s+/).length<=3;
 }
+// Keep leading code indentation until the server has taken the code out.
+const clean=text=>/^(?:\s*\n)?(?: {4}| {0,3}\t)/.test(text)?String(text).trimEnd():String(text).trim();
 const short=(text,cut)=>cut&&text.length>cut?text.slice(0,cut)+"…":text;
 
 function trimTexts(keep){
@@ -40,22 +42,14 @@ function trimTexts(keep){
     textChars-=old.size;
   }
 }
-function lookup(text,about,kind="text"){
+function entry(text,about,kind,create=true){
   if(!chineseView||!about||!text||asIs(about))return null;
-  const words=String(text).trim();
-  if(!words||words.length>SIZE)return null;
-  const key=[about,kind,words].join("\n"),one=texts.get(key);
-  if(one){texts.delete(key);texts.set(key,one);}
-  return one||null;
-}
-function entry(text,about,kind){
-  if(!chineseView||!about||!text||asIs(about))return null;
-  const words=String(text).trim();
+  const words=clean(text);
   if(!words||words.length>SIZE)return null;
   const key=[about,kind,words].join("\n");
   let one=texts.get(key);
   if(one){texts.delete(key);texts.set(key,one);return one;}
-  if(!foreign(words))return null;
+  if(!create||!foreign(words))return null;
   one={about,kind,text:words,fails:0,size:words.length};
   texts.set(key,one);
   textChars+=one.size;
@@ -94,21 +88,20 @@ function place(text,about,{kind="text",item="",cut=0,base=true}){
   const one=entry(text,about,kind);
   if(!one)return undefined;
   const raw=String(text),saved=raw===one.text?one.text:raw,key=[about,kind,item,cut,base,saved].join("\n");
-  let id=known.get(key);
-  if(id!==undefined){
-    const p=places.get(id);
-    if(p){
-      if(p.one!==one){
-        if(one.chinese===undefined&&p.one.chinese!==undefined){one.chinese=p.one.chinese;textChars+=one.chinese.length;one.size+=one.chinese.length;trimTexts(one);}
-        p.one=one;
-      }
-      places.delete(id);places.set(id,p);
-      if(item)rememberItem(item,id);
-      return id;
+  const existing=known.get(key);
+  if(existing){
+    // The text cache can evict a translation while its place is still on screen.
+    const p=places.get(existing);
+    if(p.one!==one){
+      if(one.chinese===undefined&&p.one.chinese!==undefined){one.chinese=p.one.chinese;textChars+=one.chinese.length;one.size+=one.chinese.length;trimTexts(one);}
+      p.one=one;
     }
-    known.delete(key);
+    places.delete(existing);
+    places.set(existing,p);
+    if(item)rememberItem(item,existing);
+    return existing;
   }
-  id=String(++placeId);
+  const id=String(++placeId);
   const p={key,one,text:saved,item,cut,base,size:key.length};
   places.set(id,p);known.set(key,id);
   placeChars+=p.size;
@@ -204,7 +197,11 @@ function still(box,change){
 }
 function paint(all){
   const boxes=new Map();
-  for(const el of all){const box=el.closest(".dialogue,.workspace,#flow");boxes.set(box,[...boxes.get(box)||[],el]);}
+  for(const el of all){
+    const box=el.closest(".dialogue,.workspace,#flow");
+    if(!boxes.has(box))boxes.set(box,[]);
+    boxes.get(box).push(el);
+  }
   for(const [box,some] of boxes)still(box,()=>{
     for(const el of some){
       const p=placeOf(el);
@@ -266,11 +263,11 @@ export function alsoCalled(text,about,query,search=railSearch){
   if(!chineseView)return "";
   if(query!==undefined&&query!==search.query){search.query=query;search.asked=new Set();search.chars=0;}
   if(!about||!text||asIs(about))return "";
-  const one=lookup(text,about);
+  const one=entry(text,about,"text",false);
   if(query===undefined||!/[\u3400-\u9fff]/.test(query))return one?.chinese||"";
   if(one?.chinese!==undefined)return one.chinese;
   if(one?.asked){one.wanted=true;return "";}
-  const words=String(text).trim(),key=[about,"text",words].join("\n");
+  const words=clean(text),key=[about,"text",words].join("\n");
   if(!words||words.length>SIZE||search.asked.has(key)||search.asked.size>=MAX_SEARCH||search.chars+words.length>MAX_CHARS/2)return "";
   const fresh=one||entry(text,about,"text");
   if(!fresh)return "";

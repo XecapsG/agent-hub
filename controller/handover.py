@@ -56,9 +56,11 @@ def messages(log, where, args, limit, width):
 
 def unanswered(log, before, brief=None):
     """Owner messages the former controller had taken but not finished when it was stopped."""
-    # A note of the Hub is no answer, nor is the return brief or a turn that broke off, for example for lack of quota.
-    last = log.rows("m.role='agent' AND m.final=1 AND m.at<? AND coalesce(m.author,'')!='hub' AND instr(m.text,?)=0 "
-                    "AND m.text!=?", (before, hook.BROKEN, brief or ""), "DESC", 1)
+    from .desk import STOPPED
+    # Only a confirmed owner Stop closes work without an answer. Other Hub notes, failures and the brief do not.
+    last = log.rows("m.role='agent' AND m.final=1 AND m.at<? AND ((m.author='hub' AND m.text=?) OR "
+                    "(coalesce(m.author,'')!='hub' AND instr(m.text,?)=0 AND m.text!=?))",
+                    (before, STOPPED, hook.BROKEN, brief or ""), "DESC", 1)
     # What was written during an answer and handed over only after it belongs to the next turn. That answer is not about it.
     # Typed into a running turn it counts as arrived at the end of that turn, so there the time says nothing.
     rows = log.rows("m.role='owner' AND coalesce(m.author,'')!='hub' AND (m.id>? OR m.delivered>? AND NOT coalesce(m.steered,0)) AND m.delivered IS NOT NULL AND m.at<?",

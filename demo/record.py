@@ -144,7 +144,7 @@ class Recorder:
         life.rng.uniform = lambda low, high: (low+high)/2
         for ident in BUILT_IN:
             life.sit(ident)
-        self.server = web.Server(0, life, "record", "", [], args.lang)
+        self.server = web.Site(8190, life, "record", "", [], args.lang)
         server = self.server
 
         class Direct(web.Handler):
@@ -506,7 +506,6 @@ def main(argv):
             json.dump({**recorder.run(), "zero": args.at, "refused": [f"{event} {what}" for event, what in closed.refused]}, output, ensure_ascii=False)
         finally:
             recorder.life.locks.close()
-            recorder.server.server_close()
         return 0
     start.play = play
     zero = start.clock.morning()+(7*DAY if probe else 0)

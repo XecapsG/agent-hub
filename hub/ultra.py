@@ -37,7 +37,7 @@ def profile(store, actor, space, cards, now, action=None, lock=False):
             op, value = action["op"], action["value"]
             if op == "frequency":
                 require(type(value) is int and value in (0, 12, 24))
-                prefs.update(frequency=value, last=now, kept={})
+                prefs.update(frequency=value, kept={})
             elif op in ("pin", "tool"):
                 values = prefs["pins" if op == "pin" else "tools"]
                 require(isinstance(value, str) and value in (by_id if op == "pin" else HOST if space == "host" else extra(space).tools))
@@ -77,7 +77,8 @@ def profile(store, actor, space, cards, now, action=None, lock=False):
             if moved:
                 prefs["undo"] = moved
                 prefs["hidden"].update(moved)
-            prefs["last"] = now
+            if op == "timer" or not value:  # Other tabs close idle consultations after a full tidy.
+                prefs["last"] = now
         changed = not record or old != dump(prefs)
         if changed and lock:
             prefs["version"] += 1
@@ -124,7 +125,7 @@ def index(store, cfg, actor, space, offset=0, stamp=None, action=None, now=None,
                                         ((item or card.get("reviewer")) and not signed)),
                     summary=plain(task.get("summary"), room(200)), next=plain(task.get("next"), room(120)))
         cards.append(card)
-    cards.sort(key=lambda t: (tasks.STATES.index(t["state"]), -t["at"], t["id"]))
+    cards.sort(key=tasks.task_order)
     management = []
     for row in data["tasks"]:
         if not isinstance(row, dict):
@@ -143,8 +144,7 @@ def index(store, cfg, actor, space, offset=0, stamp=None, action=None, now=None,
         if have == revision:
             result.update(rows=[], next=None, same=True)
         result.update(at=now, prefs=prefs, pending=pending, management=management,
-                      members=tasks.roster(cfg, space), pictures=pictures.summary(store, cfg, actor, space),
-                      receipts=store.task_links(space)[:100])
+                      members=tasks.roster(cfg, space), pictures=pictures.summary(store, cfg, actor, space))
     return result
 
 
@@ -172,7 +172,7 @@ def rooms(store, open_asks, unread):
     with store.db() as db:
         last = {space: db.execute("SELECT at FROM seat_messages WHERE seat=? AND role='agent' AND final=1 ORDER BY id DESC LIMIT 1",
                                   (space,)).fetchone() for space in workspaces()}
-    return {space: {"asks": open_asks[space], "reports": unread[space], "answered": row["at"] if row else None} for space, row in last.items()}
+    return {space: {"asks": open_asks[space], "reports": unread.get(space, 0), "answered": row["at"] if row else None} for space, row in last.items()}
 
 
 def route(store, cfg, actor, method, path, body):
@@ -200,7 +200,7 @@ def route(store, cfg, actor, method, path, body):
         match = re.fullmatch(r"/api/ultra/([a-z0-9-]{1,24})/([A-Za-z0-9_-]{1,30})/messages(?:/([1-9][0-9]{0,7}-[a-f0-9]{64}))?", path)
         if match and method == "GET":
             now = time.time()
-            data = tasks.board(store, cfg, match[1])
+            data = tasks.board(store, cfg, match[1], selected=[match[2]], history=False)
             require(any(c["id"] == match[2] for _, c in tasks.cards(data, match[1], now)))
             return public_history(data, match[2], match[1], now, match[3])
         match = re.fullmatch(r"/api/ultra/([a-z0-9-]{1,24})/tools/([a-z]+)", path)

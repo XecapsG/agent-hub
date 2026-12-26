@@ -5,7 +5,7 @@ import {films,live} from "./scenes.js";
 
 const calm=matchMedia("(prefers-reduced-motion: reduce)"),broken=new Set();
 const wall=document.querySelector("#wall");
-let wanted=null,name="",player=null,layer=null,behind=0,seen=[0,0],may=false;
+let wanted=null,name="",player=null,layer=null,behind=0,seen=[0,0],may=false,asleep=0;
 
 // The settings dialog lies beside the picture. Every other dialog covers it, and some show a video themselves.
 const visible=()=>!document.hidden&&!document.querySelector("dialog[open]:not(#sheet)");
@@ -32,6 +32,9 @@ function fail(){broken.add(name);stop();}
 function sync(){
   if(!may)return;
   if(!wanted||!allowed()||broken.has(name)||sparing())return stop();
+  clearTimeout(asleep);
+  // A look at another tab only pauses it. After a minute out of sight the live canvas gives its memory back; a film stays, or it would be loaded again.
+  if(document.hidden&&layer&&wanted.file.endsWith(".js"))asleep=setTimeout(()=>{if(document.hidden)stop();},60000);
   if(!visible())return player?.pause();
   if(!layer)start();
   player.play();

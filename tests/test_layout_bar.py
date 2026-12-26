@@ -193,7 +193,9 @@ class Layout(unittest.TestCase):
         self.assertIn('put($("#hubRoom small"),space,hubText(space))', js)
         self.assertIn('room(chatPath(space),tr`${projects[space]} controller`,hubText(space),', js)
         self.assertIn('room(chatPath(id),title,agents.has(id)?agentText(id):hubText(id),agentFor(id))', js)
-        if node := shutil.which("node"):
+        with self.subTest("controller status"):
+            if not (node := shutil.which("node")):
+                self.skipTest("needs node")
             script = (
                 "const agentFor=()=>'Claude',statusText=s=>s==='off'?'Disconnected':'Connected',"
                 "newSession=s=>s==='fresh'?'New session since 09:30':'';\n"

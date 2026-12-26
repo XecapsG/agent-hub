@@ -1,0 +1,1137 @@
+import unittest
+from hub import machine
+
+if machine.WINDOWS:
+    raise unittest.SkipTest("Linux backup jobs require systemd and POSIX file locks")
+
+from datetime import date
+import json
+import os
+from pathlib import Path
+import tempfile
+from unittest.mock import patch
+
+from hub import cloud
+from ops import cloud_copy as job
+
+
+class Cloud(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.private = self.root/"private"
+        self.enterContext(patch.object(cloud, "HOME", self.private))
+
+    def test_key(self):
+        self.assertFalse(cloud.status()["confirmed"])
+        key = cloud.action({"action":"show"})["key"]
+        self.assertEqual(len(key.replace("-", "")), 64)
+        self.assertEqual(self.private.stat().st_mode & 0o777, 0o700)
+        self.assertEqual((self.private/"key").stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(key, json.dumps(cloud.status()))
+        status = dict(enabled=True, paused=False, connected=True, confirmed=False)
+        with patch.object(cloud, "status", return_value=status), patch.object(cloud, "recovery_key") as read, patch.object(job.os, "umask"):
+            self.assertEqual(job.run(), 1)
+            read.assert_not_called()
+        with self.assertRaises(cloud.Stop):
+            cloud.action({"action":"show"})
+        with self.assertRaises(cloud.Stop):
+            cloud.action({"action":"confirm","last":"oops"})
+        self.assertTrue(cloud.action({"action":"confirm","last":key.split("-")[-1]})["confirmed"])
+
+    def test_sources(self):
+        import sqlite3
+        folder = self.root/"project"
+        folder.mkdir()
+        (folder/"ok").write_text("saved")
+        (folder/"omit").write_text("skip")
+        (folder/"link").symlink_to(self.root)
+        with sqlite3.connect(self.root/"db") as db:
+            db.execute("create table items(n)")
+            db.execute("insert into items values(1)")
+        out = self.root/"stage"
+        out.mkdir()
+        job.stage(out, [{"name":"docs","path":str(folder),"exclude":["omit"]},
+                        {"name":"database","path":str(self.root/"db"),"sqlite":True}])
+        self.assertEqual(list((out/"docs").iterdir()), [out/"docs/ok"])
+        with sqlite3.connect(out/"database") as restored:
+            self.assertEqual(restored.execute("select n from items").fetchone(), (1,))
+        with patch.object(job, "MAX", 1), self.assertRaisesRegex(cloud.Stop, "large"):
+            job.stage(out, [{"name":"big","path":str(folder)}])
+
+    def test_resume(self):
+        self.private.mkdir()
+        self.enterContext(patch.object(job, "REPO", self.root))
+        self.enterContext(patch.object(job, "CHUNK", 4))
+        (self.root/"config").write_bytes(b"firstday")
+        calls, down = [], []
+        def send(method, url, body=None, headers=None, **kwargs):
+            calls.append((method, headers, body))
+            if method == "POST":
+                return 200, {"Location":"https://www.googleapis.com/session"}, b""
+            if down and down.pop():
+                raise cloud.Stop("google")
+            if not body:
+                return 308, {"Range":"bytes=0-3"}, b""
+            return 200, {}, b'{"id":"ok","size":"8","md5Checksum":"md"}'
+        with patch.object(job.time, "sleep") as pause:
+            # One short fault: the same run asks how far it got and goes on.
+            d = job.Drive("one", 5)
+            d.send = send
+            down[:] = [True]
+            self.assertEqual(d.upload("config", "root", [8,"md"]), "ok")
+            self.assertEqual([x[2] for x in calls[1:]], [b"firs", b"", b"tday"])
+            self.assertEqual([c.args[0] for c in pause.call_args_list], [2])
+            # The line stays down: this run ends, the next one goes on with the same file.
+            calls.clear()
+            down[:] = [True]*7
+            with self.assertRaisesRegex(cloud.Stop, "google"):
+                d.upload("config", "root", [8,"md"])
+            self.assertEqual([x[2] for x in calls[1:]], [b"firs"]+[b""]*6)
+            self.assertEqual(sum(c.args[0] for c in pause.call_args_list[1:]), 126)
+            calls.clear()
+            d = job.Drive("one", 5)
+            d.send = send
+            self.assertEqual(d.upload("config", "root", [8,"md"]), "ok")
+            self.assertEqual([x[2] for x in calls], [b"", b"tday"])
+
+    def test_deletion(self):
+        mirror = {"owned":{"old":"1"}, "dropped":{"old":["1",2,"md"]}}
+        remote = {"old":["1",2,"md"],"new":["2",1,"aa"],"more":["3",1,"bb"]}
+        local = {"new":[1,"aa"],"more":[1,"bb"]}
+        self.assertEqual(job.removals(mirror, remote, local), ["old"])
+        remote["old"][0] = "changed"
+        self.assertEqual(job.removals(mirror, remote, local), [])
+        remote["old"][0] = "1"
+        with self.assertRaisesRegex(cloud.Stop, "verify"):
+            job.removals(mirror, remote, local | {"missing":[1,"cc"]})
+        del remote["more"]
+        del local["more"]
+        with self.assertRaisesRegex(cloud.Stop, "delete"):
+            job.removals(mirror, remote, local)
+
+    def test_empty_install(self):
+        from types import SimpleNamespace
+        with patch.object(cloud, "ROOT", self.root):
+            self.assertFalse(cloud.installed(SimpleNamespace(path=self.root/"data/hub.sqlite3")))
+
+    def test_drive_needs_all_parts(self):
+        disk, repo = self.root/"disk", self.root/"repo"
+        for path in (disk, repo):
+            path.mkdir(mode=0o700)
+        units = self.root/"systemd/user"
+        with (patch.object(cloud, "ROOT", self.root), patch.dict(os.environ, XDG_CONFIG_HOME=str(self.root)),
+              patch.multiple(job, DISK=disk, REPO=repo), patch.object(job.second, "mounted", return_value=True)):
+            for path, text in [(self.root/"config/cloud.json", '{"sources":[]}'),
+                               (self.root/"ops/cloud_copy.py", ""), (self.root/"data/second-copy.json", '{"good":1}'),
+                               (units/(cloud.SLUG+"-cloud.service"), ""), (units/(cloud.SLUG+"-cloud.timer"), ""),
+                               (units/"timers.target.wants"/(cloud.SLUG+"-cloud.timer"), ""),
+                               (self.root/".work/cloud/bin/restic", "")]:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+                self.assertFalse(cloud.ready())
+            path.chmod(0o700)
+            self.assertFalse(cloud.ready())
+            hub = self.root/"config/hub.json"
+            hub.write_text(json.dumps({"copy_folder": str(disk)}))
+            self.assertTrue(cloud.ready())
+            repo.chmod(0o755)
+            self.assertFalse(cloud.ready())
+
+    def test_owner(self):
+        self.enterContext(patch.object(cloud, "ready", return_value=True))
+        from hub import server
+        from types import SimpleNamespace
+        from hub.store import Problem
+        store = SimpleNamespace(path=cloud.ROOT/"data/hub.sqlite3")
+        cfg = {"owners":["owner@example.com"]}
+        for actor, method in [("guest@example.com","POST"), ("owner@example.com","GET")]:
+            with self.assertRaises(Problem):
+                server.api(store, cfg, actor, method, "/api/cloud", {"action":"show"})
+        state = server.api(store, cfg, "owner@example.com", "POST", "/api/cloud", {"action":"status"})
+        self.assertFalse(state["enabled"])
+
+    def sign_in(self):
+        with patch.object(cloud, "oauth", side_effect=[
+            dict(user_code="ABCD",device_code="device",expires_in=300,interval=5),
+            dict(error="authorization_pending"), dict(error="slow_down"), dict(refresh_token="private-refresh")
+        ]) as oauth, patch.object(cloud.time, "time") as clock:
+            clock.return_value = 100
+            result = cloud.action(dict(action="connect",client_id="id",client_secret="private-secret"))
+            poll = dict(action="poll",id=result["id"])
+            self.assertEqual(result["code"],"ABCD")
+            for at in [101,105,110,119]:
+                clock.return_value = at
+                self.assertTrue(cloud.action(poll)["wait"])
+            self.assertEqual(oauth.call_count, 3)
+            clock.return_value = 120
+            self.assertTrue(cloud.action(poll)["connected"])
+        return cloud.read("status")["epoch"]
+
+    def test_login(self):
+        epoch = self.sign_in()
+        self.assertTrue(cloud.status()["late"])
+        self.assertFalse(cloud.action(dict(action="pause"))["late"])
+        with self.assertRaisesRegex(cloud.Stop, "paused"):
+            cloud.refresh(epoch)
+        cloud.action(dict(action="resume"))
+        with patch.object(cloud,"oauth",return_value=dict(error="invalid_grant")), self.assertRaisesRegex(cloud.Stop,"login"):
+            cloud.refresh(cloud.read("status")["epoch"])
+        self.assertTrue(cloud.status()["late"])
+        self.assertFalse(cloud.status()["connected"])
+        self.assertFalse(cloud.read("auth"))
+        self.assertFalse(cloud.action(dict(action="disconnect"))["late"])
+
+    def test_limits(self):
+        from datetime import datetime
+        self.sign_in()
+        drive = job.Drive(cloud.read("status")["epoch"], 5)
+        with patch.object(drive, "api", return_value=dict(storageQuota=dict(limit=20_000_000_000,usage=1))):
+            with self.assertRaisesRegex(cloud.Stop,"free"):
+                drive.quota()
+        drive.budget(job.DAY+1)
+        cloud.update(good=1)
+        self.enterContext(patch.object(job, "utc", return_value=datetime(2026, 1, 1)))
+        drive.budget(job.DAY,True)
+        with self.assertRaisesRegex(cloud.Stop,"daily"):
+            job.Drive(drive.epoch,5).budget(1)
+        with self.assertRaisesRegex(cloud.Stop, "paused"):
+            drive.guard()
+
+    def test_retry(self):
+        from unittest.mock import Mock
+        conn = Mock()
+        conn.getresponse.side_effect = [Mock(status=403,read=lambda:b"userRateLimitExceeded"),
+                                        Mock(status=429),Mock(status=503),Mock(status=200,read=lambda:b"ok")]
+        with patch.object(cloud.http.client,"HTTPSConnection",return_value=conn), patch.object(cloud.time,"sleep") as sleep:
+            self.assertEqual(cloud.request("GET",job.API)[2],b"ok")
+            self.assertEqual([c.args[0] for c in sleep.call_args_list],[1,2,4])
+
+    def test_cli(self):
+        from hub.__main__ import main
+        import contextlib
+        import io
+        self.sign_in()
+        buf = io.StringIO()
+        with patch.object(cloud,"ready",return_value=True), patch.object(cloud,"read",wraps=cloud.read) as read, contextlib.redirect_stdout(buf):
+            main(["cloud"])
+        self.assertEqual([call.args for call in read.call_args_list],[("status",)])
+        self.assertNotIn("private",buf.getvalue())
+
+    def test_health(self):
+        from hub import dashboard, health
+        from hub.store import Store
+        store = Store(self.root/"hub.sqlite3")
+        self.enterContext(patch.object(cloud,"installed",return_value=True))
+        self.enterContext(patch.object(health,"sessions",side_effect=lambda *a,**k:{}))
+        self.assertNotIn("cloud_late",health.route(store,[]))
+        self.sign_in()
+        cloud.update(good=int(cloud.time.time())-259201)
+        self.assertTrue(health.route(store,[])["cloud_late"])
+        self.assertTrue(dashboard.health(store)["cloud_late"])
+        cloud.update(good=int(cloud.time.time()))
+        self.assertNotIn("cloud_late",health.route(store,[]))
+        (self.private/"auth").unlink()
+        self.assertTrue(health.route(store,[])["cloud_late"])
+
+    def test_disconnect(self):
+        epoch = self.sign_in()
+        cloud.save("sessions", {"config":{"url":"session"}})
+        cloud.action(dict(action="disconnect"))
+        self.assertFalse(cloud.read("sessions"))
+        self.assertFalse(cloud.read("auth"))
+        with self.assertRaisesRegex(cloud.Stop,"paused"):
+            job.Drive(epoch,5).guard()
+
+    def test_denied(self):
+        for error, label in [("access_denied","denied"), ("expired_token","expired")]:
+            with patch.object(cloud,"oauth",side_effect=[dict(user_code="AB",device_code="device",expires_in=20),
+                                                         dict(error=error)]), patch.object(cloud.time,"time") as clock:
+                clock.return_value = 1
+                reply = cloud.action(dict(action="connect",client_id="id",client_secret="test"))
+                clock.return_value = 9
+                state = cloud.action(dict(action="poll",id=reply["id"]))
+                self.assertEqual(state["error"],label)
+                self.assertFalse(state["connected"])
+                self.assertFalse(cloud.read("pending"))
+
+    def test_key_file_loss(self):
+        self.test_key()
+        (self.private/"key").unlink()
+        with self.assertRaises(cloud.Stop):
+            cloud.action(dict(action="show",again=True))
+
+    def test_live_wal(self):
+        import sqlite3
+        from contextlib import closing
+        db = self.root/"live"
+        out = self.root/"out"
+        out.mkdir()
+        with closing(sqlite3.connect(db)) as conn:
+            conn.execute("pragma journal_mode=wal")
+            conn.execute("create table changes(n)")
+            conn.execute("insert into changes values(42)")
+            conn.commit()
+            before = {p:job.stamp(p) for p in self.root.glob("live*")}
+            job.stage(out,[dict(name="db",path=str(db),sqlite=True)])
+            self.assertEqual(before, {p:job.stamp(p) for p in self.root.glob("live*")})
+            with closing(sqlite3.connect(out/"db")) as restored:
+                self.assertEqual(restored.execute("select n from changes").fetchone(), (42,))
+
+    def test_gate(self):
+        with patch.object(job.os,"umask"), patch.object(cloud,"request") as network:
+            self.assertEqual(job.run(),0)
+            self.sign_in()
+            self.assertEqual(job.run(),1)
+            self.assertEqual(cloud.status()["error"],"key")
+            network.assert_not_called()
+
+    def test_integrity(self):
+        with self.assertRaisesRegex(cloud.Stop,"verify"):
+            job.removals({},{"config":["id",4,"bad"]},{"config":[4,"ok"]})
+        self.sign_in()
+        drive = job.Drive(cloud.read("status")["epoch"],5)
+        foreign = dict(name="config", id="id", parents=["root"], size=4, md5Checksum="ok", mimeType="text/plain")
+        with patch.object(drive, "api", return_value={"files":[foreign]}):
+            with self.assertRaisesRegex(cloud.Stop,"verify"):
+                drive.scan("root")
+
+    def test_executable(self):
+        file = self.root/"tool"
+        file.write_text("program")
+        file.chmod(0o700)
+        out = self.root/"out"
+        job.stage(out,[dict(name="tool",path=str(file))])
+        self.assertEqual((out/"tool").stat().st_mode & 0o700,0o700)
+
+    def test_invalid_key(self):
+        self.test_key()
+        (self.private/"key").write_text("invalid")
+        with self.assertRaisesRegex(cloud.Stop,"key"):
+            cloud.action(dict(action="show",again=True))
+
+    def test_restore(self):
+        """Run a fake executable and a fake paged Drive. Restore only from downloaded objects."""
+        import subprocess
+        from datetime import datetime
+        from test_second_copy import Disk
+        fixture = Disk("test_day")
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        day = fixture.run_day()
+        self.enterContext(patch.object(job, "utc", return_value=datetime.fromisoformat(day.name)))
+        self.sign_in()
+        self.test_key()
+        repo, disk, project = self.root/"repo", fixture.disk, self.root/"project"
+        project.write_text("mine")
+        binary = self.root/"restic"
+        binary.write_text("""#!/usr/bin/python3 -B
+import sys, json
+from pathlib import Path
+repo = Path(sys.argv[2])
+data = repo/"data"/"aa"/("a"*64)
+if sys.argv[3]=="restore":
+    dest = Path(sys.argv[-1])
+    for name,value in json.loads(data.read_text()).items():
+        (dest/name).parent.mkdir(exist_ok=True,parents=True)
+        (dest/name).write_bytes(bytes.fromhex(value))
+    sys.exit()
+assert sys.argv[3]=="--password-file"
+assert Path(sys.argv[4]).stat().st_mode & 0o777 == 0o600
+op = sys.argv[6]
+if op=="init":
+    (repo/"config").write_text("test")
+    for i,kind in enumerate(["keys","snapshots","index"]):
+        (repo/kind).mkdir()
+        (repo/kind/(str(i)*64)).write_text(kind)
+elif op=="backup":
+    data.parent.mkdir(parents=True,exist_ok=True)
+    data.write_text(json.dumps({str(p):p.read_bytes().hex() for p in Path(".").rglob("*") if p.is_file()}))
+elif op=="forget":
+    assert sys.argv[-6:]==["--keep-daily","14","--keep-weekly","8","--keep-monthly","12"]
+else:
+    assert op=="check"
+    (repo.parent/"checked").touch()
+""")
+        binary.chmod(0o700)
+        for key, value in dict(REPO=repo,DISK=disk,BIN=binary).items():
+            self.enterContext(patch.object(job,key,value))
+        self.enterContext(patch.object(job.second, "mounted", return_value=True))
+        (self.root/"config").mkdir()
+        (self.root/"config/cloud.json").write_text(json.dumps({"sources":[dict(name="extra",path=str(project))]}))
+        self.enterContext(patch.object(job, "ROOT", self.root))
+        server = FakeDrive()
+        with patch.object(cloud,"request",side_effect=server), patch.object(cloud,"refresh",return_value="access"):
+            with patch.object(job.os,"umask"):
+                self.assertEqual(job.main([]), 0)
+            self.assertTrue((self.root/"checked").exists())
+            self.assertTrue(cloud.read("status")["checked"])
+            self.assertTrue(cloud.status()["good"])
+            local = job.inventory()
+            drive = job.Drive(cloud.read("status")["epoch"],5)
+            self.assertEqual(server.uploads[-2:],["2"*64,"1"*64])
+            self.assertEqual(server.downloads,1)
+            drive.sync(local)
+            self.assertEqual(len(server.uploads),5)
+            self.assertEqual(server.downloads,1)
+            # Add one owned object, then remove it through a successful prune.
+            old = repo/"snapshots"/("9"*64)
+            old.write_text("older")
+            drive.sync(job.inventory())
+            def prune(*args, **kwargs):
+                if args[0] == "forget":
+                    old.unlink()
+            with patch.object(job, "restic", side_effect=prune):
+                current = job.backup({"sources":[dict(name="extra",path=str(project))]})
+            again = job.Drive(drive.epoch,5)
+            again.sync(current)
+            self.assertEqual(server.removed,["9"*64])
+        downloaded = self.root/"download"
+        out = self.root/"restore"
+        for uid,content in server.content.items():
+            path = downloaded/server.relative(uid)
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_bytes(content)
+        subprocess.run([binary,"-r",downloaded,"restore","latest","--target",out],check=True)
+        (out/"second").rename(out/day.name)
+        fixture.copy.restore(out, day.name, self.root/"recovered")
+        self.assertEqual((self.root/"recovered/data/uploads/file").read_bytes(), fixture.upload.read_bytes())
+        self.assertEqual((out/"extra").read_text(),"mine")
+
+
+class CloudChecks(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.private = self.root/"private"
+        self.enterContext(patch.object(cloud, "HOME", self.private))
+        self.enterContext(patch("os.fsync"))
+
+    def test_key_suffix(self):
+        key = cloud.action(dict(action="show"))["key"]
+        cloud.save("key", key+"x")
+        with self.assertRaisesRegex(cloud.Stop, "key"):
+            cloud.recovery_key()
+
+    def test_public_key_file(self):
+        cloud.action(dict(action="show"))
+        (self.private/"key").chmod(0o644)
+        with self.assertRaisesRegex(cloud.Stop, "key"):
+            cloud.recovery_key()
+
+    def test_shared_settings(self):
+        self.private.mkdir()
+        cloud.save("auth", {})
+        (self.private/"auth").chmod(0o640)
+        with self.assertRaisesRegex(cloud.Stop, "settings"):
+            cloud.read("auth")
+
+    def test_retry_checks_pause(self):
+        from unittest.mock import Mock
+        conn = Mock()
+        conn.getresponse.side_effect = [Mock(status=503), Mock(status=200)]
+        guard = Mock(side_effect=[None, cloud.Stop("paused")])
+        with patch.object(cloud.http.client, "HTTPSConnection", return_value=conn), patch.object(cloud.time, "sleep"):
+            with self.assertRaisesRegex(cloud.Stop, "paused"):
+                cloud.request("GET", job.API, guard=guard)
+        self.assertEqual(conn.request.call_count, 1)
+
+    def test_oauth_bad_status(self):
+        with patch.object(cloud, "request", return_value=(500, {}, b'{"device_code":"test"}')):
+            with self.assertRaisesRegex(cloud.Stop, "google"):
+                cloud.oauth("device/code")
+
+    def test_old_job_after_resume(self):
+        cloud.update(connected=True, confirmed=True, epoch="one")
+        drive = job.Drive("one", 5)
+        cloud.action(dict(action="pause"))
+        cloud.action(dict(action="resume"))
+        with self.assertRaisesRegex(cloud.Stop, "paused"):
+            drive.guard()
+
+    def test_duplicate_across_pages(self):
+        drive = job.Drive("one", 5)
+        item = drive.metadata("config", "root") | dict(id="id", mimeType="text/plain", size=1, md5Checksum="md")
+        pages = [dict(files=[item], nextPageToken="next"), dict(files=[item | dict(id="other")])]
+        with patch.object(drive, "api", side_effect=pages), self.assertRaisesRegex(cloud.Stop, "verify"):
+            drive.scan("root")
+
+    def test_retained_again(self):
+        mirror = dict(owned={"old":"1"}, dropped={"old":["1",2,"md"]})
+        self.assertEqual(job.removals(mirror, mirror["dropped"], {"old":[2,"md"]}), [])
+
+    def test_charged_twice(self):
+        cloud.update(good=1, connected=True, confirmed=True, epoch="one")
+        drive = job.Drive("one", 5)
+        def reply(method, url, body, headers, guard):
+            guard()
+            return (401 if headers["Authorization"]=="Bearer first" else 200), {}, b""
+        with patch.object(cloud, "request", reply), patch.object(cloud, "refresh", side_effect=["first","next"]), \
+                patch.object(job.time, "sleep"), patch.object(job, "utc") as clock:
+            clock.return_value.date.return_value.isoformat.return_value = "2026-01-01"
+            self.assertEqual(drive.send("PUT", job.API, b"abc", charge=3)[0], 200)
+        self.assertEqual(cloud.read("sent")["bytes"], 6)
+
+    def test_expired_upload(self):
+        self.private.mkdir()
+        (self.root/"config").write_bytes(b"test")
+        cloud.save("sessions", {"config":dict(key=["root",4,"md"], url=job.API)})
+        drive = job.Drive("one", 5)
+        with patch.object(job, "REPO", self.root), patch.object(drive, "send", return_value=(410, {}, b"")):
+            with self.assertRaisesRegex(cloud.Stop, "google"):
+                drive.upload("config", "root", [4,"md"])
+        self.assertFalse(cloud.read("sessions"))
+
+    def test_impossible_upload_offset(self):
+        self.private.mkdir()
+        (self.root/"config").write_bytes(b"test")
+        drive = job.Drive("one", 5)
+        replies = [(200, {"Location":job.API}, b""), (308, {"Range":"bytes=0-2"}, b"")]
+        with patch.object(job, "REPO", self.root), patch.object(job, "CHUNK", 2), \
+                patch.object(drive, "send", side_effect=replies), self.assertRaisesRegex(cloud.Stop, "verify"):
+            drive.upload("config", "root", [4,"md"])
+
+    def test_missing_snapshot(self):
+        (self.root/"config").touch()
+        with patch.object(job, "REPO", self.root), self.assertRaisesRegex(cloud.Stop, "restic"):
+            job.inventory()
+
+    def test_extra_file_in_repo(self):
+        (self.root/"note").touch()
+        with patch.object(job, "REPO", self.root), self.assertRaisesRegex(cloud.Stop, "disk"):
+            job.inventory()
+
+    def test_journal(self):
+        db = self.root/"db"
+        db.write_bytes(b"db")
+        (self.root/"db-journal").touch()
+        with self.assertRaisesRegex(cloud.Stop, "source"):
+            job.database(db, self.root/"out", 1024)
+
+    def test_journal_appears(self):
+        db = self.root/"db"
+        db.write_bytes(b"db")
+        def copy(*args):
+            (self.root/"db-journal").touch()
+        with patch.object(job, "copy_once", copy), self.assertRaises(job.Changed):
+            job.database(db, self.root/"out", 1024)
+
+    def test_future_copy_is_late(self):
+        from datetime import datetime, timezone
+        self.private.mkdir()
+        cloud.save("auth", {"ok":True})
+        now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        with patch.object(cloud, "datetime") as clock:
+            clock.now.return_value = now
+            for age, late in [(-31, True), (-30, False), (259200, False), (259201, True)]:
+                cloud.update(enabled=True, connected=True, good=int(now.timestamp())-age)
+                self.assertEqual(cloud.status()["late"], late)
+
+    def test_uncertain_folder_creation(self):
+        from unittest.mock import Mock
+        conn = Mock()
+        conn.getresponse.side_effect = [Mock(status=503, read=lambda:b""), Mock(status=200, read=lambda:b"{}")]
+        with patch.object(cloud.http.client, "HTTPSConnection", return_value=conn), patch.object(cloud.time, "sleep"):
+            with self.assertRaisesRegex(cloud.Stop, "google"):
+                cloud.request("POST", job.API+"files")
+        self.assertEqual(conn.request.call_count, 1)
+
+    def test_empty_database(self):
+        db = self.root/"empty"
+        db.touch()
+        with self.assertRaisesRegex(cloud.Stop, "source"):
+            job.database(db, self.root/"copy", 1024)
+
+    def test_repeated_drive_page(self):
+        drive = job.Drive("one", 5)
+        page = dict(files=[], nextPageToken="same")
+        with patch.object(drive, "api", side_effect=[page, page, dict(files=[])]):
+            with self.assertRaisesRegex(cloud.Stop, "verify"):
+                drive.scan("root")
+
+    def test_wrong_parent_or_trashed(self):
+        drive = job.Drive("one", 5)
+        item = drive.metadata("config", "root") | dict(id="id", mimeType="text/plain", size=1, md5Checksum="md")
+        for changes in [dict(trashed=True), dict(parents=["elsewhere"])]:
+            with patch.object(drive, "api", return_value=dict(files=[item | changes])):
+                with self.assertRaisesRegex(cloud.Stop, "verify"):
+                    drive.scan("root")
+
+    def test_dead_session_after_disconnect(self):
+        drive = job.Drive("one", 5)
+        cloud.update(epoch="one", connected=True)
+        cloud.action({"action":"disconnect"})
+        with self.assertRaisesRegex(cloud.Stop, "paused"):
+            drive.save_sessions({"config":{}})
+        self.assertFalse(cloud.read("sessions"))
+
+    def test_daily_limit_after_clock_rollback(self):
+        from datetime import datetime
+        cloud.update(good=1)
+        drive = job.Drive("one", 5)
+        with patch.object(job, "utc") as clock:
+            clock.return_value = datetime(2026, 1, 2)
+            drive.budget(job.DAY, True)
+            clock.return_value = datetime(2026, 1, 1)
+            with self.assertRaisesRegex(cloud.Stop, "daily"):
+                drive.budget(1, True)
+            clock.return_value = datetime(2026, 1, 2)
+            with self.assertRaisesRegex(cloud.Stop, "daily"):
+                drive.budget(1, True)
+
+    def test_quota_after_new_login(self):
+        cloud.update(epoch="one")
+        drive = job.Drive("one", 5)
+        def late(*args, **kwargs):
+            cloud.update(epoch="two", usage=2)
+            return dict(storageQuota=dict(limit=30_000_000_000, usage=1))
+        with patch.object(drive, "api", late), self.assertRaisesRegex(cloud.Stop, "paused"):
+            drive.quota()
+        self.assertEqual(cloud.status()["usage"], 2)
+
+    def test_monthly_sample_after_new_login(self):
+        import hashlib
+        cloud.update(epoch="one", connected=True, confirmed=True)
+        drive = job.Drive("one", 5)
+        drive.mirror["root"] = "root"
+        root = dict(mimeType=job.FOLDER, appProperties=dict(cloudCopy=drive.tag))
+        record = [1, hashlib.md5(b"x").hexdigest()]
+        def late(*args):
+            cloud.update(epoch="two")
+            return 200, {}, b"x"
+        with patch.object(drive, "api", return_value=root), patch.object(drive, "send", late), \
+                patch.object(drive, "scan", return_value={"config":["id", *record]}):
+            with self.assertRaisesRegex(cloud.Stop, "paused"):
+                drive.sync({"config":record})
+        self.assertNotIn("sample", cloud.read("status"))
+
+    def test_late_job_error_after_disconnect(self):
+        self.enterContext(patch.object(job, "ROOT", self.root))
+        (self.root/"config").mkdir()
+        (self.root/"config/cloud.json").write_text("{}")
+        cloud.update(enabled=True, connected=True, confirmed=True, epoch="one")
+        cloud.save("auth", {"ok":True})
+        cloud.save("key", "-".join(["aaaaaaaa"]*8))
+        def late():
+            cloud.action(dict(action="disconnect"))
+            raise cloud.Stop("google")
+        with patch.object(job.os, "umask"), patch.object(job.Drive, "quota", side_effect=late):
+            self.assertEqual(job.run(), 1)
+        self.assertEqual(cloud.status()["error"], "")
+
+    def test_prune_after_drive_was_opened(self):
+        cloud.update(epoch="one", connected=True, confirmed=True, sample="2026-01")
+        cloud.save("mirror", dict(root="root", owned={"old":"id"}))
+        drive = job.Drive("one", 5)
+        # The local backup records this prune between the two quota checks.
+        cloud.save("mirror", cloud.read("mirror") | dict(dropped={"old":["id",1,"md"]}))
+        remote = {"old":["id",1,"md"], "a":["a",1,"x"], "b":["b",1,"y"]}
+        root = dict(mimeType=job.FOLDER, appProperties=dict(cloudCopy=drive.tag))
+        old = drive.metadata("old", "root") | dict(size=1, md5Checksum="md")
+        with patch.object(drive, "api", side_effect=[root, old]), patch.object(job, "utc") as clock, \
+                patch.object(drive, "scan", return_value=remote), patch.object(drive, "send", return_value=(204,{},b"")) as send:
+            clock.return_value.strftime.return_value = "2026-01"
+            drive.sync({"a":[1,"x"], "b":[1,"y"]})
+        send.assert_called_once_with("DELETE", job.API+"files/id")
+        self.assertEqual(cloud.read("mirror")["owned"], {})
+
+    def test_restart_after_completed_put_and_delete(self):
+        cloud.update(epoch="one", connected=True, confirmed=True, sample="2026-01")
+        cloud.save("sessions", {"config":dict(key=["root",1,"md"], url="unused")})
+        cloud.save("mirror", dict(root="root", owned={"old":"id"}, dropped={"old":["id",1,"md"]}))
+        drive = job.Drive("one", 5)
+        root = dict(mimeType=job.FOLDER, appProperties=dict(cloudCopy=drive.tag))
+        with patch.object(drive, "api", return_value=root), patch.object(job, "utc") as clock, \
+                patch.object(drive, "scan", return_value={"config":["new",1,"md"]}):
+            clock.return_value.strftime.return_value = "2026-01"
+            drive.sync({"config":[1,"md"]})
+        self.assertEqual(cloud.read("mirror")["dropped"], {})
+        self.assertEqual(cloud.read("mirror")["owned"], {})
+        self.assertEqual(cloud.read("sessions"), {})
+
+    def test_daily_progress(self):
+        self.private.mkdir()
+        cloud.update(good=1, connected=True, confirmed=True, epoch="one")
+        drive = job.Drive("one", 5)
+        drive.mirror["root"] = "root"
+        root = dict(mimeType=job.FOLDER, appProperties=dict(cloudCopy=drive.tag))
+        drive.folders["snapshots"] = "folder"
+        sent = []
+        def upload(name, parent, record):
+            drive.budget(record[0], True)
+            sent.append(name)
+            return "id"
+        with patch.object(drive, "api", return_value=root), patch.object(drive, "scan", return_value={}), \
+                patch.object(drive, "upload", upload), patch.object(job, "utc") as clock:
+            clock.return_value.date.return_value.isoformat.return_value = "2026-01-01"
+            with self.assertRaisesRegex(cloud.Stop, "daily"):
+                drive.sync({"config":[job.DAY,"md"], "snapshots/a":[1,"md"]})
+        self.assertEqual(sent, ["config"])
+        self.assertEqual(cloud.read("sent")["bytes"], job.DAY)
+
+    def test_drive_free_reserve(self):
+        self.private.mkdir()
+        cloud.update(epoch="one")
+        drive = job.Drive("one", 5)
+        drive.mirror["root"] = "root"
+        root = dict(mimeType=job.FOLDER, appProperties=dict(cloudCopy=drive.tag))
+        with patch.object(drive, "api", return_value=dict(storageQuota=dict(limit=20_000_000_000,usage=0))):
+            drive.quota()
+        with patch.object(drive, "api", return_value=root), patch.object(drive, "scan", return_value={}), \
+                patch.object(drive, "upload", return_value="id") as upload:
+            with self.assertRaisesRegex(cloud.Stop, "free"):
+                drive.sync({"config":[1,"md"]})
+            upload.assert_not_called()
+
+    def test_disconnect_at_finish(self):
+        self.private.mkdir()
+        cloud.update(epoch="one", connected=True, confirmed=True, sample="2026-01")
+        drive = job.Drive("one", 5)
+        drive.mirror["root"] = "root"
+        root = dict(mimeType=job.FOLDER, appProperties=dict(cloudCopy=drive.tag))
+        guard = drive.guard
+        def disconnect():
+            guard()
+            cloud.action({"action":"disconnect"})
+        with patch.object(drive, "api", return_value=root), patch.object(drive, "scan", return_value={}), \
+                patch.object(drive, "guard", disconnect), patch.object(job, "utc") as clock:
+            clock.return_value.strftime.return_value = "2026-01"
+            with self.assertRaisesRegex(cloud.Stop, "paused"):
+                drive.sync({})
+        self.assertEqual(cloud.status()["good"], 0)
+
+
+class FakeDrive:
+    def __init__(self):
+        self.files = {}
+        self.removed = []
+        self.content = {}
+        self.uploads = []
+        self.downloads = 0
+
+    def relative(self, uid):
+        item = self.files[uid]
+        parent = item["parents"][0]
+        return Path() if parent=="root" else self.relative(parent)/item["name"]
+
+    def __call__(self, method, url, body, headers, guard):
+        import hashlib
+        from urllib.parse import urlsplit, parse_qs
+        guard()
+        parts = urlsplit(url)
+        query = parse_qs(parts.query)
+        uid = parts.path.split("/")[-1]
+        if method=="POST":
+            uid = str(len(self.files)+1)
+            data = json.loads(body)
+            self.files[uid] = data | dict(id=uid)
+            if url==job.UPLOAD:
+                self.uploads.append(data["name"])
+                return 200,{"Location":job.API+"session/"+uid},b""
+            result = self.files[uid]
+        elif method=="PUT":
+            self.content[uid] = body
+            self.files[uid].update(size=len(body),md5Checksum=hashlib.md5(body).hexdigest(),mimeType="application/octet-stream")
+            result = self.files[uid]
+        elif method=="DELETE":
+            self.removed.append(self.files.pop(uid)["name"])
+            del self.content[uid]
+            return 204,{},b""
+        elif uid=="about":
+            result = dict(storageQuota=dict(limit=30_000_000_000, usage=0))
+        elif uid=="files":
+            parent = query["q"][0].split("'")[1]
+            items = [item for item in self.files.values() if item["parents"]==[parent]]
+            n = int(query.get("pageToken",["0"])[0])
+            result = dict(files=items[n:n+2])
+            if n+2<len(items):
+                result.update(nextPageToken=str(n+2))
+        elif "alt" in query:
+            self.downloads += 1
+            return 200,{},self.content[uid]
+        else:
+            result = self.files[uid]
+        return 200,{},json.dumps(result).encode()
+
+class Sources(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.source = self.root/"source"
+        self.source.mkdir()
+        self.out = self.root/"out"
+        self.out.mkdir()
+        self.enterContext(patch.object(cloud, "HOME", self.root/"private"))
+        self.enterContext(patch.object(job, "ROOT", self.root))
+        self.enterContext(patch.object(job, "DISK", self.root/"disk"))
+        self.enterContext(patch.object(job.second, "mounted", return_value=True))
+        self.original_day = {name:getattr(job.second,name) for name in ("days","manifest","verify")}
+        self.enterContext(patch.object(job.second, "days", return_value={date.min:self.source}))
+        self.enterContext(patch.object(job.second, "manifest", return_value={"files":{}}))
+        self.enterContext(patch.object(job.second, "verify"))
+        job.DISK.mkdir()
+
+    def stage(self, **options):
+        return job.stage(self.out,[dict(name="data",path=str(self.source),**options)])
+
+    def test_private_names(self):
+        names = ".env live.env mylogin1.txt file.pem example.key test.p12 db.pass id_notes credentials1 auth.json accounts.json cookies2"
+        for name in names.split():
+            for value in [name,name.upper()]:
+                (self.source/value).touch()
+        (self.source/"safe").touch()
+        self.stage()
+        self.assertEqual(len(list((self.out/"data").iterdir())),1)
+        job.stage(self.out,[dict(name="direct",path=str(self.source/"AUTH.JSON"))])
+        self.assertFalse((self.out/"direct").exists())
+        with self.assertRaises(cloud.Stop):
+            job.stage(self.out,[dict(name="second",path=str(self.source))])
+
+    def test_include(self):
+        for name in ["a/BRIEF.md","b/other","c/BRIEF.md","x.patch","a/draft.patch"]:
+            path = self.source/name
+            path.parent.mkdir(exist_ok=True)
+            path.touch()
+        self.stage(include=["*/BRIEF.md","*.patch"],exclude=["c","draft*"])
+        self.assertEqual(sorted(str(p.relative_to(self.out)) for p in self.out.rglob("*")),
+                         ["data","data/a","data/a/BRIEF.md","data/x.patch"])
+
+    def test_depth(self):
+        deep = self.source/"one/two/three"
+        deep.mkdir(parents=True)
+        for folder in (self.source, self.source/"one", self.source/"one/two", deep):
+            (folder/"NOTE.md").write_text("words")
+        walked, real = [], job.os.fwalk
+        def walk(*args, **kwargs):
+            for step in real(*args, **kwargs):
+                walked.append(step[0])
+                yield step
+        for depth, files, folders in ((1, 1, 1), (2, 2, 2), (9, 4, 4)):
+            walked.clear()
+            rows, out = [], self.root/f"depth{depth}"
+            out.mkdir()
+            with patch.object(job.os, "fwalk", walk):
+                job.stage(out, [dict(name="data", path=str(self.source), depth=depth, include=["*NOTE.md"])], rows=rows)
+            self.assertEqual((rows[0]["files"], len(walked)), (files, folders))
+        for wrong in (0, -1, "2", True, 1.5):
+            with self.subTest(wrong=wrong), self.assertRaises(cloud.Stop):
+                self.stage(depth=wrong)
+
+    def test_newest(self):
+        import os
+        for n in [1,2,3]:
+            folder = self.source/f"{n}-daily"
+            folder.mkdir()
+            (folder/"item").write_text(str(n))
+            os.utime(folder,(n,n))
+        (self.source/"4-daily").symlink_to(self.root)
+        mark = self.source/"result.json"
+        mark.touch()
+        os.utime(mark,(3,3))
+        self.stage(newest="*-daily",after="result.json")
+        self.assertEqual([p.read_text() for p in self.out.rglob("item")],["2"])
+        os.utime(mark,(4,4))
+        job.stage(self.out,[dict(name="next",path=str(self.source),newest="*-daily",after="result.json")])
+        self.assertEqual([p.read_text() for p in (self.out/"next").rglob("item")],["3"])
+        with self.assertRaises(cloud.Stop):
+            job.stage(self.out,[dict(name="bad",path=str(self.source),newest="*",after="../outside")])
+
+    def test_list(self):
+        import contextlib
+        import io
+        (self.source/"test.key").write_text("day")
+        other = self.root/"elsewhere"
+        other.write_text("four")
+        (self.root/"config").mkdir()
+        (self.root/"config/cloud.json").write_text(json.dumps(dict(sources=[dict(name="extra",path=str(other))])))
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout), patch.object(cloud,"request") as request, patch.object(job,"restic") as restic:
+            self.assertEqual(job.main(["--list"]),0)
+        self.assertEqual(json.loads(stdout.getvalue()),[dict(name="second",files=1,bytes=3,skipped=0),
+                                                       dict(name="extra",files=1,bytes=4,skipped=0)])
+        self.assertFalse(cloud.HOME.exists())
+        self.assertEqual(list(job.DISK.iterdir()),[])
+        request.assert_not_called()
+        restic.assert_not_called()
+
+    def test_change(self):
+        from contextlib import contextmanager
+        reader = job.second.reader
+        attempts = []
+        @contextmanager
+        def changing(path):
+            with reader(path) as stream:
+                yield stream
+            if path.name=="busy":
+                attempts.append(path)
+                if len(attempts)<=3:
+                    path.write_bytes(b"x"*len(attempts))
+        (self.source/"busy").write_text("first")
+        with patch.object(job.second,"reader",changing), patch.object(job.time,"sleep"):
+            self.assertEqual(self.stage(),3)
+        self.assertEqual(len(attempts),4)
+        self.assertEqual((self.out/"data/busy").read_text(),"xxx")
+
+    def test_a_folder_that_vanishes_during_the_walk(self):
+        # Workers in a busy project remove folders all the time: between listing and looking, and between looking and opening.
+        import shutil
+        for name in ("first", "second", "stays"):
+            (self.source/name).mkdir()
+            (self.source/name/"file").write_text(name)
+        for call in ("stat", "open"):
+            real, gone = getattr(os, call), self.source/("first" if call == "stat" else "second")
+            def removing(path, *args, **kwargs):
+                if path == gone.name and gone.exists():
+                    shutil.rmtree(gone)
+                return real(path, *args, **kwargs)
+            out = self.root/("out-"+call)
+            out.mkdir()
+            rows = []
+            with patch.object(job.os, call, removing):
+                job.stage(out, [dict(name="data", path=str(self.source))], rows=rows)
+            self.assertFalse(gone.exists())
+            self.assertEqual((out/"data/stays/file").read_text(), "stays")
+            self.assertEqual(rows[0]["skipped"], 0)
+
+    def test_skipped(self):
+        from contextlib import contextmanager
+        reader = job.second.reader
+        @contextmanager
+        def changing(path):
+            with reader(path) as stream:
+                yield stream
+            if path.name=="busy":
+                path.write_bytes(path.read_bytes()+b"x")
+        other = self.root/"extra"
+        other.mkdir()
+        busy = other/"busy"
+        busy.write_text("x")
+        config = dict(sources=[dict(name="extra",path=str(other))])
+        for n in range(99):
+            (self.source/str(n)).touch()
+        with patch.object(job.second,"reader",changing), patch.object(job.time,"sleep"), \
+                patch.object(job.time,"time",return_value=100) as clock:
+            with job.staged(config) as out:
+                self.assertFalse((out/"extra/busy").exists())
+            state = cloud.status()
+            self.assertEqual(state["skipped"],1)
+            self.assertEqual(state["skipped_since"],100)
+            clock.return_value = 200
+            import contextlib
+            import io
+            from hub.__main__ import main
+            output = io.StringIO()
+            with patch.object(cloud, "ready", return_value=True), contextlib.redirect_stdout(output):
+                main(["cloud"])
+            self.assertEqual(json.loads(output.getvalue()),state)
+            self.assertNotIn("busy",output.getvalue())
+            (self.source/"0").unlink()
+            with self.assertRaisesRegex(cloud.Stop,"source"),job.staged(config):
+                self.fail()
+            self.assertEqual(cloud.status()["skipped_since"],state["skipped_since"])
+            (self.source/"busy").touch()
+            with self.assertRaisesRegex(cloud.Stop,"source"),job.staged(config):
+                self.fail()
+            (self.source/"busy").unlink()
+        with job.staged(config):
+            self.assertEqual(cloud.status()["skipped_since"],0)
+            self.assertEqual(cloud.status()["skipped"],0)
+
+    def test_git(self):
+        import subprocess
+        from test_second_copy import Disk
+        fixture = Disk("test_day")
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        fixture.git("worktree","add","-q","--detach",self.root/"tree")
+        for name,path in [("repo",fixture.root),("tree",self.root/"tree")]:
+            job.stage(self.out,[dict(name=name,path=str(path),git=True)])
+            output = subprocess.check_output([*job.second.GIT,"bundle","list-heads",self.out/name])
+            for ref in [b"refs/heads/master",b"refs/heads/other"]:
+                self.assertIn(ref,output)
+        with self.assertRaises(cloud.Stop):
+            self.stage(git=True)
+
+    def test_git_private_history(self):
+        from test_second_copy import Disk
+        fixture = Disk("test_day")
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        # A tag can point directly to a tree, even without a commit.
+        import subprocess
+        blob = subprocess.check_output([*job.second.GIT,"rev-parse","HEAD:data/uploads/file"],cwd=fixture.root)
+        tree = subprocess.check_output([*job.second.GIT,"mktree"],cwd=fixture.root,
+                                       input=b"100644 blob "+blob.strip()+b"\tAUTH.JSON\n")
+        fixture.git("update-ref","refs/tags/private",tree.strip().decode())
+        with self.assertRaisesRegex(cloud.Stop,"source"):
+            job.stage(self.out,[dict(name="repo",path=str(fixture.root),git=True)])
+
+    def test_skip_limits(self):
+        for skipped, files in [(20,1980),(1,99)]:
+            job.check_skips([dict(skipped=skipped,files=files)])
+        for skipped, files in [(21,4000),(1,98)]:
+            with self.assertRaisesRegex(cloud.Stop,"source"):
+                job.check_skips([dict(skipped=skipped,files=files)])
+
+    def test_marker_include(self):
+        folder = self.source/"1-daily"
+        folder.mkdir()
+        (folder/"notes").touch()
+        (folder/"draft").touch()
+        self.stage(newest="*-daily",include=["*-daily/notes"])
+        self.assertTrue((self.out/"data/1-daily/notes").exists())
+        self.assertFalse((self.out/"data/1-daily/draft").exists())
+
+    def test_list_verified_day(self):
+        import contextlib
+        import io
+        import subprocess
+        from test_second_copy import Disk
+        fixture = Disk("test_day")
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        from ops import second_copy
+        (self.root/"config").mkdir()
+        (self.root/"config/cloud.json").write_text('{"sources":[]}')
+        # Restore the real disk readers for the dry run.
+        for name, fn in self.original_day.items():
+            self.enterContext(patch.object(second_copy,name,fn))
+        fixture.run_day()
+        stdout = io.StringIO()
+        with patch.object(job,"DISK",fixture.disk), contextlib.redirect_stdout(stdout), patch.object(
+                subprocess,"run",wraps=subprocess.run) as run:
+            self.assertEqual(job.main(["--list"]),0)
+        self.assertEqual(json.loads(stdout.getvalue())[0]["name"],"second")
+        git = [c for c in run.call_args_list if c.args[0][0]=="git"]
+        self.assertGreaterEqual(len(git),2)
+        for call in git:
+            self.assertIn("core.hooksPath=/dev/null",call.args[0])
+            self.assertEqual(call.kwargs["env"]["GIT_CONFIG_GLOBAL"],"/dev/null")
+
+    def test_staging_of_a_killed_run_is_removed_and_that_of_a_live_one_stays(self):
+        disk = self.root/"staging"
+        disk.mkdir()
+        (disk/".cloud-dead/data").mkdir(parents=True)
+        (disk/".cloud-dead/data/file").write_text("half a copy")
+        (disk/"2026-01-01").mkdir()
+        (disk/".cloud-link").symlink_to(self.source)
+        with patch.object(job, "DISK", disk):
+            with job.staging() as first:
+                (first/"file").write_text("still at work")
+                with job.staging() as second:
+                    self.assertTrue((first/"file").is_file())
+                    self.assertNotEqual(first, second)
+                self.assertFalse((disk/".cloud-dead").exists())
+        self.assertEqual(sorted(p.name for p in disk.iterdir()), [".cloud-link", "2026-01-01"])
+        self.assertTrue(self.source.is_dir())
+
+    def test_busy_database(self):
+        path = self.source/"db"
+        path.touch()
+        with patch.object(job,"copy_once",side_effect=job.Changed) as copy, patch.object(job.time,"sleep"):
+            with self.assertRaisesRegex(cloud.Stop,"source"):
+                job.stage(self.out,[dict(name="db",path=str(path),sqlite=True)])
+            self.assertEqual(copy.call_count,4)
+
+    def test_skipped_page(self):
+        import shutil
+        import subprocess
+        if not shutil.which("node"):
+            self.skipTest("needs node")
+        page = (Path(__file__).resolve().parents[1]/"hub/static/cloud.js").read_text()
+        script = """
+const tr=String.raw, bytes=String, esc=String, when=n=>"time"+n;
+const code={}, panel={dataset:{},querySelector:()=>code,replaceChildren(){code.textContent=""}};
+const box={isConnected:true,open:true,querySelector:name=>name==="div"?panel:{}};
+globalThis.document={documentElement:{dataset:{cloud:"1"}},createElement:()=>box,
+  getElementById:()=>({addEventListener(){}})};
+const states=[{connected:true,skipped:37,skipped_since:123},{key:"sample"}];
+globalThis.fetch=async()=>{
+  if(!states.length)throw Error();
+  return {ok:true,json:()=>states.shift()};
+};
+""" + page[page.index("const errors="):] + """
+cloudRow();
+box.ontoggle();
+await new Promise(setImmediate);
+const facts=panel.innerHTML;
+const click=cloudAction=>panel.onclick({target:{dataset:{cloudAction}}});
+await click("show");
+await new Promise(setImmediate);
+const shown=code.textContent;
+await click("status");
+console.log(JSON.stringify([facts,shown,code.textContent]));
+"""
+        result = subprocess.check_output(["node", "--input-type=module"], input=script, text=True)
+        facts, shown, hidden = json.loads(result)
+        self.assertIn("37", facts)
+        self.assertIn("time123", facts)
+        self.assertEqual(shown, "sample")
+        self.assertFalse(hidden)
+
+    def test_changed_after_disk_check(self):
+        from test_second_copy import Disk
+        fixture = Disk("test_day")
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        for name, fn in self.original_day.items():
+            self.enterContext(patch.object(job.second, name, fn))
+        self.enterContext(patch("os.fsync"))
+        self.enterContext(patch("time.sleep"))
+        day = fixture.run_day()
+        stage = job.stage
+        def changed(*args, **kwargs):
+            (day/"data/uploads/file").write_text("wrong")
+            return stage(*args, **kwargs)
+        with patch.object(job, "DISK", fixture.disk), patch.object(job, "stage", changed):
+            with self.assertRaises(job.second.Stop), job.staged({"sources":[]}):
+                pass
+
+    def test_exclude_by_path(self):
+        for name in ("a", "b"):
+            (self.source/name).mkdir()
+            (self.source/name/"file").touch()
+        self.stage(exclude=["a/file"])
+        self.assertFalse((self.out/"data/a/file").exists())
+        self.assertTrue((self.out/"data/b/file").is_file())
+
+    def test_clock_rollback_uses_today_over_a_future_copy(self):
+        from datetime import datetime
+        future = self.root/"future"
+        future.mkdir()
+        (future/"note").write_text("old")
+        (self.source/"note").write_text("current")
+        job.second.days.return_value = {date(2026,1,2):future, date(2026,1,1):self.source}
+        with patch.object(job, "utc", return_value=datetime(2026,1,1)), job.staged({"sources":[]}) as out:
+            self.assertEqual((out/"second/note").read_text(), "current")
+
+    def test_mounted_before_staging(self):
+        job.second.mounted.return_value = False
+        with self.assertRaisesRegex(cloud.Stop, "disk"), job.staged({"sources":[]}):
+            pass
+
+    def test_excluded_newest(self):
+        for name in ("1", "2"):
+            (self.source/name).mkdir()
+        self.assertEqual(job.newest(self.source, "*", None, ["2"]), self.source/"1")
+
+    def test_missing_direct_file(self):
+        with patch.object(job.time, "sleep"), self.assertRaisesRegex(cloud.Stop, "source"):
+            job.stage(self.out, [dict(name="file", path=str(self.source/"gone"))], rows=[])
+
+    def test_exclusions_cannot_be_ignored_on_whole_sources(self):
+        path = self.source/"notes"
+        path.write_text("omit")
+        for name, src, options in (("file", path, {}), ("db", path, {"sqlite": True}),
+                                   ("bundle", self.source, {"git": True})):
+            with self.subTest(name=name), patch.object(job, "database", return_value=1), \
+                    patch.object(job, "bundle", return_value=1), self.assertRaisesRegex(cloud.Stop, "source"):
+                job.stage(self.out, [dict(name=name, path=str(src), exclude=["notes"], **options)])
+        self.assertFalse(list(self.out.iterdir()))
+
+    def test_file_filter_on_direct_file(self):
+        path = self.source/"item"
+        path.touch()
+        with self.assertRaisesRegex(cloud.Stop, "source"):
+            job.stage(self.out, [dict(name="file", path=str(path), include=["*.md"])])

@@ -10,7 +10,7 @@ from .extras import Project, extra
 from .readonly import read_json
 from .system import timestamp
 from .targets import BUILT_IN, CODED, TARGETS, workspaces
-from .work import handle, plain
+from .work import handle, plain, task_rows
 
 # The built-in workspaces. workspaces() also names the added projects.
 SPACES = tuple(t.id for t in BUILT_IN.values() if t.kind == "controller")
@@ -34,10 +34,10 @@ def root_for(cfg, space):
     return TARGETS[space].folder if cfg.get("home") else Path(cfg["project_root"]) / project
 
 
-def board(store, cfg, space):
+def board(store, cfg, space, *, selected=None, history=True):
     if space == "host":
         from . import todos
-        taken, events = todos.board(store)
+        taken, events = todos.board(store, selected=selected, history=history)
         return {"hub": True, "events": events, "tasks": taken+[{"id": str(p["id"]), "title": p["title"], "owner": "host",
                            "state": HOST_STATES.get(p["status"]), "dueAt": p["target"],
                            "updatedAt": p["updated"], "version": str(p["version"]),
@@ -45,8 +45,7 @@ def board(store, cfg, space):
                           for p in store.plans() if not p["archived"]]}
     try:
         data = read_json(root_for(cfg, space) / extra(space).board)
-        if not isinstance(data, dict) or not isinstance(data.get("tasks"), list):
-            raise ValueError()
+        task_rows(data)
         if not isinstance(data.get("events", []), list):
             raise ValueError()
         return data
@@ -77,8 +76,9 @@ def cards(data, space, now):
 
 
 def linked(store, cfg, space, now, uid=None):
-    data = board(store, cfg, space)
-    links = {r["id"]: r for r in store.task_links(space) if r["action"] == "create"}
+    data = board(store, cfg, space, selected=[uid] if uid is not None else None)
+    receipts = store.task_links(space)
+    links = {r["id"]: r for r in receipts if r["action"] == "create"}
     root = root_for(cfg, space) if space != "host" else None
     records, rulings = deliveries.submissions(root, space)
     rulings = extra(space).approvals(root, rulings)
@@ -104,10 +104,10 @@ def linked(store, cfg, space, now, uid=None):
         deliveries.briefing(card, task, rows)
         if card["delivery"]:
             people = [owners.get(k) for k in rows[-1]["taskIds"]]
-            card["review"] = deliveries.ruling(card, rows[-1], rulings, team, people, now)
+            review = deliveries.ruling(card, rows[-1], rulings, team, people, now)
+            card["review"] = review
             if uid:
                 card["ineligible"] = [m for m in team if m in people or m == rows[-1].get("by")]
-            review = card["review"]
             if review:
                 ref = deliveries.fingerprint(["review",card["id"],review["batch"],review["at"],review["reviewer"]])
                 pair = ("frozen/"+space+"/"+ref,review["record"])
@@ -115,18 +115,22 @@ def linked(store, cfg, space, now, uid=None):
                 checks.append((task,card,rows,[pair],None))
         if uid:
             card["history"] = []
+            card["receipts"] = [r for r in receipts if r["id"] == uid][:100]
         for row in rows or []:
-            item = deliveries.receipt(space,row)
+            item = card["delivery"] if row is rows[-1] else deliveries.receipt(space, row)
             if not item:
                 continue
+            # History adds fields that must stay out of the card revision.
+            item = item.copy()
             pairs = [(key,item["pin"]) for key in deliveries.version_keys(space,card["id"],row)]
             pins.extend(pairs)
             checks.append((task,card,rows,pairs,item))
             if uid:
-                item["images"] = [i for i,path in enumerate(row.get("evidence",list(row["files"])))
+                evidence = list(row.get("evidence", row["files"]))
+                item["images"] = [i for i,path in enumerate(evidence)
                                   if Path(path).suffix.lower() in (".png",".jpg",".jpeg",".webp")]
                 item["models"] = [i for i,path in enumerate(row["files"]) if Path(path).suffix.lower() == ".glb"]
-                item["views"] = [Path(list(row.get("evidence",row["files"]))[i]).name for i in item["images"]]
+                item["views"] = [Path(evidence[i]).name for i in item["images"]]
                 card["history"].append(item)
         entries.append((task, card))
     fixed = store.pin_versions(space,pins)
@@ -146,6 +150,11 @@ def linked(store, cfg, space, now, uid=None):
     return data, entries, list(links.values())
 
 
+def task_order(row):
+    # A host label without a matching card has only an id and a title.
+    return STATES.index(row.get("state", STATES[0])), -(row.get("at") or 0), row["id"]
+
+
 def overview(store, cfg, now=None):
     now = now or time.time()
     spaces, members, pending = {}, {}, {}
@@ -154,7 +163,7 @@ def overview(store, cfg, now=None):
             _, entries, pending[space] = linked(store, cfg, space, now)
             rows = [card for _, card in entries]
             members[space] = roster(cfg, space)
-            spaces[space] = sorted(rows, key=lambda r: (STATES.index(r["state"]), -r["at"]))
+            spaces[space] = sorted(rows, key=task_order)
         except Problem:
             spaces[space] = None
     return {"at": now, "spaces": spaces, "members": members, "pending": pending}

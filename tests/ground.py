@@ -4,6 +4,7 @@ import signal
 import socket
 import subprocess
 import sys
+import unittest
 
 from hub import machine, server
 
@@ -14,6 +15,16 @@ if machine.WINDOWS and os.name != "nt":
     PYTHON += ["-B", os.path.join(os.path.dirname(os.path.abspath(__file__)), "like_windows.py")]  # What is started from there imitates it too.
 # A program started with these can be asked to end by interrupt().
 APART = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if machine.WINDOWS else {}
+
+
+def link(path, target):
+    """Only some Windows accounts can make a symbolic link."""
+    try:
+        path.symlink_to(target, target_is_directory=target.is_dir())
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            raise unittest.SkipTest("This Windows account cannot make links") from exc
+        raise
 
 
 def interrupt(process):

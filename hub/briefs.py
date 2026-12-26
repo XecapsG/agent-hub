@@ -58,7 +58,10 @@ def content(row):
 
 def latest(store, space, number=None):
     with store.db() as db:
-        row = db.execute("SELECT * FROM briefs WHERE space=? AND (? IS NULL OR id=?) ORDER BY id DESC LIMIT 1", (space, number, number)).fetchone()
+        if number is None:
+            row = db.execute("SELECT * FROM briefs WHERE space=? ORDER BY id DESC LIMIT 1", (space,)).fetchone()
+        else:
+            row = db.execute("SELECT * FROM briefs WHERE space=? AND id=?", (space, number)).fetchone()
     return row and {"id": row["id"], "at": row["at"], "checked": row["checked"], **content(row)}
 
 
@@ -101,8 +104,7 @@ def write(store, actor, space, given):
 # What the Hub adds. Each part stands alone: one that cannot be read must not hide the others.
 
 def questions(store, cfg, space):
-    page = asks.overview(store, cfg)
-    rows = [i for i in page["asked"]+page["boards"] if i["space"] == space and not i["later"]]
+    rows = [i for i in asks.outstanding(store, cfg) if i["space"] == space]
     # Work that stands still goes first.
     rows.sort(key=lambda i: not i.get("waits"))
     return {"total": len(rows), "items": [{"id": i.get("id"), "seat": i.get("seat") or space, "question": i["question"], "waits": i.get("waits", ""),
@@ -114,13 +116,12 @@ def answers(store, space):
     with store.db() as db:
         # Only this workspace, before the limit: the answers of the others must not push these out.
         seats = [r["seat"] for r in db.execute("SELECT DISTINCT seat FROM asks") if asks.workspace(r["seat"]) == space]
-        rows = db.execute(asks.ANSWERED.format(f"AND a.seat IN ({','.join('?'*len(seats))})"), (*seats, asks.RECENT*4)).fetchall()
+        rows = db.execute(asks.ANSWERED.format(f"AND {asks.SETTLED} AND a.seat IN ({','.join('?'*len(seats))})"), (*seats, asks.RECENT*4)).fetchall()
     answers = []
     for r in rows:
-        if asks.reached(r) != "held":
-            choice = asks.chosen(r)
-            answers.append({"seat": r["seat"], "question": r["question"], "at": r["decided"], "choice": choice,
-                            "words": r["words"], "said": r["said"], "answer": ". ".join(filter(None, (choice, r["words"])))})
+        choice = asks.chosen(r)
+        answers.append({"seat": r["seat"], "question": r["question"], "at": r["decided"], "choice": choice,
+                        "words": r["words"], "said": r["said"], "answer": ". ".join(filter(None, (choice, r["words"])))})
     return answers
 
 
@@ -141,10 +142,10 @@ def chores(store, now):
             "states": dict(Counter(i["state"] for i in found["items"]))}
 
 
-def work(store, cfg, space, now):
+def work(store, cfg, space, now, running=0):
     if space == "host":
         return chores(store, now)
-    return overview.card(store, cfg, space, now, overview.signs(space))
+    return overview.card(store, cfg, space, now, overview.signs(space), running=running)
 
 
 def wear(store, space, now):
@@ -154,13 +155,13 @@ def wear(store, space, now):
 
 def session(store, space, now):
     live = contexts.live(store, space, now) or {}
-    engine = engines.state(store, space)
     with store.db() as db:
         duty = shifts.current(db, space)
     if duty["holder"] == "codex":
         return {"model": "Codex, standing in", "effort": duty["effort"], "began": duty["began"], "used": None, "size": None, "busy": None, "at": None,
                 "fresh": None, "health": None}
-    return {"model": engines.MODELS.get(engine["model"], engine["model"]), "effort": engine["effort"],
+    model, effort = engines.applied(store, space)
+    return {"model": engines.MODELS.get(model, model), "effort": effort,
             **{k: live.get(k) for k in ("used", "size", "busy", "at", "fresh")}, "health": wear(store, space, now)}
 
 
@@ -183,7 +184,10 @@ def since(store, cfg, space, at, now):
         done = None if isinstance(rows, dict) else sum(t["group"] == "done" and t["at"] > at for t in rows[0])
     with store.db() as db:
         told = db.execute("SELECT count(*) FROM reports WHERE space=? AND at>?", (space, at)).fetchone()[0]
-    return {"done": done, "reports": told, "decisions": sum(a["at"] > at for a in answers(store, space)), "week": space != "host" and now-at > overview.RECENT}
+        # Count all settled decisions since the check, even beyond the recent answers shown on the page.
+        counts = db.execute(f"SELECT seat,count(*) FROM asks a WHERE decided>? AND {asks.SETTLED} GROUP BY seat", (at,)).fetchall()
+    decisions = sum(n for seat, n in counts if asks.workspace(seat) == space)
+    return {"done": done, "reports": told, "decisions": decisions, "week": space != "host" and now-at > overview.RECENT}
 
 
 def behind(brief, news, now):
@@ -193,21 +197,21 @@ def behind(brief, news, now):
     return count >= SOME and age >= SOON or count > 0 and age >= LATE
 
 
-def view(store, cfg, space, now=None):
+def view(store, cfg, space, now=None, *, running=0):
     now = now or time.time()
     workspace(space)
     brief = latest(store, space)
     news = since(store, cfg, space, brief["checked"], now) if brief else None
-    busy = part(work, store, cfg, space, now)
+    busy = part(work, store, cfg, space, now, running)
     note = busy.get("now") or {}
     told = [{k: r[k] for k in ("id", "title", "at", "links")} for r in reports.listing(store, space)["items"][:3]]
     first = {}
     for item in busy.get("open", ()):
-        first.setdefault(item["state"], item["title"])
+        first.setdefault(item["code"], item["title"])
     # Without a brief, the best that is known until the controller writes one.
     lines = ({"now": brief["state"][0], "next": brief["next"][0], "from": "brief", "at": brief["checked"]} if brief else
              {"now": note.get("text", ""), "next": note.get("next", ""), "from": "board", "at": note["at"]} if note else
-             {"now": first.get("In progress", ""), "next": first.get("To do", ""), "from": "todo", "at": busy["at"]} if first else
+             {"now": first.get("doing", ""), "next": first.get("todo", ""), "from": "todo", "at": busy["at"]} if first else
              {"now": told[0]["title"] if told else "", "next": "", "from": "report" if told else "", "at": told[0]["at"] if told else None})
     return {"space": space, "title": TARGETS[space].title, "at": now, "brief": brief, "versions": versions(store, space),
             "lines": lines, "since": news, "behind": behind(brief, news, now), "questions": part(questions, store, cfg, space), "answers": answers(store, space)[:SHOWN],
@@ -263,6 +267,8 @@ def markdown(data):
 
     def section(name, rows, empty="None."):
         out.extend([f"### {name}", "", *(rows or [empty]), ""])
+    if data.get("storage"):
+        section("Storage", data["storage"])
     if brief:
         section(NAMES["goal"], [brief["goal"]])
         section(NAMES["state"], ["- "+t for t in brief["state"]])
@@ -281,7 +287,7 @@ def markdown(data):
 
     def tasks(w):
         if "open" in w:
-            rows = [f"- {todos.SAID[t['state']]}: {t['id']} {t['title']} ({t['owner'] or 'the controller itself'}, changed {since(t['at'])})"
+            rows = [f"- {todos.SAID[t['code']]}: {t['id']} {t['title']} ({t['owner'] or 'the controller itself'}, changed {since(t['at'])})"
                     +(f": {t['note']}" if t["note"] else "")
                     for t in w["open"]]
             return rows+([f"- {w['total']-len(rows)} more"] if w["total"] > len(rows) else []) or ["Nothing is left to do."]
@@ -289,7 +295,7 @@ def markdown(data):
             return ["This workspace has no task board."]
         rows = ["- "+", ".join(f"{KINDS[k]} {n}" for k, n in w["counts"].items() if n)] if w["total"] else ["There are no tasks on the board."]
         rows += [f"- {KINDS[t['group']]}: {t['id']} {t['title']} ({t['owner'] or 'nobody named'}, last active {since(t['at'])})"
-                 for t in data.get("running", w["working"])]
+                 for t in w.get("running", w["working"])]
         rows += [f"- Needs the owner’s decision: {t['id']} {t['title']} ({t['note']})" for t in w["calls"]]
         return rows+[f"- Blocked: {t['id']} {t['title']} ({t.get('note') or 'no reason given'})" for t in w["stops"]]
 
@@ -303,7 +309,14 @@ def markdown(data):
     def quota(q):
         def read(a, by="read"):
             return f" ({by} {since(a['at'])}{', may be out of date' if a['old'] else ''})"
-        rows = [f"- {name}: {a['left']}% left, resets {when(a['reset'])}{read(a, 'entered by hand' if a.get('manual') else 'read')}" for name, a in q.items() if "left" in a]
+        rows = []
+        for name, a in q.items():
+            if "left" not in a:
+                continue
+            if a["reset"] and a["reset"] <= now:
+                rows.append(f"- {name}: quota reset on {when(a['reset'])}, no reading since")
+            else:
+                rows.append(f"- {name}: {a['left']}% left, resets {when(a['reset'])}{read(a, 'entered by hand' if a.get('manual') else 'read')}")
         money = (q.get("deepseek") or {}).get("balance")
         return rows+([f"- deepseek: balance {' + '.join(m['sign']+format(m['total'], '.2f') for m in (money, *money.get('others', ())))}{read(money)}"] if money else []) or ["Unknown."]
 
@@ -327,12 +340,9 @@ def markdown(data):
 
 
 def export(store, cfg, space):
-    data = view(store, cfg, space)
-    if space != "host":
-        rows = part(overview.tasks, store, cfg, space, data["at"], overview.signs(space))
-        if not isinstance(rows, dict):
-            # The page shows a few. A successor needs everything that is under way.
-            data["running"] = [t for t in rows[0] if t["group"] in ("working", "quiet")][:RUNNING]
+    data = view(store, cfg, space, running=RUNNING)
+    from .storage import warnings
+    data["storage"] = warnings(store, data["at"], space)
     return {"name": f"brief-{space}-{time.strftime('%Y%m%d-%H%M', time.localtime(data['at']))}.md", "text": markdown(data)}
 
 
@@ -368,8 +378,8 @@ def remind(store, cfg, now=None):
         brief = latest(store, space)
         news = since(store, cfg, space, brief["checked"], now) if brief else None
         if behind(brief, news, now):
-            text = (f"[HUB] {fresh(brief, news, now)} At the next natural stop, renew it with `{HUB} brief {space} ...` "
-                    "(give only the sections that changed). This line comes from the Hub, not from the owner. Do not answer it in the chat.")
+            text = (f"[HUB] {fresh(brief, news, now)} At the next break, update changed sections only: `{HUB} brief {space} ...`. "
+                    "Hub note, not from the owner. No chat reply.")
             with store.db(True) as db:
                 db.execute("INSERT OR REPLACE INTO brief_reminders VALUES(?,?,?,NULL)", (space, now, text))
 
@@ -389,13 +399,16 @@ def unasked(store, cfg, now=None):
         if rows is None:
             continue  # The board cannot be read now.
         found = [t["id"] for t in rows if t.get("waits") == "unclear"]
-        text = found and (f"[HUB] The owner cannot see what to do about {', '.join(found[:NAMED])}{f' and {len(found)-NAMED} more' if len(found) > NAMED else ''}: "
-                          "the task waits for them, but no open question names it. For each one, enter the question with "
-                          f"`{HUB} ask {space} --question \"...\" --why \"...\" --task ID`, or decide it yourself where that is yours, "
-                          "or close the task. This line comes from the Hub, not from the owner. Do not answer it in the chat.")
+        text = found and (f"[HUB] No open question for {', '.join(found[:NAMED])}{f' and {len(found)-NAMED} more' if len(found) > NAMED else ''}: "
+                          "each waits for the owner. For each, use "
+                          f"`{HUB} ask {space} --question \"...\" --why \"...\" --task ID`, decide it yourself if authorized, "
+                          "or close it. Hub note, not from the owner. No chat reply.")
         if text and (not old or old["sent"] or old["text"] != text):
             with store.db(True) as db:
-                db.execute("INSERT OR REPLACE INTO wait_reminders VALUES(?,?,?,NULL)", (space, now, text))
+                # The controller may have taken the pending line while we read the board.
+                db.execute("""INSERT INTO wait_reminders VALUES(?,?,?,NULL)
+                              ON CONFLICT(space) DO UPDATE SET at=excluded.at,text=excluded.text,sent=NULL
+                              WHERE sent IS NULL OR sent<=?""", (space, now, text, now-overview.DAY))
         elif not text and old and not old["sent"]:
             with store.db(True) as db:
                 db.execute("DELETE FROM wait_reminders WHERE space=? AND sent IS NULL", (space,))

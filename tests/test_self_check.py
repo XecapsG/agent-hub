@@ -1,5 +1,5 @@
 """Offline counterexamples for the operator's check. No network or host data."""
-from contextlib import closing, redirect_stdout
+from contextlib import closing, contextmanager, redirect_stdout
 import io
 import json
 import shutil
@@ -20,6 +20,23 @@ PRIVATE = "a private sentence"
 
 
 class Checks(unittest.TestCase):
+    def test_partial_poll_keeps_the_old_week_clock(self):
+        self.store.cache_put("usage", NOW, {})
+        week = dict(label="7 days", used=100, reset=NOW+86400, observedAt=NOW-2000, until=NOW-200)
+        account = dict(at=NOW, windows=[week])
+        data = dict(at=NOW, now=NOW, sources={}, limits={"codex": account})
+        top = dict(at=NOW-2000, reset=week["reset"], old=True, left=0)
+        check.usage(self.a, self.db, data, {"codex": top}, ["claude", "gemini"])
+        self.assertFalse(self.a.wrong, self.a.wrong)
+
+    def test_first_fraction_after_reset_is_not_a_full_allowance(self):
+        self.store.cache_put("usage", NOW, {})
+        week = dict(label="7 days", used=0.01, reset=NOW+86400, until=NOW+1800)
+        data = dict(at=NOW, now=NOW, sources={}, limits={"codex": dict(at=NOW, windows=[week])})
+        top = dict(at=NOW, reset=week["reset"], old=False, left=99.99)
+        check.usage(self.a, self.db, data, {"codex": top}, ["claude", "gemini"])
+        self.assertFalse(self.a.wrong, self.a.wrong)
+
     @classmethod
     def setUpClass(cls):
         base = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
@@ -127,6 +144,19 @@ class Checks(unittest.TestCase):
         listed = {"at": NOW, "tasks": [{"id": "T1", "group": "working", "at": NOW-20}]}
         check.tasks(self.a, self.db, "host", self.card, listed, [], {}, [])
         self.assertIn("no live match", self.output())
+
+    def test_a_worker_does_a_task_of_the_controller_itself(self):
+        with self.store.db(True) as db:
+            db.execute("INSERT INTO todos(title,state,who,note,at,changed,actor) VALUES(?,'doing','host','',?,?, 'me')", (PRIVATE, NOW-900, NOW-20))
+        self.card["counts"] = {"working": 1}
+        listed = {"at": NOW, "tasks": [{"id": "T1", "group": "working", "at": NOW-20}]}
+        turns = [{"key": "worker-1", "busy": True, "sign": NOW-5}]
+        for rows, clean in (([{"key": "worker-1", "task": "T1"}], True), ([], False)):
+            with self.subTest(clean=clean):
+                self.a = check.Audit(NOW)
+                self.card["crew"]["rows"] = rows
+                check.tasks(self.a, self.db, "host", self.card, listed, [], {}, turns)
+                self.assertEqual("no live match" not in self.output(not clean), clean)
 
     def test_silent_chat_does_not_need_message_bodies(self):
         with self.store.db(True) as db:
@@ -449,3 +479,328 @@ class Checks(unittest.TestCase):
             dashboard.Sampler(self.store, {}).start()
             proof.commit = None
             self.assertEqual(dashboard.web_dashboard(self.store, {"thresholds": {"activity_seconds": 600}}, "me").get("revision"), "a"*40)
+
+    def test_open_turn_stops_at_last_sign(self):
+        t = dict(key="c"*24, busy=True, since=NOW-4343, worked=0, cuts=0, space="first")
+        row = dict(id=t["key"], provider="codex", since=None, level="fine", compactions=0)
+        for age in (2445, 601, 600, -30, -31, None):
+            live = age is not None and -30 <= age <= 600
+            sign = None if age is None else NOW-age
+            row.update(state="busy" if live else None, sign=sign, worked=4343 if live else 4343-(age or 0))
+            for delta in (0, 100):
+                audit = check.Audit(NOW)
+                check.sessions(audit, dict(at=NOW, sessions=[dict(row, worked=row["worked"]+delta)]),
+                               self.db, [dict(t, sign=sign)], {})
+                self.assertEqual(len(audit.wrong), int(bool(delta and sign)), audit.wrong)
+                self.assertEqual(bool(audit.missed), sign is None)
+
+    def test_review_with_and_without_board_title(self):
+        threads = self.threads()
+        with closing(sqlite3.connect(self.home/".codex/state_5.sqlite")) as db, db:
+            db.execute("UPDATE threads SET name='First · codex:review · T400' WHERE id=0")
+        turn = next(t for t in threads if t["cuts"])
+        worker = dict(turn, chat=None, task="T400", thread=True, name="codex:review")
+        job = dict(space="first", unit="review-T400.service", task="T400R", ai=None)
+        check.links(self.home, {"first": self.seat}, [job], threads)
+        for board in ([dict(id="T400", title="Task", owner="other")], []):
+            joined = crew.join("first", [worker], board, [], [], NOW)
+            card = check.numbers(json.dumps(dict(crew=joined)).encode())
+            check.workers(self.a, "first", card, NOW, {}, [turn], [job], False)
+            self.output(0)
+        self.assertEqual(job["thread"], turn["key"])
+        card["crew"]["rows"][0]["task"] = "T900"
+        check.workers(self.a, "first", card, NOW, {}, [turn], [job], False)
+        self.assertIn("review-T400.service task", self.output())
+        self.a = check.Audit(NOW)
+        check.workers(self.a, "first", self.card, NOW, {}, [turn], [job], False)
+        self.assertIn("review-T400.service workers", self.output())
+
+    def test_first_sample_and_unreadable_board(self):
+        for name, data in (("load", {"at": None}), ("dashboard", {"at": None, "projects": [], "services": []}),
+                           ("overview/first", dict(space="first", at=NOW, stamp="", problem=PRIVATE))):
+            self.assertFalse(check.contract(self.a, name, data))
+        self.assertEqual(len(self.a.missed), 3)
+        self.assertFalse(self.a.wrong)
+        check.contract(self.a, "load", {"at": NOW})
+        self.assertIn("missing fields", self.output())
+
+    def test_incomplete_and_new_codex_readings(self):
+        turn = dict(key="b"*24, space="first", since=NOW-300, worked=10, sign=NOW, busy=True, cuts=4)
+        row = dict(id=turn["key"], provider="codex", sign=NOW, state=None, since=None,
+                   worked=None, compactions=None, level=None)
+        check.sessions(self.a, dict(at=NOW, sessions=[row], codex_ok=False), self.db, [turn], {})
+        check.sessions(self.a, dict(at=NOW-1, sessions=[]), self.db, [dict(turn, since=NOW)], {})
+        self.assertFalse(self.a.wrong, self.a.wrong)
+        self.assertTrue(self.a.missed)
+        check.sessions(self.a, dict(at=NOW, sessions=[]), self.db, [turn], {})
+        self.assertIn("missing", self.output())
+
+    def test_health_clock_is_the_thread_update(self):
+        self.threads()
+        with closing(sqlite3.connect(self.home/".codex/state_5.sqlite")) as db, db:
+            db.execute("UPDATE threads SET updated_at=? WHERE id=0", (NOW-1200,))
+        with closing(sqlite3.connect(self.home/".codex/thread_history_1.sqlite")) as db, db:
+            db.execute("UPDATE thread_turns SET started_at=? WHERE thread_id=0", (NOW-1500,))
+        turn = next(t for t in check.codex(self.home, {self.project:"first"}, NOW) if t["cuts"])
+        self.assertEqual(turn["sign"], NOW)
+        row = dict(id=turn["key"], provider="codex", sign=NOW-1200, state=None,
+                   level="fine", since=None, worked=300, compactions=1)
+        check.sessions(self.a, dict(at=NOW, sessions=[row]), self.db, [turn], {})
+        self.output(0)
+        row.update(worked=1500)
+        check.sessions(self.a, dict(at=NOW, sessions=[row]), self.db, [turn], {})
+        self.assertIn("seconds worked", self.output())
+
+    def test_service_and_process_started_after_snapshot(self):
+        proc = dict(space="first", key="21-10", pid=21, unit="", kind="exec", inner=False, ai="codex", since=NOW)
+        check.workers(self.a, "first", self.card, NOW-10, {21: proc}, [], [], False)
+        self.assertFalse(self.a.wrong)
+        dash = dict(at=NOW-10, user_units_ok=True, services=[dict(unit="one", scope="user", at=NOW-10,
+                                                                state="inactive", substate="dead")])
+        result = ({"one.service": ("active", "running")}, {"one.service"})
+        check.services(self.a, "user", result, dash, {"one.service": NOW-2})
+        self.assertFalse(self.a.wrong)
+        check.services(self.a, "user", result, dash, {"one.service": NOW-20})
+        self.assertEqual(len(self.a.wrong), 2)
+
+    def test_task_closed_between_views_and_new_task_after_list(self):
+        with self.store.db(True) as db:
+            db.execute("INSERT INTO todos(title,state,who,note,at,changed,actor) VALUES('','doing','maps','',?,?, 'me')",
+                       (NOW, NOW))
+        card = dict(self.card, counts={"working": 1})
+        listed = dict(at=NOW-1, tasks=[dict(id="T2", group="done", at=NOW-2)])
+        check.tasks(self.a, self.db, "host", card, listed, [], {}, [], NOW-4)
+        self.assertFalse(self.a.wrong)
+        self.assertTrue(self.a.missed)
+        check.tasks(self.a, self.db, "host", card, listed, [], {}, [], NOW-1)
+        self.assertIn("in work", self.output())
+
+    def test_unread_board_does_not_imply_zero_calls(self):
+        asks = dict(asked=[], boards=[], unread=["first"])
+        dash = dict(at=NOW, asks=1, spaces={"first": {"asks": 1}})
+        cards = {"first": {"questions": 0}}
+        check.questions(self.a, self.db, {"first": self.seat}, asks, cards, dash)
+        self.assertFalse(self.a.wrong)
+        asks["unread"].clear()
+        check.questions(self.a, self.db, {"first": self.seat}, asks, cards, dash)
+        self.assertEqual(len(self.a.wrong), 2)
+
+    def test_offline_controller_and_stopped_turn(self):
+        with self.store.db(True) as db:
+            db.execute("INSERT INTO seat_messages(seat,role,text,at,final,stopped) VALUES('first','owner','',?,1,?)",
+                       (NOW-800, NOW-790))
+        pet = dict(at=NOW, targets=[dict(id="first", state="offline")])
+        system = {"first": ("inactive", "dead")}
+        check.chats(self.a, pet, None, self.db, {"first": self.seat}, {}, system, str)
+        self.assertFalse(self.a.wrong, self.a.wrong)
+        pet["targets"][0]["state"] = "active"
+        check.chats(self.a, pet, None, self.db, {"first": self.seat}, {}, system, str)
+        self.assertIn("service active", self.output())
+
+    def test_quota_selection_expiry_and_sign_out(self):
+        self.store.cache_put("usage", NOW, {})
+        end = NOW+100
+        windows = [dict(label=label, reset=end, until=end, used=n)
+                   for n, label in enumerate(("Other", "Gemini", "Gemini 7 days"), 1)]
+        account = dict(at=NOW, windows=windows)
+        data = dict(at=NOW, now=NOW, sources={"codex": dict(at=NOW-900, unavailable=True)},
+                    limits={"gemini": account})
+        top = dict(at=NOW, reset=end, old=False, left=97)
+        check.usage(self.a, self.db, data, {"gemini": top}, ["claude"])
+        self.assertFalse(self.a.wrong, self.a.wrong)
+        self.assertTrue(self.a.missed)
+        account["windows"] = windows[:1]
+        check.usage(self.a, self.db, data, {}, ["claude"])
+        self.assertFalse(self.a.wrong)
+        account["windows"] = windows
+        top.update(left=98, reset=end+1)
+        check.usage(self.a, self.db, data, {"gemini": top}, ["claude"])
+        self.assertIn("bar percent", self.output())
+        self.assertIn("bar reset", self.output())
+
+    def test_partial_sample_does_not_refresh_a_spent_week(self):
+        self.store.cache_put("usage", NOW, {})
+        seen, end = NOW-1900, NOW+500
+        week = dict(label="7 days", used=100, reset=end, observedAt=seen, until=seen+1800)
+        data = dict(at=NOW, sources={}, limits={"codex": dict(at=NOW, windows=[week])})
+        top = dict(at=seen, reset=end, left=0, old=True)
+        check.usage(self.a, self.db, data, {"codex": top}, ["claude", "gemini"])
+        self.assertFalse(self.a.wrong, self.a.wrong)
+        top.update(at=NOW, old=False)
+        week.update(until=end)
+        check.usage(self.a, self.db, data, {"codex": top}, ["claude", "gemini"])
+        for issue in ("window 1 fresh", "bar reading time", "bar fresh"):
+            self.assertIn(issue, self.output())
+
+    def test_almost_spent_is_not_empty(self):
+        self.store.cache_put("usage", NOW, {})
+        window = dict(label="7 days", used=99.99, reset=NOW+50, until=NOW+50)
+        data = dict(at=NOW, sources={}, limits={"codex": dict(at=NOW, windows=[window])})
+        top = dict(at=NOW, reset=NOW+50, left=0.01, old=False)
+        check.usage(self.a, self.db, data, {"codex": top}, ["claude", "gemini"])
+        self.assertFalse(self.a.wrong, self.a.wrong)
+        top.update(left=0)
+        check.usage(self.a, self.db, data, {"codex": top}, ["claude", "gemini"])
+        self.assertIn("bar percent", self.output())
+
+    def test_quota_reset_during_request(self):
+        self.store.cache_put("usage", NOW, {})
+        account = dict(at=NOW-60, windows=[dict(label="week", reset=NOW+1, until=NOW+1, used=50)])
+        data = dict(at=NOW, now=NOW+3, sources={"codex": dict(at=NOW)}, limits={"codex": account})
+        top = dict(at=NOW-60, reset=NOW+1, old=True, left=50)
+        check.usage(self.a, self.db, data, {"codex": top}, ["claude", "gemini"])
+        self.assertFalse(self.a.wrong)
+        top["old"] = False
+        account["windows"][0]["until"] = NOW+600
+        check.usage(self.a, self.db, data, {"codex": top}, ["claude", "gemini"])
+        self.assertIn("window 1 fresh", self.output())
+
+    def test_day_ledger_and_collector_time_share_a_snapshot(self):
+        self.store.cache_put("usage", NOW, {})
+        data = dict(at=NOW, now=NOW, limits={}, periods={"24h": {"codex": {}}},
+                    sources={"codex": dict(at=NOW, samples=2)})
+        read = self.db.db
+
+        @contextmanager
+        def collect_after_read():
+            with read() as conn:
+                yield conn
+            if self.store.cache("usage")[0] == NOW:
+                with self.store.db(True) as writer:
+                    writer.execute("INSERT INTO usage_increments VALUES(?,'codex','demo',50)", (NOW+1,))
+                    writer.execute("UPDATE cache SET at=? WHERE name='usage'", (NOW+1,))
+
+        with patch.object(self.db, "db", collect_after_read):
+            check.usage(self.a, self.db, data, None, [])
+        self.assertEqual(self.store.cache("usage")[0], NOW+1)
+        self.assertFalse(self.a.wrong)
+
+    def test_day_ledger_includes_five_minute_slots(self):
+        self.store.cache_put("usage", NOW, {})
+        with self.store.db(True) as db:
+            db.executemany("INSERT INTO usage_increments(at,provider,project,amount) VALUES(?,'codex','demo',?)",
+                           [(NOW-86400+299, 101), (NOW-86400+300, 17), (NOW+31, 103)])
+            db.execute("INSERT INTO usage_slots(provider,project,at,model,fresh,cached,cache_write,output,calls) "
+                       "VALUES('claude','demo',?,'opus',1,2,3,4,1)", (NOW-86400,))
+            # A database from before Claude slots can still hold counter rows.
+            db.execute("INSERT INTO usage_increments VALUES(?,'claude','demo',100)", (NOW-500,))
+        day = {"codex": {"demo": 17}, "claude": {"demo": 10}}
+        data = dict(at=NOW, now=NOW, limits={}, periods={"24h": day},
+                    sources={k: dict(at=NOW, samples=2) for k in day})
+        check.usage(self.a, self.db, data, None, ["gemini"])
+        self.assertFalse(self.a.wrong)
+        for values in day.values():
+            values["demo"] += 1
+        check.usage(self.a, self.db, data, None, ["gemini"])
+        self.assertEqual(len(self.a.wrong), 2)
+
+    def test_context_counts_at_same_heartbeat(self):
+        live = dict(at=NOW, fresh=True, used=1234, size=200000)
+        self.store.cache_put("context/live/first", NOW, live)
+        pet = dict(at=NOW, targets=[dict(id="first", state="idle")])
+        for delta in (0, 1):
+            context = {"live": {"first": dict(live, used=1234+delta, size=200000+delta)}}
+            check.chats(self.a, pet, context, self.db, {"first": self.seat}, None, None, str)
+            self.assertEqual(len(self.a.wrong), 2*delta)
+
+    def test_task_totals_use_rolling_day_and_exclude_dropped(self):
+        rows = [dict(id=str(i), group=g, at=NOW-age) for i, (g, age) in enumerate(
+                [("done", 86399), ("done", 86400), ("dropped", 100), ("blocked", 1)])]
+        card = dict(self.card, counts=dict(working=0, done=2, blocked=1), total=3, today=1)
+        listed = dict(at=NOW, tasks=rows)
+        check.tasks(self.a, self.db, "host", card, listed, [], {}, [])
+        self.output(0)
+        card.update(today=2, total=4)
+        card["counts"]["blocked"] = 0
+        check.tasks(self.a, self.db, "host", card, listed, [], {}, [])
+        self.assertEqual(len(self.a.wrong), 3)
+
+    def test_helper_ended_between_samples(self):
+        with self.store.db(True) as db:
+            db.execute("INSERT INTO helpers(seat,ident,kind,title,started,ended) VALUES('first','one','a','',?,?)",
+                       (NOW-100, NOW-1))
+        found = dict(running=1, rows=[dict(ended=None, sign=NOW-3, since=NOW-100)])
+        page = dict(at=NOW-2, helpers={"first": found}, spaces=[])
+        check.helpers(self.a, self.db, {"first": self.seat}, page)
+        self.output(0)
+        found["running"] = 2
+        check.helpers(self.a, self.db, {"first": self.seat}, page)
+        self.assertIn("helper count", self.output())
+
+    def test_changed_claude_quota_after_page(self):
+        self.store.cache_put("usage", NOW-5, {})
+        self.store.cache_put("usage/claude", NOW+2, [])
+        account = dict(at=NOW-5, windows=[dict(label="week", used=50, reset=NOW+300, until=NOW+300)])
+        data = dict(at=NOW-5, now=NOW+1, sources={"claude": dict(at=NOW-5)}, limits={"claude": account})
+        top = dict(at=NOW-5, reset=NOW+300, old=False, left=50)
+        check.usage(self.a, self.db, data, {"claude": top}, ["codex", "gemini"])
+        self.assertFalse(self.a.wrong)
+        top["left"] = 70
+        check.usage(self.a, self.db, data, {"claude": top}, ["codex", "gemini"])
+        self.assertIn("bar percent", self.output())
+
+    def test_stopped_service_worker_and_new_job(self):
+        old = dict(key="21-10", ai="codex", model="gpt-6", effort="high")
+        self.card["crew"].update(total=1, rows=[old], ais={"codex": 1})
+        job = dict(space="first", unit="run-T2.service", task="T2", ai=None, changed=NOW-1)
+        check.workers(self.a, "first", self.card, NOW-5, {}, [], [job], False)
+        self.assertIn("present", self.output())
+        self.assertNotIn("run-T2.service workers", self.output())
+        job["changed"] = NOW-10
+        check.workers(self.a, "first", self.card, NOW-5, {}, [], [job], False)
+        self.assertIn("run-T2.service workers", self.output())
+
+    def test_completed_turn_after_sample(self):
+        row = dict(id="d"*24, provider="codex", sign=NOW-10, state="busy", since=None,
+                   level="fine", worked=100, compactions=0)
+        turn = dict(key=row["id"], space="first", sign=NOW-1, since=NOW-110, busy=False,
+                    ended=NOW-1, worked=109, cuts=0)
+        check.sessions(self.a, dict(at=NOW-10, sessions=[row]), self.db, [turn], {})
+        self.assertFalse(self.a.wrong)
+        check.sessions(self.a, dict(at=NOW, sessions=[row]), self.db, [turn], {})
+        self.assertIn("state shows busy", self.output())
+
+    def test_competing_thread_cannot_replace_exact_review(self):
+        turns = self.threads()
+        with closing(sqlite3.connect(self.home/".codex/state_5.sqlite")) as db, db:
+            db.execute("UPDATE threads SET name='First · codex:review · T400R' WHERE id=0")
+            db.execute("UPDATE threads SET name='First · codex:author · T400' WHERE id=1")
+        job = dict(space="first", unit="review-T400.service", task="T400R", ai=None)
+        check.links(self.home, {"first": self.seat}, [job], turns)
+        self.assertEqual(job["thread"], next(t["key"] for t in turns if t["cuts"]))
+        self.assertEqual(sum("unit" in t for t in turns), 1)
+
+    def test_partial_history_is_unknown_and_does_not_hide_busy_claims(self):
+        turn = dict(key="b"*24, space="first", since=NOW-300, worked=10, sign=NOW, busy=True, cuts=4)
+        row = dict(id=turn["key"], provider="codex", sign=NOW, state=None, since=None,
+                   worked=None, compactions=None, level=None)
+        check.sessions(self.a, dict(at=NOW, sessions=[row]), self.db, [turn], {})
+        self.assertFalse(self.a.wrong)
+        self.assertTrue(self.a.missed)
+        row.update(state="busy", worked=300)
+        check.sessions(self.a, dict(at=NOW, sessions=[row], codex_ok=False), self.db, [turn], {})
+        self.assertTrue(self.a.wrong)
+
+    def test_private_question_and_note_are_hidden(self):
+        with self.store.db(True) as db:
+            db.execute("INSERT INTO ask_notes(entry,seat,owner,about,text,said,at,actor) VALUES('1','first',1,?,?,?,?,'me')",
+                       (PRIVATE, PRIVATE, PRIVATE, NOW))
+        row, = self.db.rows("SELECT entry,about,text,said FROM ask_notes")
+        self.assertEqual(tuple(row), ("1", None, None, None))
+
+    def test_sample_ages_and_balance_errors(self):
+        dash = dict(at=NOW, hardware=dict(monitor={"latest": {"at": NOW}}, sensors=[dict(value=1, at=NOW)]),
+                    projects=[dict(state="live", state_at=NOW, proc_ok=True, activity_limit=600, size=dict(at=NOW))],
+                    queues=[dict(at=NOW)], services=[dict(at=NOW)])
+        cache = dict.fromkeys(("overview", "git", "load", "health/pass"), NOW)
+        cfg = dict(thresholds=dict(sensor_stale_seconds=60))
+        check.freshness(self.a, cfg, dash, cache)
+        self.output(0)
+        self.a.now += 28801
+        check.freshness(self.a, cfg, dash, cache)
+        self.assertEqual(len(self.a.wrong), 11)
+        self.store.cache_put("usage", NOW, {})
+        data = dict(at=NOW, sources={}, limits={}, balance=dict(at=NOW-3901, old=False))
+        self.a = check.Audit(NOW)
+        check.usage(self.a, self.db, data, {}, ["claude", "codex", "gemini"])
+        self.assertIn("Balance fresh", self.output())

@@ -9,21 +9,19 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections import Counter
 import hashlib
 import json
-import os
 import re
 import sqlite3
 import subprocess
 import sys
 import threading
 import time
-import urllib.error
 
-from hub import asks, machine, plugins, prompting, providers
+from hub import asks, machine, plugins, prompting
 from hub.names import RUN, SETTINGS
 from hub.store import Problem, require
 from hub.targets import TARGETS, shown as chats
 from . import deepseek
-from .english import HAN, MARK, MODELS, MONTHS, NAMES, ROOT, SPARE, TERMS, added, alone, as_is, coins, figures, indented, request, turned_round
+from .english import FENCE, HAN, INLINE_CODE, MARK, MODELS, MONTHS, NAMES, ROOT, SPARE, TERMS, added, alone, as_is, changed, claude_translation, coins, figures, indented, names, negatives, request, turned_round
 
 TEXTS, SIZE, PIECE, SHORT, BUNDLE, BRIEF = 40, 60000, 2500, 300, 25, 130  # Texts in one request, their characters, a part, what counts as a title, titles in one call, a summary.
 AHEAD, ROOM = 8, 8000  # One background round: as small as a request of shown.js, so visible pages never wait behind forty texts.
@@ -34,9 +32,11 @@ AGAIN, SOON = (600, 3600, 6*3600, 86400), 3600
 PATH = (r"(?<![\w/.<~])(?:~|\.\.?)?/(?:[\w@.-]+/)*[\w@.-]*[\w-]"
         r"|(?<![\w/.])(?=[\w@.-]+/(?:[\w@.-]+/|(?![\w@.-]))|(?:origin|src|docs|tests|bin|lib|tools)/|[\w@./-]*(?:\d|[._@-]\w))(?!\d+(?:\.\d+)?/[A-Za-z]+\b)(?:[\w@.-]+/)+(?:[\w@.-]*[\w-])?")
 # Out of the text before it leaves: blocks of code, `code`, the address of a link, addresses, paths, long marks such as a commit, and a [[1]] of its own.
-KEEP = re.compile(r"""```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)|`[^`\n]+`|(?<=\]\()[^)\s]+(?=\))|https?://[^\s<>)\]\u3000-\u9fff\uff00-\uffef]+|"""+PATH+r"""|\b(?=[0-9a-f]*\d)[0-9a-f]{7,64}\b|\[\[\d+\]\]""", re.S)
+KEEP = re.compile(FENCE.pattern+"|"+INLINE_CODE+r"""|(?<=\]\()(?:(?:[^()\s]|\([^()\s]*\))+|[^)\s]+)(?=\))|https?://[^\s<>)\]\u3000-\u9fff\uff00-\uffef]+|"""+PATH+r"""|\b(?=[0-9a-f]*\d)[0-9a-f]{7,64}\b|\[\[\d+\]\]""", re.S)
 WORDS, NUMBER = re.compile(r"[A-Za-z][a-z'’]+"), re.compile(r"\d+(?:[.,:]\d+)*")
 OURS = re.compile("|".join(re.escape(n) for n in sorted((*NAMES.split(", "), "Claude", "Opus", "Sonnet", "Haiku", "Codex", "Gemini", "Grok", "DeepSeek", "GitHub", "Tailscale"), key=len, reverse=True)))
+IDENTITY = re.compile(r"(?<![A-Za-z0-9_])(?:T[0-9]+|Claude|Codex|DeepSeek|Gemini|Grok)(?![A-Za-z0-9_])")
+LINK = re.compile(r"\[[^\[\]\n]+\]\((\[\[\d+\]\])\)")
 COUNTED = "zero one two three four five six seven eight nine ten eleven twelve".split()
 SIGNS = "\u96f6 \u4e00 \u4e8c|\u4e24 \u4e09 \u56db \u4e94 \u516d \u4e03 \u516b \u4e5d \u5341 \u5341\u4e00 \u5341\u4e8c".split()
 GAP = re.compile(r"(?<=[\uff0c\u3002\uff1a\uff1b\uff01\uff1f\u3001])(\*\*)? +(?=\S)")  # Chinese punctuation brings its own room. After a bold beginning the space of the English stays behind.
@@ -117,14 +117,7 @@ def by_deepseek(kind, text, wait, name):
 
 
 def by_claude(kind, text, wait=60):
-    line = [str(providers.place("claude")), "--print", "--model", SPARE, "--output-format", "json", "--tools", "", "--safe-mode", "--no-session-persistence", "--system-prompt", ASKS[kind]]
-    RUN.mkdir(mode=0o700, parents=True, exist_ok=True)
-    done = subprocess.run(line, input=text, capture_output=True, text=True, timeout=wait, cwd=RUN, check=True, env={**os.environ, "DISABLE_AUTOUPDATER": "1"}, **machine.QUIET)
-    answer = json.loads(done.stdout)
-    if answer.get("is_error") or answer.get("subtype") != "success":
-        raise ValueError("no answer")
-    used = answer.get("usage", {})
-    return answer["result"], (used.get("cache_read_input_tokens", 0), used.get("input_tokens", 0)+used.get("cache_creation_input_tokens", 0), used.get("output_tokens", 0))
+    return claude_translation(text, wait, ASKS[kind], RUN)
 
 
 def ways(private, best=False):
@@ -146,12 +139,16 @@ def shape(text):
 def lost(marked, answer):
     """Is a number gone or another one? \u4e09\u4e2a for 3 and 2.5 \u4e07 for 25,000 are the same number, and the number of a list item is only its shape."""
     marked, answer = (re.sub(r"^\s*\d{1,3}[.)\u3001](?!\d)", "", MARK.sub("", t), flags=re.M) for t in (marked, answer))
-    if strange(marked, answer) or coins(marked)[0]-coins(answer)[1]:
+    if negatives(marked) != negatives(answer) or strange(marked, answer) or coins(marked)[0]-coins(answer)[1]:
+        return True
+    own, found = figures(marked), figures(answer)
+    # The same digits alone cannot account for a multiplier such as "million".
+    values = {v for _, v in found}
+    if any(v is not None and v != float(n) and v not in values for n, v in own):
         return True
     gone = digits(marked)-digits(answer)
     if not gone:
         return False
-    own, found = figures(marked), figures(answer)
     for number, times in gone.items():
         if number.isdigit() and int(number) < len(SIGNS) and len(re.findall(SIGNS[int(number)], answer)) >= times:
             continue
@@ -186,16 +183,28 @@ def judged(kind, marked, answer):
     """None when it is no translation, else the text and whether nothing is missing in it."""
     answer = GAP.sub(lambda m: m[1] or "", answer.strip())
     wanted, found, size = Counter(MARK.findall(marked)), Counter(MARK.findall(answer)), len(HAN.findall(answer))
-    if set(found)-set(wanted) or not size:
+    if found-wanted or not size:
         return None
     if kind == "gist":  # It may leave out, but no number may be its own. "Nine checks" may become 9.
-        words = {str(n) for n, word in enumerate(COUNTED) if re.search(rf"\b{word}\b", marked, re.I)} | {str(n) for n, month in enumerate(MONTHS, 1) if re.search(rf"\b{month}", marked)}
-        bare = MARK.sub(" ", marked)
-        words |= {n for n, _ in figures(bare)} | set(re.findall(r"\d+", bare))
-        if strange(marked, answer) or any(n not in words and v not in {v for _, v in figures(bare)} for n, v in figures(answer)):
+        words = {n for n, word in enumerate(COUNTED) if re.search(rf"\b{word}\b", marked, re.I)} | {n for n, month in enumerate(MONTHS, 1) if re.search(rf"\b{month}", marked)}
+        bare, summary = (MARK.sub(" ", t) for t in (marked, answer))
+        # A summary may omit a loss, but cannot turn it into a gain.
+        def amounts(text):
+            negative = negatives(text)
+            positive = Counter(v if v is not None else n for n, v in figures(text))-negative
+            return positive, negative
+
+        own, losses = amounts(bare)
+        positive, minus = amounts(summary)
+        if strange(marked, answer) or minus-losses or set(positive)-set(own)-words:
             return None
         return re.sub("\uff1b$", "\u3002", " ".join(answer.split())), size <= BRIEF and "\n" not in answer
+    # A copied mark alone does not make the translated label a working link.
+    if LINK.findall(marked) != LINK.findall(answer) or set(IDENTITY.findall(marked)) != set(IDENTITY.findall(answer)):
+        return None
     if found != wanted or size < .4*len(WORDS.findall(MARK.sub("", marked))):
+        return None
+    if changed(answer, marked, False) or names(marked)-names(answer):
         return None
     return answer, not digits(marked)-digits(answer) and not lost(marked, answer) and doubted(marked, answer) == answer and (kind == "titles" or shape(marked) == shape(answer))
 
@@ -205,7 +214,7 @@ def pieces(text):
     found = []
     while len(text) > PIECE:
         cut = next((at for mark in ("\n\n", "\n", ". ", " ") if (at := text.rfind(mark, PIECE//3, PIECE)) > 0), PIECE)
-        while (at := text.rfind("[[", 0, cut)) > 0 and text.find("]]", at) >= cut:
+        if (at := text.rfind("[[", 0, cut+1)) > 0 and text.find("]]", at)+2 > cut:
             cut = at
         found.append((text[:cut], len(text[cut:])-len(text[cut:].lstrip())))
         gap = text[cut:][:found[-1][1]]
@@ -244,8 +253,8 @@ def one(kind, marked, private, count, best=False):
                     answer, used = way("shorter", good)
                 count(name, used)
                 good, clean = judged(kind, marked, answer) or (None, False)
-                clean = clean and len(HAN.findall(good)) <= BRIEF
-                good = good and min(flawed, good, key=len)
+                if good and not clean:
+                    good = min(flawed, good, key=len)
             if clean:
                 return good
             if good and (kind == "gist" or not lost(marked, good)):  # A list of another shape is still better than English.
@@ -284,7 +293,8 @@ def titles(texts, private, count, put=None):
     """Many short texts in one call. What comes back wrong is asked again on its own."""
     kept, lines = [], []
     for n, text in enumerate(texts, 1):
-        lines.append(f"{n} | "+KEEP.sub(lambda m: kept.append(m[0]) or f"[[{len(kept)-1}]]", " ".join(text.split())))
+        marked, _ = taken(text, kept)
+        lines.append(f"{n} | "+" ".join(marked.split()))
 
     def read(answer):
         for line in answer.splitlines():
@@ -422,7 +432,9 @@ def shown(store, about, kind, texts, patience=45):
             all(isinstance(t, str) for t in texts) and sum(map(len, texts)) <= SIZE)
     if as_is(about):
         return [None]*len(texts)
-    texts, whole, end = [t.strip() for t in texts], {}, time.monotonic()+patience
+    # Leading code indentation must survive until taken() has hidden the code.
+    texts = [t.rstrip() if re.match(r"^(?:\s*\n)?(?: {4}| {0,3}\t)", t) else t.strip() for t in texts]
+    whole, end = {}, time.monotonic()+patience
     if kind == "text" and (some := cards(store, about, texts)):
         groups = {}
         for seat, one in some:
@@ -477,7 +489,7 @@ def made(store, about, kind, texts, patience):
                         times = row["times"] if row else 0
                         wait = AGAIN[min(times, len(AGAIN)-1)]
                         db.execute("INSERT OR REPLACE INTO shown_failed(digest,asked,times,until) VALUES(?,?,?,?)",
-                                   (mine[text], ASKED, times+1, now+(min(wait, SOON) if words is None else wait)))
+                                   (mine[text], ASKED, times+1, time.time()+(min(wait, SOON) if words is None else wait)))
                 with lock:
                     for text, _ in rows:
                         m = mine[text]
@@ -503,22 +515,31 @@ def made(store, about, kind, texts, patience):
 
 
 def ahead(store, now=None):
-    """What the owner will look at next is translated before they do: new answers of the controllers, questions and reports. One round, called every few seconds."""
+    """What the owner will look at next is translated before they do: new chat answers, questions and reports. One round, called every few seconds."""
     if not plugins.language(store, "shown"):
         return
     now = now or time.time()
-    seats = [t.id for t in TARGETS.values() if t.kind == "controller" and not as_is(t.id)]
     wanted = {}
     with store.db() as db:
+        # Every controller, and the agents to whom the owner has written in the last days.
+        seats, agents = [], []
+        for target in TARGETS.values():
+            if not as_is(target.id):
+                (seats if target.kind == "controller" else agents).append(target.id)
+        if agents:
+            # One indexed lookup per agent in one statement, even with years of owner messages.
+            seats.extend(r[0] for r in db.execute(f"""WITH agents(id) AS (VALUES {','.join(['(?)']*len(agents))})
+                SELECT id FROM agents WHERE EXISTS (SELECT 1 FROM seat_messages AS m
+                WHERE m.seat=agents.id AND m.at>? AND m.role='owner' AND m.author IS NULL)""", (*agents, now-3*86400)))
         # Only the last hour: what is older is translated when somebody opens it.
         for r in db.execute(f"SELECT seat,text FROM seat_messages WHERE role='agent' AND at>? AND seat IN ({','.join('?'*len(seats))}) ORDER BY at DESC LIMIT 60", (now-3600, *seats)):
             wanted.setdefault((r["seat"], "text"), []).append(r["text"])
-        for r in db.execute("SELECT * FROM asks WHERE at>? ORDER BY id DESC LIMIT 20", (now-3600,)):
+        for r in db.execute("SELECT * FROM asks INDEXED BY asks_at WHERE at>? ORDER BY id DESC LIMIT 20", (now-3600,)):
             wanted.setdefault((r["seat"], "text"), []).extend((r["question"], *json.loads(r["options"]), r["why"], r["meanwhile"], r["waits"], r["costs"]))
-        mornings = {r[0] for r in db.execute("SELECT report FROM morning_days WHERE report IS NOT NULL")}
         from hub.morning import rows
-        for r in db.execute("SELECT id,space,title,summary FROM reports WHERE at>? ORDER BY id DESC LIMIT 20", (now-3600,)):
-            if r["id"] in mornings:  # Line by line, each for the project whose AI wrote it.
+        for r in db.execute("SELECT id,space,title,summary,EXISTS(SELECT 1 FROM morning_days WHERE report=reports.id) AS morning "
+                            "FROM reports INDEXED BY reports_at WHERE at>? ORDER BY id DESC LIMIT 20", (now-3600,)):
+            if r["morning"]:  # Line by line, each for the project whose AI wrote it.
                 for row in rows(r["summary"], db):
                     if row.get("space") and row["kind"] != "name":
                         wanted.setdefault((row.get("seat") or row["space"], "text"), []).append(row["words"])

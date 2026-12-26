@@ -74,11 +74,17 @@ export function startHelper({targets,name,portrait,wears,tap,pick,turn:change,re
   // at is where the owner left her, as shares of the screen. chats: on, off, or empty for the usual choice.
   // feel is one of the LEVELS of touch.js.
   const mine={on:!DESKTOP,size:110,at:null,chats:"",walks:true,feel:"lively",sound:false,cast:{}};
-  try{
-    const saved=JSON.parse(localStorage.getItem(KEY));
-    for(const key of Object.keys(mine))if(saved?.[key]!=null&&typeof saved[key]===typeof mine[key])mine[key]=saved[key];
-  }catch{/* Private window or a damaged value: start from the default. */}
-  const keep=()=>{try{localStorage.setItem(KEY,JSON.stringify(mine));}catch{/* This page still remembers. */}};
+  function saved(){
+    try{return JSON.parse(localStorage.getItem(KEY))||{};}catch{return {};}
+  }
+  const initial=saved();
+  for(const key of Object.keys(mine))if(initial[key]!=null&&typeof initial[key]===typeof mine[key])mine[key]=initial[key];
+  // Another tab may have changed a different setting or another chat's character.
+  function keep(key,id){
+    const next={...saved()};
+    next[key]=key==="cast"?{...next.cast,[id]:mine.cast[id]}:mine[key];
+    try{localStorage.setItem(KEY,JSON.stringify(next));}catch{/* This page still remembers. */}
+  }
   // A session that a project connects itself wears the face of its model, unless the owner chose another. So does a chat for
   // whose AI the owner chose a face.
   const who=id=>{
@@ -256,7 +262,7 @@ export function startHelper({targets,name,portrait,wears,tap,pick,turn:change,re
     if(!found)return;
     const {girl:{w,h}}=measure(),{l,t,r,b}=area();
     mine.at={x:within((found.x-l)/Math.max(1,r-l-w),0,1),y:within((found.y-t)/Math.max(1,b-t-h),0,1)};
-    keep();
+    keep("at");
   }
   // A short walk to one side and back, while nobody needs the page. She never crosses text or pictures.
   function blank(l,t,r,b){
@@ -467,7 +473,7 @@ export function startHelper({targets,name,portrait,wears,tap,pick,turn:change,re
     move("stretch");wave();say(any(LINES.back));
   },{passive:true,capture:true});
   // The last choice counts: a new face for a chat also ends a character that was set here before.
-  document.addEventListener("face",({detail:id})=>{const {[id]:_,...rest}=mine.cast;mine.cast=rest;keep();paint();
+  document.addEventListener("face",({detail:id})=>{const {[id]:_,...rest}=mine.cast;mine.cast=rest;keep("cast",id);paint();
     for(const field of document.querySelectorAll("#helperSettings [data-cast]"))field.value=who(field.dataset.cast);
   });
   addEventListener("input",()=>{if(chats.held()&&covers())resized();},true);
@@ -502,15 +508,15 @@ export function startHelper({targets,name,portrait,wears,tap,pick,turn:change,re
         <small>${tr`This only changes her looks. Which model answers is shown in the chat.`}</small>`;
       const [on,chats,walks,sound,size]=box.querySelectorAll("input"),[feel,...picks]=box.querySelectorAll("select");
       const sync=()=>{on.checked=mine.on;chats.checked=chatty();walks.checked=mine.walks;sound.checked=mine.sound;size.value=mine.size;for(const field of [chats,walks,feel,sound,size,...picks])field.disabled=!mine.on;};
-      feel.onchange=()=>{mine.feel=feel.value;keep();};
-      sound.onchange=()=>{mine.sound=sound.checked;keep();if(mine.sound)tick();};
-      for(const field of picks)field.onchange=()=>{mine.cast={...mine.cast,[field.dataset.cast]:field.value};keep();paint();};
-      on.onchange=()=>{mine.on=on.checked;keep();sync();paint();switched();};
-      chats.onchange=()=>{mine.chats=chats.checked?"on":"off";keep();switched();};
-      walks.onchange=()=>{mine.walks=walks.checked;keep();if(!mine.walks)stop();};
+      feel.onchange=()=>{mine.feel=feel.value;keep("feel");};
+      sound.onchange=()=>{mine.sound=sound.checked;keep("sound");if(mine.sound)tick();};
+      for(const field of picks)field.onchange=()=>{mine.cast={...mine.cast,[field.dataset.cast]:field.value};keep("cast",field.dataset.cast);paint();};
+      on.onchange=()=>{mine.on=on.checked;keep("on");sync();paint();switched();};
+      chats.onchange=()=>{mine.chats=chats.checked?"on":"off";keep("chats");switched();};
+      walks.onchange=()=>{mine.walks=walks.checked;keep("walks");if(!mine.walks)stop();};
       acting.listed("walk").then(some=>{walks.parentElement.hidden=!some;});
       size.oninput=()=>{mine.size=Number(size.value);paint();};
-      size.onchange=keep;
+      size.onchange=()=>keep("size");
       sync();
       return box;
     }};

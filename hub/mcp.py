@@ -73,8 +73,12 @@ def heard(store, seat, event, now):
 def running(store, space, path):
     """The Claude chats of the Hub for this project that have said it."""
     found = []
-    for target in targets.shown():
-        if space in (target.id, target.parent) and not target.ai and str(targets.TARGETS[space].folder) == path:
+    shown = targets.shown()
+    workspace = targets.TARGETS.get(space)
+    if not workspace or str(workspace.folder) != path:
+        return found
+    for target in shown:
+        if space in (target.id, target.parent) and not target.ai:
             at, rows = store.cache("mcp/"+target.id)
             if rows is not None:
                 found.append({"title": target.title, "controller": target.kind == "controller", "at": at, "servers": rows})

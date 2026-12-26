@@ -213,7 +213,7 @@ class ProjectGitTests(unittest.TestCase):
     def test_brief_page_omits_empty_subject_cleanly(self):
         with tempfile.TemporaryDirectory() as folder:
             base = Path(folder)
-            for name in ("brief.js", "lang.js", "chinese.js", "ui.js"):
+            for name in ("clock.js", "brief.js", "lang.js", "chinese.js", "ui.js"):
                 shutil.copy(STATIC/name, base/name)
             (base/"package.json").write_text('{"type":"module"}')
             (base/"targets.js").write_text("export const targets=[]; export const providers=[];")
@@ -222,7 +222,7 @@ class ProjectGitTests(unittest.TestCase):
             (base/"shown.js").write_text("export const toRead=t=>t;")
             (base/"check.mjs").write_text(
                 'const [lang, subject] = [process.argv[2], JSON.parse(process.argv[3])];\n'
-                'globalThis.AbortSignal = {};\n'
+                'globalThis.AbortSignal = {timeout: ()=>undefined};\n'
                 'globalThis.NodeFilter = {SHOW_TEXT: 4};\n'
                 'globalThis.document = {documentElement: {lang, classList: {remove(){}}}, body: {querySelectorAll: ()=>[]}, '
                 'createTreeWalker: ()=>({nextNode: ()=>null}), createElement: ()=>({className: "", innerHTML: "", querySelector: ()=>null, addEventListener(){}})};\n'

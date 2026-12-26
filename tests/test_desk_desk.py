@@ -15,7 +15,7 @@ import uuid
 
 from controller import desk, seat, stand_in
 from hub import machine, engines, shifts, todos
-from hub.store import Store
+from empty_db import fresh_store
 
 
 class FakeChild:
@@ -51,12 +51,58 @@ class FakeChild:
 class DeskTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.store = Store(self.tmp/"hub.sqlite3")
+        self.store = fresh_store(self.tmp/"hub.sqlite3")
         self.pin = self.tmp/"seat/session"
         self.projects = self.tmp/"claude-projects"
         self.enterContext(patch.object(seat, "pin", return_value=self.pin))
         self.enterContext(patch.object(desk, "folder", return_value=self.projects))
         self.enterContext(patch.object(seat, "LOCKS", self.tmp/"locks"))
+
+    def test_quiet_seat_resumes_after_first_delivery(self):
+        d = desk.Desk("host", self.store)
+        sid, _ = d.session()
+        self.projects.mkdir()
+        (self.projects/(sid+".jsonl")).touch()
+        self.pin.with_name("quiet").touch()
+        number = d.log.add("owner", "Hello")
+        self.assertFalse(d.spoken())
+        d.log.arrived(number)
+        self.assertEqual(d.session(), (sid, True))
+
+    def test_old_desk_cannot_post_after_a_change_of_duty(self):
+        d = desk.Desk("host", shifts.Seated(self.store.path, "host"))
+        with self.store.db(True) as db:
+            shifts.begin(db, "host", "codex", "owner", "owner", now=20)
+        with patch.object(desk.hook, "spool", return_value=None):
+            d.tell("Before", at=19)
+            d.tell("After", at=20)
+        self.assertEqual([r["text"] for r in d.log.rows("1", (), "ASC", 3)], ["Before"])
+
+    def test_two_parts_keep_the_first_as_progress(self):
+        d = desk.Desk("host", self.store)
+        with patch.object(d, "tell") as tell:
+            d.heed("Checking")
+            d.heed("Done")
+            d.handle({"type": "result"})
+        self.assertEqual([call.args for call in tell.call_args_list], [("Checking", False), ("Done", True)])
+
+    def test_stop_spares_the_next_unacknowledged_message(self):
+        d = desk.Desk("host", self.store)
+        first, second = (d.log.add("owner", text) for text in ("First", "Next"))
+        d.heard, d.waiting = [first], {"next": second}
+        d.missed(halted=True)
+        self.assertEqual(d.waiting, {"next": second})
+        self.assertEqual(d.log.waiting(), second)
+
+    def test_drain_ignores_eof_from_an_older_process(self):
+        d = desk.Desk("host", self.store)
+        d.child = FakeChild()
+        d.events.put((object(), None))
+        d.events.put((d.child, {"type": "result"}))
+        d.events.put((d.child, None))
+        with patch.object(d, "handle") as handle:
+            d.drain()
+        handle.assert_called_once_with({"type": "result"})
 
     def test_leave_skips_drain_wait_when_unstarted_or_eof_already_seen(self):
         def missing(*args, **kwargs):
@@ -591,7 +637,7 @@ class DeskTests(unittest.TestCase):
                 self.assertIsNone(db.execute("SELECT delivered FROM seat_messages WHERE id=?", (msg_id,)).fetchone()["delivered"])
 
             # If a second message was queued while the first turn was running, only the stopped turn's message is dropped.
-            store2 = Store(self.tmp/"hub2.sqlite3")
+            store2 = fresh_store(self.tmp/"hub2.sqlite3")
             d2 = desk.Desk("host", store2)
             d2.sid = str(uuid.uuid4())
             d2.prepare()
@@ -611,7 +657,7 @@ class DeskTests(unittest.TestCase):
     def test_undelivered_return_handover_retries_and_precedes_later_messages(self):
         def make_return(name):
             path = self.tmp/name
-            base = Store(path)
+            base = fresh_store(path)
             with base.db(True) as db:
                 s1 = shifts.begin(db, "host", "codex", "owner", "me", now=1000.0)
                 db.execute("UPDATE shifts SET state='on',began=1010.0,told=1010.0 WHERE id=?", (s1,))
@@ -823,7 +869,7 @@ class DeskTests(unittest.TestCase):
             self.assertEqual(list(d.waiting.values()), [m3])
 
             # Stopping FIRST while undelivered restores self.first, cancels the stopped owner message, and resends FIRST for the next one.
-            store2 = Store(self.tmp/"quiet2.sqlite3")
+            store2 = fresh_store(self.tmp/"quiet2.sqlite3")
             d2 = desk.Desk("host", store2, spawn=lambda *a, **kw: FakeChild())
             with patch.object(d2, "read"):
                 d2.start()
@@ -856,7 +902,7 @@ class DeskTests(unittest.TestCase):
 
     def test_busy_db_during_return_handover_does_not_deadlock(self):
         path = self.tmp/"shift_busy_db.sqlite3"
-        base = Store(path)
+        base = fresh_store(path)
         with base.db(True) as db:
             s1 = shifts.begin(db, "host", "codex", "owner", "me", now=1000.0)
             db.execute("UPDATE shifts SET state='on',began=1010.0,told=1010.0 WHERE id=?", (s1,))
@@ -993,7 +1039,7 @@ class DeskTests(unittest.TestCase):
             self.assertFalse(d.halted)
 
             # Case B: SILENT timeout clears busy and discards stale Stop before claiming the next message.
-            store2 = Store(self.tmp/"silent_stop.sqlite3")
+            store2 = fresh_store(self.tmp/"silent_stop.sqlite3")
             d2 = desk.Desk("host", store2)
             d2.sid = str(uuid.uuid4())
             d2.prepare()

@@ -15,6 +15,7 @@ from controller import gateway, hook, seat
 from hub import alignment, asks, crew, dashboard, machine, helpers, overview, plugins, prompting, reports, server, targets, todos, usage
 from hub.config import load_config
 from hub.store import Problem, Store
+from empty_db import fresh
 from page_words import page_words
 
 STATIC = Path(server.__file__).parent/"static"
@@ -40,7 +41,7 @@ class MemorySocket:
 class TracedStore(Store):
     def __init__(self, path):
         self.sql = []
-        super().__init__(path)
+        super().__init__(fresh(path))
 
     @contextmanager
     def db(self, write=False):
@@ -63,6 +64,8 @@ def run_node(files, entry):
         # The day-change test supplies its own date formats.
         if "lang.js" in files and not ("timeline.js" in files and "pieces.js" not in files):
             page_words(root)
+        else:
+            shutil.copy(STATIC/"clock.js", root)
         (root/"run.mjs").write_text(entry)
         done = subprocess.run([NODE, "run.mjs"], cwd=root, capture_output=True, text=True, timeout=30)
         if done.returncode != 0:
@@ -180,7 +183,7 @@ class WatchTests(unittest.TestCase):
             "lang.js": 'export const english=true, say=x=>String(x??""), tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b);',
             "ui.js": "export const api=async()=>({});",
             "rules.js": 'export const agentFor=()=>"Claude", linkFor=()=>undefined, observeSession=()=>{}, paintSessions=()=>{}, standingIn=()=>false;',
-            "timeline.js": "export const stats={pages:0,live:0,clears:0}; export function timeline(){return {page(){stats.pages++;},live(){stats.live++;},working(b){stats.busy=b;},began(){},accepted(){},clear(){stats.clears++;},scroll(){},nearEnd:()=>true,rename(){}};}",
+            "timeline.js": "export const stats={pages:0,live:0,clears:0}; export function timeline(){return {page(){stats.pages++;},live(event){stats.live++;if(event.messages)stats.batch=event.messages.map(m=>m.id);},working(b){stats.busy=b;},began(){},accepted(){},clear(){stats.clears++;},scroll(){},nearEnd:()=>true,rename(){}};}",
             "dictation.js": "export const dictation=()=>({current:()=>false,listening:()=>false,start(){},stop(){}});",
             "prompts.js": 'export const tongue=()=>({turned(){},wanted(){},words:()=>"",said:()=>"",ready:async()=>{},kept:{pairs:[]}}), unturned=x=>x;',
             "media.js": 'export const attachment=()=>{}, preview=()=>{}, picker=()=>({update(){},has:()=>false,undecided:()=>false,loading:()=>false,pending:()=>false,settled:async()=>false,whole:()=>true,values:()=>[],files:()=>[],references:()=>[],list:()=>[],look:()=>"",accepted(){},forget(){}});',
@@ -198,7 +201,7 @@ class WatchTests(unittest.TestCase):
               export function setWatch(fn){nextWatch=fn;}
               export async function stream(route,options){
                 const body=JSON.parse(options.body);
-                watches.push(body);
+                watches.push({...body,signal:options.signal});
                 const lines=nextWatch(body);
                 return new Response(new ReadableStream({
                   start(c){
@@ -253,6 +256,7 @@ class WatchTests(unittest.TestCase):
             if(watches.length===3)return [{state:"idle",syncedAt:4000},
               {turn:"m12",message:{id:"12",role:"owner",text:"next",at:3000,step:"seen"}},
               {turn:"m13",message:{id:"13",role:"agent",text:"done",at:3100,final:true}}];
+            if(watches.length===4)return [{activeTurn:"run",catchup:[{id:"a"},{id:"b"}]},{error:"offline"}];
             return [{state:"active",syncedAt:5000}];
           });
           const {startChats,chat}=await import("./chat.js");
@@ -269,15 +273,18 @@ class WatchTests(unittest.TestCase):
           hideShow();
           await wait(()=>watches.length===3&&stats.live===4);
           hideShow();
-          await wait(()=>watches.length===4);
+          await wait(()=>watches.length===4&&stats.batch);
+          const released=watches[3].signal.aborted;
           boot="boot2";
           hideShow();
           await wait(()=>watches.length===5&&stats.busy);
           for(const fn of winListeners.offline)fn();
-          console.log(JSON.stringify({busyOffline:stats.busy,beforeHistory,historyCalls,clears:stats.clears,watches:watches.map(({mode,since})=>({mode,since:since??null}))}));
+          console.log(JSON.stringify({released,batch:stats.batch,busyOffline:stats.busy,beforeHistory,historyCalls,clears:stats.clears,watches:watches.map(({mode,since})=>({mode,since:since??null}))}));
           process.exit(0);
         """
         out = run_node(stubs, entry)
+        self.assertTrue(out["released"])
+        self.assertEqual(out["batch"], ["a","b"])
         self.assertFalse(out["busyOffline"])
         self.assertEqual(out["beforeHistory"], 0)
         self.assertEqual(out["historyCalls"], 1)
@@ -503,16 +510,41 @@ class WatchTests(unittest.TestCase):
           for(let i=0;i<10;i++)await new Promise(r=>setImmediate(r));
           const pagesAfterStale=stats.pages;
           const retryScheduled=[...timers.values()].some(t=>t.ms===5000);
+          // The last pending history stalls. Its retry falls due in a different chat.
+          const fire=ms=>{for(const [id,t] of [...timers])if(t.ms===ms){timers.delete(id);t.fn();}};
+          const stalled=history.alpha;
+          fire(30000);
+          const timedOut=stalled.signal.aborted;
+          stalled.resolve(new Response("",{status:503}));
+          await wait(()=>[...timers.values()].some(t=>t.ms===5000));
+          panels[1].isConnected=false;
+          fire(5000);
+          const retriedAway=history.alpha!==stalled;
+          panels[1].isConnected=true;chat("alpha");
+          await wait(()=>history.alpha!==stalled);
+          // A clean end before the first page must not strand a visible chat.
+          const empty=history.alpha;
+          empty.resolve(new Response(""));
+          for(let i=0;i<10;i++)await new Promise(r=>setImmediate(r));
+          fire(5000);
+          const retriedEmpty=history.alpha!==empty;
           // 2) Visibility hide calls disconnect(), which must abort alpha's in-flight loadLatest(); weather reconnect must still send since:"10".
           document.hidden=true; for(const fn of docListeners.visibilitychange||[])fn();
           const abortedOnDisconnect=history.alpha.signal?.aborted===true;
           document.hidden=false; for(const fn of docListeners.visibilitychange||[])fn();
           await wait(()=>watches.filter(w=>w.target==="weather"&&w.mode==="visible").length===2);
           const weatherWatches=watches.filter(w=>w.target==="weather").map(({mode,since})=>({mode,since:since??null}));
-          console.log(JSON.stringify({abortedOnRollover,abortedOnDisconnect,pagesAfterStale,retryScheduled,weatherWatches}));
+          const earlier=panels[0].querySelector("#earlier");
+          const more=earlier.onclick(),bounded=!!history.weather.signal;
+          history.weather.resolve(new Response("",{status:503}));
+          await more;
+          console.log(JSON.stringify({retriedEmpty,bounded,timedOut,retriedAway,abortedOnRollover,abortedOnDisconnect,pagesAfterStale,retryScheduled,weatherWatches}));
           process.exit(0);
         """
         out = run_node(stubs, entry)
+        self.assertTrue(out["retriedEmpty"])
+        self.assertTrue(out["bounded"])
+        self.assertEqual([out["timedOut"],out["retriedAway"]], [True,False])
         self.assertTrue(out["abortedOnRollover"])
         self.assertTrue(out["abortedOnDisconnect"])
         self.assertEqual(out["pagesAfterStale"], 1)
@@ -526,8 +558,134 @@ class WatchTests(unittest.TestCase):
 
 @unittest.skipUnless(NODE, "needs node")
 class IdleAndTimerJsTests(unittest.TestCase):
+    def test_turning_a_screen_with_one_wallpaper_shape(self):
+        out = run_node({
+            "backgrounds.js": STATIC/"backgrounds.js", "lang.js": STATIC/"lang.js",
+            "ui.js": "export const esc=String;",
+            "motion.js": "export const moving=()=>{},allowed=()=>true;",
+            "phone.js": "export const askFilms=()=>{},onSun=()=>{},small=()=>false,sunny=()=>false,wantsFilms=()=>false;",
+            "glass.js": "export const through=()=>({strong:1,share:()=>1});",
+            "look.js": """
+              export const usual={},save=()=>{},startLook=async()=>{},onLook=()=>{};
+              export const index={pictures:[{id:"sky",l:{x:50,y:50,ratio:2}}],defaults:{pixel:"sky"}};
+              export const look={gone:{},picks:{},rooms:{},shine:100,open:80};
+            """,
+        }, """
+          let resize;
+          globalThis.innerWidth=1440;
+          const style={setProperty(){},removeProperty(){}};
+          const wall={style,dataset:{},classList:{add(){},remove(){}},appendChild:x=>x};
+          globalThis.document={documentElement:{lang:"en",style},querySelector:()=>wall,
+            createElement:()=>({getBoundingClientRect:()=>({height:20}),remove(){}}),addEventListener(){}};
+          globalThis.getComputedStyle=()=>({fontSize:"16px",getPropertyValue:()=>"16px",
+            backgroundSize:"1440px 720px",backgroundPosition:"0px 0px"});
+          globalThis.Image=class{async decode(){}};
+          globalThis.matchMedia=()=>({matches:innerWidth<800});
+          globalThis.addEventListener=(k,f)=>{if(k==="resize")resize=f;};
+          globalThis.setInterval=()=>0;
+          globalThis.setTimeout=f=>f();
+          const {background,startBackgrounds}=await import("./backgrounds.js");
+          startBackgrounds(["pixel"]);background("pixel");
+          await new Promise(r=>setImmediate(r));
+          const modes=[wall.dataset.art];
+          for(const width of [390,1440]){globalThis.innerWidth=width;resize();modes.push(wall.dataset.art);}
+          console.log(JSON.stringify(modes));
+        """)
+        self.assertEqual(out, ["full", "top", "full"])
+
+    def test_scene_callbacks_and_slow_frames_belong_to_one_wallpaper(self):
+        out = run_node({
+            "motion.js": STATIC/"motion.js",
+            "phone.js": "export const quiet=Promise.resolve(),sparing=()=>false,onFilms=()=>{};",
+            "scenes.js": """
+              export const live=(box,scene,events)=>{
+                history.push(events);
+                let n=0;
+                return {play(){},stop(){},frames:()=>[++n,n]};
+              };
+              export const films=live;
+            """,
+        }, """
+          globalThis.history=[];
+          let beat,visible=false;
+          globalThis.setInterval=f=>beat=f;
+          globalThis.MutationObserver=class{observe(){}};
+          globalThis.matchMedia=()=>({matches:false,addEventListener(){}});
+          const wall={prepend(){},classList:{add(){visible=true;},remove(){visible=false;}}};
+          globalThis.document={querySelector:s=>s==="#wall"?wall:null,
+            createElement:()=>({setAttribute(){},remove(){}}),addEventListener(){}};
+          const {moving}=await import("./motion.js");
+          moving({file:"/one.js"});beat();beat();
+          moving({file:"/two.js"});
+          history[0].shown();
+          const states=[visible];
+          history[1].shown();history[0].failed();states.push(visible);
+          for(let i=0;i<3;i++){beat();states.push(visible);}
+          console.log(JSON.stringify(states));
+        """)
+        self.assertEqual(out, [False, True, True, True, False])
+
+    def test_glass_checks_the_bright_top_edge_and_partial_cells(self):
+        out = run_node({"glass.js": STATIC/"glass.js"}, """
+          globalThis.innerWidth=17;globalThis.innerHeight=160;
+          globalThis.document={documentElement:{dataset:{}},createElement:()=>({getContext:()=>({
+            drawImage(){},getImageData(w0,h0,w,h){
+              const data=new Uint8ClampedArray(w*h*4);
+              data.fill(255,0,4*w);
+              return {data};
+            }
+          })})};
+          globalThis.setInterval=()=>0;
+          const {through}=await import("./glass.js");
+          const {strong,share}=through({},17,160,0,0,true);
+          const edge=share({from:16,limit:.08,tint:[0,0,0]});
+          console.log(JSON.stringify([strong.toFixed(2),edge.toFixed(2)]));
+        """)
+        self.assertEqual(out, ["0.58", "0.53"])
+
+    def test_live_scene_releases_after_a_minute_out_of_sight(self):
+        out = run_node({
+            "motion.js": STATIC/"motion.js",
+            "phone.js": "export const quiet=Promise.resolve(),sparing=()=>false,onFilms=()=>{};",
+            "scenes.js": """
+              export const live=()=>{starts++;return {play(){},pause(){},stop(){stops++;}};};
+              export const films=live;
+            """,
+        }, """
+          let visibility,covered=false;
+          globalThis.starts=globalThis.stops=0;
+          globalThis.matchMedia=()=>({matches:false,addEventListener(){}});
+          globalThis.MutationObserver=class{observe(){}};
+          globalThis.setInterval=()=>1;
+          const waits=new Map();let id=0;
+          globalThis.setTimeout=(f,ms)=>{waits.set(++id,[f,ms]);return id;};globalThis.clearTimeout=n=>waits.delete(n);
+          const pass=()=>{const own=[...waits.values()];waits.clear();own.forEach(([f])=>f());return own.map(w=>w[1]);};
+          const wall={prepend(){},classList:{remove(){}}};
+          globalThis.document={querySelector:s=>s==="#wall"?wall:covered,
+            createElement:()=>({setAttribute(){},remove(){}}),addEventListener:(k,f)=>visibility=f};
+          const {moving}=await import("./motion.js");
+          moving({file:"/scene.js"});
+          covered=true;visibility();covered=false;visibility();
+          const counts=[starts-stops,starts];
+          // A short look elsewhere starts nothing anew.
+          document.hidden=true;visibility();document.hidden=false;visibility();counts.push(pass().length,starts);
+          document.hidden=true;visibility();visibility();counts.push(starts-stops,...pass(),starts-stops);
+          document.hidden=false;visibility();visibility();counts.push(starts,stops);
+          moving(null);counts.push(starts-stops);
+          console.log(JSON.stringify(counts));
+        """)
+        self.assertEqual(out, [1,1,0,1,1,60000,0,2,1,0])
+
+    def test_chat_start_skips_host_tools(self):
+        initial = server.modules("chat-start")
+        self.assertIn("chat.js", initial)
+        for name in ("ultra-host.js", "usage.js", "files.js", "plan.js"):
+            self.assertIn("/"+name, server.ASSETS)
+            self.assertNotIn(name, initial)
+
     def test_live_lane_cannot_mask_one_silent_chat(self):
         out = run_node({"lane.js": STATIC/"lane.js"}, r"""
+          globalThis.setInterval=()=>0;
           const timers=new Map();
           globalThis.setTimeout=(fn,ms)=>{const id=()=>fn();timers.set(id,ms);return id;};
           globalThis.clearTimeout=fn=>timers.delete(fn);
@@ -544,7 +702,8 @@ class IdleAndTimerJsTests(unittest.TestCase):
           let lost=false;
           watch().catch(()=>lost=true);
           const second=watch();
-          while(opened<2)await new Promise(r=>setImmediate(r));
+          await new Promise(r=>setImmediate(r));
+          if(opened!==2)throw Error("Both watches must start");
           const waiting=[...timers.keys()];
           write('{"id":2,"status":200}');
           write('{"id":2,"data":"alive"}');
@@ -589,7 +748,7 @@ class IdleAndTimerJsTests(unittest.TestCase):
     def test_rules_observe_session_suppresses_unchanged_heartbeats(self):
         stubs = {
             "rules.js": STATIC/"rules.js",
-            "lang.js": 'export const formats={clock:{format:()=>""},time:{format:()=>""},day:{format:()=>""}}, many=(n,a,b)=>n===1?a:b, number={format:String}, say=x=>String(x??""), tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b);',
+            "lang.js": 'export const roundPercent=(n,d=0)=>n.toFixed(d),formats={clock:{format:()=>""},time:{format:()=>""},day:{format:()=>""}}, many=(n,a,b)=>n===1?a:b, number={format:String}, say=x=>String(x??""), tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b);',
             "ui.js": 'export const age=()=>"0 s ago", api=async()=>({}), esc=String, opt=()=>"", when=()=>"", notice=()=>{};',
             "drafts.js": "export const formDraft=()=>({found:false,sent(){}});",
             "targets.js": 'export const providers=[{id:"claude",maker:"claude",name:"Claude"}], targets=[{id:"host",kind:"controller",name:"Host"}];',
@@ -612,9 +771,21 @@ class IdleAndTimerJsTests(unittest.TestCase):
           observeSession("host",{state:"idle",contextStats:{...stats,lastInput:2000}});
           const afterStats=[work,paints];
           observeSession("host",{state:"active",turnStartedAt:now/1000});
-          console.log(JSON.stringify({first,afterIdle,stillFresh,afterStats,afterActive:[work,paints]}));
+          const {newSession}=await import("./rules.js");
+          const active={first,afterIdle,stillFresh,afterStats,afterActive:[work,paints]};
+          const badges=[31000,30000,-86400000].map(delta=>{
+            observeSession("host",{newSince:now+delta});
+            return Boolean(newSession("host"));
+          });
+          observeSession("host",{state:"idle"});
+          if(controllerStatus("host").started)throw Error("idle still has a start");
+          const before=work;
+          observeSession("host",{duty:{holder:"codex"}});
+          if(work!==before+1)throw Error("missed duty change");
+          console.log(JSON.stringify({...active,badges}));
         """
         out = run_node(stubs, entry)
+        self.assertEqual(out.pop("badges"), [False, True, False])
         self.assertEqual(out, {"first": [1, 1], "afterIdle": [1, 1], "stillFresh": "idle", "afterStats": [1, 2], "afterActive": [2, 3]})
 
     def test_timeline_guards_working_and_uses_one_hidden_aware_day_timer(self):
@@ -728,6 +899,27 @@ class IdleAndTimerJsTests(unittest.TestCase):
         self.assertEqual((out["today1AfterMount"], out["today1Text"], out["old1AfterMount"]), (2, "D", 1))
         self.assertEqual((out["afterWakeTimer"], out["afterFocus"], out["afterOnline"]), ([2, "D"], [2, "D"], [2, "D"]))
 
+    def test_film_closes_sheet_when_resize_fails(self):
+        out = run_node({
+            "film.js": STATIC/"film.js",
+            "phone.js": "export const onFilms=()=>{}, quiet=Promise.resolve(), sparing=()=>false;",
+        }, """
+          globalThis.matchMedia=()=>({matches:false,addEventListener(){}});
+          globalThis.devicePixelRatio=1;
+          globalThis.document={addEventListener(){}};
+          globalThis.setTimeout=()=>1;
+          globalThis.fetch=async()=>({ok:true,json:async()=>({characters:{hero:{idle:{file:"idle.webp"}}}}),blob:async()=>({})});
+          let closed=0;
+          globalThis.createImageBitmap=async(source,options)=>{
+            if(options)throw Error("resize failed");
+            return {width:1024,height:256,close(){closed++;}};
+          };
+          const {film}=await import("./film.js");
+          await film({getContext:()=>({})},{watched:()=>true,shown(){}}).use("hero");
+          console.log(JSON.stringify({closed}));
+        """)
+        self.assertEqual(out["closed"], 1)
+
     def test_film_stops_beat_loop_while_hidden(self):
         stubs = {
             "film.js": STATIC/"film.js",
@@ -738,15 +930,22 @@ class IdleAndTimerJsTests(unittest.TestCase):
           let tid=0;
           globalThis.setTimeout=(fn,ms)=>{const id=++tid;timers.set(id,{fn,ms});return id;};
           globalThis.clearTimeout=id=>{timers.delete(id);};
-          globalThis.matchMedia=()=>({matches:false,addEventListener(){}});
+          const calm={matches:true,addEventListener(t,fn){this.change=fn;}};
+          globalThis.matchMedia=()=>calm;
           globalThis.devicePixelRatio=1;
           globalThis.fetch=async()=>({ok:true,json:async()=>({fps:12,characters:{hero:{idle:{file:"hero_idle.webp",frames:4,loop:true}}}}),blob:async()=>({})});
+          const load=fetch;
+          let requests=0;
+          globalThis.fetch=(...args)=>{requests++;return load(...args);};
           globalThis.createImageBitmap=async()=>({width:1024,height:256,close(){}});
           globalThis.document={hidden:false,addEventListener:(t,fn)=>{if(t==="visibilitychange")listeners.push(fn);}};
           const canvas={width:128,height:128,classList:{toggle(){}},getContext:()=>({clearRect(){},drawImage(){}})};
           const {film}=await import("./film.js");
           const f=film(canvas,{watched:()=>true,shown(){}});
           await f.use("hero");
+          const reduced=requests;
+          calm.matches=false;
+          await calm.change();
           const visibleTimers=timers.size;
           document.hidden=true;
           // Even if a pending tick ran before visibilitychange, beat() must not schedule a 500ms loop while hidden.
@@ -758,10 +957,10 @@ class IdleAndTimerJsTests(unittest.TestCase):
           const afterVisHidden=timers.size;
           document.hidden=false;
           for(const fn of listeners)fn();
-          console.log(JSON.stringify({playing:f.playing(),visibleTimers,afterTickHidden,afterVisHidden,resumed:timers.size}));
+          console.log(JSON.stringify({reduced,playing:f.playing(),visibleTimers,afterTickHidden,afterVisHidden,resumed:timers.size}));
         """
         out = run_node(stubs, entry)
-        self.assertEqual(out, {"playing": "idle", "visibleTimers": 1, "afterTickHidden": 0, "afterVisHidden": 0, "resumed": 1})
+        self.assertEqual(out, {"reduced": 0, "playing": "idle", "visibleTimers": 1, "afterTickHidden": 0, "afterVisHidden": 0, "resumed": 1})
 
     def test_overview_js_sends_have_and_guards_flex_grow(self):
         stubs = {
@@ -769,25 +968,27 @@ class IdleAndTimerJsTests(unittest.TestCase):
             "lang.js": 'export const many=(n,a,b)=>n===1?a:b, say=x=>String(x??""), starter=x=>x||"", tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b);',
             "ui.js": 'export const calls=[]; export async function api(p,m="GET",d=null,h={}){calls.push([p,m,h]); if(globalThis.hold)return hold(); return h["X-Have"]?{at:1020,stamp:h["X-Have"],same:true}:{at:1000,stamp:"a".repeat(64),working:2,agents:2,helpers:{},spaces:[{space:"host",questions:0,counts:{working:2},total:2,working:[],yours:0,calls:[],today:0,finished:[],stuck:0,stops:[],unsure:0,items:[],crew:{rows:[],total:0,idle:0,told:0,ais:{},efforts:{},lead:null}}]};} export const scrollStrip=()=>{}, age=()=>"1 s ago", esc=x=>String(x??""), when=()=>"now";',
             "attention.js": "export const decisionCounts=()=>({});",
-            "faces.js": 'export const face=()=>"";',
+            "faces.js": 'export const face=()=>{globalThis.faces++;return "";};',
             "floating.js": 'export const sayThis=()=>"";',
-            "reports.js": 'export const reportLinks=()=>"";',
+            "reports.js": 'export const reportLinks=()=>{globalThis.links++;return "";};',
             "rules.js": 'export const controllerStatus=()=>({state:"idle"});',
             "targets.js": 'export const providers=[], targets=[{id:"host",kind:"controller",title:"Host"}];',
             "shown.js": 'export const alsoCalled=()=>"", inChinese=()=>"", toRead=x=>x;',
         }
         entry = """
           Date.now=()=>1005000;
-          globalThis.setInterval=()=>1;
+          let interval;globalThis.setInterval=fn=>interval=fn;
           globalThis.localStorage={getItem:()=>null,setItem(){}};
           let flexWrites=0, flexVal="";
           const part={dataset:{n:"2"},style:{get flexGrow(){return flexVal;},set flexGrow(v){flexWrites++;flexVal=String(v);}}};
-          const listeners={}, tasksCount={textContent:""}, tasksButton={title:"",setAttribute(){}};
+          let writes=0;
+          const listeners={}, tasksCount={textContent:""}, tasksButton={title:"",setAttribute(){writes++;}};
           const hosted={addEventListener(){}};
           const body={parentElement:{scrollTop:0,getBoundingClientRect:()=>({top:0})},children:[],classList:{toggle(){}},
             insertBefore(n){this.children.push(n);},querySelectorAll:s=>s===".ov-bar [data-n]"?[part]:[],contains:()=>false};
-          const root={className:"",innerHTML:"",isConnected:true,addEventListener(){},
-            querySelector:s=>s===".ov-body"?body:{value:""}};
+          const input={};
+          const root={className:"",innerHTML:"",isConnected:true,addEventListener(t,f){this[t]=f;},
+            querySelector:s=>s===".ov-body"?body:input};
           globalThis.document={hidden:false,documentElement:{lang:"en",dataset:{hub:"h"}},activeElement:null,
             createElement:tag=>tag==="section"?{className:"",dataset:{},innerHTML:"",remove(){}}:root,
             querySelector:s=>({"#tasksCount":tasksCount,"#tasksButton":tasksButton,"#hosted":hosted}[s]||null),
@@ -798,31 +999,53 @@ class IdleAndTimerJsTests(unittest.TestCase):
           await new Promise(r=>setImmediate(r));
           tasksPage("",()=>"");
           await new Promise(r=>setImmediate(r));
-          const writesAfterFirst=flexWrites;
+          const writesAfterFirst=flexWrites,initialLabelWrites=writes;
           for(const fn of listeners.workstatus||[])fn();
           const count=String(tasksCount.textContent),writesAfterRedraw=flexWrites;
+          writes=0;
+          document.hidden=true;interval();document.hidden=false;
+          interval();await new Promise(r=>setImmediate(r));
           // Each request takes longer than a poll period. Then the next two complete in reverse order.
           const pending=[],poll=listeners.visibilitychange[0],seen=[];
           globalThis.hold=()=>new Promise(r=>pending.push(working=>r({working,agents:working,at:1000,spaces:[],helpers:{}})));
           root.isConnected=false;
+          const idle=writes;
           const a=poll(),b=poll();
           pending[0](3);await a;seen.push(tasksCount.textContent);
           const c=poll();
           pending[2](5);await c;seen.push(tasksCount.textContent);
           pending[1](4);await b;seen.push(tasksCount.textContent);
-          console.log(JSON.stringify({calls,count,writesAfterFirst,writesAfterRedraw,seen:seen.map(Number)}));
+          // Type before any list has arrived. Each group starts folded to ten rows.
+          root.isConnected=true;
+          const replies=[];
+          globalThis.hold=()=>new Promise(resolve=>replies.push(resolve));
+          globalThis.faces=globalThis.links=0;
+          for(const value of ["r","ro","row"]){input.value=value;input.oninput();}
+          const rows=n=>Array.from({length:n},(_,id)=>({id:String(id),title:"row "+id,at:id,group:"done"}));
+          for(const reply of replies)reply({stamp:"ok",tasks:rows(400),items:rows(300)});
+          await new Promise(r=>setImmediate(r));
+          const cost=[replies.length,faces,links];
+          globalThis.getSelection=()=>"";
+          root.click({target:{closest:s=>s.includes("data-open")?{dataset:{open:"all/done"}}:null}});
+          const full=body.children.find(n=>n.dataset.key==="all/done").innerHTML;
+          console.log(JSON.stringify({cost,ordered:full.indexOf("row 399")>=0&&full.indexOf("row 399")<full.indexOf("row 0"),idle,initialLabelWrites,calls,count,writesAfterFirst,writesAfterRedraw,seen:seen.map(Number)}));
         """
         out = run_node(stubs, entry)
+        self.assertTrue(out["ordered"])
+        self.assertEqual(out["cost"], [1, 10, 10])
         self.assertEqual(out["calls"][0], ["overview", "GET", {}])
         self.assertEqual(out["calls"][1], ["overview", "GET", {"X-Have": "a"*64}])
         self.assertEqual(out["count"], "2")
         self.assertEqual(out["seen"], [3,5,5])
+        self.assertEqual(out["initialLabelWrites"], 1)
+        self.assertEqual(out["idle"], 0)
         self.assertEqual((out["writesAfterFirst"], out["writesAfterRedraw"]), (1, 1))
 
     def test_ultra_js_guards_hidden_timer_updates_titles_in_place_and_sends_have(self):
         stubs = {
-            "ultra.js": STATIC/"ultra.js",
-            "lang.js": 'export const english=true, language="en", large=(n,f)=>String(f(n)), lower=s=>s, many=(n,a,b)=>n===1?a:b, say=x=>String(x??""), seatName=()=>{}, starter=x=>x||"", tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b);',
+            "ultra.js": (STATIC/"ultra.js").read_text().replace("function rail(){", "function rail(){globalThis.rails++;")
+            + "\nexport const retryPage=()=>again(epoch);export {checkProviders,load,diskNotice,dashboard};export const selectTask=t=>{card=t;};",
+            "lang.js": 'export const roundPercent=(n,d=0)=>n.toFixed(d),english=true, language="en", large=(n,f)=>String(f(n)), lower=s=>s, many=(n,a,b)=>n===1?a:b, say=x=>String(x??""), seatName=()=>{}, starter=x=>x||"", tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b);',
             "ui.js": """
               export const dashCalls=[];
               export let tickCalls=0;
@@ -839,7 +1062,7 @@ class IdleAndTimerJsTests(unittest.TestCase):
                     quota:{claude:{left:80,reset:1798009400,at:1797922990,old:false,until:1797924800},
                            codex:{left:90,reset:1798009400,at:1797922990,old:false,until:1797924800}}};
                 }
-                return {space:"host",stamp:"s1",rows:[],total:0,prefs:{tools:[],pins:[],hidden:{},last:0}};
+                return {space:"host",stamp:"s1",rows:globalThis.boardRows||[],total:0,prefs:{tools:[],pins:[],hidden:{},last:0}};
               }
             """,
             "rules.js": 'export const agentFor=()=>"Claude", controllerStatus=()=>({state:"idle"}), linkFor=()=>undefined, newSession=()=>"", sessionNote=()=>"", standingIn=()=>false;',
@@ -857,13 +1080,14 @@ class IdleAndTimerJsTests(unittest.TestCase):
             "prompts.js": "export const gate=()=>({}), promptSwitch=()=>[], tongue=()=>({}), tongueOf=()=>({});",
             "drafts.js": "export const all=()=>[], forget=()=>{}, kept=()=>true, read=()=>null, ready=Promise.resolve(), write=()=>{};",
             "backgrounds.js": "export const background=()=>{}, startBackgrounds=()=>{};",
-            "faces.js": 'export const avatar=()=>"", face=()=>"", looksPanel=()=>null, picked=()=>"", seat=()=>{};',
+            "faces.js": 'export const avatar=()=>"", face=()=>"", looksPanel=()=>null, picked=()=>"", seat=()=>{}, styleSheet=()=>new CSSStyleSheet();',
             "brief.js": 'export const briefCard=async()=>({data:{lines:{}},html:()=>""}), briefPage=async()=>null, freshly=()=>"";',
             "health.js": "export const healthPage=async()=>null;",
             "reports.js": 'export const backTo=()=>{}, placeOf=()=>0, reportsPage=async()=>null, tabName=()=>"";',
             "floating.js": 'export const sayThis=()=>"", startFloating=()=>({talk(){},settings(){},fresh:()=>false,head(){},page(){}});',
             "desktop.js": "export const desktopRow=()=>[], startDesktop=()=>{};",
             "devices.js": "export const devicesRow=()=>[];",
+            "cloud.js": "export const cloudRow=()=>[];",
             "plugins.js": "export const pluginsPanel=()=>null;",
             "switcher.js": "export let paints=0; export const startSwitcher=()=>({show(){},paint(){paints++;}});",
             "shown.js": 'export const alsoCalled=()=>"", called=()=>"", other=()=>"", renew=()=>{}, toRead=x=>x, whenShown=()=>{};',
@@ -903,21 +1127,28 @@ class IdleAndTimerJsTests(unittest.TestCase):
           const conn=makeEl(true), els={"#connections":conn};
           globalThis.document={hidden:false,title:"Hub",adoptedStyleSheets:[],documentElement:{lang:"en",dataset:{hub:"h"}},body:{dataset:{}},
             createElement:()=>makeEl(),
-            querySelector:s=>["#modelStates","#hubRoom small","dialog[open]"].includes(s)?null:(els[s]||=makeEl()),
+            querySelector:s=>["#hubRoom small","dialog[open]"].includes(s)?null:(els[s]||=makeEl()),
             querySelectorAll:()=>[],
             addEventListener:(t,fn)=>(docListeners[t]||=[]).push(fn),dispatchEvent(){}};
           globalThis.fetch=async(url)=>{
             if(url==="/controller/accounts")return new Response(JSON.stringify({at:now/1000,providers:[{id:"claude",state:"Signed in"},{id:"codex",state:"Signed in"}]}));
             return new Response(JSON.stringify({items:[]}));
           };
-          await import("./ultra.js");
+          const {retryPage,checkProviders}=await import("./ultra.js");
           const ui=await import("./ui.js");
           const sw=await import("./switcher.js");
           for(let i=0;i<50&&!(conn.children[0]?.title.includes("Signed in")&&conn.children[0]?.title.includes("80% left"));i++)await new Promise(r=>setImmediate(r));
           await new Promise(r=>setImmediate(r));
           await new Promise(r=>setImmediate(r));
+          let changes=0;
+          for(const id of ["#modelStates","#projectStates"])els[id]={set innerHTML(html){changes++;}};
+          const every5=intervals.find(x=>x.ms===5000).fn;
+          every5();
+          const firstWrites=changes;
+          every5();
+          const repeatWrites=changes-firstWrites;
           const t0=ui.tickCalls, r0=connRewrites, p0=sw.paints, title0=conn.children[0].title;
-          const every5=intervals.find(x=>x.ms===5000).fn, pulse=intervals.find(x=>x.ms===20000).fn;
+          const pulse=intervals.find(x=>x.ms===20000).fn;
           document.hidden=true;
           for(let i=0;i<3;i++)every5();
           const hiddenDelta=[ui.tickCalls-t0,connRewrites-r0,sw.paints-p0];
@@ -928,11 +1159,49 @@ class IdleAndTimerJsTests(unittest.TestCase):
           await new Promise(r=>setImmediate(r));
           const afterVisible={ticks:ui.tickCalls-t0,rewrites:connRewrites-r0,paints:sw.paints-p0,title:conn.children[0].title};
           await pulse();
-          console.log(JSON.stringify({title0,hiddenDelta,afterVisible,paintsAfterPulse:sw.paints-p0,rewritesAfterPulse:connRewrites-r0,dashCalls:ui.dashCalls}));
+          const paintsAfterPulse=sw.paints-p0,rewritesAfterPulse=connRewrites-r0;
+          globalThis.rails=0;
+          const before=ui.dashCalls.length;
+          await Promise.all([pulse(),intervals.find(x=>x.ms===60000).fn()]);
+          const minute=[ui.dashCalls.length-before,rails];
+          const replies=[],originalFetch=globalThis.fetch;
+          globalThis.fetch=()=>new Promise(r=>replies.push(r));
+          const first=checkProviders(),last=checkProviders();
+          replies[1](new Response(JSON.stringify({at:now/1000,providers:[{id:"claude",state:"Current"}]})));
+          await last;
+          replies[0](new Response("",{status:503}));
+          await first;
+          const latest=conn.children[0].title,changed=changes>firstWrites;
+          globalThis.fetch=originalFetch;
+          const tries=[];
+          globalThis.setTimeout=(fn,ms)=>{if(ms===4000)tries.push(fn);};
+          document.hidden=true;
+          retryPage();
+          const calls=ui.dashCalls.length;
+          await tries.shift()();
+          const hiddenRetry=ui.dashCalls.length-calls;
+          const page=await import("./ultra.js");
+          let link=null,notice="";
+          els["#notice"]={querySelector:()=>link,append:a=>{link=a;},set textContent(v){notice=v;link=null;}};
+          page.dashboard.issues=[{storage:true,title:"Low space"}];
+          page.diskNotice();
+          const initialLink=link?.textContent;
+          page.selectTask({id:"A",revision:1});
+          globalThis.boardRows=[{id:"A",revision:2}];
+          await page.load("host");
+          const warning=[initialLink,!!notice,link?.textContent,link?.href];
+          console.log(JSON.stringify({changed,firstWrites,repeatWrites,warning,title0,hiddenDelta,afterVisible,paintsAfterPulse,rewritesAfterPulse,
+            dashCalls:ui.dashCalls,minute,hiddenRetry,latest}));
           process.exit(0);
         """
         out = run_node(stubs, entry)
+        self.assertTrue(out["changed"])
+        self.assertEqual([out["firstWrites"], out["repeatWrites"]], [2, 0])
         self.assertIn("80% left, read 10 s ago", out["title0"])
+        self.assertIn("Current", out["latest"])
+        self.assertEqual(out["warning"], [" ⚠ Low space", True, " ⚠ Low space", "#storage"])
+        self.assertEqual(out["hiddenRetry"], 0)
+        self.assertEqual(out["minute"], [1,1])
         self.assertEqual(out["hiddenDelta"], [0, 0, 0])
         self.assertEqual((out["afterVisible"]["ticks"], out["afterVisible"]["rewrites"], out["afterVisible"]["paints"]), (1, 0, 1))
         self.assertIn("80% left, read 25 s ago", out["afterVisible"]["title"])
@@ -940,13 +1209,114 @@ class IdleAndTimerJsTests(unittest.TestCase):
         self.assertEqual(out["dashCalls"][0], {"X-Short": "1"})
         self.assertEqual(out["dashCalls"][-1], {"X-Short": "1", "X-Have": "d"*64})
 
-    def test_pieces_schedules_soon_and_long_marks_with_real_timeline(self):
+    def test_quote_stops_at_first_readable_line(self):
+        out = run_node({
+            "pieces.js": (STATIC/"pieces.js").read_text()+"\nexport {words};",
+            "lang.js": "export const formats={},many=(n,a,b)=>n===1?a:b,tr=s=>s[0];",
+            "shown.js": "export const ownFirst=x=>x,whenShown=()=>{};",
+        }, r"""
+          globalThis.document={documentElement:{lang:"en"}};
+          const {words}=await import("./pieces.js");
+          const original=String.prototype.replace;
+          let rest=0;
+          String.prototype.replace=function(...args){
+            if(String(this)==="unused")rest++;
+            return original.apply(this,args);
+          };
+          const quote=words({text:"**\n  First   line\nunused"});
+          const file=words({text:"  ",files:[{name:"note.txt"}]});
+          console.log(JSON.stringify({quote,file,rest}));
+        """)
+        self.assertEqual(out, {"quote": "First line", "file": "▤ note.txt", "rest": 0})
+
+    def test_last_watch_closes_shared_connection(self):
+        out = run_node({"lane.js": STATIC/"lane.js"}, """
+          globalThis.setInterval=globalThis.setTimeout=()=>0;
+          let connection;
+          globalThis.fetch=async (path,options)=>{
+            if(path!=="/controller/lane")return new Response(null,{status:202});
+            connection=options.signal;
+            return new Response(new ReadableStream({start(c){c.enqueue(new TextEncoder().encode("{}\\n"));}}));
+          };
+          const {stream}=await import("./lane.js");
+          const a=new AbortController(),b=new AbortController();
+          const watch=c=>stream("/controller/watch",{signal:c.signal}).catch(e=>e.name);
+          const first=watch(a),second=watch(b);
+          await new Promise(r=>setImmediate(r));
+          a.abort();
+          const afterOne=connection.aborted;
+          b.abort();
+          console.log(JSON.stringify([await first,await second,afterOne,connection.aborted]));
+        """)
+        self.assertEqual(out, ["AbortError", "AbortError", False, True])
+
+    def restart_case(self, options):
+        return run_node({
+            "desktop.js": STATIC/"desktop.js",
+            "lang.js": 'export const language="en",tr=s=>s[0];',
+            "ui.js": "export const age=()=>0,api=()=>{};",
+        }, """
+          const opts=""" + json.dumps(options) + """;
+          let button,installed=0,reason="",saved;
+          Date.now=()=>1000;
+          globalThis.window=globalThis;
+          Object.defineProperty(globalThis,"navigator",{value:{userAgent:"agents-desktop/1.0"}});
+          globalThis.document={documentElement:{dataset:{hub:"agents"}},addEventListener(){},
+            createElement:()=>({firstChild:{},lastChild:{},setAttribute(){}}),querySelector:()=>({before:b=>button=b})};
+          globalThis.addEventListener=()=>{};
+          let reply;
+          globalThis.setTimeout=(fn,ms)=>{
+            if(ms>0&&ms<1000)queueMicrotask(()=>{if(ms>=100)reply?.();fn();});
+          };
+          globalThis.location={hash:"#chat/map"};
+          globalThis.sessionStorage={"agents-window":"tab",other:"skip",getItem(k){return this[k];}};
+          globalThis.localStorage={getItem:()=>null,setItem(k,v){if(opts.full)throw Error();saved=JSON.parse(v);}};
+          globalThis.BroadcastChannel=class{postMessage(data){
+            if(data==="leaving"&&opts.busy)reply=()=>this.onmessage({data:{reason:"busy"}});
+            if(data.reason)reason=data.reason;
+          } constructor(){globalThis.line=this;}};
+          if(!opts.small)globalThis.agentsUpdate={read:async()=>({state:"ready"}),install:async()=>++installed};
+          const {startDesktop}=await import("./desktop.js");
+          startDesktop({settle:async()=>!opts.blocked,waits:()=>opts.busy?"busy":"",keep:()=>!opts.unsaved,toast(){}});
+          if(opts.small)line.onmessage({data:"leaving"});
+          else if(opts.double)await Promise.all([button.onclick(),button.onclick()]);
+          else await button.onclick();
+          if(installed&&!button.disabled)throw Error("can restart twice");
+          console.log(JSON.stringify([installed,!!reason,saved?.items]));
+        """)
+
+    def test_small_window_reports_unsaved_words(self):
+        self.assertEqual(self.restart_case(dict(small=True, unsaved=True)), [0, True, None])
+
+    def test_small_window_reports_failed_restart_save(self):
+        self.assertEqual(self.restart_case(dict(small=True, full=True)), [0, True, None])
+
+    def test_small_window_passes_on_hold(self):
+        self.assertEqual(self.restart_case(dict(small=True, busy=True)), [0, True, None])
+
+    def test_double_restart_respects_other_window(self):
+        self.assertEqual(self.restart_case(dict(double=True, busy=True)), [0, False, None])
+        self.assertEqual(self.restart_case(dict(double=True)), [1, False, {"agents-window": "tab"}])
+
+    def test_restart_respects_other_window(self):
+        self.assertEqual(self.restart_case(dict(busy=True)), [0, False, None])
+
+    def test_restart_respects_local_hold(self):
+        self.assertEqual(self.restart_case(dict(blocked=True)), [0, False, None])
+
+    def test_restart_requires_storage(self):
+        self.assertEqual(self.restart_case(dict(full=True)), [0, False, None])
+
+    def test_restart_keeps_only_window_keys(self):
+        self.assertEqual(self.restart_case({}), [1, False, {"agents-window": "tab"}])
+
+    def timeline_case(self, scenario):
         stubs = {
             "timeline.js": STATIC/"timeline.js",
             "pieces.js": STATIC/"pieces.js",
-            "lang.js": 'export const english=true, formats={time:{format:d=>"T"+d.getUTCHours()},second:{format:d=>"S"+d.toISOString()},day:{format:d=>"D"+d.getUTCDate()}}, many=(n,a,b)=>n===1?a:b, say=x=>String(x??""), tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b);',
+            "lang.js": 'export const english=true, formats={time:{format:d=>"T"+new Date(d).getUTCHours()},second:{format:d=>"S"+d.toISOString()},day:{format:d=>"D"+d.getUTCDate()}}, many=(n,a,b)=>n===1?a:b, say=x=>String(x??""), tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b);',
             "ui.js": "export const explainTerms=()=>null;",
-            "media.js": "export const richText=(el,text)=>{el.textContent=text;}, words=t=>({firstChild:{appendData(){}},textContent:t});",
+            "media.js": "export const richText=(el,text,files)=>{el.textContent=text;el.files=files;}, words=t=>({firstChild:{appendData(){}},textContent:t});",
             "shown.js": 'export const other=()=>"", ownFirst=x=>x, ownRest=()=>["",""], whenShown=(el,t,_a,fn)=>fn(t);',
         }
         entry = """
@@ -996,6 +1366,64 @@ class IdleAndTimerJsTests(unittest.TestCase):
           const feed=timeline(log,older,()=>{},"Claude",null,"host",true);
           const shortTimers=()=>[...timeouts.entries()].filter(([,t])=>t.fn.name!=="sweep");
           const said=()=>log.querySelector(".said")?.textContent||"";
+        """
+        return run_node(stubs, entry+scenario)
+
+    def test_complete_answer_survives_late_partial(self):
+        self.assertEqual(self.timeline_case("""
+          feed.live({turn:"t",message:{id:"a",role:"agent",text:"done",at:start}});
+          feed.live({turn:"t",message:{id:"a",role:"agent",text:"draft",complete:false}});
+          console.log(JSON.stringify(log.querySelector(".chat-turn").firstChild.children[1].textContent));
+        """), "done")
+
+    def test_renewed_file_key_replaces_old_link(self):
+        self.assertEqual(self.timeline_case("""
+          for(const key of ["old","new"])feed.live({turn:"t",message:{
+            id:"a",role:"owner",text:"map",files:[{name:"map.txt",key}]}});
+          console.log(JSON.stringify(log.querySelector(".chat-turn").firstChild.children[1].files[0].key));
+        """), "new")
+
+    def test_note_becomes_final_answer(self):
+        self.assertEqual(self.timeline_case("""
+          for(const final of [false,true])feed.live({turn:"m1",message:{
+            id:"1",role:"agent",text:final?"done":"working",at:start,final}});
+          const row=log.querySelector(".chat-item").firstChild;
+          console.log(JSON.stringify([row.className,row.children[1].textContent,!!log.querySelector(".piece")]));
+        """), ["bubble agent", "done", False])
+
+    def test_late_owner_row_precedes_answer(self):
+        self.assertEqual(self.timeline_case("""
+          feed.live({turn:"m2",message:{id:"2",role:"agent",text:"yes",at:start,final:true}});
+          feed.live({turn:"m1",message:{id:"1",role:"owner",text:"ready?",at:start,step:"seen",since:start}});
+          console.log(JSON.stringify(log.children.filter(c=>c.className==="chat-item").map(c=>c.firstChild.className)));
+        """), ["bubble owner", "bubble agent"])
+
+    def test_answer_at_delivery_is_not_early(self):
+        self.assertEqual(self.timeline_case("""
+          feed.live({turn:"m1",message:{id:"1",role:"owner",text:"ready?",at:start,step:"seen",since:start}});
+          feed.live({turn:"m2",message:{id:"2",role:"agent",text:"yes",at:start,final:true}});
+          console.log(JSON.stringify([!!log.querySelector(".follows"),!!log.querySelector(".own")]));
+        """), [False, False])
+
+    def test_new_session_line_separates_prior_work(self):
+        self.assertEqual(self.timeline_case("""
+          feed.began(start);
+          for(const id of ["1","2"])feed.live({turn:"m"+id,message:{
+            id,role:"agent",text:"done",final:true,at:start+Number(id)-2}});
+          console.log(JSON.stringify(log.children.slice(-3).map(c=>c.className)));
+        """), ["chat-item", "new-session", "chat-item"])
+
+    def test_answer_quotes_only_known_questions(self):
+        self.assertEqual(self.timeline_case("""
+          for(const id of ["1","2"])feed.live({turn:"m"+id,message:{
+            id,role:"owner",text:"ask"+id,step:"seen",at:start,since:start+Number(id)}});
+          feed.live({turn:"m3",message:{id:"3",role:"agent",text:"yes",at:start+1,final:true}});
+          const list=log.querySelector(".follows");
+          console.log(JSON.stringify([list.children.length,list.textContent.includes("ask1"),list.textContent.includes("ask2")]));
+        """), [3, True, False])
+
+    def test_pieces_schedules_soon_and_long_marks_with_real_timeline(self):
+        out = self.timeline_case("""
           feed.live({turn:"m1",message:{id:"1",role:"owner",text:"hello",at:start,step:"stored"}});
           for(let i=0;i<4;i++)feed.working(false);
           const initial={said:said(),timers:shortTimers().map(([,t])=>t.ms)};
@@ -1019,9 +1447,27 @@ class IdleAndTimerJsTests(unittest.TestCase):
           const afterLong={said:said(),timers:shortTimers().length};
           feed.live({turn:"m2",message:{id:"2",role:"owner",text:"stop",at:now,step:"stopped"}});
           const stopped={timers:shortTimers().length,text:log.textContent};
-          console.log(JSON.stringify({stopped,initial,hiddenTimers,whileHidden,afterSoon,afterSeen,whileBusy,backIdle,afterLong}));
-        """
-        out = run_node(stubs, entry)
+          // A long turn in time order, then a delayed message between the first two.
+          let reads=0,layouts=0;
+          const create=document.createElement;
+          log.getBoundingClientRect=()=>{layouts++;return {top:0};};
+          document.createElement=tag=>{
+            const el=create(tag);
+            if(tag==="div")Object.defineProperty(el.dataset,"stamp",{
+              get(){reads++;return this.at;},set(v){this.at=v;}
+            });
+            return el;
+          };
+          const messages=Array.from({length:2000},(_,i)=>({id:"r"+i,role:"agent",text:"row",at:now+2*i}));
+          feed.live({turn:"run",messages});
+          const ordered=[reads,layouts];
+          feed.live({turn:"run",message:{id:"late",role:"agent",text:"late",at:now+1}});
+          const rows=log.querySelector(".chat-turn").children;
+          const order=[rows.length,...rows.slice(0,3).map(row=>row.dataset.stamp-now)];
+          console.log(JSON.stringify({ordered,order,stopped,initial,hiddenTimers,whileHidden,afterSoon,afterSeen,whileBusy,backIdle,afterLong}));
+        """)
+        self.assertEqual(out["order"], [2001,0,1,2])
+        self.assertEqual(out["ordered"], [0,1])
         self.assertEqual(out["initial"], {"said": "", "timers": [8001]})
         self.assertEqual(out["hiddenTimers"], 0)
         self.assertEqual(out["whileHidden"], "")
@@ -1036,7 +1482,7 @@ class IdleAndTimerJsTests(unittest.TestCase):
     def test_ultra_js_drops_stamp_when_recount_overrides_inflight_dashboard(self):
         stubs = {
             "ultra.js": STATIC/"ultra.js",
-            "lang.js": 'export const english=true, language="en", large=(n,f)=>String(f(n)), lower=s=>s, many=(n,a,b)=>n===1?a:b, say=x=>String(x??""), seatName=()=>{}, starter=x=>x||"", tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b);',
+            "lang.js": 'export const roundPercent=(n,d=0)=>n.toFixed(d),english=true, language="en", large=(n,f)=>String(f(n)), lower=s=>s, many=(n,a,b)=>n===1?a:b, say=x=>String(x??""), seatName=()=>{}, starter=x=>x||"", tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b);',
             "ui.js": """
               export const dashCalls=[];
               export const ahead=0;
@@ -1073,13 +1519,14 @@ class IdleAndTimerJsTests(unittest.TestCase):
             "prompts.js": "export const gate=()=>({}), promptSwitch=()=>[], tongue=()=>({}), tongueOf=()=>({});",
             "drafts.js": "export const all=()=>[], forget=()=>{}, kept=()=>true, read=()=>null, ready=Promise.resolve(), write=()=>{};",
             "backgrounds.js": "export const background=()=>{}, startBackgrounds=()=>{};",
-            "faces.js": 'export const avatar=()=>"", face=()=>"", looksPanel=()=>null, picked=()=>"", seat=()=>{};',
+            "faces.js": 'export const avatar=()=>"", face=()=>"", looksPanel=()=>null, picked=()=>"", seat=()=>{}, styleSheet=()=>new CSSStyleSheet();',
             "brief.js": 'export const briefCard=async()=>({data:{lines:{}},html:()=>""}), briefPage=async()=>null, freshly=()=>"";',
             "health.js": "export const healthPage=async()=>null;",
             "reports.js": 'export let hooks=null; export const backTo=()=>{}, placeOf=()=>0, tabName=()=>"Reports", reportsPage=async o=>{hooks=o;return {className:""};};',
             "floating.js": 'export const sayThis=()=>"", startFloating=()=>({talk(){},settings(){},fresh:()=>false,head(){},page(){}});',
             "desktop.js": "export const desktopRow=()=>[], startDesktop=()=>{};",
             "devices.js": "export const devicesRow=()=>[];",
+            "cloud.js": "export const cloudRow=()=>[];",
             "plugins.js": "export const pluginsPanel=()=>null;",
             "switcher.js": "export const startSwitcher=()=>({show(){},paint(){}});",
             "shown.js": 'export const alsoCalled=()=>"", called=()=>"", other=()=>"", renew=()=>{}, toRead=x=>x, whenShown=()=>{};',
@@ -1202,12 +1649,7 @@ class OverviewAndDashboardTests(unittest.TestCase):
             db.execute("UPDATE todos SET at=?,started=?,changed=? WHERE id=1", (NOW, NOW, NOW))
             db.execute("UPDATE todo_log SET at=? WHERE todo=1", (NOW,))
 
-        # alignment.linked("host") must not scan seat_messages, and overview.hub() must use the seat_owner index.
-        with self.store.db() as db:
-            plan = " ".join(str(r[-1]) for r in db.execute(
-                "EXPLAIN QUERY PLAN SELECT id,at FROM (SELECT id,at FROM seat_messages WHERE seat='host' AND role='owner' AND author IS NULL ORDER BY id DESC LIMIT ?) "
-                "WHERE at>? AND at<=? ORDER BY at DESC,id DESC", (reports.PAGE, NOW-overview.RECENT, NOW+overview.AHEAD)))
-        self.assertIn("seat_owner", plan)
+        # alignment.linked("host") must not scan seat_messages, and overview.hub() must seek marks by seat and time.
         self.store.sql.clear()
         placed = alignment.linked(self.store, self.cfg, "host", NOW)
         self.assertFalse(any("seat_messages" in q for q in self.store.sql))
@@ -1225,11 +1667,13 @@ class OverviewAndDashboardTests(unittest.TestCase):
             self.store.sql.clear()
             first = overview.summary(self.store, self.cfg, NOW+10)
             with self.store.db() as db:
-                for table, index in (("todo_log", "todo_messages"), ("task_origins", "origin_messages")):
-                    sql, = [q for q in self.store.sql if q.startswith("SELECT") and f"FROM {table} " in q and "message IN (" in q]
-                    details = " ".join(r["detail"] for r in db.execute("EXPLAIN QUERY PLAN "+sql))
-                    self.assertIn(index, details)
-                    self.assertIn("message=?", details)
+                sql, = [q for q in self.store.sql if q.startswith("SELECT m.id,m.at,n.understood")]
+                details = " ".join(r["detail"] for r in db.execute("EXPLAIN QUERY PLAN "+sql))
+                self.assertIn("seat_origin", details)
+                self.assertIn("todo_messages (message=?)", details)
+                self.assertEqual(details.count("origin_messages (space=? AND message=?"), 2, details)
+                sql, = [q for q in self.store.sql if q.startswith("SELECT task,message FROM task_origins") and "message IN (" in q]
+                self.assertIn("origin_messages (space=? AND message=?)", " ".join(r["detail"] for r in db.execute("EXPLAIN QUERY PLAN "+sql)))
             self.assertEqual(todo_board.call_count, 1)
             self.assertEqual(asks_naming.call_count, 1)
             host_card = next(s for s in first["spaces"] if s["space"] == "host")

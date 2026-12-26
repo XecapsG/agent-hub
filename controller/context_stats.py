@@ -39,6 +39,7 @@ class Observer:
         self.target = target
         self.model = None
         self.sample = {}
+        self.seen = set()
         self.sample_seq = None
         self.path = path
         self.thread = thread
@@ -92,12 +93,16 @@ class Observer:
                     db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)",
                                (self.key, now, json.dumps(events, separators=(",", ":"))))
                     db.execute("DELETE FROM cache WHERE name GLOB ? AND at<?", (PREFIX+"*", now-RETENTION))
+            # A replay must not take the next sample from a newer compaction.
+            if load or event:
+                self.seen = {e["ref"] for e in events}
             self.summary = {"observed": len(events)}
             if events:
                 last = events[-1]
                 self.summary.update({k: last[k] for k in ("at", "window", "before", "after")})
                 if len(events) > 1 and last["window"] and last["window"] == events[-2]["window"]:
                     self.summary["gapSeconds"] = int(last["at"]-events[-2]["at"])
+            return changed
         except (OSError, sqlite3.Error, ValueError, KeyError, IndexError, TypeError):
             # A busy or damaged cache must not break controller chat.
             self.summary = {}
@@ -131,7 +136,7 @@ class Observer:
             policy_changed = self.policy != policy
             self.policy = policy
             model = fields.get("model") if method == "thread/settings/updated" else None
-            if model == self.model:
+            if method == "thread/settings/updated" and model == self.model:
                 return self.snapshot() if policy_changed else None
             self.current_receipt = False
             self.model = model
@@ -180,6 +185,8 @@ class Observer:
             return self.snapshot() if notify else None
         if method != "item/completed":
             return None
+        if self.active_turn and params.get("turnId") != self.active_turn:
+            return None
         item = params.get("item")
         if not isinstance(item, dict) or item.get("type") != "contextCompaction":
             return None
@@ -190,9 +197,10 @@ class Observer:
         if not -30 <= self.clock()-at <= 600:
             return None
         ref = digest(key)
-        if self.pending == ref:
+        if self.pending == ref or ref in self.seen:
             return None
         before = self.previous[1] if self.previous and not self.pending else None
-        self._sync(event={"ref": ref, "at": at, "window": self.window, "before": before, "after": None})
-        self.pending = ref
+        # Only the watch that inserted the event can pair its next sample.
+        inserted = self._sync(event={"ref": ref, "at": at, "window": self.window, "before": before, "after": None})
+        self.pending = ref if inserted else None
         return self.snapshot()

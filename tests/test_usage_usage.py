@@ -2,16 +2,18 @@
 import json
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import quote
 
 from hub import claude_usage, metering, shifts, usage
 from hub.server import STATIC
-from hub.store import Store
+from hub.store import SCHEMA, Store
+from empty_db import fresh_store
 from hub.targets import HOST_LEDGER, Target
 from page_words import page_words
 
@@ -90,6 +92,9 @@ const {usagePage} = await import("./usage.js");
 usagePage(DATA, () => {});
 btn1h.onclick();
 const html1h = body.innerHTML;
+if (!html1h.includes("<h4>Every 5 minutes</h4>")) throw Error("wrong hourly scale");
+if (!/<\/small>(<\/div>)+<p class="use-spoken"/.test(html1h)) throw Error("last tick missing");
+if (/<p(?: data-tone="(?!warn)[^"]*")?><span role="img"[^>]*>⚠/.test(html1h)) throw Error("ordinary note shown as warning");
 const tapSlot = s => {
   fire("pointerdown", {pointerType: "touch", target: s});
   plot.onpointerdown({pointerType: "touch", target: s});
@@ -159,10 +164,106 @@ console.log(JSON.stringify({html1h, slotAfterLeave, slotAfterToggle, slotAfterCa
 """
 
 
+class PollTests(unittest.TestCase):
+    """Only the sampler uses this connection. The provider threads return fixed answers."""
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        db.executescript(SCHEMA)
+        self.store = Mock(db=Mock(return_value=db))
+        self.store.cache = lambda name: Store.cache(self.store, name)
+        self.enterContext(patch.object(usage, "BALANCE", self.root/"no-balance.json"))
+
+    def test_paid_receipts_skip_private_folders(self):
+        from controller import deepseek
+        for folder in ("app", "secret-files"):
+            (self.root/folder).mkdir()
+        project = Mock()
+        project.receipts.return_value = {"deepseek": {"rows": [usage.Counter("one", "app", 45)]}}
+        cfg = {"project_root": str(self.root), "exclude": [], "projects": {}}
+        with (patch.object(metering, "coded", return_value={"app": project}),
+              patch.multiple(metering, codex_limits=lambda: None, cli_limits=lambda *a: None,
+                             xai_limits=lambda *a: None, claude_limits=lambda *a: None, codex=lambda *a: None),
+              patch.object(deepseek, "renew"), patch("time.time", return_value=1800000000)):
+            metering.collect(self.store, cfg)
+        data = self.store.cache("usage")[1]
+        self.assertEqual(data["projects"], ["app"])
+        self.assertEqual(data["sources"]["deepseek"]["totals"], {"app": 45})
+
+    def test_duplicate_poll_cannot_replace_a_counter(self):
+        for total in (50, 80):
+            rows = [usage.Counter("one", "app", total), usage.Counter("bad", "app", -1)]
+            usage.save_sample(self.store, {"codex": {"rows": rows}}, {}, ["app"], 1800000000)
+            self.store.db.assert_called_with(True)  # Lock before comparing with the prior poll.
+        source = self.store.cache("usage")[1]["sources"]["codex"]
+        self.assertEqual((source["samples"], source["totals"]), (1, {"app": 50}))
+
+    def test_late_poll_counts_new_threads_within_clock_tolerance(self):
+        now = 1800000000
+        for at, rows in ((now, []), (now+600, [usage.Counter("one", "app", 7, now+630),
+                                              usage.Counter("two", "app", 9, now+631)])):
+            usage.save_sample(self.store, {"codex": {"rows": rows}}, {}, ["app"], at)
+        report = usage.report(self.store, now+600)
+        self.assertIsNone(report["sources"]["codex"]["gap"])
+        self.assertEqual(report["periods"]["1h"]["codex"], {"app": 7})
+        with self.store.db() as db:
+            self.assertEqual(usage.increments(db, now+600), {})
+            self.assertEqual(usage.slots(db, now+300, 300)["codex"]["app"][0][:2], [now+300, 7])
+
+    def test_future_full_window_cannot_mark_an_account_empty(self):
+        now = 1800000000
+        usage.save_sample(self.store, {}, {"codex": [metering.window("week", 100, now+86400)]}, [], now)
+        self.assertNotIn("codex", usage.spent(self.store, now-3600))
+        self.assertIn("codex", usage.spent(self.store, now-30))
+        usage.save_sample(self.store, {}, {"codex": None}, [], now+300)
+        self.assertIn("codex", usage.spent(self.store, now+3600))
+
+    def test_partial_codex_poll_cannot_assign_previous_usage_to_new_work(self):
+        now = 1800000000
+        week = metering.window("7 days", 100, now+86400)
+        short = metering.window("5 hours", 20, now+8000)
+        for offset, window, a, b in ((0, dict(week, used=90), 1, 1), (300, week, 11, 1), (600, short, 11, 11)):
+            rows = [usage.Counter("a", "Lab", a), usage.Counter("b", "Art", b)]
+            usage.save_sample(self.store, {"codex": {"rows": rows}}, {"codex": [window]}, [], now+offset)
+        windows = usage.report(self.store, now+600)["limits"]["codex"]["windows"]
+        self.assertNotIn("estimated", next(w for w in windows if w["label"] == week["label"]))
+        self.assertEqual(shifts.quota(self.store, "codex", now+600)["at"], now+300)
+
+    def test_partial_poll_does_not_refresh_a_spent_week(self):
+        now = 1800000000
+        week = metering.window("Gemini week", 100, now+86400)
+        other = metering.window("Claude", 20, now+8000)
+        usage.save_sample(self.store, {}, {"gemini": [week]}, [], now)
+        for offset in (300, 2100):
+            usage.save_sample(self.store, {}, {"gemini": [other]}, [], now+offset)
+        with patch.dict(usage.PAID, hide=[]):
+            row = usage.quota(self.store, now+2100)["gemini"]
+        self.assertEqual((row["at"], row["old"]), (now, True))
+        self.assertIn("gemini", usage.spent(self.store, now+2100))
+
+    def test_partial_poll_keeps_a_full_window_until_its_original_timeout(self):
+        now = 1800000000
+        week = metering.window("Gemini week", 100, None)
+        other = metering.window("Claude", 20, now+8000)
+        usage.save_sample(self.store, {}, {"gemini": [week]}, [], now)
+        for offset in (300, 1500):
+            usage.save_sample(self.store, {}, {"gemini": [other]}, [], now+offset)
+        self.assertIn("gemini", usage.spent(self.store, now+1500))
+        self.assertNotIn("gemini", usage.spent(self.store, now+1801))
+
+    def test_full_account_without_reset_expires(self):
+        now = 1800000000
+        usage.save_sample(self.store, {}, {"codex": [metering.window("week", 100, None)]}, [], now)
+        self.assertIn("codex", usage.spent(self.store, now+100))
+        self.assertNotIn("codex", usage.spent(self.store, now+1801))
+
+
 class UsageTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.store = Store(self.root/"test.sqlite3")
+        self.store = fresh_store(self.root/"test.sqlite3")
         self.enterContext(patch.dict(usage.PAID, {"hide": []}))
         self.enterContext(patch.object(usage, "BALANCE", self.root/"no-balance.json"))
 
@@ -318,7 +419,7 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(shifts.quota(self.store, "claude", t0 + 2165), {"left": 5.0, "window": "7 days", "reset": reset, "at": t0 + 2160, "old": False, "until": t0 + 2160 + 1800})
         self.assertIsNone(usage.claude_limits(self.store, t0 + 1000))
         # A pre-reset reading never gets stamped with a post-reset sampler time.
-        store2 = Store(self.root/"pre-reset.sqlite3")
+        store2 = fresh_store(self.root/"pre-reset.sqlite3")
         usage.observe_claude(store2, {"five_hour": (95, t0 + 600)}, t0)
         usage.save_sample(store2, {}, {"claude": usage.claude_limits(store2, t0 + 900)}, [], t0 + 900)
         cl2 = usage.report(store2, t0 + 900)["limits"]["claude"]
@@ -440,7 +541,7 @@ class UsageTests(unittest.TestCase):
         self.assertIsNone(shifts.suggestion(self.store, t0 + 300))
         self.assertTrue(shifts.quota(self.store, "claude", t0 + 300)["old"])
         # Same when the clock jumps before save_sample() captured observe_claude(), and a new turn within 30 s before t0 counts immediately.
-        store_unsaved = Store(self.root/"unsaved-future.sqlite3")
+        store_unsaved = fresh_store(self.root/"unsaved-future.sqlite3")
         usage.observe_claude(store_unsaved, {"seven_day": (95, reset)}, t0)
         usage.save_sample(store_unsaved, {}, {"claude": usage.claude_limits(store_unsaved, t_back)}, [], t_back)
         self.assertIsNone(usage.claude_limits(store_unsaved, t0 + 300))
@@ -450,7 +551,7 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(shifts.suggestion(store_unsaved, t0 - 5)["kind"], "low")
         self.assertFalse(usage.quota(store_unsaved, t0 - 5)["claude"]["old"])
         # A future 100% reading without a reset time does not mark Claude spent, even after wall time passes t0.
-        store2 = Store(self.root/"spent-future.sqlite3")
+        store2 = fresh_store(self.root/"spent-future.sqlite3")
         usage.observe_claude(store2, {"seven_day": (100, None)}, t0)
         self.assertIn("claude", usage.spent(store2, t0 + 60))
         self.assertNotIn("claude", usage.spent(store2, t_back))
@@ -500,7 +601,7 @@ class UsageTests(unittest.TestCase):
                 if at >= t_back + 3600:
                     self.assertNotIn("grok", rep_back["periods"]["1h"])
             # Same when legacy Grok also existed before both stopped and the clock jumped back.
-            store_both = Store(self.root/"grok-both.sqlite3")
+            store_both = fresh_store(self.root/"grok-both.sqlite3")
             legacy = home/".grok/agent-host/sessions/s1"
             legacy.mkdir(parents=True)
             (legacy/"usage.json").write_text(json.dumps({"sessionId": "s1", "session": {"totalTokens": 500}}))

@@ -6,13 +6,17 @@ import {inChinese,toRead} from "./shown.js";
 
 const names=Object.fromEntries(targets.map(t=>[t.id,t.title]));
 document.addEventListener("joined",({detail:t})=>{names[t.id]=t.title;});
-const source=(space,id,r,c)=>`/pictures/${space}/${id}/${r}-${c}`;
+function source(space,set,r,c,small=false){
+  const tag=set.cells[r][c].tag;
+  return `/pictures/${space}/${set.id}/${r}-${c}`+(small?"/small":"")+(/^[a-f0-9]{12}$/.test(tag)?"?v="+tag:"");
+}
 const title=c=>[c.label,c.version&&c.version!==c.label?c.version:"",c.author].filter(Boolean).join(" · ");
 
 // Without say(), the pictures belong to a report: one row, no versions to compare and nothing to answer.
 export function enlarge(set,space,r,c,say){
   const box=document.createElement("dialog"),cells=set.cells;
-  const from=set.source||((y,x)=>source(space,set.id,y,x)),unit=say?tr`version`:tr`picture`;
+  const from=(y,x,small)=>set.source?set.source(y,x)+(small?"/small":""):source(space,set,y,x,small);
+  const unit=say?tr`version`:tr`picture`;
   box.className="picture-viewer"+(say?"":" plain");
   box.innerHTML=`<div class="row"><strong></strong><button type="button" data-act="pair" aria-pressed="false"></button><button type="button" data-act="actual">${tr`Actual size`}</button><button type="button" data-act="shut" aria-label="${tr`Close`}">${tr`Close`}</button></div>
     <div class="picture-stage"><figure class="reference" hidden><img alt=""><figcaption></figcaption></figure><figure class="main"><img alt=""><figcaption></figcaption></figure></div>
@@ -31,7 +35,8 @@ export function enlarge(set,space,r,c,say){
     if(figure.dataset.at===at)return;
     figure.dataset.at=at;
     // The preview shows at once while the original loads.
-    img.src=from(y,x)+"/small";
+    if(cells[y][x].original){img.src=from(y,x);return;}
+    img.src=from(y,x,true);
     const full=new Image();
     full.onload=()=>{if(figure.dataset.at===at)img.src=full.src;};
     full.src=from(y,x);
@@ -94,17 +99,17 @@ export function gallery(base,name,space,pictures){
       full.src=target.src.replace(/\/small$/,"");
     }
   });
-  pictures.forEach(({width,height},n)=>{
+  pictures.forEach(({width,height,original},n)=>{
     const button=document.createElement("button"),img=document.createElement("img");
     button.type="button";button.className="rp-picture";
     button.setAttribute("aria-label",tr`Enlarge picture ${n+1}`);
     if(width)button.style.setProperty("--shape",width+"/"+height);
-    img.loading="lazy";img.alt=tr`${name}, picture ${n+1}`;img.src=`${base}/${n}/small`;
+    img.loading="lazy";img.alt=tr`${name}, picture ${n+1}`;img.src=`${base}/${n}`+(original?"":"/small");
     img.onerror=()=>button.replaceChildren(tr`This picture cannot be opened`);
     button.onclick=()=>enlarge({id:base,rows:[name],cells:[pictures],columns:pictures.map((_,k)=>({label:tr`Picture ${k+1} of ${pictures.length}`})),
       source:(_,k)=>base+"/"+k},space,0,n);
     button.append(img);box.append(button);
-    if(innerWidth>=731)sharpen.observe(img);
+    if(!original&&innerWidth>=731)sharpen.observe(img);
   });
   return box;
 }
@@ -134,7 +139,7 @@ export async function picturesPage({space,id,quote,go,toast,seen,home}){
         <div class="row"><button type="button" data-column="${n}" data-verdict="${tr`Choose`}">${tr`Choose`}</button><button type="button" data-column="${n}" data-verdict="${tr`Send back for changes`}">${tr`Send back`}</button><button type="button" data-column="${n}" data-verdict="">${tr`Discuss`}</button></div></div>`).join("")}</div>
       ${set.rows.map((name,r)=>set.columns.map((c,n)=>{
         const label=esc(name+" · "+title(c));
-        return `<div class="picture-cell${set.cells[r][n]?"":" none"}">${set.cells[r][n]?`<button type="button" class="picture-open" data-at="${r},${n}" aria-label="${tr`Enlarge ${label}`}"><img loading="lazy" alt="${label}" src="${source(space,set.id,r,n)}/small"></button>`:tr`No picture from this angle`}
+        return `<div class="picture-cell${set.cells[r][n]?"":" none"}">${set.cells[r][n]?`<button type="button" class="picture-open" data-at="${r},${n}" aria-label="${tr`Enlarge ${label}`}"><img loading="lazy" alt="${label}" src="${source(space,set,r,n,true)}"></button>`:tr`No picture from this angle`}
           ${n?"":`<span class="picture-angle">${esc(name)}</span>`}</div>`;
       }).join("")).join("")}
     </div></div>

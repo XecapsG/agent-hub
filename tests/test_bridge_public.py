@@ -12,7 +12,8 @@ from unittest.mock import patch
 from controller import bridge, media, seat
 from hub import reports
 from hub.__main__ import main
-from hub.store import Problem, Store
+from hub.store import Problem
+from empty_db import fresh_store
 from hub.targets import TARGETS
 
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
@@ -27,7 +28,7 @@ class BridgeTests(unittest.TestCase):
         (self.project/"docs").mkdir(parents=True)
         (self.root/"config/hub.json").write_text(json.dumps({"owners": ["owner"], "sign_in": "tailscale", "project_root": str(self.projects)}))
         self.cfg = {"project_root": str(self.projects)}
-        self.store = Store(self.root/"data/hub.sqlite3")
+        self.store = fresh_store(self.root/"data/hub.sqlite3")
         with self.store.db(True) as db:
             db.execute("INSERT INTO projects(id,title,folder,fresh,purpose,model,effort,colour,state,at,actor,opened,changed) "
                        "VALUES('alpha','Alpha','alpha',0,'Test','claude-opus-5-6','xhigh',0,'open',1000,'owner',1000,1000)")
@@ -115,6 +116,20 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual((got2["id"], got2["text"], got2["again"]), (m2, "Second task", False))
         self.assertEqual(bridge.link(bridge.find(self.store, "critic"))["link"], "busy")
 
+    def test_reply_key_taken_while_loading_pictures(self):
+        bridge.open_session(self.store, "owner", "alpha", "critic", "Critic", "gemini")
+        log = bridge.Log(self.store, "critic")
+
+        def other_writer(*args):
+            log.add("agent", "First", [PNG], ref="say/one")
+            return []
+
+        with patch.object(reports, "load", side_effect=other_writer):
+            with self.assertRaisesRegex(Problem, "--key"):
+                bridge.say(self.store, self.cfg, "critic", "Second", key="one")
+        self.assertEqual(bridge.say(self.store, self.cfg, "critic", "First", key="one"),
+                         {"id": 1, "pictures": 1, "already": True})
+
     def test_say_key_idempotency_note_state_written_and_cli(self):
         bridge.open_session(self.store, "owner", "alpha", "critic", "Critic", "gemini")
         bridge.tell(self.store, "critic", "idle")
@@ -192,6 +207,23 @@ class BridgeTests(unittest.TestCase):
         with patch.object(reports, "TOTAL", len(PNG)), self.assertRaises(Problem) as too_much:
             bridge.say(self.store, self.cfg, "critic", "Total", pictures=("docs/ok.png", "docs/ok.png"))
         self.assertEqual(too_much.exception.status, 400)
+
+    def test_busy_and_close_affect_only_one_session(self):
+        for name in ("first", "second"):
+            bridge.open_session(self.store, "owner", "alpha", name, name, "gemini")
+        bridge.tell(self.store, "first", "busy")
+        self.assertEqual(bridge.find(self.store, "second")["state"], "offline")
+        bridge.close(self.store, "second")
+        self.assertEqual(bridge.find(self.store, "first")["state"], "busy")
+
+    def test_old_heartbeat_cannot_reconnect_a_reopened_chat(self):
+        with patch.object(bridge.time, "time", return_value=100):
+            bridge.open_session(self.store, "owner", "alpha", "critic", "Critic", "gemini")
+            bridge.close(self.store, "critic")
+        with patch.object(bridge.time, "time", return_value=200):
+            bridge.open_session(self.store, "owner", "alpha", "critic", "Critic", "gemini")
+            bridge.sign(self.store, "critic", 100)
+        self.assertEqual(bridge.find(self.store, "critic")["state"], "offline")
 
     def test_silence_over_ten_minutes_turns_link_unknown(self):
         bridge.open_session(self.store, "owner", "alpha", "critic", "Critic", "gemini")

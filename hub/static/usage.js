@@ -1,11 +1,12 @@
 // Usage: what is left of each account, and per channel which project used how much and when. usage-sums.js does the
 // arithmetic. The limits an account reports, the Token and the estimates between them stay apart.
-import {lower,many,number,say,tr} from "./lang.js";
+import {serverNow} from "./clock.js";
+import {lower,many,number,roundPercent,say,tr} from "./lang.js";
 import {api,esc,holds,isOld,opt,stale as old,when,source,empty,table} from "./ui.js";
 import {paintSessions} from "./rules.js";
 import {targets} from "./targets.js";
 import {fillOf} from "./load.js";
-import {brief,clock,day,forecast,gaps,lead,makers,mark,percent,period,ranges,short,span,story,ticks} from "./usage-sums.js";
+import {brief,clock,day,forecast,FORECAST_AGE,gaps,lead,makers,mark,percent,period,ranges,short,span,story,ticks} from "./usage-sums.js";
 
 const exact=n=>number.format(n);
 const state={period:"24h",open:new Set()};
@@ -24,14 +25,14 @@ const GROK_BUTTON='<button type="button" class="grok-reading">'+tr`Enter a readi
 
 // How the rest of the week looks: at the speed seen last, or against the share of the week that has passed.
 function pace(w,now,account){
-  if(!w.label.includes("7 days") || !w.reset)return "";
+  if(w.minutes!==10080 || !w.reset)return "";
   if(w.used>=100)return '<small class="pace current">'+tr`Used up, waiting for the reset`+"</small>";
   const f=forecast(account,now);
-  if(w.label==="7 days" && f?.short)return '<small class="pace current">'+tr`At the speed of the last ${span(f.seen)}, it runs out in about ${span(f.lasts)}`+"</small>";
+  if(!w.family && f?.short)return '<small class="pace current">'+tr`At the speed of the last ${span(f.seen)}, it runs out in about ${span(f.lasts)}`+"</small>";
   const passed=100-(w.reset-now)/6048;
   if(!(passed>=0 && passed<=100))return "";
   const gap=w.used-passed;
-  return '<small class="pace current">'+tr`${Math.round(passed)}% of the week has passed. ${gap>8?tr`Going fast, hand out less work`:gap<-8?tr`Going slowly, room for more work`:tr`On pace`}`+"</small>";
+  return '<small class="pace current">'+tr`${roundPercent(passed)}% of the week has passed. ${gap>8?tr`Going fast, hand out less work`:gap<-8?tr`Going slowly, room for more work`:tr`On pace`}`+"</small>";
 }
 // First on the page: what speaking to the AIs costs before they have read a word.
 function prompts(q){
@@ -42,7 +43,7 @@ function prompts(q){
   return `<section class="prompt-use"><div class="section-head"><h2>${tr`Between Chinese and English`}</h2><small>${tr`Counted since ${when(q.since)}`}</small></div>
     <article class="card quota" data-tone="ok"><div class="row"><b>${exact(q.day.tokens)}</b><span>${tr`tokens in the last 24 hours`}</span><span class="push">${tr`about ${cents(q.day.dollars)}, last 7 days about ${cents(q.week.dollars)}`}</span></div>
     ${table([tr`What`,tr`Times, last 24 hours`,tr`Tokens, last 24 hours`,tr`Last 7 days`,tr`All`],[...q.speech?[[tr`Speech to text`,"—","0","0","0"]]:[],...kinds],"")}
-    <small>${q.speech?tr`Speech becomes text on this server's own graphics card and uses no tokens. `:""}${tr`Each prompt carries about 700 tokens of instructions, which DeepSeek mostly reads from its cache at a much lower price. `}${q.all.claude?tr`Claude did ${exact(q.all.claude)} of these tokens. They are part of the subscription.`:""}</small></article></section>`;
+    <small>${q.speech?tr`Speech becomes text on this server's own graphics card and uses no tokens. `:""}${tr`Each prompt carries about 700 tokens of instructions, which DeepSeek mostly reads from its cache at a much lower price. `}${q.all.claude?tr`Claude used ${exact(q.all.claude)} ${many(exact(q.all.claude),"token","tokens")} at no extra cost under your subscription.`:""}</small></article></section>`;
 }
 function readings(data){
   const html=[],hidden=key=>data.hide?.includes(key==="grok-xai"?"grok":key);
@@ -59,8 +60,8 @@ function readings(data){
       const tone=stale?"old":w.used>=90?"high":w.used>=70?"medium":"ok";
       const name=say(data.accounts[key]||key);
       const estimated=Object.entries(w.estimated||{}).sort((a,b)=>b[1]-a[1]);
-      const approx=estimated.length?"<details><summary>"+tr`Estimate per project`+"</summary><small>"+tr`Since ${when(w.baseAt)} the account has used ${(w.used-w.baseUsed).toFixed(2)} more percentage points. They are shared out by the tokens of each project in that time. Differences between models, other devices and a change of account are not counted.`+"</small>"+estimated.map(([k,v])=>"<p>"+tr`${esc(k)} about ${v>0&&v<.01?tr`under 0.01`:v.toFixed(2)} percentage points`+"</p>").join("")+"</details>":"";
-      html.push('<article class="card quota" data-tone="'+tone+'" '+holds(w)+'><div class="row"><h3>'+esc(name)+'</h3><span class="meta">'+esc(say(w.label))+'</span></div><div class="row"><b>'+Number((100-w.used).toFixed(1))+"%</b><span>"+tr`left`+old()+'</span><span class="push">'+tr`${w.used}% used`+'</span></div><progress aria-label="'+tr`Quota left`+'" max="100" value="'+(100-w.used)+'"></progress><small>'+(w.reset?"<span class=\"current\">"+tr`resets in ${span(w.reset-data.now)}`+" · "+when(w.reset)+"</span><span class=\"stale\">"+tr`resets ${when(w.reset)}`+"</span>":tr`reset time unknown`)+"</small>"+pace(w,data.now,account)+(account.manual?("<small>"+tr`Entered by hand. The program cannot read it`+"</small>"):"")+source(account.at)+(key==="grok-xai"?'<small>'+GROK+'</small>'+(account.manual||stale?GROK_BUTTON:""):"")+approx+"</article>");
+      const approx=estimated.length?"<details><summary>"+tr`Estimated quota used by project`+"</summary><small>"+tr`Since ${when(w.baseAt)} the account has used ${(w.used-w.baseUsed).toFixed(2)} more percentage points. They are shared out by the tokens of each project in that time. Differences between models, other devices and a change of account are not counted.`+"</small>"+estimated.map(([k,v])=>"<p>"+tr`${esc(k)} about ${v>0&&v<.01?tr`under 0.01`:v.toFixed(2)} percentage ${many(v>0&&v<.01?tr`under 0.01`:v.toFixed(2),"point","points")}`+"</p>").join("")+"</details>":"";
+      html.push('<article class="card quota" data-tone="'+tone+'" '+holds(w)+'><div class="row"><h3>'+esc(name)+'</h3><span class="meta">'+esc(say(w.label))+'</span></div><div class="row"><b>'+Number(roundPercent(100-w.used,1))+"%</b><span>"+tr`left`+old()+'</span><span class="push">'+tr`${w.used}% used`+'</span></div><progress aria-label="'+tr`Quota left`+'" max="100" value="'+(100-w.used)+'"></progress><small>'+(w.reset?"<span class=\"current\">"+tr`resets in ${span(w.reset-data.now)}`+" · "+when(w.reset)+"</span><span class=\"stale\">"+tr`resets ${when(w.reset)}`+"</span>":tr`reset time unknown`)+"</small>"+pace(w,data.now,account)+(account.manual?("<small>"+tr`Entered by hand. The program cannot read it`+"</small>"):"")+source(w.observedAt??account.at)+(key==="grok-xai"?'<small>'+GROK+'</small>'+(account.manual||stale?GROK_BUTTON:""):"")+approx+"</article>");
     }
   }
   const b=data.balance;
@@ -81,7 +82,7 @@ function grokForm(refresh){
   dialog.onclose=()=>dialog.remove();
   form.querySelector("button").onclick=()=>dialog.close();
   const {left}=form.elements;
-  left.oninput=()=>{form.querySelector("output").textContent=left.value&&left.validity.valid?tr`After saving, the top bar shows Grok ${Number(Number(left.value).toFixed(1))}%`:"";};
+  left.oninput=()=>{form.querySelector("output").textContent=left.value&&left.validity.valid?tr`After saving, the top bar shows Grok ${roundPercent(Number(left.value))}%`:"";};
   form.onsubmit=async e=>{
     e.preventDefault();
     const button=form.querySelector(".primary");
@@ -158,7 +159,11 @@ const hourly=p=>p.key==="1h"||p.key==="24h";
 const step=p=>p.key==="1h"?tr`Every 5 minutes`:p.key==="24h"?tr`Per hour`:tr`Per day`;
 function slot(p,i){
   const now=i===p.marks.length-2;
-  if(hourly(p))return clock(p.marks[i])+"–"+(now?tr`now`:clock(p.marks[i+1]));
+  if(hourly(p)){
+    // Both 01:00 hours occur when the clocks go back.
+    const offset=new Date(p.marks[0]*1000).getTimezoneOffset()!==new Date(p.now*1000).getTimezoneOffset();
+    return clock(p.marks[i],offset)+"–"+(now?tr`now`:clock(p.marks[i+1],offset));
+  }
   return now?tr`Today so far`:day(p.marks[i]);
 }
 function columns(p,c){
@@ -191,17 +196,19 @@ function measure(root){
 // One box for all pictures. It repeats what the rows and the table say, next to the pointer.
 function hints(root,p){
   const tip=root.querySelector(".use-tip");
+  const visible=()=>tip.showPopover?tip.matches(":popover-open"):!tip.hidden;
+  if(!tip.showPopover)tip.hidden=true;
   let on=null,owner=null,open=null,anchor=null;
   const hide=()=>{
     open?.abort();open=null;owner=null;anchor=null;
-    if(tip.matches(":popover-open"))tip.hidePopover();
+    if(visible())tip.hidePopover?tip.hidePopover():tip.hidden=true;
     on?.classList.remove("on");on=null;
   };
   const show=(by,at,title,lines,end)=>{
     owner=by;
     tip.innerHTML=`<b>${esc(title)}</b>${lines.map(([space,n,name])=>`<span>${dot(space)}<b>${brief(n)}</b>${esc(name)}</span>`).join("")}${end.map(t=>`<small>${esc(t)}</small>`).join("")}`;
     measure(tip);
-    if(!tip.matches(":popover-open"))tip.showPopover();
+    if(!visible())tip.showPopover?tip.showPopover():tip.hidden=false;
     const box=at.getBoundingClientRect(),own=tip.getBoundingClientRect();
     anchor={at,top:box.top,left:box.left};
     if(!open){
@@ -254,7 +261,7 @@ function hints(root,p){
       const s=e.target.closest(".use-slot");
       if(!s)return;
       if(e.pointerType==="touch"&&s===on)hide();
-      else if(s!==on||!tip.matches(":popover-open"))pick(Number(s.dataset.i));
+      else if(s!==on||!visible())pick(Number(s.dataset.i));
     };
     plot.onpointermove=e=>{if(e.pointerType!=="touch")plot.onpointerdown(e);};
     plot.onpointerleave=leave(plot);
@@ -279,7 +286,7 @@ function tables(data,p){
       .filter(r=>r[1]).sort((a,b)=>b[1]-b[2]-a[1]+a[2]).map(([name,all,again,calls])=>[esc(name||tr`not named`),exact(all-again),exact(again),exact(calls)]);
     const none='<span class="meta">'+tr`not recorded separately`+"</span>";
     return `<h3>${short[c.maker]}</h3>`+table([tr`Project`,c.split?tr`New input and output`:tr`Total`,tr`Share`,tr`Read again`,tr`Answers`,tr`Average context per answer`],
-      c.projects.map(x=>[`<b>${esc(x.title)}</b>`+(s.manual?`<br><small>${tr`by hand`} · ${when(s.dates[x.name])}</small>`:""),exact(x.value),x.value?(100*x.value/c.value).toFixed(2)+"%":"—",
+      c.projects.map(x=>[`<b>${esc(x.title)}</b>`+(s.manual?`<br><small>${tr`by hand`} · ${when(s.dates[x.name])}</small>`:""),exact(x.value),x.value?roundPercent(100*x.value/c.value,2)+"%":"—",
         c.split?exact(x.again):none,c.calls?exact(x.calls):none,x.calls?exact(Math.round(x.context/x.calls)):c.calls?"—":none]),"")+
       (kinds.length?table([tr`Model`,tr`New input and output`,tr`Read again`,tr`Answers`],kinds,""):"")+
       (list.length?table([tr`Time`,...list.map(x=>x.title)],p.marks.slice(0,-1).map((_,i)=>[slot(p,i),...list.map(x=>exact(x.columns[i]))]),""):"");
@@ -329,12 +336,15 @@ export function usagePage(data,refresh){
   // An old number can stand until the window ends, even if the page stays open offline.
   const bind=()=>{for(const b of root.querySelectorAll(".grok-reading"))b.onclick=()=>grokForm(refresh);};
   bind();
-  const resets=Object.values(data.limits).flatMap(a=>a.windows.map(w=>w.reset)).filter(t=>t>data.now);
+  // The weekly estimate can expire long before the account resets.
+  const resets=Object.values(data.limits).flatMap(a=>[
+    ...a.windows.map(w=>w.reset),forecast(a,data.now)?.lasts?a.at+FORECAST_AGE+1:0
+  ]).filter(t=>t>data.now);
   if(resets.length){
     let next=Math.min(...resets);
     const timer=setInterval(()=>{
       if(!root.isConnected)return clearInterval(timer);
-      const now=Date.now()/1000;
+      const now=serverNow()/1000;
       if(now<next)return;
       latest={...data,now};
       root.querySelector(".readings").innerHTML=readings(latest);

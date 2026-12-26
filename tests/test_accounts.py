@@ -15,6 +15,26 @@ from hub import machine, providers, usage
 
 
 class AccountTests(unittest.TestCase):
+    def test_unknown_codex_reply_does_not_claim_a_sign_in_or_sign_out(self):
+        with patch.object(accounts, "connect") as conn:
+            read = conn.return_value.__enter__.return_value.call
+            for reply in ({}, {"account": {}}, {"account": {"type": "new"}}):
+                read.return_value = reply
+                self.assertEqual(accounts.phase(accounts.probe("codex", None)), accounts.UNKNOWN)
+            read.return_value = {"account": None}
+            self.assertEqual(accounts.phase(accounts.probe("codex", None)), accounts.OUT)
+
+    def test_sign_in_is_separate_from_words_and_empty_quota(self):
+        with (patch.object(accounts, "installed", return_value=Path("/srv/client")),
+              patch.object(accounts, "start", return_value=[]),
+              patch.object(accounts, "probe", return_value=("Access confirmed", "ready")),
+              patch.object(usage, "spent", return_value={"claude": 123})):
+            rows = accounts.catalog(True, object())["providers"]
+        self.assertEqual(rows[1]["phase"], "empty")
+        self.assertEqual(rows[1].get("login"), "ready")
+        self.assertEqual(rows[0]["phase"], "ready")
+
+
     def test_codex_falls_back_to_cli_without_socket_or_with_stale_socket(self):
         codex = Path("/bin/codex")
         ok = subprocess.CompletedProcess([], 0)
@@ -23,20 +43,20 @@ class AccountTests(unittest.TestCase):
                 with (patch.object(accounts, "connect", side_effect=error),
                       patch.object(accounts, "installed", return_value=codex) as found,
                       patch.object(accounts.subprocess, "run", return_value=ok) as run):
-                    self.assertEqual(accounts.probe("codex", None), "Signed in")
+                    self.assertEqual(accounts.probe("codex", None)[0], "Signed in")
                     found.assert_called_once_with("codex")
                     self.assertEqual(run.call_args.args[0], [str(codex), "login", "status"])
         # When the caller already passed the binary, a stale socket still falls back without looking it up again.
         with (patch.object(accounts, "connect", side_effect=ConnectionRefusedError("stale socket")),
               patch.object(accounts, "installed") as found,
               patch.object(accounts.subprocess, "run", return_value=ok) as run):
-            self.assertEqual(accounts.probe("codex", codex), "Signed in")
+            self.assertEqual(accounts.probe("codex", codex)[0], "Signed in")
             found.assert_not_called()
             self.assertEqual(run.call_args.args[0], [str(codex), "login", "status"])
         with (patch.object(accounts, "connect", side_effect=FileNotFoundError("no socket")),
               patch.object(accounts, "installed", return_value=None),
               patch.object(accounts.subprocess, "run") as run):
-            self.assertEqual(accounts.probe("codex", None), "Not confirmed")
+            self.assertEqual(accounts.probe("codex", None)[0], "Not confirmed")
             run.assert_not_called()
 
     def test_catalog_checks_every_provider_at_once_inside_page_timeout(self):
@@ -49,7 +69,7 @@ class AccountTests(unittest.TestCase):
 
         with (patch.object(accounts, "ThreadPoolExecutor", tracked),
               patch.object(accounts, "installed", return_value=Path("/bin/true")),
-              patch.object(accounts, "probe", return_value="Signed in"),
+              patch.object(accounts, "probe", return_value=("Signed in", "ready")),
               patch.object(accounts.deepseek, "kept", return_value=False)):
             result = accounts.catalog(verify=True)
         self.assertEqual(len(result["providers"]), len(providers.PROVIDERS))
@@ -100,7 +120,7 @@ class AccountTests(unittest.TestCase):
                 card = next(r for r in accounts.catalog(verify=True)["providers"] if r["id"] == "deepseek")
                 self.assertEqual((card["installed"], card["state"], card["phase"]), (True, "Not confirmed", accounts.UNKNOWN))
                 self.assertEqual(setup.stands(row), (accounts.UNKNOWN, None))
-                self.assertEqual(accounts.probe("deepseek", Path("/bin/opencode")), "Not confirmed")
+                self.assertEqual(accounts.probe("deepseek", Path("/bin/opencode"))[0], "Not confirmed")
 
             # Without usage.balance configured, a leftover cache file after deleting deepseek.key does not count as set up.
             with patch.dict(usage.PAID, {"balance": ""}):
@@ -110,7 +130,7 @@ class AccountTests(unittest.TestCase):
                     self.assertEqual((card["installed"], card["state"], card["phase"]), (True, "Signed out", accounts.OUT))
                     self.assertEqual(setup.stands(row), (accounts.OUT, None))
                 bal.write_text(json.dumps(fresh))
-                self.assertEqual(accounts.probe("deepseek", Path("/bin/opencode")), "Signed out")
+                self.assertEqual(accounts.probe("deepseek", Path("/bin/opencode"))[0], "Signed out")
                 asked = []
                 with patch.object(setup, "yes", side_effect=lambda q, default=True: (asked.append(q), False)[1]), redirect_stdout(io.StringIO()):
                     self.assertEqual(setup.connect(row), accounts.OUT)
@@ -163,12 +183,10 @@ class AccountTests(unittest.TestCase):
         self.assertIn("To sign in, run: "+want, buf.getvalue())
 
         root = Path(__file__).resolve().parents[1]
-        docs = ["README.md", "docs/providers.md"]
-        # The private tree has one Chinese README. The public tree must ship both.
-        if not (root/"hub/static/english.js").is_file() or (root/"README.zh.md").is_file():
-            docs.append("README.zh.md")
-        for doc in docs:
-            self.assertIn(f"`{want}`", (root/doc).read_text(), doc)
+        for doc in ("docs/providers.md", "README.md", "README.zh.md"):
+            text = (root/doc).read_text() if (root/doc).is_file() else ""
+            if doc.startswith("docs") or "agy login" in text:  # A README may send the reader to the table instead.
+                self.assertIn(f"`{want}`", text, doc)
 
     @unittest.skipIf(machine.WINDOWS, "Linux service commands and POSIX shell syntax")
     def test_accounts_start_and_seat_offline_use_manual_command_without_systemd(self):
@@ -237,7 +255,7 @@ class AccountTests(unittest.TestCase):
 
         with (patch.object(accounts, "ThreadPoolExecutor", TrackedPool),
               patch.object(accounts, "installed", return_value=Path("/bin/true")),
-              patch.object(accounts, "probe", return_value="Signed in"),
+              patch.object(accounts, "probe", return_value=("Signed in", "ready")),
               patch.object(accounts, "start", side_effect=lambda: (in_pool.append(active[0]), ["ok"])[1])):
             result = accounts.catalog(verify=True)
         self.assertEqual(in_pool, [True])

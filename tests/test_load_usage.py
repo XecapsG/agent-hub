@@ -116,6 +116,9 @@ class LoadTests(unittest.TestCase):
         self.assertGreater(by_space["nested"]["cpu"], 0)
         self.assertGreater(app_row["cpu"], 0)
 
+    def test_partial_share_stays_partial(self):
+        self.assertEqual([load.share(n, 10000) for n in (0, 1, 9999, 10000)], [0, .01, 99.99, 100])
+
     def test_missing_gpu_or_memory_reports_none_share(self):
         now = 1797920000.0
         base = {"at": now, "threads": 8, "busy": 200.0, "projects": {},

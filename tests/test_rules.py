@@ -164,7 +164,7 @@ class RulesTests(unittest.TestCase):
         self.assertIn("ageEl.hidden=valid && !created;", rules_js)
         node = shutil.which("node")
         if not node:
-            return
+            self.skipTest("needs node")
         with tempfile.TemporaryDirectory() as folder:
             base = Path(folder)
             shutil.copy(STATIC/"rules.js", base/"rules.js")

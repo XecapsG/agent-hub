@@ -13,6 +13,45 @@ from hub.store import Store
 S = "SECRET-MARKER"
 
 
+class RunningTests(unittest.TestCase):
+    def test_unchanged_chat_refreshes_after_five_minutes_or_clock_rollback(self):
+        for now, refresh in ((999, True), (1299, False), (1300, True)):
+            store = mock.Mock()
+            store.cache.return_value = (1000, [])
+            with mock.patch.dict(targets.SETTINGS, claude_only=[]):
+                mcp.heard(store, "host", {}, now)
+            self.assertEqual(store.cache_put.called, refresh, now)
+
+    def test_private_folder_stays_out_even_when_the_seat_has_another_name(self):
+        seat = targets.Target("one", "agent", "One", "One", Path("/srv/Diary"), parent="team")
+        for private in ("Diary", "team"):
+            store = mock.Mock()
+            store.cache.return_value = (None, None)
+            with mock.patch.dict(targets.BUILT_IN, one=seat), mock.patch.dict(targets.SETTINGS, claude_only=[private]):
+                mcp.heard(store, "one", {}, 100)
+            store.cache.assert_not_called()
+            store.cache_put.assert_not_called()
+
+    def test_only_local_chats_of_the_same_folder_are_listed(self):
+        folder = Path("/srv/one")
+        home = targets.Target("one", "controller", "One", "One", folder)
+        guest = targets.Target("guest", "agent", "Guest", "Guest", folder, parent="one", ai="gemini")
+        store = mock.Mock()
+        store.cache.return_value = (10, [])
+        with mock.patch.dict(targets.BUILT_IN, one=home, guest=guest):
+            self.assertEqual(mcp.running(store, "one", "/srv/old"), [])
+            rows = mcp.running(store, "one", str(folder))
+        self.assertEqual(rows, [{"title": "One", "at": 10, "controller": True, "servers": []}])
+        store.cache.assert_called_once_with("mcp/one")
+
+    def test_workspace_closed_while_listing_chats(self):
+        seat = targets.Target("one", "controller", "One", "One", Path("/srv/one"))
+        store = mock.Mock()
+        with mock.patch.object(targets, "shown", return_value=[seat]), mock.patch.object(targets, "TARGETS", {}):
+            self.assertEqual(mcp.running(store, "one", "/srv/one"), [])
+        store.cache.assert_not_called()
+
+
 class McpTests(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -85,8 +124,9 @@ class McpTests(unittest.TestCase):
 
     def test_a_project_of_claude_alone_is_not_read(self):
         self.put("Diary/.mcp.json", {"mcpServers": {"d": {"command": "x"}}})
-        with mock.patch.dict(targets.SETTINGS, claude_only=["diary"]):
+        with mock.patch.dict(targets.SETTINGS, claude_only=["diary"]), mock.patch.object(mcp, "brought", wraps=mcp.brought) as read:
             got = self.see()
+        read.assert_called_once_with(str(self.home/"one"))
         row = next(p for p in got["projects"] if p["title"] == "Diary")
         self.assertEqual((row["private"], "servers" in row, "running" in row), (True, False, False))
 

@@ -383,7 +383,6 @@ class Glass(unittest.TestCase):
             self.assertNotRegex(row.split("transition:")[1], r"font|width|padding|margin|gap|\ball\b", row[-160:])
 
     def test_every_blur_can_be_switched_off_at_once(self):
-        self.assertEqual(server.ASSETS["/glass.js"], ("glass.js", "text/javascript"))
         for name in ("ultra.css", "floating.css", "reports.css", "switcher.css"):
             for value in re.findall(r"backdrop-filter:([^;}]+)", (STATIC/name).read_text()):
                 self.assertIn(value, ("var(--frost)", "none"), name)

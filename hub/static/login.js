@@ -10,7 +10,7 @@ try{language=localStorage.getItem(KEY);}catch{/* Private window. */}
 if(!["zh","en"].includes(language))language="en";
 let chinese={};
 const learn=async()=>{if(language==="zh")chinese=(await import("./login-chinese.js")).default;draw();};
-const say=text=>language==="zh"&&Object.hasOwn(chinese,text)?chinese[text]:text,tr=strings=>say(strings[0]);
+const say=text=>language==="zh"&&Object.prototype.hasOwnProperty.call(chinese,text)?chinese[text]:text,tr=strings=>say(strings[0]);
 
 const form=document.querySelector("form"),words=form.querySelector("p"),box=form.elements.code,button=form.querySelector("button"),said=form.querySelector("output");
 const tongues=document.querySelectorAll("nav button");
@@ -48,23 +48,30 @@ for(const one of tongues)one.onclick=()=>{
 
 form.onsubmit=async event=>{
   event.preventDefault();
-  if(!box.value.trim()){box.focus();return;}
+  const submitted=box.value;
+  if(!submitted.trim()){box.focus();return;}
   button.disabled=true;
   wrong="";draw();
+  let message,expired=false;
   try{
-    const answer=await fetch("/login",{method:"POST",headers:{"Content-Type":"application/json","X-Hub":"1"},body:JSON.stringify({code:box.value.trim()})});
+    const answer=await fetch("/login",{method:"POST",headers:{"Content-Type":"application/json","X-Hub":"1"},body:JSON.stringify({code:submitted.trim()})});
     // Another tab of this browser may have used the same code a moment ago.
     if(answer.ok||await known())return enter();
-    wrong=(await answer.json()).error;
-    // A code from a link that did not work: show the field, so that another one can be typed.
-    if(answer.status===403){linked=false;box.value="";}
-  }catch{wrong="The server did not answer. Try again.";}
-  draw();
+    message=(await answer.json()).error;
+    expired=answer.status===403;
+  }catch{message="The server did not answer. Try again.";}
   button.disabled=false;
+  // A newer link or edit may have arrived while the reply was on its way.
+  if(box.value!==submitted)return;
+  wrong=message;
+  if(expired){linked=false;box.value="";}
+  draw();
 };
 addEventListener("hashchange",read);
 // After a link on another website the browser holds the cookie back once. From here it goes along.
 // The code goes out of the address first, also when this browser needs none.
 read();learn();
-if(await known())enter();
-else{form.hidden=false;if(!box.hidden)box.focus();}
+known().then(signed=>{
+  if(signed)enter();
+  else{form.hidden=false;if(!box.hidden)box.focus();}
+});

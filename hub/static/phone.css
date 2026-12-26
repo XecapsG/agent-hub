@@ -54,6 +54,8 @@ body {scroll-padding-bottom:env(safe-area-inset-bottom);padding:env(safe-area-in
   body>header {gap:0;padding-inline:4px}
   body>header :is(.workspaces nav,.tools) {gap:0}
   body>header :is(#menu,#statusIcon,.sw-face,.tools button:not(#update)) {width:40px;min-width:40px;padding:0;justify-content:center}
+  /* A small tablet is wider than 490px: its words would run out over the next button. */
+  body>header .tools .wide {display:none}
   #status {padding:0}
   /* The word gives its room to the buttons, the colour stays. */
   #floating .fl-state {flex:none;overflow:hidden;width:9px;height:9px;margin-inline:4px;border-radius:50%;background:currentColor;font-size:0}
@@ -77,7 +79,7 @@ body {scroll-padding-bottom:env(safe-area-inset-bottom);padding:env(safe-area-in
   #topic .mini-wrap #details {display:flex;padding-block:4px}
   #topic .portrait {width:32px;height:32px}
   #strip {justify-content:flex-start;gap:2px;padding:4px 0;overflow-y:auto}
-  #strip button {flex:none;width:44px;height:42px}
+  #strip :is(button,a) {flex:none;width:44px;height:42px}
   #view .composer[data-project] {margin-block:4px calc(6px + env(safe-area-inset-bottom));padding-block:4px}
   #view .dialogue {padding-block:16px 8px}
   .workspace {padding-top:4px}

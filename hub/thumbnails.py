@@ -76,7 +76,11 @@ def resize(data, size=512):
             pos += 1
         previous = line
     header = struct.pack(">IIBBBBB", width, height, 8, kind, 0, 0, 0)
-    return MAGIC+chunk(b"IHDR", header)+chunk(b"IDAT", zlib.compress(rows, 2))+chunk(b"IEND", b"")
+    # The host already filtered the pixels. Reuse those rows only when no pixel changed.
+    body = zlib.compress(rows, 2)
+    if depth == 8 and ratio == 1:
+        body = min(body, zlib.compress(stream), zlib.compress(rows), key=len)
+    return MAGIC+chunk(b"IHDR", header)+chunk(b"IDAT", body)+chunk(b"IEND", b"")
 
 
 def host_preview(data, size=512):

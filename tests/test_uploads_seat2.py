@@ -2,14 +2,89 @@
 import base64
 import io
 from pathlib import Path
+import sqlite3
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
+
+import ground
 
 from controller import uploads
-from hub.store import Store
+from hub.store import SCHEMA, Problem, Store
 
 
 class UploadTests(unittest.TestCase):
+    def drafts(self, names):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        db.executescript(SCHEMA)
+        store = SimpleNamespace(path=root/"hub.sqlite3", db=lambda *args: db)
+        for index, name in enumerate(names, 1):
+            ident = f"{index:016x}"
+            file = uploads.folder(store)/ident/name
+            file.parent.mkdir(parents=True)
+            file.write_bytes(b"x")
+            db.execute("INSERT INTO uploads(id,seat,name,size,sha256,at) VALUES(?,'host',?,1,'',1)", (ident, name))
+        db.commit()
+        return store
+
+    def test_only_expired_drafts_lose_their_files(self):
+        store = self.drafts(["sent", "old", "fresh"])
+        with store.db(True) as db:
+            db.execute("UPDATE uploads SET message=1 WHERE name='sent'")
+            db.execute("UPDATE uploads SET at=2 WHERE name='fresh'")
+        with patch.object(uploads.time, "time", return_value=uploads.UNSENT+2):
+            uploads.prune(store)
+        self.assertEqual({p.name for p in uploads.folder(store).glob("*/*")}, {"sent", "fresh"})
+
+    def test_pending_refuses_a_link_or_a_short_file(self):
+        store = self.drafts(["draft"])
+        ident = "0000000000000001"
+        place = uploads.folder(store)/ident/"draft"
+        original = store.path.parent/"original"
+        place.rename(original)
+        ground.link(place, original)
+        with self.assertRaises(Problem) as error:
+            uploads.pending(store, "host", [ident])
+        self.assertEqual(error.exception.status, 409)
+        place.unlink()
+        place.touch()
+        with self.assertRaises(Problem) as error:
+            uploads.pending(store, "host", [ident])
+        self.assertEqual(error.exception.status, 409)
+
+    def test_prune_does_not_follow_a_moved_folder(self):
+        store = self.drafts(["draft"])
+        root = uploads.folder(store)
+        moved = root.rename(store.path.parent/"moved")
+        ground.link(root, moved)
+        with self.assertRaises(OSError):
+            uploads.prune(store)
+        self.assertEqual((moved/"0000000000000001"/"draft").read_bytes(), b"x")
+        with store.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM uploads").fetchone()[0], 1)
+
+    def test_save_refuses_a_linked_folder(self):
+        store = self.drafts([])
+        moved = store.path.parent/"moved"
+        moved.mkdir()
+        ground.link(uploads.folder(store), moved)
+        with self.assertRaises(OSError):
+            uploads.save(store, "host", "draft", 1, io.BytesIO(b"x"))
+        self.assertEqual(list(moved.iterdir()), [])
+
+    def test_files_keep_the_owners_order(self):
+        store = self.drafts(["a", "b"])
+        rows = uploads.pending(store, "host", ["0000000000000002", "0000000000000001"])
+        self.assertEqual([r["name"] for r in rows], ["b", "a"])
+        for count, status in ((3, 409), (11, 400)):
+            with self.assertRaises(Problem) as error:
+                uploads.pending(store, "host", [f"{n:016x}" for n in range(1, count+1)])
+            self.assertEqual(error.exception.status, status)
+
     def test_clean_handles_dot_names_and_windows_rules_unconditionally(self):
         cases = (
             (". ..", "file"),

@@ -88,11 +88,21 @@ def deadline(value, now):
     if not value:
         return None
     try:
-        at = datetime.strptime(value, "%Y-%m-%d %H:%M").timestamp()
-    except ValueError:
+        local = datetime.strptime(value, "%Y-%m-%d %H:%M")
+        at = local.timestamp()
+        if datetime.fromtimestamp(at) != local:  # A skipped hour in server time.
+            raise ValueError
+    except (ValueError, OSError, OverflowError):
         raise Problem(400, "Write the deadline like 2026-12-24 18:00, in server time.") from None
     require(now < at <= now+90*86400, "The deadline has to lie ahead, by at most 90 days.")
     return at
+
+
+def mark_chat(db, number, now):
+    """Only owner messages after this opening of the question can answer it."""
+    last = db.execute("SELECT coalesce(max(id),0) FROM seat_messages").fetchone()[0]
+    db.execute("INSERT INTO cache VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET at=excluded.at,value=excluded.value",
+               (f"ask-after/{number}", now, last))
 
 
 def add(store, cfg, actor, seat, question, options=(), recommend=None, why="", tasks=(), pictures=(), until="", meanwhile="",
@@ -120,6 +130,7 @@ def add(store, cfg, actor, seat, question, options=(), recommend=None, why="", t
         number = db.execute("INSERT INTO asks(seat,question,options,recommend,why,meanwhile,waits,costs,public,tasks,until,at,actor,runs) "
                             "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (seat, question, dump(options), recommend, why, meanwhile, waits, costs,
                                                                  int(public), dump(named), until, now, actor, dump(runs))).lastrowid
+        mark_chat(db, number, now)
         reports.keep(db, "ask_pictures", number, files)
     return {"id": number, "waiting": len(waiting)+1}
 
@@ -155,10 +166,19 @@ def answered(store, seat, number, words):
         row = db.execute(f"SELECT at FROM asks WHERE id=? AND seat=? AND board IS NULL AND {WAITING}", (number, seat)).fetchone()
         if not row:
             raise Problem(409, "No open question has this number. The owner may have answered on the page: see --list.")
+        # A retry cannot reuse words from before the owner reopened the question.
+        # Use message order across clock changes, and the undo time for older databases.
+        floor = db.execute("SELECT value FROM cache WHERE name=?", (f"ask-after/{number}",)).fetchone()
+        if floor:
+            after, value = "id>?", int(floor[0])
+        else:
+            since = db.execute("SELECT at FROM cache WHERE name=?", (f"ask-undo/{number}",)).fetchone()
+            after, value = "at>?", since[0] if since else row["at"]
         # What the Hub itself put into the chat for the owner says nothing about this question.
-        if not db.execute("SELECT 1 FROM seat_messages WHERE seat=? AND role='owner' AND author IS NULL AND at>? AND id NOT IN (SELECT message FROM asks "
+        if not db.execute("SELECT 1 FROM seat_messages WHERE seat=? AND role='owner' AND author IS NULL AND stopped IS NULL "
+                          f"AND {after} AND id NOT IN (SELECT message FROM asks "
                           "WHERE message IS NOT NULL UNION SELECT message FROM ask_notes WHERE message IS NOT NULL)",
-                          (seat, row["at"])).fetchone():
+                          (seat, value)).fetchone():
             raise Problem(409, "The owner has not said anything in this chat since the question, and nobody else may answer it.")
         db.execute("UPDATE asks SET words=?,decided=?,decider=? WHERE id=?", (words, time.time(), CHAT, number))
         db.execute("DELETE FROM ask_later WHERE entry=?", (str(number),))
@@ -178,6 +198,9 @@ def reached(row):
     return "chat" if row["decider"] == CHAT else "held" if row["message"] is None else "queued" if row["delivered"] is None else "delivered"
 
 
+# Keep stopped answers in the owner's history, out of instructions to controllers.
+STOPPED = "EXISTS (SELECT 1 FROM seat_messages s WHERE s.id=a.message AND s.stopped IS NOT NULL AND s.delivered IS NULL)"
+SETTLED = f"(a.message IS NOT NULL OR a.decider='{CHAT}') AND NOT {STOPPED}"
 ANSWERED = """SELECT a.*,CASE WHEN m.delivered IS NULL THEN m.stopped END AS stopped,
                      CASE WHEN m.stopped IS NULL THEN coalesce(m.delivered,m.handed) ELSE m.delivered END AS delivered
               FROM asks a LEFT JOIN seat_messages m ON m.id=a.message
@@ -189,20 +212,22 @@ def listing(store, seat):
     now, clock = time.time(), lambda at: at and time.strftime("%Y-%m-%d %H:%M", time.localtime(at))
     with store.db() as db:
         waiting = db.execute(f"SELECT * FROM asks WHERE seat=? AND board IS NULL AND {WAITING} ORDER BY id", (seat,)).fetchall()
-        later, notes = asides(db)
-        settled = db.execute(ANSWERED.format("AND a.seat=?"), (seat, 10)).fetchall()
+        later, notes = asides(db, waiting)
+        settled = db.execute(ANSWERED.format(f"AND a.seat=? AND {SETTLED}"), (seat, 10)).fetchall()
     return {"waiting": [{"id": r["id"], "question": r["question"], "asked": clock(r["at"]), "until": clock(r["until"]),
                          "overdue": bool(r["until"] and r["until"] < now), "later": str(r["id"]) in later,
                          "notes": [{"owner": note["owner"], "text": note["text"], "at": clock(note["at"])} for note in notes.get(str(r["id"]), ())]} for r in waiting],
             # An answer the owner can still take back is not an answer yet.
             "answered": [{"id": r["id"], "question": r["question"], "choice": english(chosen(r)), "words": r["words"], "at": clock(r["decided"])}
-                         for r in settled if reached(r) != "held"]}
+                         for r in settled]}
 
 
-def asides(db):
+def asides(db, waiting, boards=()):
     """Entries the owner put off, and what was said about each entry, both by the name of the entry."""
     notes = {}
-    for row in db.execute("SELECT entry,owner,text,at,said FROM ask_notes ORDER BY id"):
+    entries = [str(r["id"]) for r in waiting] + [item["key"] for item in boards]
+    for row in db.execute("SELECT entry,owner,text,at,said FROM ask_notes "
+                          "WHERE entry IN (SELECT value FROM json_each(?)) ORDER BY id", (dump(entries),)):
         notes.setdefault(row["entry"], []).append({"owner": bool(row["owner"]), "text": row["text"], "at": row["at"],
                                                      **({"said": row["said"]} if row["said"] else {})})
     return {row["entry"] for row in db.execute("SELECT entry FROM ask_later")}, notes
@@ -212,10 +237,12 @@ def naming(db, space=None, later=None):
     """For each task of a workspace the question that names it: an open one first, then one that was put off, then the last answer."""
     if later is None:
         later = {r["entry"] for r in db.execute("SELECT entry FROM ask_later")}
-    chats, found, order = {t.id for t in shown()}, {}, ("open", "later", "answered")
-    for row in db.execute("SELECT id,seat,question,tasks,decided FROM asks WHERE board IS NULL AND withdrawn IS NULL AND tasks!='[]' "
-                          "ORDER BY waits='',decided DESC,id"):
-        place = workspace(row["seat"])
+    chats, found, order = {t.id: t.parent or t.id for t in shown()}, {}, ("open", "later", "answered")
+    for row in db.execute(f"SELECT a.id,seat,question,tasks,decided,b.parent,{STOPPED} AS stopped FROM asks a "
+                          "LEFT JOIN bridges b ON b.id=a.seat "
+                          "WHERE board IS NULL AND withdrawn IS NULL AND tasks!='[]' "
+                          "ORDER BY waits='',decided DESC,a.id"):
+        place = chats.get(row["seat"]) or row["parent"] or row["seat"]
         if (space is not None and place != space) or (row["decided"] is None and row["seat"] not in chats):
             continue
         state = "answered" if row["decided"] else "later" if str(row["id"]) in later else "open"
@@ -224,6 +251,8 @@ def naming(db, space=None, later=None):
             old = target.get(task["id"])
             if not old or (order.index(state), -(row["decided"] or 0)) < (order.index(old["state"]), -(old["decided"] or 0)):
                 target[task["id"]] = {"state": state, "id": row["id"], "seat": row["seat"], "question": row["question"], "decided": row["decided"]}
+                if row["stopped"]:
+                    target[task["id"]]["stopped"] = True
     return found
 
 
@@ -248,6 +277,10 @@ def pending(store, cfg, space):
 
 def boards(store, cfg, now):
     """Open decisions on the boards, without those the owner has answered. Also the workspaces that cannot be read."""
+    # A slow board read cannot retire answers saved while it ran.
+    with store.db() as db:
+        handled = {r["board"]: r for r in db.execute("SELECT id,board,seat FROM asks WHERE board IS NOT NULL AND cleared IS NULL")}
+        later = {r["entry"]: r for r in db.execute("SELECT entry,seat,at FROM ask_later WHERE length(entry)=64")}
     found, read, unread = {}, [], []
     for space in workspaces():
         if space == "host":
@@ -258,22 +291,35 @@ def boards(store, cfg, now):
             read.append(space)
         except (Problem, OSError):
             unread.append(space)
-    with store.db() as db:
-        handled = {r["board"]: r["seat"] for r in db.execute("SELECT board,seat FROM asks WHERE board IS NOT NULL AND cleared IS NULL")}
-        later = {r["entry"]: r["seat"] for r in db.execute("SELECT entry,seat FROM ask_later WHERE length(entry)=64")}
     # Once the project has cleared a decision, the same words can come up again as a new one. A closed project clears nothing.
-    gone = [key for key, space in {**handled, **later}.items() if key not in found and space in read]
+    gone = [key for key, row in {**handled, **later}.items() if key not in found and row["seat"] in read]
     if gone:
         with store.db(True) as db:
-            db.executemany("UPDATE asks SET cleared=? WHERE board=? AND cleared IS NULL", [(now, key) for key in gone])
-            db.executemany("DELETE FROM ask_later WHERE entry=?", [(key,) for key in gone])
+            for key in gone:
+                # Only retire the answer or reminder this poll actually saw.
+                cleared = key in handled and db.execute("UPDATE asks SET cleared=? WHERE id=? AND cleared IS NULL",
+                                                       (now, handled[key]["id"])).rowcount
+                removed = key in later and db.execute("DELETE FROM ask_later WHERE entry=? AND at=?", (key, later[key]["at"])).rowcount
+                if cleared or removed:
+                    advance_revision(db, key, now)
     return sorted((item for key, item in found.items() if key not in handled and item["changed"] <= now+30), key=lambda i: -(i["asked"] or i["changed"])), unread
+
+
+def direct(db, later):
+    """Open questions from visible chats, grouped by their workspace."""
+    chats = {t.id: t.parent or t.id for t in shown()}
+    rows = db.execute(f"SELECT id,seat,question FROM asks INDEXED BY asks_pending WHERE board IS NULL AND {WAITING} ORDER BY id")
+    return [(chats[r["seat"]], r) for r in rows if r["seat"] in chats and str(r["id"]) not in later]
+
+
+def outstanding(store, cfg):
+    page = overview(store, cfg)
+    return [item for item in page["asked"]+page["boards"] if not item["later"]]
 
 
 def waits(store, cfg):
     """Open decisions by workspace. What the owner put off does not count."""
-    page = overview(store, cfg)
-    return Counter(item["space"] for item in page["asked"]+page["boards"] if not item["later"])
+    return Counter(item["space"] for item in outstanding(store, cfg))
 
 
 def waiting(store, cfg):
@@ -281,19 +327,45 @@ def waiting(store, cfg):
     return sum(waits(store, cfg).values())
 
 
+def advance_revision(db, entry, now):
+    db.execute("INSERT INTO cache VALUES(?,?,'1') ON CONFLICT(name) DO UPDATE SET at=excluded.at,value=cache.value+1",
+               (f"ask-undo/{entry}", now))
+
+
+def revision(db, entry):
+    """An undo or a cleared board entry starts a new revision for the same question."""
+    row = db.execute("SELECT value FROM cache WHERE name=?", (f"ask-undo/{entry}",)).fetchone()
+    return int(row[0]) if row else 0
+
+
 def overview(store, cfg):
     found, unread = boards(store, cfg, time.time())
     # The questions of a closed project wait until it opens again. Nobody there could use an answer.
     chats = {t.id: t.parent or t.id for t in shown()}
     with store.db() as db:
-        later, notes = asides(db)
+        # Read revisions once, on the same snapshot as the answers.
+        if not db.in_transaction:
+            db.execute("BEGIN")
+        revisions = {name.removeprefix("ask-undo/"): int(value) for name, value in
+                     db.execute("SELECT name,value FROM cache WHERE name GLOB 'ask-undo/*'")}
         rows = [r for r in db.execute(f"SELECT * FROM asks WHERE board IS NULL AND {WAITING} ORDER BY waits='',id") if r["seat"] in chats]
+        later, notes = asides(db, rows, found)
         asked = [{**{k: r[k] for k in ("id", "seat", "question", "recommend", "why", "meanwhile", "waits", "costs", "until", "at")},
                   "public": bool(r["public"]), "space": chats[r["seat"]], "options": json.loads(r["options"]), "runs": json.loads(r["runs"]),
                   "tasks": json.loads(r["tasks"]), "pictures": reports.shown(db, "ask_pictures", r["id"]),
-                  "later": str(r["id"]) in later, "notes": notes.get(str(r["id"]), [])} for r in rows]
+                  "revision": revisions.get(str(r["id"]), 0), "later": str(r["id"]) in later, "notes": notes.get(str(r["id"]), [])} for r in rows]
+        # An offline chat can still receive an older answer. Keep its undo button until it enters the queue.
+        recent = db.execute(ANSWERED.format(""), (RECENT,)).fetchall()
+        if len(recent) == RECENT:
+            last = recent[-1]
+            older = f"AND a.id IN (SELECT id FROM asks INDEXED BY asks_due WHERE {HELD} AND (decided,id)<(?,?))"
+            recent.extend(db.execute(ANSWERED.format(older), (last["decided"], last["id"], -1)))
         decided = [{**{k: r[k] for k in ("id", "seat", "question", "words", "said", "board", "decided", "delivered")}, "space": workspace(r["seat"]),
-                    "choice": chosen(r), "state": reached(r)} for r in db.execute(ANSWERED.format(""), (RECENT,))]
+                    "choice": chosen(r), "state": reached(r), "revision": revisions.get(r["board"] or str(r["id"]), 0)} for r in recent]
+        if found:
+            # A second tab could answer while boards() read the files.
+            handled = {r[0] for r in db.execute("SELECT board FROM asks WHERE board IS NOT NULL AND cleared IS NULL")}
+            found = [dict(i, revision=revisions.get(i["key"], 0)) for i in found if i["key"] not in handled]
     return {"asked": asked, "boards": [{**item, "later": item["key"] in later, "notes": notes.get(item["key"], [])} for item in found], "unread": unread, "decided": decided, "hold": HOLD}
 
 
@@ -301,11 +373,16 @@ def original(body):
     return string(body.get("said", ""), WORDS).strip()
 
 
+def question_number(value):
+    return type(value) is int and 0 < value < 2**63
+
+
 def answers(value):
     require(isinstance(value, list) and 1 <= len(value) <= 40)
     for item in value:
-        require(isinstance(item, dict) and set(item)-{"said"} in ({"id", "choice", "words"}, {"key", "choice", "words"}))
-        require(type(item.get("id", 1)) is int and re.fullmatch("[0-9a-f]{64}", str(item.get("key", "0"*64))))
+        require(isinstance(item, dict) and set(item)-{"said", "revision"} in ({"id", "choice", "words"}, {"key", "choice", "words"}))
+        require(type(item.get("revision", 0)) is int)
+        require(question_number(item.get("id", 1)) and re.fullmatch("[0-9a-f]{64}", str(item.get("key", "0"*64))))
         require(item["choice"] is None or type(item["choice"]) is int)
         item["words"], item["said"] = typed(item["words"], "your note"), original(item)
         require(item["choice"] is not None or item["words"], "Pick an option or write a line.")
@@ -315,22 +392,30 @@ def answers(value):
 def decide(store, cfg, actor, body):
     """The owner's answers from the page. One that came too late is named and does not stop the others."""
     now = time.time()
-    if set(body) == {"undo"}:
-        return undo(store, actor, body["undo"])
+    if set(body)-{"revision"} == {"undo"}:
+        require(type(body.get("revision", 0)) is int)
+        return undo(store, actor, body["undo"], body.get("revision", 0))
     if set(body) == {"entry", "later"}:
         return put_off(store, cfg, body["entry"], body["later"])
     if set(body)-{"said"} == {"entry", "question"}:
         return ask_back(store, cfg, actor, body["entry"], body["question"], original(body), now)
     require(set(body) == {"answers"})
+    # A tab opened before revisions existed can only speak for the first answer.
     items, saved, refused = answers(body["answers"]), [], []
     found = {item["key"]: item for item in boards(store, cfg, now)[0]} if any("key" in item for item in items) else {}
     with store.db(True) as db:
+        now = time.time()  # Board reads and waiting for the write lock do not count against Undo.
+        chats = {t.id for t in shown()}
         for item in items:
+            entry = "key" if "key" in item else "id"
+            if item.get("revision", 0) != revision(db, item[entry]):
+                refused.append({entry: item[entry], "reason": CHANGED})
+                continue
             given = (item["choice"], item["words"], item["said"], now, actor)
             if "key" in item:
                 source = found.pop(item["key"], None)
                 # Two devices may answer the same one.
-                if not source or db.execute("SELECT 1 FROM asks WHERE board=? AND cleared IS NULL", (item["key"],)).fetchone():
+                if not source or source["seat"] not in chats or db.execute("SELECT 1 FROM asks WHERE board=? AND cleared IS NULL", (item["key"],)).fetchone():
                     refused.append({"key": item["key"], "reason": "It is no longer on the task board, or it was just answered."})
                     continue
                 require(item["choice"] in (None, DROPPED))
@@ -340,7 +425,10 @@ def decide(store, cfg, actor, body):
                                      item["key"], *given)).lastrowid
             else:
                 number = item["id"]
-                row = db.execute(f"SELECT options FROM asks WHERE id=? AND board IS NULL AND {WAITING}", (number,)).fetchone()
+                row = db.execute(f"SELECT seat,options FROM asks WHERE id=? AND board IS NULL AND {WAITING}", (number,)).fetchone()
+                if row and row["seat"] not in chats:
+                    refused.append({"id": number, "reason": CHANGED})
+                    continue
                 if not row:
                     refused.append({"id": number, "reason": "This was already answered, or the controller took it back."})
                     continue
@@ -351,12 +439,13 @@ def decide(store, cfg, actor, body):
     return {"saved": saved, "refused": refused}
 
 
+CHANGED = "This question changed. Refresh and check it again."
 GONE = "This was already answered or taken back."
 
 
 def on_board(store, cfg, name):
     """The chat of a board decision and what it is about. None when the entry is a question, which has a number."""
-    require(type(name) is int or isinstance(name, str) and re.fullmatch("[0-9a-f]{64}", name))
+    require(question_number(name) or isinstance(name, str) and re.fullmatch("[0-9a-f]{64}", name))
     if type(name) is int:
         return None
     for item in boards(store, cfg, time.time())[0]:
@@ -365,9 +454,15 @@ def on_board(store, cfg, name):
     raise Problem(409, GONE)
 
 
-def asked(db, number):
+def asked(db, number, found):
+    chats = {t.id for t in shown()}
+    if found:
+        # Check again under the write lock, just as for numbered questions.
+        if found[0] not in chats or db.execute("SELECT 1 FROM asks WHERE board=? AND cleared IS NULL", (number,)).fetchone():
+            raise Problem(409, GONE)
+        return found
     row = db.execute(f"SELECT seat,question FROM asks WHERE id=? AND board IS NULL AND {WAITING}", (number,)).fetchone()
-    if not row:
+    if not row or row["seat"] not in chats:
         raise Problem(409, GONE)
     return row["seat"], f"#{number} {row['question']}"
 
@@ -377,7 +472,7 @@ def put_off(store, cfg, name, later):
     require(type(later) is bool)
     found = on_board(store, cfg, name)
     with store.db(True) as db:
-        seat, _ = found or asked(db, name)
+        seat, _ = asked(db, name, found)
         db.execute("DELETE FROM ask_later WHERE entry=?", (str(name),))
         if later:
             db.execute("INSERT INTO ask_later VALUES(?,?,?)", (str(name), seat, time.time()))
@@ -389,7 +484,7 @@ def ask_back(store, cfg, actor, name, text, said="", now=None):
     text, now = typed(text, "your question", True), time.time() if now is None else now
     found = on_board(store, cfg, name)
     with store.db(True) as db:
-        seat, about = found or asked(db, name)
+        seat, about = asked(db, name, found)
         if db.execute("SELECT 1 FROM ask_notes WHERE entry=? AND owner=1 AND text=? AND message IS NULL", (str(name), text)).fetchone():
             raise Problem(409, "This is already being sent.")
         # A lost reply can be retried just after release. A new note or an explanation ends the retry window.
@@ -397,23 +492,31 @@ def ask_back(store, cfg, actor, name, text, said="", now=None):
         if not (last and last["owner"] and last["actor"] == actor and last["text"] == text and last["said"] == said and -HOLD <= now-last["at"] < 120):
             db.execute("INSERT INTO ask_notes(entry,seat,owner,about,text,at,actor,said) VALUES(?,?,1,?,?,?,?,?)",
                        (str(name), seat, about, text, now, actor, said))
-        db.execute("DELETE FROM ask_later WHERE entry=?", (str(name),))
+            db.execute("DELETE FROM ask_later WHERE entry=?", (str(name),))
     return {"asked": name}
 
 
-def undo(store, actor, number):
-    require(type(number) is int)
+def undo(store, actor, number, expected=0):
+    require(question_number(number))
     with store.db(True) as db:
-        noted = db.execute("SELECT seat,question,words FROM asks WHERE id=? AND decider=?", (number, CHAT)).fetchone()
+        row = db.execute("SELECT board,decider,seat,question,words FROM asks WHERE id=?", (number,)).fetchone()
+        entry = (row and row["board"]) or number
+        current = revision(db, entry)
+        if current != expected:
+            raise Problem(409, CHANGED)
         held = f"id=? AND ({HELD} OR decider='{CHAT}')"
-        if noted:
+        if row and row["decider"] == CHAT:
             # The chat acted on this note, so it has to hear that the note was wrong.
             db.execute("INSERT INTO ask_notes(entry,seat,owner,about,text,at,actor) VALUES(?,?,1,?,?,?,?)",
-                       (str(number), noted["seat"], f"#{number} {noted['question']}",
-                        f"You noted “{noted['words']}”, but that is not my answer. This is still open.", time.time(), actor))
+                       (str(number), row["seat"], f"#{number} {row['question']}",
+                        f"You noted “{row['words']}”, but that is not my answer. This is still open.", time.time(), actor))
         if not (db.execute(f"DELETE FROM asks WHERE {held} AND board IS NOT NULL", (number,)).rowcount or
                 db.execute(f"UPDATE asks SET choice=NULL,words='',said='',decided=NULL,decider=NULL WHERE {held}", (number,)).rowcount):
             raise Problem(409, "The decision has reached the chat and cannot be undone. To change it, say so in the chat.")
+        now = time.time()
+        if entry == number:
+            mark_chat(db, number, now)
+        advance_revision(db, entry, now)
     return {"undone": number}
 
 
@@ -470,13 +573,17 @@ def release(store, now=None):
     edges = now-HOLD, now+HOLD
     put = "INSERT INTO seat_messages(seat,role,text,at,said,final) VALUES(?,'owner',?,?,?,1)"
     with store.db() as db:
-        seats = [r["seat"] for r in db.execute(f"SELECT seat FROM asks WHERE {due} UNION SELECT seat FROM ask_notes WHERE {back}",
+        seats = [r["seat"] for r in db.execute(f"SELECT seat FROM asks INDEXED BY asks_due WHERE {due} UNION SELECT seat FROM ask_notes WHERE {back}",
                                                edges)]
     for target in seats:
         # Without a running session the answer stays here, and the owner can still change it.
         if target not in TARGETS or not bridge.there(store, target):
             continue
         with store.db(True) as db:
+            # The project or guest may have closed since the live check.
+            chat = TARGETS.get(target)
+            if not chat or not chat.ready:
+                continue
             for row in db.execute(f"SELECT * FROM ask_notes WHERE {back} AND seat=? ORDER BY id", (target,)).fetchall():
                 number = db.execute(put, (target, question(row), now, row["said"] or None)).lastrowid
                 db.execute("UPDATE ask_notes SET message=? WHERE id=?", (number, row["id"]))

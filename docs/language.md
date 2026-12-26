@@ -21,7 +21,7 @@ once. After the command load open pages again. `"prompts": "en"` and `"shown": "
 what you say or type in Chinese goes out as an English prompt. You can take your own words back before you send, and they stay with the message. DeepSeek's API writes it if there is a key, or else Claude, also when DeepSeek does not answer. Code that you paste stays here if it is marked as code. Projects in
 `claude_only` never go to DeepSeek, and neither does the form for a new project. `terms` is one line that says how words of your own, such as names of projects, are called in English.
 
-**Reading Chinese while the AIs write English** (`shown`) lets a page in Chinese show the answers of the controllers, questions, tasks and briefs in
+**Reading Chinese while the AIs write English** (`shown`) lets a page in Chinese show the answers of the controllers and agents, questions, tasks and briefs in
 Chinese (`shown.js`). A report keeps its English body and gets a short Chinese summary. A small button shows the original. On a question about money, publication, deletion or a
 command another call compares the Chinese, and in doubt the English stands below it. So it does below any paragraph in which a denial may have got lost. DeepSeek's API translates if there is a key (`bin/hub setup deepseek`), for at most
 3 dollars in 24 hours, or else Claude, which counts in its quota. For projects in `claude_only` only Claude translates. Search, links and quotes keep the original text.

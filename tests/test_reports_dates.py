@@ -33,7 +33,7 @@ globalThis.setInterval=fn=>{tick=fn;return 1;};
 globalThis.clearInterval=()=>{};
 const {setApi}=await import("./ui.js");
 setApi(async()=>({items:spec.items.map((at,i)=>({id:i+1,space:"host",title:"T",summary:"S",links:[],pictures:[],tasks:[],fresh:false,read:true,at})),next:null,unread:{}}));
-const {reportsPage}=await import("./reports.js");
+const {reportsPage,moment}=await import("./reports.js");
 await reportsPage({tab:"reports",only:"",projects:{host:"Hub"},issues:[],unread:()=>{}});
 const list=body.children[0],groups=[];
 for(const m of list.innerHTML.matchAll(/<h2 class="rp-day" data-day="([^"]+)">([^<]+)<\\/h2>|data-report="(\\d+)"/g)){
@@ -42,7 +42,7 @@ for(const m of list.innerHTML.matchAll(/<h2 class="rp-day" data-day="([^"]+)">([
 }
 let after=null;
 if(spec.later){clock=spec.later*1000;tick();after=headings.map(h=>h.textContent);}
-console.log(JSON.stringify({groups,after}));
+console.log(JSON.stringify({groups,after,legacy:moment("Mar 10, 02:30"),renew:moment("2026-12-31T23:30-08:00")}));
 """
 
 STUBS = {
@@ -72,11 +72,19 @@ class ReportDayTests(unittest.TestCase):
                 shutil.copy(STATIC/name, root/name)
             for name, text in STUBS.items():
                 (root/name).write_text(text)
+            with (root/"reports.js").open("a") as script:
+                script.write("\nexport {moment};")
             page_words(root)
             run = subprocess.run([shutil.which("node"), "try.js", json.dumps(spec)], cwd=root, capture_output=True, text=True, timeout=30,
                                  env={**os.environ, "TZ": zone})
         self.assertEqual(run.returncode, 0, run.stderr)
         return json.loads(run.stdout)
+
+    def test_old_report_keeps_its_time_and_new_reset_uses_the_device_zone(self):
+        old = self.draw("America/Los_Angeles", "2027-03-10 08:00", [])
+        self.assertEqual(old["legacy"], "Mar 10, 02:30")
+        away = self.draw("Asia/Shanghai", "2027-01-01 16:00", [])
+        self.assertEqual(away["renew"], "Jan 1, 2027, 15:30")
 
     def test_monday_after_fall_back_keeps_sunday_under_one_yesterday_heading(self):
         out = self.draw("America/Los_Angeles", "2026-11-02 10:00",

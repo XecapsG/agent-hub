@@ -10,16 +10,87 @@ from unittest.mock import patch
 
 from controller import hook
 from hub import machine, health, shifts
-from hub.store import Store
+from empty_db import fresh_store
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class HookTests(unittest.TestCase):
+    def test_failed_spool_write_leaves_no_fragment(self):
+        folder = self.root/"queue"
+        folder.mkdir()
+        prior = folder/"prior.json"
+        prior.write_text("[]")
+        def full(data, file):
+            file.write("[")
+            raise OSError("disk full")
+        with patch.object(hook, "spool", return_value=folder), patch.object(hook, "catch_up"), patch.object(json, "dump", full):
+            with self.assertRaises(OSError):
+                hook.store(self.store.path, "host", {"hook_event_name": "Said"})
+        self.assertEqual(list(folder.iterdir()), [prior])
+
+    def test_bad_stream_position_cannot_block_the_next_piece(self):
+        event = {"hook_event_name": "MessageDisplay", "message_id": "m", "delta": "ok", "index": 0, "final": True}
+        with self.store.db(True) as db:
+            hook.handle(db, "host", dict(event, index=-1), 1)
+            hook.handle(db, "host", event, 2)
+            self.assertEqual(db.execute("SELECT text FROM seat_messages").fetchall()[0][0], "ok")
+            self.assertEqual(db.execute("SELECT count(*) FROM seat_parts").fetchone()[0], 0)
+
+    def test_changed_tool_input_keeps_only_the_helper_id(self):
+        event = {"hook_event_name": "PostToolUse", "tool_input": "private", "tool_response": {"agentId": "a"}}
+        self.assertEqual(hook.short(event)["changed"], [hook.helper("a", run=False)])
+
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.store = Store(self.root/"hub.sqlite3")
+        self.store = fresh_store(self.root/"hub.sqlite3")
         self.enterContext(patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(self.root/"run")}))
+
+    def test_repeated_app_prompt_is_shown_once(self):
+        event = {"hook_event_name": "UserPromptSubmit", "prompt": "Keep going", "prompt_id": "one"}
+        with self.store.db(True) as db:
+            hook.handle(db, "host", event, 10)
+            hook.handle(db, "host", event, 10, "kept/copy")
+            hook.handle(db, "host", dict(event, prompt_id="two"), 11)
+            self.assertEqual(db.execute("SELECT count(*) FROM seat_messages").fetchone()[0], 2)
+
+    def test_late_stop_cannot_clear_a_newer_quota_warning(self):
+        with self.store.db(True) as db:
+            hook.handle(db, "host", {"hook_event_name": "StopFailure", "error": "rate_limit"}, 20)
+            hook.handle(db, "other", {"hook_event_name": "Stop"}, 10, "kept/old")
+        self.assertEqual(self.store.cache(shifts.REFUSED), (20, {"why": "quota", "reset": None}))
+
+    def test_late_quota_warning_cannot_undo_a_newer_success(self):
+        with self.store.db(True) as db:
+            hook.handle(db, "host", {"hook_event_name": "Stop"}, 20)
+            hook.handle(db, "other", {"hook_event_name": "StopFailure", "error": "rate_limit"}, 10, "kept/old")
+        self.assertIsNone(self.store.cache(shifts.REFUSED)[1])
+
+    def test_helper_words_never_wait_on_disk(self):
+        event = {"hook_event_name": "MessageDisplay", "agent_id": "helper", "delta": "private draft"}
+        with self.store.db(True):
+            hook.store(self.store.path, "host", hook.short(event), patience=0, now=50, up=5)
+        self.assertFalse(list((self.root/"run").rglob("*.json")))
+
+    def test_queued_answers_keep_their_order(self):
+        folder = self.root/"queue"
+        folder.mkdir()
+        for n in (2, 1):
+            event = {"hook_event_name": "Said", "text": str(n), "final": True, "ref": str(n)}
+            (folder/f"{n}.json").write_text(json.dumps([n, event]))
+        with patch.object(hook, "spool", return_value=folder):
+            hook.catch_up(self.store.path, "host")
+        with self.store.db() as db:
+            self.assertEqual([r[0] for r in db.execute("SELECT text FROM seat_messages ORDER BY id")], ["1", "2"])
+
+    def test_return_note_typed_mid_turn_waits_for_the_end(self):
+        with self.store.db(True) as db:
+            shift = shifts.begin(db, "host", "claude", "owner", "owner", now=10)
+            hook.expect(db, "host", shift, 20, steered=True, up=5)
+            hook.told(db, "host", 21, False, up=6)
+            self.assertIsNone(shifts.current(db, "host")["told"])
+            hook.told(db, "host", 22, True, up=7)
+            self.assertEqual(shifts.current(db, "host")["told"], 22)
 
     @unittest.skipIf(machine.WINDOWS, "Linux runtime and shared memory permissions")
     def test_manual_seat_can_spool_without_a_runtime_directory(self):

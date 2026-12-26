@@ -1,4 +1,5 @@
-import {english,language,large,lower,many,say,seatName,starter,tr} from "./lang.js";
+import {serverNow,syncClock} from "./clock.js";
+import {english,language,large,lower,many,roundPercent,say,seatName,starter,tr} from "./lang.js";
 import {ago,ahead,answer,api,esc,age,isOld,patience,reach,when,source,tick,opt,empty} from "./ui.js";
 import {agentFor,controllerStatus,linkFor,newSession,sessionNote,standingIn} from "./rules.js";
 import {providers,targets} from "./targets.js";
@@ -6,7 +7,6 @@ import {richText} from "./media.js";
 import {attachmentsBlock,chat,noteOf,panelOf,startChats} from "./chat.js";
 import {crewLine,helpersBox,helping,showHelpers,startOverview,tasksPage,who} from "./overview.js";
 import {decisionCounts} from "./attention.js";
-import {hostView} from "./ultra-host.js";
 import {dispose,thumbnails,viewer} from "./ultra-viewer.js";
 import {newProject} from "./newproject.js";
 import {shiftDialog} from "./shift.js";
@@ -15,12 +15,13 @@ import {pushable} from "./putaway.js";
 import {gate,promptSwitch,tongue,tongueOf} from "./prompts.js";
 import {all as written,forget,kept,read,ready as gathered,write} from "./drafts.js";
 import {background,startBackgrounds} from "./backgrounds.js";
-import {avatar,face,looksPanel,picked,seat} from "./faces.js";
+import {avatar,face,looksPanel,picked,seat,styleSheet} from "./faces.js";
 import {briefCard,briefPage,freshly} from "./brief.js";
 import {healthPage} from "./health.js";
 import {backTo,placeOf,reportsPage,tabName} from "./reports.js";
 import {sayThis,startFloating} from "./floating.js";
 import {desktopRow,startDesktop} from "./desktop.js";
+import {cloudRow} from "./cloud.js";
 import {devicesRow} from "./devices.js";
 import {pluginsPanel} from "./plugins.js";
 import {startSwitcher} from "./switcher.js";
@@ -79,10 +80,9 @@ const shortNames=Object.fromEntries(targets.filter(t=>t.short).map(t=>[t.id,t.sh
 for(const s in projects)tools[s]??=named(pages[s].tools);
 // The server writes the name of this Hub into the page.
 const brand=$("#home>span").textContent;
-const colours=new CSSStyleSheet();
-const colour=()=>colours.replaceSync(targets.filter(t=>t.colour).map(t=>`[data-space="${t.id}"]{--space:${t.colour}}`).join(""));
+const colours=styleSheet();
+const colour=()=>colours.replaceSync(targets.filter(t=>t.colour).map(t=>`[data-space="${t.id}"]{--space:${t.colour}}`).join("\n"));
 colour();
-document.adoptedStyleSheets=[...document.adoptedStyleSheets,colours];
 const states={active:tr`In progress`,blocked:tr`Blocked`,review:tr`In review`,paused:tr`Paused`,queued:tr`Queued`,done:tr`Done`};
 const scopes=Object.keys(projects), store={}, offline={}, loads={}, draft=new Map(), positions=new Map(), temps=new Map();
 const view=$("#view"),sheet=$("#sheet"),panel=$("#panel"),main=$("main");
@@ -94,7 +94,7 @@ function label(t){
   if(t.held)return tr`Paused, to be checked`;
   if(t.state!=="active")return states[t.state]||tr`Status not confirmed`;
   if(!t.startedAt)return t.acceptedAt?(tr`Accepted`+" · "+tr`not started`):(tr`Logged`+" · "+tr`start not confirmed`);
-  const age=Date.now()/1000-t.at;
+  const age=serverNow()/1000-t.at;
   return age>=-30&&age<600?tr`Running`:(tr`In progress`+" · "+tr`current state unknown`);
 }
 const unfolded=new Set();
@@ -142,7 +142,7 @@ document.addEventListener("paste",e=>{
   const field=e.target,most=field.maxLength;
   if(!(most>0)||e.defaultPrevented)return;
   const text=e.clipboardData.getData("text/plain").replaceAll("\r\n","\n"),room=most-field.value.length+field.selectionEnd-field.selectionStart;
-  if(text.length>room)toast(tr`Too long: ${most} characters fit here, the last ${text.length-room} were left out. You can save it as a file and drag it into the chat.`);
+  if(text.length>room)toast(tr`This field holds ${most} characters. The last ${text.length-room} ${many(text.length-room,"character was","characters were")} left out. You can save it as a file and drag it into the chat.`);
 });
 // A short field takes no more letters at its end. The window says so instead of doing nothing.
 sheet.addEventListener("beforeinput",({target:f,data})=>{
@@ -210,47 +210,60 @@ const agentText=id=>linkFor(id)?agentFor(id)+" · "+linkFor(id).text:agentFor(id
 // The mark before that line: at work, or cut off. Everyone else needs none.
 const liveMark=id=>({busy:"working",active:"working",offline:"off"})[linkFor(id)?.link||controllerStatus(id).state]||"";
 // Accounts in the top bar. The programs of Antigravity serve the Gemini models.
-const accounts=Object.fromEntries(providers.filter(p=>!p.quiet).toSorted((a,b)=>(b.id==="claude")-(a.id==="claude")).map(p=>[p.id,p.bar])),makers=Object.fromEntries(providers.map(p=>[p.id,p.name]));
+const accounts=Object.fromEntries(providers.filter(p=>!p.quiet).sort((a,b)=>(b.id==="claude")-(a.id==="claude")).map(p=>[p.id,p.bar])),makers=Object.fromEntries(providers.map(p=>[p.id,p.name]));
 let availability=null;
 function providerState(key){
-  const passed=Date.now()/1000-availability?.at;
-  const state=passed>=-30&&passed<600?availability.providers?.find(p=>p.id===key)?.state:"";
+  const passed=serverNow()/1000-availability?.at;
+  const row=passed>=-30&&passed<600?availability.providers?.find(p=>p.id===key):null;
+  const login=row?.login??row?.phase;
   if(key==="deepseek"){
-    if(state==="Key not accepted"||state==="Set up · API"&&!dashboard?.quota?.deepseek?.day)return state;
-    return dashboard?.quota?.deepseek?.day?dashboard.payer?`Connected · used by ${dashboard.payer}`:"Connected":"Pay as you go";
+    if(login==="rejected"||login==="ready"&&!dashboard?.quota?.deepseek?.day)return row;
+    if(dashboard?.quota?.deepseek?.day)return {state:dashboard.payer?`Connected · used by ${dashboard.payer}`:"Connected",login:"ready"};
+    return {state:"Pay as you go"};
   }
-  // Grok has no sign-in query, and a program cannot ask this build for its plan. Only a reading by the program proves a sign-in.
-  if(key==="grok")return state==="Client not found"?state:dashboard?.quota?.grok&&!isOld(dashboard.quota.grok)&&!dashboard.quota.grok.manual?"Signed in":"Sign-in unknown";
-  if(state)return state;
-  if(scopes.some(s=>agentFor(s)===makers[key]&&["idle","active"].includes(controllerStatus(s).state)))return "Controller connected";
-  return "Sign-in unknown";
+  // Only a current automatic reading proves a Grok sign-in.
+  if(key==="grok"){
+    if(login==="missing")return row;
+    const q=dashboard?.quota?.grok;
+    if(q&&!isOld(q)&&!q.manual)return {state:"Signed in",login:"ready"};
+  }else{
+    if(row?.state)return {state:row.state,login};
+    if(scopes.some(s=>agentFor(s)===makers[key]&&["idle","active"].includes(controllerStatus(s).state)))return {state:"Controller connected",login:"ready"};
+  }
+  return {state:"Sign-in unknown"};
 }
+let providerCheck=0;
 async function checkProviders(){
+  const turn=++providerCheck;
+  let result=null;
   try{
     const res=await fetch("/controller/accounts",{method:"POST",headers:{"X-Hub":"1","Content-Type":"application/json"},
-      mode:"same-origin",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(15000),body:JSON.stringify({verify:true})});
+      mode:"same-origin",cache:"no-store",redirect:"error",signal:patience(15000),body:JSON.stringify({verify:true})});
     if(!res.ok)throw Error();
-    availability=await res.json();
-  }catch{availability=null;}
+    syncClock(res);
+    result=await res.json();
+  }catch{/* No current reading. */}
+  if(turn!==providerCheck)return;
+  availability=result;
   status();
 }
 // What an account has left: the short form for the bar, and the rest of the sentence in its tooltip.
 const renews=q=>q.reset?" · "+tr`resets ${when(q.reset)}`:"";
 // The last number stands until its window ends, dimmed once it is old. After that nobody knows what is left.
-const plan=(q,state)=>{
-  const over=q?.reset&&q.reset*1000<=Date.now();
-  return [/Signed out/.test(state)?tr`Signed out`:q&&!over?Math.round(q.left)+"%":"—",
+const plan=(q,login)=>{
+  const over=q?.reset&&q.reset*1000<=serverNow();
+  return [login==="out"?tr`Signed out`:q&&!over?roundPercent(q.left)+"%":"—",
     !q?(" · "+tr`No reading yet`):over?(" · "+tr`past its reset time, no new reading yet`):" · "+tr`${q.left}% left, read ${age(q.at)}${renews(q)}`,q&&isOld(q)&&!over];
 };
-const grokPlan=q=>[isOld(q)?"—":Math.round(q.left)+"%",tr`${!q?(" · "+tr`No reading yet`):isOld(q)?(" · "+tr`past its reset time, no new reading yet`):" · "+tr`${q.left}% left, ${q.manual?tr`entered`:tr`read`} ${age(q.at)}${renews(q)}`}. This is the quota of the Grok command line on this server. The website may show another number.`];
+const grokPlan=q=>[isOld(q)?"—":roundPercent(q.left)+"%",tr`${!q?(" · "+tr`No reading yet`):isOld(q)?(" · "+tr`past its reset time, no new reading yet`):" · "+tr`${q.left}% left, ${q.manual?tr`entered`:tr`read`} ${age(q.at)}${renews(q)}`}. This is the quota of the Grok command line on this server. The website may show another number.`];
 const money=q=>{
-  const b=q?.balance,used=q?.tokens?" · "+tr`${large(q.tokens,Math.round)} tokens recorded, ${large(q.day,Math.round)} in the last 24 hours`:"";
+  const b=q?.balance,used=q?.tokens?" · "+tr`${few(q.tokens)} ${many(few(q.tokens),"token","tokens")} recorded, ${few(q.day)} in the last 24 hours`:"";
   const all=b?[b,...b.others||[]]:[],each=f=>all.map(m=>m.sign+f(m.total));
-  return [b?each(n=>b.others||Math.abs(n)>=100?Math.round(n):n.toFixed(1)).join("+"):"—",(b?" · "+tr`balance ${each(n=>n.toFixed(2)).join(" + ")}, ${age(b.at)}${isOld(b)?tr`, no newer balance`:""}`:(" · "+tr`balance not connected yet`))+used,b&&isOld(b)];
+  return [b?each(n=>n&&Math.abs(n)<1?n.toFixed(2):b.others||Math.abs(n)>=100?Math.round(n):n.toFixed(1)).join("+"):"—",(b?" · "+tr`balance ${each(n=>n.toFixed(2)).join(" + ")}, ${age(b.at)}${isOld(b)?tr`, no newer balance`:""}`:(" · "+tr`balance not connected yet`))+used,b&&isOld(b)];
 };
-// What the English prompts of the last day took. The usage page has the parts.
-const few=n=>n<1000?String(n):large(n,v=>String(Number(v.toFixed(v>=100?0:1))));
-const prompted=q=>q?`<span class="signal prompts" title="${esc(tr`English prompts, last 24 hours: Chinese to English ${q.english.calls} ${many(q.english.calls,"time","times")}, ${few(q.english.tokens)} tokens; English polished ${q.polish.calls} ${many(q.polish.calls,"time","times")}, ${few(q.polish.tokens)} tokens; about $${q.dollars.toFixed(4)}`+(!dashboard?.lacks?.speech?tr`. Speech becomes text on this server and uses no tokens`:""))}">${tr`Prompts`}<b>${few(q.tokens)}</b></span>`:"";
+// What the translations of the last day took. The usage page has the parts.
+const few=n=>n<(english?1e3:1e4)?String(n):large(n,v=>String(Number(v.toFixed(v>=100?0:1))));
+const prompted=(q,speech=true)=>q?`<span class="signal prompts" title="${esc(tr`Translation in the last 24 hours (calls / tokens). Chinese to English ${q.english.calls} / ${few(q.english.tokens)}. English polishing ${q.polish.calls} / ${few(q.polish.tokens)}. Page into Chinese ${q.shown.calls} / ${few(q.shown.tokens)}. About $${q.dollars.toFixed(5)}`+(speech?tr`. Speech becomes text on this server and uses no tokens`:""))}">${tr`Translation`}<b>${few(q.tokens)}</b></span>`:"";
 // The title of the browser's tab: the number of the Decisions button goes first, so that it is seen while another tab is open.
 let heading=document.title,undecided=0;
 const tabTitle=()=>{const text=(undecided?`(${undecided}) `:"")+heading;if(document.title!==text)document.title=text;};
@@ -258,9 +271,20 @@ const permits=()=>Object.values(decisionCounts()).reduce((a,b)=>a+b,0);
 // Every chat reports several times a minute, and most reports change nothing up here. Writing the same again draws the bar and its glass anew.
 const drawn=new WeakMap(),fill=(el,html)=>{if(drawn.get(el)!==html){drawn.set(el,html);el.innerHTML=html;}},words=(el,text)=>{if(el.textContent!==String(text))el.textContent=text;};
 const namedAs=(el,text)=>{if(el.getAttribute("aria-label")!==text)el.setAttribute("aria-label",text);};
+function diskNotice(){
+  const box=$("#notice"),lines=(dashboard?.issues||[]).filter(i=>i.storage).map(i=>say(i.title));
+  let link=box.querySelector("a[href='#storage']");
+  if(!lines.length){link?.remove();return;}
+  if(!link){
+    link=document.createElement("a");
+    link.href="#storage";
+    box.append(link);
+  }
+  words(link," ⚠ "+lines.join(" · "));
+}
 function status(){
   const hardware=dashboard?.hardware, sample=hardware?.monitor?.latest;
-  const ageSeconds=Date.now()/1000-sample?.at;
+  const ageSeconds=serverNow()/1000-sample?.at;
   const fresh=ageSeconds>=-30&&ageSeconds<=60;
   const memory=Number(hardware?.gpus?.[0]?.memory);
   const heat=n=>n>=90?"hot":n>=82?"warm":"";
@@ -276,22 +300,22 @@ function status(){
   if($("#hardware").title!==hwTitle)$("#hardware").title=hwTitle;
   const quota=dashboard?.quota||{},readings=[],hints=[],conn=$("#connections"),previous=drawn.get(conn);
   fill(conn,Object.entries(accounts).map(([key,name])=>{
-    const state=providerState(key),q=quota[key==="neon"?"gemini":key];
-    const [left,more,past]=key==="deepseek"?money(q):key==="grok"?grokPlan(q):plan(q,state),hint=name+" · "+say(state)+more;
+    const {state,login}=providerState(key),q=quota[key==="neon"?"gemini":key];
+    const [left,more,past]=key==="deepseek"?money(q):key==="grok"?grokPlan(q):plan(q,login),hint=name+" · "+say(state)+more;
     readings.push(name+" "+left);
     hints.push(hint);
-    return `<span class="signal" data-state="${/\b(Signed in|Set up|Connected)\b/i.test(state)?"online":/Signed out|not found|Key not accepted/i.test(state)?"wrong":"unknown"}">${name}<b${past?" data-old":""}${/^\d+%$/.test(left)?` data-left="${parseInt(left)<15?"little":parseInt(left)<40?"some":"much"}"`:""}>${left}</b></span>`;
-  }).join("")+prompted(quota.prompts));
-  if(quota.prompts)readings.push(tr`Prompts`+" "+few(quota.prompts.tokens));
+    return `<span class="signal" data-state="${login==="ready"?"online":["out","missing","rejected"].includes(login)?"wrong":"unknown"}">${name}<b${past?" data-old":""}${/^\d+(?:\.\d+)?%$/.test(left)?` data-left="${parseInt(left)<15?"little":parseInt(left)<40?"some":"much"}"`:""}>${left}</b></span>`;
+  }).join("")+prompted(quota.prompts,!dashboard?.lacks?.speech));
+  if(quota.prompts)readings.push(tr`Translation`+" "+few(quota.prompts.tokens));
   namedAs($("#connections"),[tr`Usage and quota`,...readings].join(" · "));
   hints.forEach((hint,i)=>{const el=conn.children[i];if(el&&el.title!==hint)el.title=hint;});
-  if(drawn.get(conn)!==previous)for(const b of conn.querySelectorAll("[data-left]"))b.style.setProperty("--left",parseInt(b.textContent));
+  if(drawn.get(conn)!==previous)for(const b of conn.querySelectorAll("[data-left]"))b.style.setProperty("--left",parseFloat(b.textContent));
   if($("#modelStates")){
-    $("#modelStates").innerHTML=(Object.entries(accounts).map(([key,name])=>`<p>${name}&emsp;${esc(say(providerState(key)))}</p>`).join("")+"<small>"+tr`Sign-in checked: ${when(availability?.at)}`+" · "+tr`Being signed in says nothing about the quota left or the model that really runs.`+"</small>");
-    $("#projectStates").innerHTML=scopes.map(s=>`<p>${projects[s]}&emsp;${statusText(s)} · ${tr`board last read ${when(store[s]?.at)}`}</p>`).join("");
+    fill($("#modelStates"),Object.entries(accounts).map(([key,name])=>`<p>${name}&emsp;${esc(say(providerState(key).state))}</p>`).join("")+"<small>"+tr`Sign-in checked: ${when(availability?.at)}`+" · "+tr`Being signed in says nothing about the quota left or the model that really runs.`+"</small>");
+    fill($("#projectStates"),scopes.map(s=>`<p>${projects[s]}&emsp;${statusText(s)} · ${tr`board last read ${when(store[s]?.at)}`}</p>`).join(""));
   }
   // On a phone the bar has no room for the accounts. The list has the two that do most of the work.
-  words($("#quotaRow small"),["claude","codex"].map(key=>accounts[key]&&accounts[key]+" "+plan(quota[key],providerState(key))[0]).filter(Boolean).join(" · "));
+  words($("#quotaRow small"),["claude","codex"].map(key=>accounts[key]&&accounts[key]+" "+plan(quota[key],providerState(key).login)[0]).filter(Boolean).join(" · "));
   const n=(dashboard?.asks||0)+permits();
   $("#pendingButton").classList.toggle("active",!!n);
   words($("#decisionCount"),n||"");
@@ -320,8 +344,12 @@ async function load(s,action,tries=0){
       let more;
       try{more=await api(path+"/"+result.next+"/"+result.stamp);}
       catch(err){
-        // The board moved while its pages were read. Read it again before calling it disconnected.
-        if(tries<3 && loads[s]===seq)return load(s,undefined,tries+1);
+        // A broken transfer leaves the earlier pages valid. The server checks the stamp on every page.
+        if(tries<3 && loads[s]===seq){
+          tries++;
+          if(err.away || err.status>=500)continue;
+          if(err.status===409)return load(s,undefined,tries);
+        }
         throw err;
       }
       result.rows.push(...more.rows);
@@ -345,6 +373,7 @@ async function load(s,action,tries=0){
     const latest=store[s]?.rows.find(t=>t.id===card?.id);
     if(card&&latest&&latest.revision!==card.revision){
       $("#notice").textContent=tr`The project has changed. Refresh to see the new version. Your draft is kept.`;
+      diskNotice();
       for(const b of view.querySelectorAll("#review,#revise,#handoff,#formal,#send,#choose"))b.disabled=true;
     }
   }
@@ -359,16 +388,18 @@ async function restoreConsultations(s){
   const {items}=await post(s,{op:"index"},"consult");
   if(!Array.isArray(items))return;
   await gathered;
+  let added=false;
   for(const item of items){
     const id=item.room;
     if(!/^[a-f0-9]{32}$/.test(id)||temps.has(id))continue;
+    added=true;
     const state=item.state;
     const status={answered:tr`Answered`,released:tr`Ended`,failed:tr`Not started`,busy:tr`Busy`,unknown:tr`Result not confirmed`,detached:tr`Subscription to be checked`}[state]||tr`Status unknown`;
     temps.set(id,{id,space:s,model:item.model,title:tr`Question ${id.slice(0,8)}`,messages:[],draft:"",...state==="answered"?unsentAsked(s,id):{},started:true,
       created:item.created,updated:item.updated,archived:item.archived,closed:state!=="answered",
       uncertain:["detached","unknown","busy"].includes(state),status});
   }
-  if(s===space)rail();
+  if(added&&s===space)rail();
 }
 // A reading that was asked for before the owner read or answered something must not bring the old numbers back.
 let counted=0;
@@ -377,13 +408,13 @@ async function readDashboard(){
   const n=++askedDashboard,before=counted,data=await api("ultra/host/dashboard","GET",null,{"X-Short":"1",...(dashboard?.stamp?{"X-Have":dashboard.stamp}:{})});
   if(n<gotDashboard)return;
   gotDashboard=n;
-  // Every age on the page counts with the clock of this device. Said once, and not for a single late answer.
+  // Warn only after two readings.
   wrongClock=Math.abs(ahead)>180?wrongClock+1:0;
-  if(wrongClock===2)toast(ahead>0?tr`The clock of this device is ${Math.round(ahead/60)} min fast, so the ages on this page are wrong. Please set the clock.`:
-    tr`The clock of this device is ${Math.round(-ahead/60)} min slow, so the ages on this page are wrong. Please set the clock.`,()=>{},tr`Got it`,60000);
+  if(wrongClock===2)toast(ahead>0?tr`The clock of this device is ${Math.round(ahead/60)} min fast. Please set the clock.`:
+    tr`The clock of this device is ${Math.round(-ahead/60)} min slow. Please set the clock.`,()=>{},tr`Got it`,60000);
   if(data.same){if(dashboard)await follow(dashboard);return;}
   if(before!==counted&&dashboard){Object.assign(data,{reports:dashboard.reports,asks:dashboard.asks,spaces:dashboard.spaces});delete data.stamp;}
-  dashboard=data;status();await follow(data);await opened(data.opening);
+  dashboard=data;status();diskNotice();await follow(data);await opened(data.opening);
 }
 // The owner has just read or answered something: the new total, and the number of each workspace.
 function recount(what,total,by){
@@ -395,8 +426,8 @@ function recount(what,total,by){
   }
   status();
 }
-async function refresh(){
-  await Promise.allSettled([...scopes.map(s=>restoreConsultations(s)),...scopes.map(s=>load(s)),readDashboard()]);
+async function refreshBoards(){
+  await Promise.allSettled([...scopes.map(s=>restoreConsultations(s)),...scopes.map(s=>load(s))]);
 }
 const narrow=matchMedia("(max-width:730px)"),upright=matchMedia("(orientation:portrait)");
 // The top bar shows as much as its free room allows, the richest form first. ultra.css says what each word means.
@@ -412,7 +443,7 @@ function fitBar(){
   if(!narrow.matches)for(const form of forms[upright.matches?"tall":"wide"]){
     bar.dataset.bar=form;
     if(!fits())continue;
-    // The tokens of the English prompts have their place on the usage page. Here they stand only where nothing gets smaller for them.
+    // The tokens of the translations have their place on the usage page. Here they stand only where nothing gets smaller for them.
     bar.dataset.prompts="shown";
     if(!fits())delete bar.dataset.prompts;
     return;
@@ -455,7 +486,9 @@ function sidebar(open){
   else if(back)$("#menu").focus();
 }
 // The host shows each project's newest pictures until the owner puts them away. The project keeps its own entry.
-const onDesk=s=>store[s]?.pictures&&!store[s].pictures.away;
+const onShelf=s=>targets.find(t=>t.id===s)?.shelf!==false,onDesk=s=>onShelf(s)&&store[s]?.pictures&&!store[s].pictures.away;
+// Pages of the project itself, from its row in config/hub.json. They open beside the Hub.
+const pagesOf=s=>(targets.find(t=>t.id===s)?.links||[]).map(l=>({url:l.url,name:english?l.label:l.zh||l.label}));
 async function putAway(s,away=true,id=store[s]?.pictures?.id){
   const set=store[s]?.pictures;
   if(!set||set.id!==id){rail();toast(tr`The project has changed. Refresh to see the new version. Your draft is kept.`);return false;}
@@ -476,7 +509,7 @@ function rail(){
   const query=$("#find").value.trim().toLowerCase();
   if(!query)alsoCalled("","","");
   const filtered=values=>!query||values.join(" ").toLowerCase().includes(query);
-  const room=(route,title,description,owner,at,pin=false,hub=false,live="",about="")=>`<button class="room" ${hub?'id="hubRoom"':""} aria-current="${route===current}" data-go="${esc(route)}">
+  const room=(route,title,description,owner,at,pin=false,hub=false,live="",about="")=>`<button class="room" ${hub?'id="hubRoom"':""} aria-current="${route===current||route.startsWith("task/")&&current.startsWith(route+"/")}" data-go="${esc(route)}">
     ${face(owner,route)}<span class="fill"><span class="row">${pin?icon("pin"):""}<b class="fade fill">${about?toRead(title,about):esc(title)}</b>${at?ago(at):""}</span><small class="fade" data-live="${live}">${esc(description)}</small></span></button>`;
   const hosted=$("#hosted"),list=$("#list"),shelves=$("#shelves"),strip=$("#strip");
   const held=[hosted,list,shelves,strip].map(box=>{
@@ -491,13 +524,15 @@ function rail(){
       <span class="fill"><b class="fade">${toRead(a.title,a.id)}</b><small class="fade" data-live="${liveMark(a.id)}">${esc(agentText(a.id))}</small></span></button>`+helpersBox(a.id,icon)).join("")+
     (space==="host"?scopes.slice(1):[space]).map(s=>{
       const latest=store[s]?.pictures;
-      if(space==="host"?!onDesk(s):!latest&&!pages[s].gallery)return "";
+      if(space==="host"?!onDesk(s):!onShelf(s)||!latest&&!pages[s].gallery)return "";
       const route="pictures/"+s;
       const row=`<button class="room picture-room" aria-current="${current===route||current.startsWith(route+"/")}" data-go="${route}"><span class="portrait">${icon("image")}</span>
         <span class="fill"><span class="row"><b class="fade fill">${tr`${space==="host"?projects[s]+(english?" · ":" "):""}Picture review`}</b>${latest?.fresh?('<span class="fresh">'+tr`New`+"</span>"):""}${latest?.at?ago(latest.at):""}</span>
         <small class="fade">${latest?toRead(latest.title,s):tr`Pictures from the controller show up here`}</small></span></button>`;
       return space==="host"?`<div class="putaway" data-key="${s}" data-set="${latest.id}">${row}<button type="button" class="icon" data-away aria-label="${tr`Seen, put away the picture review of ${projects[s]}`}" title="${tr`Seen, put away. Swiping also works`}">${icon("close")}</button></div>`:row;
-    }).join("");
+    }).join("")+
+    pagesOf(space).map(l=>`<a class="room picture-room" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer"><span class="portrait">${icon("layers")}</span>
+      <span class="fill"><b class="fade">${esc(l.name)}</b><small class="fade">${tr`Opens in a new tab`}</small></span></a>`).join("");
   // An update keeps the place in a long list of helpers, and the focus.
   for(const [name,top] of down){const box=hosted.querySelector(`[data-aides="${name}"]`);if(box)box.scrollTop=top;}
   // The host's cards are plan pages, not running work. They stay in the plan tool and in search.
@@ -551,12 +586,13 @@ function rail(){
   $("#doneList").scrollTop=scroll[0];$("#archiveList").scrollTop=scroll[1];
   for(const b of shelves.querySelectorAll(".folder"))b.onclick=()=>{b.setAttribute("aria-expanded",b.getAttribute("aria-expanded")!=="true");rail();};
   if($("#organize"))$("#organize").onclick=settings;
-  const latest=space==="host"?scopes.slice(1).find(onDesk):(store[space]?.pictures||pages[space].gallery)&&space;
+  const latest=space==="host"?scopes.slice(1).find(onDesk):onShelf(space)&&(store[space]?.pictures||pages[space].gallery)&&space;
   const tab=(act,name,body,on)=>`<button type="button" ${act} aria-label="${name}" title="${name}"${on?' aria-current="true"':""}>${body}</button>`;
   strip.innerHTML=tab(`data-go="${chatPath(space)}"`,tr`${projects[space]} controller`,chatFace(space),current===chatPath(space))+
     agentsOf(space).map(a=>tab(`data-go="${chatPath(a.id)}"`,esc(titleOf(a)),agentFace(a),current===chatPath(a.id))).join("")+
     (helping(space)?tab('data-strip="helpers"',tr`Agents helping now`+" · "+helping(space),icon("agent")+`<small>${helping(space)}</small>`):"")+
     (latest?tab(`data-go="pictures/${latest}"`,tr`Picture review`,icon("image")+(store[latest]?.pictures?.fresh?'<i class="dot"></i>':""),current.startsWith("pictures/")):"")+
+    pagesOf(space).map(l=>`<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer" aria-label="${esc(l.name)}" title="${esc(l.name)}">${icon("layers")}</a>`).join("")+
     (space==="host"?"":tab('data-strip="tasks"',tr`Tasks`+" · "+(active?tr`${active} in progress`:tr`None in progress`),icon("list")+`<small>${active||""}</small>`))+
     tab('data-strip="search"',tr`Search`+" · Ctrl K",icon("search"))+tab('data-strip="settings"',tr`Settings`,icon("settings"));
   for(const b of strip.querySelectorAll("[data-strip]"))b.onclick=()=>{
@@ -581,13 +617,13 @@ function settings(){
   const s=space,p=store[s]?.prefs,chatId=current.startsWith("chat/")?current.slice(5):s;
   modal(projects[s]+" · "+tr`Settings`,`<div id="settings">${Object.entries(tools[s]).map(([key,name])=>`<div class="row">${jump(toolPath(s,key),name,"fill option")}<button type="button" class="icon" aria-label="${esc(tr`${tr`Pin tool`}: ${name}`)}" title="${esc(tr`${tr`Pin tool`}: ${name}`)}" aria-pressed="${!!p?.tools.includes(key)}" data-tool="${key}">${icon("pin")}</button></div>`).join("")}${s==="host"?"":jump("files/"+s,tr`Files`,"option")+jump("mcp/"+s,tr`MCP tools`,"option")+jump("accounts",tr`AI accounts`,"option")}
   <h2>${tr`Tidy up finished chats`}</h2>
-  <small>${tr`Only moves tasks in the list. Pinned, undecided, paused and unsigned ones stay. Tidying up closes idle quick questions of this project. Restoring the list does not restart assistants.`}</small>
+  <small>${tr`Only the order changes. Pinned, paused, undecided and unsigned tasks stay put. Tidying closes this project’s idle quick questions. Undo does not restart helpers.`}</small>
   <select id="frequency" aria-label="${tr`Tidy up finished chats`}">${[24,12,0].map(n=>opt(n,n?tr`Archive ${n} hours after finishing`:tr`By hand`,p?.frequency===n)).join("")}</select>
   <small id="lastTidied">${tr`Last tidied`} · ${when(p?.last)}</small><div class="row"><button type="button" class="soft" id="tidyNow">${tr`Tidy up now`}</button>
   <button type="button" id="restore" ${Object.keys(p?.undo||{}).length?"":"disabled"}>${tr`Undo last tidy-up`}</button></div></div>`);
   const root=$("#settings");
   let ownNode=own?own():null;
-  root.prepend(languagePanel(),...ownNode?[ownNode]:[],looksPanel(s,projects[s],{id:chatId,title:agents.has(chatId)?titleOf(agents.get(chatId)):tr`${projects[chatId]} controller`,who:avatar(agentFor(chatId))}),floating.settings(),...s==="host"?[pluginsPanel(settle,()=>{try{sessionStorage.setItem(REOPEN,"plugins");}catch{/* The settings stay closed. */}location.reload();})]:[],...devicesRow(),...desktopRow());
+  root.prepend(languagePanel(),...ownNode?[ownNode]:[],looksPanel(s,projects[s],{id:chatId,title:agents.has(chatId)?titleOf(agents.get(chatId)):tr`${projects[chatId]} controller`,who:avatar(agentFor(chatId))}),floating.settings(),...s==="host"?[pluginsPanel(settle,()=>{try{sessionStorage.setItem(REOPEN,"plugins");}catch{/* The settings stay closed. */}location.reload();})]:[],...devicesRow(),...s==="host"?cloudRow():[],...desktopRow());
   const paint=(ok=true)=>{
     if(!root.isConnected)return;
     if(ok)$("#problem").textContent="";
@@ -651,11 +687,16 @@ function topic(title,meta,brief,who="Codex",menu=null){
 }
 // Everywhere but on a task, the panel holds the brief of the workspace.
 const briefs={};
+let briefRead=0;
 async function panelBrief(s){
   const here=current;
   try{
-    if(!briefs[s]||Date.now()-briefs[s].at>60000)briefs[s]={...await briefCard(s),at:Date.now()};
-    if(current!==here||card)return;
+    if(!briefs[s]||Date.now()-briefs[s].at>60000){
+      const read=++briefRead,result=await briefCard(s);
+      if(briefs[s]?.read>read)return;
+      briefs[s]={...result,read,at:Date.now()};
+    }
+    if(current!==here||space!==s||card)return;
     const {data,html}=briefs[s];
     dispose($("#brief"));$("#brief").innerHTML=html();renew($("#brief"));
     const next=$("#details .mini-next");
@@ -738,9 +779,9 @@ function taskMenu(t){
     ${t.state==="done"?`<button class="option" id="move">${hidden?tr`Back to recently finished`:tr`Move to archive`}</button>`:""}
     ${t.space==="host"?jump("plan/"+t.id,tr`Open the original plan`,"option"):""}
     <small>${tr`This only moves the task in the list. To archive it formally, the project has to check the current version and the independent sign-off.`}</small>`);
-  root.querySelector("#pinTask").onclick=guarded(async()=>{await prefs(t.space,"pin",t.id);sheet.close();});
+  root.querySelector("#pinTask").onclick=guarded(async()=>{await prefs(t.space,"pin",t.id);if(root.isConnected)sheet.close();});
   const move=root.querySelector("#move");
-  if(move)move.onclick=guarded(async()=>{await prefs(t.space,hidden?"restore":"organize",hidden?t.id:[t.id]);sheet.close();});
+  if(move)move.onclick=guarded(async()=>{await prefs(t.space,hidden?"restore":"organize",hidden?t.id:[t.id]);if(root.isConnected)sheet.close();});
   return root;
 }
 function coordinate(t,action){
@@ -772,7 +813,7 @@ function taskDetail(t,historyPage,pin){
   const msgKey=taskPath(t);
   const formDraft=draft.get(msgKey)||read(msgKey)||{text:"",recipient:"",action:"message"};
   draft.set(msgKey,formDraft);
-  const receipts=(store[t.space]?.receipts||[]).filter(r=>r.id===t.id);
+  const receipts=t.receipts||[];
   const buttons=`<div class="row wrap">
      ${canReview?('<button class="soft" id="review">'+tr`@reviewer check this version`+'</button><button id="revise">'+tr`Send back`+"</button>"):""}
      ${canReview&&t.review?.verdict==="pass"&&!t.decision?('<button class="soft" id="formal">'+tr`Ask to archive`+"</button>"):""}
@@ -787,10 +828,10 @@ function taskDetail(t,historyPage,pin){
    ${t.depends?.length?`<p>${tr`Depends on ${esc(t.depends.join(tr`, `))}`}</p>`:""}
    <p>${tr`Next step: ${t.next?said(t.next):tr`waiting for the project`}`}</p>
    ${t.decision?`<div class="gold">${tr`Needs your decision`} · ${said(t.decision)} ${locked?"":('<button class="soft" id="choose">'+tr`Write your decision`+"</button>")}</div>`:""}
-   ${t.review?`<p>${tr`Independent review`} · ${esc(who(t.review.reviewer))} · ${esc(t.review.verdict)}</p>`:""}${buttons}
+   ${t.review?`<p>${tr`Independent review`} · ${esc(t.review.reviewer==="Art director"?say(t.review.reviewer):who(t.review.reviewer))} · ${esc(t.review.verdict)}</p>`:""}${buttons}
    <div class="u-grid">${history}</div>
    <section id="public"></section><section id="events"></section>
-   ${receipts.length?("<h3>"+tr`Sent requests`+"</h3>"):""}${receipts.map(r=>`<small>${esc(r.action)} · ${r.delivery==="sent"?tr`Sent`:tr`To be checked`} · ${esc(r.request)}</small>`).join("<br>")}
+   ${receipts.length?("<h3>"+(receipts.length<100?tr`Sent requests`:tr`Recent requests (up to 100)`)+"</h3>"):""}${receipts.map(r=>`<small>${esc(r.action)} · ${r.delivery==="sent"?tr`Sent`:tr`To be checked`} · ${esc(r.request)}</small>`).join("<br>")}
    </div></div>${locked?"":`<div id="dock"><div id="context" class="row"></div>
     <form id="compose"><button type="button" id="plus" title="${tr`Choose a worker`}">${icon("plus")}</button>
     <select id="target" aria-label="${tr`Send to`}">${opt("",tr`No one named`)+roles.map(m=>opt(m,who(m))).join("")}</select>
@@ -812,24 +853,25 @@ function taskDetail(t,historyPage,pin){
   if($("#review"))$("#review").onclick=()=>coordinate(t,"review");
   if($("#formal"))$("#formal").onclick=()=>coordinate(t,"archive");
   const text=$("#draft"),recipient=$("#target"),ctx=$("#context");
-  const stay=()=>write(msgKey,formDraft.text.trim()?formDraft:null);
+  const stay=()=>{if(text.isConnected)write(msgKey,formDraft.text.trim()?formDraft:null);};
   const mode=action=>{
     formDraft.action=action;stay();
     recipient.disabled=action!=="message";
     ctx.textContent={decision:tr`Only records your choice. It replaces no approval or signature`,revise:tr`Send back`+" · "+t.delivery?.version,message:tr`To this project’s controller`+" · "+tr`to be logged by the project`}[action];
     if(action!=="message"){const cancel=document.createElement("button");cancel.textContent=tr`Cancel`;cancel.onclick=()=>mode("message");ctx.append(cancel);}
   };
+  text.addEventListener("task-sent",()=>mode("message"));
   text.value=formDraft.text;
   sendKeys(text);
   const own=ownWords(t.space,text,formDraft,()=>stay());
   recipient.value=formDraft.recipient;mode(formDraft.action);
   text.oninput=()=>{
+    if(!text.isConnected)return;
     formDraft.text=text.value;
-    if(formDraft.action!=="message")return;
-    const name=text.value.match(/^@([a-zA-Z0-9:_-]+)(?:\s|$)/)?.[1];
+    const name=formDraft.action==="message"&&text.value.match(/^@([a-zA-Z0-9:_-]+)(?:\s|$)/)?.[1];
     if(name&&roles.includes(name)){recipient.value=name;formDraft.recipient=name;}
+    stay();
   };
-  text.addEventListener("input",stay);
   recipient.onchange=()=>{formDraft.recipient=recipient.value;stay();};
   $("#plus").onclick=()=>{recipient.focus();if(!recipient.disabled)recipient.showPicker?.();};
   if($("#choose"))$("#choose").onclick=()=>{mode("decision");text.focus();};
@@ -838,20 +880,31 @@ function taskDetail(t,historyPage,pin){
     e.preventDefault();
     const action=formDraft.action;
     await own.ready();
-    const r=await submit(t.space,{action,id:t.id,revision:t.revision,message:own.words(),said:own.said(),recipient:action==="message"?recipient.value:""}).catch(err=>{
+    if(!text.isConnected||formDraft.action!==action)return;
+    const sent=JSON.stringify(formDraft),to=action==="message"?recipient.value:"",said=own.said();
+    const original=said||text.value;
+    // The task may have been reopened and edited during submission or before the toast was used.
+    function clearSent(){
+      if(draft.get(msgKey)!==formDraft||JSON.stringify(formDraft)!==sent)return;
+      const field=text.isConnected?text:card&&taskPath(card)===msgKey?$("#draft"):null;
+      if(field){
+        field.value="";
+        field.dispatchEvent(new Event("input"));
+        field.dispatchEvent(new Event("task-sent"));
+      }else draft.delete(msgKey);
+      forget(msgKey);
+    }
+    const r=await submit(t.space,{action,id:t.id,revision:t.revision,message:own.words(),said,recipient:to}).catch(err=>{
       if(!err.busy||action!=="message")throw err;
       // The chat of a busy controller takes words at any time. It gets the owner's own ones and turns them into English itself.
       toast(tr`The controller is busy, so nothing can be sent from the task page now. Its chat takes words at any time.`,()=>{
-        if(!quote(t.space,tr`Task “${t.id} · ${t.title}”: `+(recipient.value?"@"+recipient.value+" ":"")+(own.said()||text.value),true)){toast(tr`The draft is too long or being sent. Send or shorten the one in the mini chat first.`);return;}
-        text.value="";text.dispatchEvent(new Event("input"));
-      },tr`Put it into the chat`,30000);
+        if(!quote(t.space,tr`Task “${t.id} · ${t.title}”: `+(to?"@"+to+" ":"")+original,true)){toast(tr`The draft is too long or being sent. Send or shorten the one in the mini chat first.`);return;}
+        clearSent();
+      },tr`Put in controller chat`,30000);
     });
     if(!r)return;
-    draft.delete(msgKey);
-    forget(msgKey);
-    text.value=formDraft.text="";
-    text.dispatchEvent(new Event("input"));
-    if(text.isConnected){mode("message");$("#receipt").textContent=receiptText(r);}
+    clearSent();
+    if(text.isConnected)$("#receipt").textContent=receiptText(r);
     await load(t.space);
   });
 }
@@ -867,24 +920,25 @@ function ownWords(s,text,draft,changed,quick=false){
 async function chooseAgent(){
   const s=space;
   modal(tr`New agent`,`<small>${tr`Checking current subscriptions and models…`}</small>`);
-  const [catalog]=await Promise.all([post(s,{op:"models"},"consult",AbortSignal.timeout(12000)).catch(err=>({away:err.away})),checkProviders(),gathered]);
-  if(!sheet.open||s!==space)return;
+  const loading=panel.firstChild;
+  const [catalog]=await Promise.all([post(s,{op:"models"},"consult",patience(12000)).catch(err=>({away:err.away})),checkProviders(),gathered]);
+  if(!sheet.open||panel.firstChild!==loading||s!==space)return;
   const models=catalog?.models||[];
   // A project that only Claude may read has no quick consult, which another maker answers.
-  modal(tr`New agent`,(catalog?.private?"":"<h3>"+tr`Quick question`+"</h3>"+models.map(m=>`<button class="option" data-model="${esc(m)}">${face(m)}<b>${esc(m)}</b></button>`).join("")+(models.length?`<p>${tr`An assistant starts only when you send the first line, and stops after ${Math.round(catalog.timeout/60)} idle minutes or when you archive it. A refresh keeps only the id, model, time, status and what you have not sent. The text stays on this page.`}</p>`:
-     empty(catalog?.away?tr`The server is not answering.`:tr`No subscription model is confirmed for quick questions, so no assistant was started.`)))+"<h3>"+tr`Ask the ${projects[s]} controller for a new worker`+"</h3>\n    <small>"+tr`This takes you to the controller’s chat with the first words already in the box. Add the task and send it. The controller sees it only then.`+"</small>"+["claude","neon","codex"].map(id=>[id,makers[id]]).map(([key,name])=>`<button class="option" data-worker="${name}">${face(name)}<b>${name}</b>
-        <small>${esc(say(providerState(key)))} · ${/\b(Signed in|Set up|Connected)\b/i.test(providerState(key))?tr`Ask the controller to check the model`:tr`Waiting for a check. No work before that`}</small></button>`).join(""));
+  modal(tr`New agent`,(catalog?.private?"":"<h3>"+tr`Quick question`+"</h3>"+models.map(m=>`<button class="option" data-model="${esc(m)}">${face(m)}<b>${esc(m)}</b></button>`).join("")+(models.length?`<p>${tr`A helper starts when you send your first message and stops after ${Math.round(catalog.timeout/60)} idle minutes or on archive. Refresh keeps only the ID, model, time, status and draft. The chat stays on this page.`}</p>`:
+     empty(catalog?.away?tr`The server is not answering.`:tr`No model is confirmed for quick questions on this subscription. No helper started.`)))+"<h3>"+tr`Ask the ${projects[s]} controller for a new worker`+"</h3>\n    <small>"+tr`This takes you to the controller’s chat with the first words already in the box. Add the task and send it. The controller sees it only then.`+"</small>"+["claude","neon","codex"].map(id=>[id,makers[id]]).map(([key,name])=>`<button class="option" data-worker="${name}">${face(name)}<b>${name}</b>
+        <small>${esc(say(providerState(key).state))} · ${providerState(key).login==="ready"?tr`Ask the controller to check the model`:tr`Waiting for a check. No work before that`}</small></button>`).join(""));
   panel.querySelectorAll("[data-worker]").forEach(b=>b.onclick=()=>propose(s,tr`Please open a new ${b.dataset.worker} worker for this task: `));
   panel.querySelectorAll("[data-model]").forEach(b=>b.onclick=()=>askNew(s,b.dataset.model));
 }
-function askNew(s,model){
+function askNew(s,model,from){
   const id=uid();
-  temps.set(id,{id,space:s,model,title:tr`New question`,messages:[],...unasked(s),status:tr`No assistant started`});
+  temps.set(id,{id,space:s,model,title:tr`New question`,messages:[],...unasked(s,from),status:tr`No helper started`});
   stayAsked(temps.get(id));
   go("consult/"+s+"/"+id);
 }
 // The same keys send here as in the chats.
-const sendKeys=text=>text.addEventListener("keydown",e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)&&!e.isComposing){e.preventDefault();text.form.requestSubmit();}});
+const sendKeys=text=>text.addEventListener("keydown",e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)&&!e.isComposing){e.preventDefault();if(text.form.requestSubmit)text.form.requestSubmit();else text.form.querySelector("#send").click();}});
 // Unsent words of a consultation stay in this browser like every draft, and those on their way until the answer is here.
 const askedAt=t=>"consult/"+t.space+"/"+t.id;
 function stayAsked(t){
@@ -893,9 +947,15 @@ function stayAsked(t){
     own:Math.max(...parts.map(p=>p.tongue?.own||0)),failed:""}}:null);
 }
 // A consultation that never began or has ended has no field any more. The next new one gets its words.
-function unasked(s){
-  const start="consult/"+s+"/",found=written(start).find(([place])=>{const t=temps.get(place.slice(start.length));return !t||t.closed;});
+function unasked(s,from){
+  const start="consult/"+s+"/",found=written(start).find(([place])=>{
+    if(from)return place===askedAt(from);
+    const t=temps.get(place.slice(start.length));
+    return !t||t.closed;
+  });
   if(!found)return {draft:""};
+  const previous=temps.get(found[0].slice(start.length));
+  if(previous)previous.sending=null;
   write(found[0],null);
   return {draft:found[1].text,tongue:found[1].tongue};
 }
@@ -905,7 +965,7 @@ async function release(t){
     const state=await post(t.space,{op:"release",room:t.id},"consult");
     if(state.state!=="closed")throw new Error(tr`Not confirmed as ended`);
   }
-  t.archived=t.closed=true;t.status=t.started?tr`Ended`:tr`No assistant started`;t.updated=Date.now()/1000;rail();
+  t.archived=t.closed=true;t.status=t.started?tr`Ended`:tr`No helper started`;t.updated=serverNow()/1000;rail();
 }
 function consult(t){
   if(!t||t.space!==space)throw new Error(tr`This quick question is no longer on this page.`);
@@ -923,13 +983,15 @@ function consult(t){
         if(t.started)await post(t.space,{op:"restore",room:t.id},"consult");
         t.archived=false;
       }else await release(t);
-      sheet.close();rail();consult(t);
+      if(root.isConnected)sheet.close();
+      rail();
+      if(current===askedAt(t))consult(t);
     });
     return root;
   });
   const thread=t.messages.map(m=>`<article>${face(m.sender,"consult/"+t.space+"/"+t.id)}<div><b>${esc(m.sender)}</b>${m.model?'<div class="rich"></div>':`<p>${esc(m.text)}</p>`}</div></article>`).join("");
   view.innerHTML=`<div class="stream"><div id="flow">${t.started?`<small>${tr`Question ${t.id.slice(0,8)}`} · ${when(t.created)} · ${esc(t.status)}</small>`:""}
-   ${thread&&thread+(t.problem?`<p class="gold">${esc(t.problem)}</p>`:"")||empty(t.started?tr`Only this entry was kept. The text was not saved.`:tr`Type the first line to start a quick question. The assistant starts then.`)}</div></div>
+   ${thread&&thread+(t.problem?`<p class="gold">${esc(t.problem)}</p>`:"")||empty(t.started?tr`Only this entry was kept. The text was not saved.`:tr`Send your first message to start the helper for this quick question.`)}</div></div>
    <div id="dock"><div id="actions" class="row">${!t.busy&&!t.closed?('<button class="soft" id="promote">'+tr`Give to the controller`+"</button>"):""}<small>${esc(t.status)} · ${tr`read-only question`}</small></div>
    ${t.closed?t.sending?`<button class="soft" id="askAgain">${tr`Ask this in a new one`}</button>`:"":`<form id="compose"><textarea required rows="1" id="draft" maxlength="4000" placeholder="${tr`Read-only question…`}">${esc(t.draft)}</textarea><span class="c-tongue"></span><button class="primary" id="send" ${t.busy?"disabled":""}>${tr`Send`}</button></form><div class="c-under"><small role="status"></small><button type="button" class="soft c-swap" hidden></button></div>`}</div>`;
   const answers=t.messages.filter(m=>m.model);
@@ -940,23 +1002,24 @@ function consult(t){
   });
   $("#flow").scrollTop=$("#flow").scrollHeight;
   // Its words are kept with the other unsent ones, and a new one takes them.
-  if($("#askAgain"))$("#askAgain").onclick=()=>{t.sending=null;askNew(t.space,t.model);};
+  if($("#askAgain"))$("#askAgain").onclick=()=>askNew(t.space,t.model,t);
   if($("#promote"))$("#promote").onclick=()=>{
-    const topic=(t.messages[0]?.text||t.draft).trim().split("\n")[0];
+    const topic=(t.messages[0]?.text||t.draft).trim();
     if(topic)propose(t.space,tr`Please take care of this: ${topic}`);else go(chatPath(t.space));
   };
   const text=$("#draft");
   if(!text)return;
   sendKeys(text);
-  const own=ownWords(t.space,text,t,()=>stayAsked(t),true);
-  text.oninput=()=>{t.draft=text.value;stayAsked(t);};
+  const active=()=>$("#draft")===text;
+  const own=ownWords(t.space,text,t,()=>{if(active())stayAsked(t);},true);
+  text.oninput=()=>{if(active()){t.draft=text.value;stayAsked(t);}};
   $("#compose").onsubmit=guarded(async e=>{
     e.preventDefault();
     if(!t.draft.trim()||t.busy||t.closed)return;
     await own.ready();
-    if(t.busy||t.closed)return;
+    if(!active()||t.busy||t.closed)return;
     const started=!!t.started;
-    t.busy=t.started=true;t.status=tr`Answering`;t.updated=Date.now()/1000;t.created||=t.updated;
+    t.busy=t.started=true;t.status=tr`Answering`;t.updated=serverNow()/1000;t.created||=t.updated;
     const message=own.words().trim(),mine=t.draft.trim();
     if(!t.messages.length)t.title=mine.split("\n")[0].slice(0,45);
     const request=t.request||=uid();
@@ -978,7 +1041,7 @@ function consult(t){
       // On its own page it stands below the question.
       if(current!==askedAt(t))toast(t.problem||t.status);
     }finally{
-      t.busy=false;t.updated=Date.now()/1000;stayAsked(t);rail();
+      t.busy=false;t.updated=serverNow()/1000;stayAsked(t);rail();
       if(current==="consult/"+t.space+"/"+t.id)consult(t);
     }
   });
@@ -1051,7 +1114,8 @@ function decorateComposer(root,s){
   new ResizeObserver(([{contentRect:{width}}])=>{if(width&&width!==wide)fit();wide=width;}).observe(form);
 }
 // Reload like the browser's own button, which a full screen or an installed window does not have.
-let loaded="",files="",tried="",touched=Date.now();
+// The first dashboard reply may already come from the next version.
+let loaded=new URL(import.meta.url).pathname.match(/^[/]v[/]([a-f0-9]{12})[/]/)?.[1]||"",files="",tried="",touched=Date.now();
 const talks=[...scopes,...agents.keys()],unsent=()=>talks.map(panelOf).filter(Boolean);
 function blocked(word=tr`Refresh`){
   if(view.querySelector(".dc-mic[aria-pressed=true]")||unsent().some(root=>root.querySelector("#mic")?.getAttribute("aria-pressed")==="true"))return tr`Recording. Click the microphone to stop first.`;
@@ -1074,12 +1138,14 @@ async function settle(word){
   return keepDrafts();
 }
 async function reloadByHand(){if(await settle(tr`Refresh`))location.reload();}
-const nothingLost=()=>!blocked()&&!editor&&!$("dialog[open]")&&![...temps.values()].some(t=>t.messages.length);
+// A queued send lives only in this page until the connection comes back.
+const nothingLost=()=>!blocked()&&!unsent().some(root=>root.querySelector(".chat-back:not([hidden])"))&&!editor&&!$("dialog[open]")&&![...temps.values()].some(t=>t.messages.length);
 // A new version of the page loads itself once the owner has paused and nothing can be lost. Somebody who reads also touches
 // nothing for a while, so on a page for reading it waits until they go on to another one.
 async function follow({build,code}){
   if(!build)return;
-  loaded||=build;files||=code;
+  loaded||=build;
+  if(build===loaded)files||=code;
   if(build!==loaded&&code&&code===files&&tried!==build){
     tried=build;
     if(await grow().catch(()=>{tried="";}))loaded=build;
@@ -1163,10 +1229,11 @@ async function opened(rows=[]){
 }
 // The settings lie over a page and have no page of their own.
 async function settingsHere(){
-  history.replaceState(null,"","#"+(current||chatPath(space)));
+  history.replaceState({space,previous},"","#"+(current||chatPath(space)));
   if(!current)await route();
+  const here=epoch;
   await initial;
-  settings();
+  if(here===epoch)settings();
 }
 async function route(stay){
   stay=stay===true;
@@ -1195,8 +1262,18 @@ async function route(stay){
   if(["task","chat","consult"].includes(current.split("/")[0]))previous=current;
   const [key,a,b,c]=next.split("/");
   const agent=key==="chat"&&agents.get(a);
-  const s=agent?agent.parent:["task","tool","chat","consult","pictures","brief"].includes(key)?a:["briefing","tasks"].includes(key)?space:"host";
-  if(!scopes.includes(s)){go("chat/host");return;}
+  // Shared pages keep the workspace and return link of this history entry.
+  const shared=key==="briefing"||key==="tasks";
+  const saved=shared&&history.state;
+  const restored=saved&&scopes.includes(saved.space);
+  if(restored)previous=saved.previous;
+  else if(shared)history.replaceState({space,previous},"");
+  const s=shared?(restored?saved.space:space):agent?agent.parent:["task","tool","chat","consult","pictures","brief"].includes(key)?a:"host";
+  if(!scopes.includes(s)){
+    history.replaceState(null,"","#chat/host");
+    return route();
+  }
+  if(asked&&key==="chat"&&asked!==a)history.replaceState(null,"","#"+next);
   if(space!==s)$("#find").value="";
   current=next;space=s;card=null;
   try{sessionStorage.setItem(LAST,s);}catch{/* Private window. */}
@@ -1276,7 +1353,9 @@ async function route(stay){
       if(!Object.hasOwn(tools[s],bodyKey))throw new Error(tr`Unknown page of this workspace.`);
       topic(title,projects[s],summary,"");
       $("#topic .topic-name").insertAdjacentHTML("afterbegin",jump(previous,tr`← Back`,"back"));
-      const result=s==="host"?await hostView(bodyKey,stay&&bodyKey==="rules"&&a==="context"?"":a,rerender,toast,propose):
+      const host=s==="host"?await import("./ultra-host.js"):null;
+      if(n!==epoch)return;
+      const result=host?await host.hostView(bodyKey,stay&&bodyKey==="rules"&&a==="context"?"":a,rerender,toast,propose):
         // Only a workspace with pages of its own, see hub/extras.py, brings this file.
         await (await import("./ultra-studio.js")).studioView({s,key:bodyKey,focus:c,quick:named(pages[s].quick),store:store[s],jump,management,overview,post,thumbnails,dispose,go,toast});
       if(n!==epoch)return;
@@ -1292,6 +1371,7 @@ async function route(stay){
       }
       editor=result.editor;
     }
+    if(n===epoch)diskNotice();
     if(n===epoch&&!agent&&!["task","consult","brief"].includes(key))panelBrief(s);
     if(n===epoch&&positions.has(next)&&!(key==="briefing"&&c)&&(stay||!(key==="rules"&&a==="context")))requestAnimationFrame(()=>{
       const box=view.querySelector(".workspace,.dialogue,#flow");
@@ -1311,9 +1391,12 @@ async function route(stay){
 function again(n){
   setTimeout(async()=>{
     if(n!==epoch)return;
+    if(document.hidden)return document.addEventListener("visibilitychange",()=>again(n),{once:true});
     try{await readDashboard();}catch{return again(n);}
-    await refresh();
-    if(n===epoch)route();
+    if(n!==epoch)return;
+    if(document.hidden)return again(n);
+    await refreshBoards();
+    if(n===epoch)document.hidden?again(n):route();
   },4000);
 }
 // The Agents of a workspace count with it.
@@ -1411,12 +1494,12 @@ for(const part of ["body>header","header .workspaces","#switch","#recent","#hard
 fitBar();
 window.addEventListener("beforeunload",e=>{if(editor?.pending()){e.preventDefault();e.returnValue="";}});
 window.addEventListener("hashchange",route);
-window.addEventListener("pagehide",()=>{leaving();dispose(view);if($("#viewer").open)$("#viewer").close();});
+window.addEventListener("pagehide",e=>{leaving();if(!e.persisted)dispose(view);if($("#viewer").open)$("#viewer").close();});
 startChats();
 startOverview(go);
 document.addEventListener("helpers",rail);
 startBackgrounds(scopes);
-const initial=refresh();
+const initial=Promise.allSettled([refreshBoards(),readDashboard()]);
 if(location.pathname.startsWith("/studio")){
   const old=former("/studio"),hash=location.hash||(old?"#chat/"+old:""),route=pages[old]?.routes?.[hash.slice(1)];
   history.replaceState(null,"","/ultra"+(route?"#"+toolPath(old,route):hash));
@@ -1447,7 +1530,7 @@ document.addEventListener("visibilitychange",()=>{
 });
 setInterval(async()=>{
   if(document.hidden)return;
-  await refresh();
+  await refreshBoards();
   for(const t of temps.values()){
     if(!t.started||t.busy||t.archived||t.closed)continue;
     try{

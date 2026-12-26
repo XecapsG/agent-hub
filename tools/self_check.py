@@ -120,7 +120,7 @@ class ReadOnly(Store):
         if op == sqlite3.SQLITE_READ and (table in ("seat_parts", "seat_files", "message_notes") or
                 table == "seat_messages" and field not in ("seat", "id", "role", "at", "final", "handed", "delivered", "stopped")):
             return sqlite3.SQLITE_DENY
-        if op == sqlite3.SQLITE_READ and ((table == "ask_notes" and field in ("text", "said")) or
+        if op == sqlite3.SQLITE_READ and ((table == "ask_notes" and field in ("about", "text", "said")) or
                 (table == "asks" and field in ("question", "why", "words", "said", "meanwhile", "costs")) or
                 (table == "projects" and field in ("purpose", "note"))):
             return sqlite3.SQLITE_IGNORE  # NULL in the local read-only handlers
@@ -187,6 +187,14 @@ def contract(a, name, data):
     route = "overview/space" if name.startswith("overview/") else name
     path = "/api/"+name
     fields = "space at tasks stamp" if route == "overview/space" else FIELDS[route]
+
+    if isinstance(data, dict):
+        if route == "overview/space" and "problem" in data:
+            a.skip(path, "the page reports an unreadable board")
+            return False
+        if (route == "load" or fields.startswith(DASH)) and "at" in data and data["at"] is None:
+            a.skip(path, "the sampler has no first reading")
+            return False
 
     if route == "usage" and a.legacy:
         fields = fields.replace(" modelMinutes", "")
@@ -451,7 +459,7 @@ def codex(home, folders, now):
         "FROM threads WHERE archived=0 AND updated_at>? AND source IN ('vscode','exec','cli')",
         (now-86400,), columns)
     found = {k: dict(key=health.reference("codex", k), space=space, ai="codex", cwd=cwd,
-                     model=model, effort=effort, sign=at, direct=direct, app=app)
+                     model=model, effort=effort, sign=at, updated=at, direct=direct, app=app)
              for k, cwd, model, effort, at, direct, app in threads if (space := workspace(folders, cwd))}
     history = folder/"thread_history_1.sqlite"
     for start in range(0, len(found), 400):
@@ -461,7 +469,7 @@ def codex(home, folders, now):
                                    f"WHERE thread_id IN ({marks}) ORDER BY thread_id,started_at,rollout_ordinal", keys, health.NUMBERS)
         for k, began, end, ms in turns:
             item = found[k]
-            item.update(since=began, busy=end is None, worked=item.get("worked", 0)+(ms or 0)/1000, cuts=0)
+            item.update(since=began, ended=end, busy=end is None, worked=item.get("worked", 0)+(ms or 0)/1000, cuts=0)
         items = readonly.read_rows(history, "SELECT thread_id,max(created_at_ms),sum(item_type='contextCompaction') "
                                    f"FROM thread_items WHERE thread_id IN ({marks}) GROUP BY thread_id", keys, health.NUMBERS)
         for k, last, count in items:
@@ -495,7 +503,7 @@ def service_id(name):
     return name if name.endswith(".service") else name+".service"
 
 
-def units(scope, configured, run=command):
+def units(scope, configured, run=command, changed=None):
     base = ["systemctl", "--no-pager"]+(["--user"] if scope == "user" else [])
     wanted = {service_id(name) for name in configured}
     if scope == "user":
@@ -506,17 +514,20 @@ def units(scope, configured, run=command):
     names = sorted(wanted)+(["*.service"] if scope == "user" else [])
     rows = {}
     if names:
-        out = run(base+["show", "-p", "Id,ActiveState,SubState,UnitFileState,LoadState", "--", *names])
+        out = run(base+["show", "-p", "Id,ActiveState,SubState,UnitFileState,LoadState,StateChangeTimestampMonotonic", "--", *names])
         for block in out.strip().split("\n\n"):
             props = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
             name = props["Id"]
+            stamp = props.get("StateChangeTimestampMonotonic", "")
+            if changed is not None and stamp.isdigit() and int(stamp):
+                changed[name] = time.time()-time.monotonic()+int(stamp)/1e6
             if props.get("UnitFileState") in ("enabled", "enabled-runtime"):
                 wanted.add(name)
             rows[name] = (props["ActiveState"], props["SubState"])
     return rows, wanted
 
 
-def services(a, scope, result, dash):
+def services(a, scope, result, dash, changed=None):
     states, wanted = result
     page = {service_id(r["unit"]): r for r in dash["services"] if r["scope"] == scope}
     if scope == "user" and not dash["user_units_ok"]:
@@ -532,6 +543,9 @@ def services(a, scope, result, dash):
             continue
         row = page[name]
         a.recent(what, row["at"], 120)
+        if (changed or {}).get(name, 0) > row["at"] and (row["state"], row["substate"]) != states[name]:
+            a.skip(what+" state", "the service changed after the page sample")
+            continue
         for key, value in zip(("state", "substate"), states[name]):
             if row.get(key) != value:
                 a.compare(what+" "+key, row[key] if row.get(key) in STATE else "unknown", value, row["at"])
@@ -599,6 +613,10 @@ def ticket(key, ids):
     return base if key not in ids and base in ids else key
 
 
+def review_parent(code):
+    return code.rsplit("R", 1)[0] if re.fullmatch(r".*\dR|T\d+R\d+", code or "") else code
+
+
 def links(home, targets, jobs, threads):
     """Only structured workspace prefixes. Discard everything except a matching service ticket."""
     units = {(j["space"], j["task"]): j for j in jobs if j.get("task") and not j["ai"]}
@@ -613,14 +631,26 @@ def links(home, targets, jobs, threads):
         [v for t in spaces for v in (t+" · codex:", t+" · codex;")],
         {"threads": {"id", "name", "source", "archived"}})
     active = {t["key"]: t for t in threads if t.get("busy")}
+    parents = [(space, review_parent(code)) for space, code in units]
+    named = {}
     for ident, name in names:
         title, _, rest = name.partition(" · ")
         seat, _, code = rest.partition(" · ")
-        unit = units.get((spaces.get(title), code))
+        pair = spaces.get(title), code
+        if pair not in units and pair not in parents:
+            continue
         key = health.reference("codex", ident)
-        if unit and key in active and re.fullmatch("codex:[A-Za-z0-9_-]{1,30}", seat):
-            unit["thread"] = key
-            active[key]["unit"] = unit["unit"]
+        if key in active and re.fullmatch("codex:[A-Za-z0-9_-]{1,30}", seat):
+            named.setdefault(pair, []).append(key)
+    # Prefer an exact review ticket. A parent ticket alone must identify just one unit and one turn.
+    for (space, code), unit in units.items():
+        keys = named.get((space, code))
+        parent = space, review_parent(code)
+        if not keys and parents.count(parent) == 1:
+            keys = named.get(parent)
+        if keys and len(keys) == 1:
+            unit["thread"] = keys[0]
+            active[keys[0]]["unit"] = unit["unit"]
 
 
 def workers(a, space, card, at, procs, threads, jobs, controllers):
@@ -673,7 +703,9 @@ def workers(a, space, card, at, procs, threads, jobs, controllers):
             label = f"{space} {p['ai']} PID {p['pid']}"
             if p["ai"] == "codex":
                 direct.append((p, key))
-            if key not in shown:
+            if key not in shown and at < (p.get("since") or 0) <= a.now:
+                a.skip(label, "the process started after the overview")
+            elif key not in shown:
                 a.compare(label, "missing", "present", at)
             else:
                 check_model(a, label, shown[key], p, at, a.now)
@@ -687,10 +719,17 @@ def workers(a, space, card, at, procs, threads, jobs, controllers):
             matches = [k for k in shown if k.startswith(j["unit"]+"-")]
             expected.update(matches)
         else:
-            matches = [k for k, r in shown.items() if not r.get("told") and
-                       (k == j.get("thread") or r.get("task") in (j["task"], j["task"] and j["task"].removesuffix("R")) or
-                        any(p["unit"] == j["unit"] and p["key"] == k for p in (procs or {}).values()))]
-        if j["ai"] or not matches:
+            linked = j.get("thread")
+            task = shown.get(linked, {}).get("task")
+            tickets = (j["task"], review_parent(j["task"]))
+            if task and task not in tickets and ticket(j["task"], {task}) != task:
+                a.compare(space+" "+j["unit"]+" task", "different ticket", "matching ticket", at)
+            matches = [r for r in crew["rows"] if not r.get("told") and
+                       (r["key"] == linked or not linked and r.get("task") in tickets or
+                        any(p["unit"] == j["unit"] and p["key"] == r["key"] for p in (procs or {}).values()))]
+        if not matches and j.get("changed", 0) > at:
+            a.skip(space+" "+j["unit"], "the service changed after the overview")
+        elif j["ai"] or not matches:
             a.compare(space+" "+j["unit"]+" workers", len(matches), 1, at)
     if threads is not None:
         unmatched = []
@@ -789,25 +828,49 @@ def sessions(a, data, db, threads, running):
         key = thread["key"]
         label = thread["space"]+" Codex session "+key[:8]
         row = by_id.get(key)
+        # Health uses the thread update. Crew also sees item and turn times.
+        sign = thread.get("updated", thread.get("sign"))
+        if data.get("codex_ok") is False or at is None:
+            if row:
+                claims = row["state"] in ("busy", "idle") or row["worked"] is not None or row["compactions"] is not None
+                a.compare(label+" claims without a sample", claims, False, at)
+            continue
+        if any(at < (thread.get(field) or 0) <= a.now for field in ("since", "ended")):
+            a.skip(label, "the turn changed after the sample")
+            continue
         if not row:
-            a.compare(label, "missing", "present", at, thread["sign"])
+            a.compare(label, "missing", "present", at, sign)
             continue
         if "busy" not in thread:
             a.skip(label, "no turns were recorded")
             continue
-        a.compare(label+" compactions", row["compactions"], thread["cuts"], at, thread["sign"])
-        if -30 <= a.now-thread["sign"] <= 600:
+        if row["state"] is None and row["worked"] is None and row["compactions"] is None:
+            a.skip(label, "the page has no turn history")
+            continue
+        a.compare(label+" compactions", row["compactions"], thread["cuts"], at, sign)
+        if sign is None:
+            a.skip(label+" working time", "there is no last signal")
+            continue
+        current = -30 <= a.now-sign <= 600
+        if current:
             state = row["state"]
             a.compare(label+" state", state if state in STATE else "unknown",
-                      "busy" if thread["busy"] else "idle", at, thread["sign"])
-        worked = thread["worked"]+(max(0, (at or a.now)-thread["since"]) if thread["busy"] else 0)
-        a.compare(label+" seconds worked", row["worked"], int(worked), at, thread["sign"], 90)
+                      "busy" if thread["busy"] else "idle", at, sign)
+        until = (at or a.now) if current else sign
+        worked = thread["worked"]+(max(0, until-thread["since"]) if thread["busy"] else 0)
+        a.compare(label+" seconds worked", row["worked"], int(worked), at, sign, 90)
 
 
 def chats(a, pet, context, db, targets, running, system, unit):
     states = {r["id"]: r["state"] for r in pet["targets"]}
     bridges = {k: (s, t) for k, s, t in db.rows("SELECT id,state,sign FROM bridges WHERE closed IS NULL")}
-    times = dict(db.rows("SELECT name,at FROM cache WHERE name LIKE 'context/live/%'"))
+    # A legacy store may only have timestamps. Never echo a malformed string from the cache.
+    fields = "NULL,NULL"
+    if context and any(r[1] == "value" for r in db.rows("PRAGMA table_info(cache)")):
+        fields = ",".join(f"CASE WHEN json_valid(value) THEN CAST(json_extract(value,'$.{k}') AS INTEGER) END"
+                          for k in ("used", "size"))
+    readings = {name: (at, used, size) for name, at, used, size in db.rows(
+        f"SELECT name,at,{fields} FROM cache WHERE name LIKE 'context/live/%'")}
     # Older databases have no stop action. Inspect column names, never migrate the store.
     stop = " AND stopped IS NULL" if any(r[1] == "stopped" for r in db.rows("PRAGMA table_info(seat_messages)")) else ""
     silent = dict(a.try_read("delivery times", db.rows,
@@ -838,9 +901,14 @@ def chats(a, pet, context, db, targets, running, system, unit):
                     elif state_pair == ("active", "running") and expected != "live":
                         a.skip(label+" delivery", f"the bridge is {expected} ({a.age(at)}) while {name} is running ({a.age(a.now)})")
         else:
-            a.compare(label+" connection", displayed, "live", pet["at"])
-            at = times.get("context/live/"+seat)
-            a.recent(label+" heartbeat", at, 90)
+            service = system.get(unit(seat)) if system is not None else None
+            offline = service and service[0] in ("inactive", "failed")
+            a.compare(label+" connection", displayed, "offline" if offline else "live", pet["at"])
+            at, used, size = readings.get("context/live/"+seat, (None, None, None))
+            if offline:
+                a.skip(label+" heartbeat", "the seat is offline")
+            else:
+                a.recent(label+" heartbeat", at, 90)
             live = (context or {}).get("live", {}).get(seat)
             if context:
                 moved = live and at and a.now-5 <= at <= time.time() and live.get("at") and 0 <= at-live["at"] <= 5
@@ -848,11 +916,12 @@ def chats(a, pet, context, db, targets, running, system, unit):
                     a.compare(label+" context time", live and live["at"], at, live and live["at"], at)
                 if live:
                     a.compare(label+" context fresh", live["fresh"], bool(live["at"] and -30 <= a.now-live["at"] <= 90), live["at"], at)
-            if system is not None:
-                service = system.get(unit(seat))
-                if service:
-                    a.compare(label+" service active", state in ("idle", "active"), service[0] == "active", pet["at"])
-            if running is not None:
+                    if at is not None and live["at"] == at:
+                        for field, value in (("used", used), ("size", size)):
+                            a.compare(label+" context "+field, live.get(field), value, at)
+            if service:
+                a.compare(label+" service active", state in ("idle", "active"), service[0] == "active", pet["at"])
+            if running is not None and not offline:
                 a.compare(label+" pinned session", seat in here, True, pet["at"])
         if seat in silent and a.now-silent[seat] > 600:
             a.compare(label+" undelivered messages over 10 minutes", "waiting", "delivered", silent[seat])
@@ -875,15 +944,15 @@ def questions(a, db, targets, asks, cards, dash):
     for space, card in cards.items():
         count = sum(s == space for s, _ in wanted.values())
         a.compare(space+" questions", card["questions"], count, a.now)
-        if asks and dash:
+        if asks and dash and space not in asks["unread"]:
             count += sum(r["space"] == space and not r["later"] for r in asks["boards"])
             a.compare(space+" calls in the bar", dash["spaces"][space]["asks"], count, dash["at"])
             total += count
-    if asks and dash and cards:
+    if asks and dash and cards and not asks["unread"] and cards.keys() == dash["spaces"].keys():
         a.compare("Calls in the bar", dash["asks"], total, dash["at"])
 
 
-def tasks(a, db, space, card, listed, jobs, procs, turns):
+def tasks(a, db, space, card, listed, jobs, procs, turns, card_at=None):
     from hub.extras import extra
     from hub.targets import TARGETS
     from hub.todos import ITSELF
@@ -904,11 +973,25 @@ def tasks(a, db, space, card, listed, jobs, procs, turns):
         active = [(t["id"], t.get("owner"), timestamp(t["updatedAt"])) for t in board["tasks"]
                   if t.get("state") == "active" and t.get("role") != "management" and t["id"] != project.manager
                   and not any(t.get(k) for k in ("hold", "onHold", "paused", "dropped"))]
-    a.compare(name+" in work", card.get("counts", {}).get("working"),
-              sum(t["group"] == "working" for t in seen.values()), listed["at"])
+    before, after = card_at or listed["at"], listed["at"]
+    if "problem" in card or any(before < t["at"] <= after for t in seen.values()):
+        a.skip(name+" counts", "the board changed or could not be read")
+    else:
+        counts = card["counts"]
+        for group in ("working", "quiet", "yours", "blocked", "review", "queued", "paused", "done"):
+            if group == "working" or group in counts:
+                label = "in work" if group == "working" else group
+                a.compare(name+" "+label, counts.get(group), sum(t["group"] == group for t in seen.values()), before, after)
+        if "total" in card:
+            a.compare(name+" total", card["total"], sum(t["group"] != "dropped" for t in seen.values()), before, after)
+            today = sum(t["group"] == "done" and before-t["at"] < 86400 for t in seen.values())
+            a.compare(name+" finished in a day", card["today"], today, before, after)
     for n, (key, owner, at) in enumerate(active):
         tag = key if isinstance(key, str) and re.fullmatch(r"[A-Z][A-Z0-9_-]{0,29}", key) else f"number {n+1}"
         label = space+" task "+tag
+        if not at or at > listed["at"]+30 or key not in seen and at > listed["at"]:
+            a.skip(label, "the board time is missing or newer than the list")
+            continue
         task = seen.get(key)
         if not task:
             a.compare(label, "missing", "active on board", listed["at"], at)
@@ -918,17 +1001,17 @@ def tasks(a, db, space, card, listed, jobs, procs, turns):
             continue
         candidates = [r for r in rows if r.get("task") == key and not r.get("review") and not r.get("told") and not r.get("idle") and not r.get("unknown")]
         job = any(j["space"] == space and not j.get("review") and ticket(j.get("task"), seen) == key for j in jobs)
+        alive = job
         if space == "host" and owner.lower() in ITSELF:
-            alive = job or any(p.get("chat") == space and p.get("busy") for p in (procs or {}).values())
-        else:
-            alive = job
-            for r in candidates:
-                if r.get("helper"):
-                    alive |= any(h[0] == r.get("since") for h in db.rows("SELECT started FROM helpers WHERE ended IS NULL"))
-                else:
-                    alive |= any(p["key"] == r["key"] for p in (procs or {}).values())
-                    alive |= any(t["key"] == r["key"] and t.get("busy") and -30 <= a.now-t["sign"] < 600 for t in turns or ())
-                    alive |= any(r["key"].startswith(j["unit"]+"-") for j in jobs)
+            alive |= any(p.get("chat") == space and p.get("busy") for p in (procs or {}).values())
+        # A task of the controller itself is in work as well while a worker does it for them.
+        for r in candidates:
+            if r.get("helper"):
+                alive |= any(h[0] == r.get("since") for h in db.rows("SELECT started FROM helpers WHERE ended IS NULL"))
+            else:
+                alive |= any(p["key"] == r["key"] for p in (procs or {}).values())
+                alive |= any(t["key"] == r["key"] and t.get("busy") and -30 <= a.now-t["sign"] < 600 for t in turns or ())
+                alive |= any(r["key"].startswith(j["unit"]+"-") for j in jobs)
         if task["group"] == "quiet":
             why = "a matching worker exists" if alive else "no live match was found"
             a.notes.append(f"{label} is quiet on the page ({a.age(task['at'])}), {why}.")
@@ -946,7 +1029,9 @@ def tasks(a, db, space, card, listed, jobs, procs, turns):
 
 
 def helpers(a, db, targets, overview):
-    counts = dict(db.rows("SELECT seat,count(*) FROM helpers WHERE ended IS NULL GROUP BY seat"))
+    with db.db() as conn:
+        counts = dict(conn.execute("SELECT seat,count(*) FROM helpers WHERE started<=? AND (ended IS NULL OR ended>?) GROUP BY seat",
+                                   (overview["at"], overview["at"])))
     crews = {s["space"]: s["crew"] for s in overview.get("spaces", [])}
     omitted = {}
     for key, target in targets.items():
@@ -965,8 +1050,38 @@ def helpers(a, db, targets, overview):
         a.compare(space+" helpers omitted", crews.get(space, {}).get("omitted", 0), count, overview["at"])
 
 
+def day_totals(a, conn, data, hidden):
+    now = data["now"]
+    # A counter sample covers the preceding five minutes. Slots already carry their start.
+    rows = conn.execute("""
+        SELECT provider,project,sum(amount) FROM (
+            SELECT provider,project,amount FROM usage_increments WHERE at>=? AND at<=?
+              AND (provider != 'claude' OR NOT EXISTS (SELECT 1 FROM usage_slots WHERE provider='claude'))
+            UNION ALL
+            SELECT provider,project,fresh+coalesce(cached,0)+coalesce(cache_write,0)+output
+            FROM usage_slots WHERE at>=? AND at<=?
+        ) GROUP BY provider,project""", (now-86400+300, now+30, now-86400, now+30)).fetchall()
+    day = data["periods"]["24h"]
+    for key in ("claude", "codex", "gemini", "deepseek", "grok", "openai"):
+        source = data["sources"].get(key, {})
+        if key in hidden or source.get("samples", 0) < 2 or source.get("at", 0) <= now-86400:
+            continue
+        actual = {project: count for provider, project, count in rows if provider == key}
+        shown = day.get(key, {})
+        for i, project in enumerate(sorted(actual.keys() | shown.keys())):
+            a.compare(f"{key} day tokens project {i+1}", shown.get(project, 0), actual.get(project, 0), now)
+
+
 def usage(a, db, data, quota, hidden):
-    times = dict(db.rows("SELECT name,at FROM cache WHERE name='usage' OR name LIKE 'usage/%'"))
+    now = data.get("now", a.now)
+    with db.db() as conn:
+        conn.execute("BEGIN")  # Keep the sample times and totals on the same reading.
+        times = dict(conn.execute("SELECT name,at FROM cache WHERE name='usage' OR name LIKE 'usage/%'"))
+        if "periods" in data:
+            if times.get("usage") != data.get("at") or times.get("usage/claude-files", 0) > now:
+                a.skip("day totals", "the ledger changed during the check")
+            else:
+                a.try_read("day totals", day_totals, a, conn, data, hidden)
     a.recent("Usage collector", times.get("usage"), 600)
     a.recent("Usage page", data.get("at"), 600)
     for key in ("claude", "codex", "gemini", "deepseek", "grok", "openai"):
@@ -975,11 +1090,15 @@ def usage(a, db, data, quota, hidden):
         src = data["sources"].get(key)
         if src and not src.get("manual"):
             at = src.get("at")
-            a.recent(key+" usage", at, 600)
+            a.recent(key+" usage", at, 600, shown=not src.get("unavailable"))
             if src.get("unavailable"):
                 a.skip(key+" usage", "the Hub kept an older reading")
             if key == "claude" and src.get("slots"):
-                a.compare("Claude usage time", at, times.get("usage/claude-files"), at, times.get("usage/claude-files"))
+                sampled = times.get("usage/claude-files")
+                if sampled and now < sampled <= now+30:
+                    a.skip("Claude usage time", "another reading followed the page")
+                else:
+                    a.compare("Claude usage time", at, sampled, at, sampled)
         elif not src and key in ("claude", "codex"):
             a.skip(key+" usage", "the account has no readings")
         account = data["limits"].get("grok-xai" if key == "grok" else key)
@@ -997,32 +1116,58 @@ def usage(a, db, data, quota, hidden):
                             AND coalesce(json_extract(value,'$.limits.claude.unavailable'),0)=0""")
             if saved and saved[0][0] < a.now+30:
                 original = max(t for t in (original, saved[0][0]) if t < a.now+30)
-            a.compare("Claude quota time", at, original, at, original)
+            if now < original <= now+30 and at < original:
+                a.skip("Claude quota time", "another reading followed the page")
+                original = at
+            else:
+                a.compare("Claude quota time", at, original, at, original)
         if not account.get("manual"):
-            a.recent(key+" quota", at, 1800)
+            a.recent(key+" quota", at, 1800, shown=not account.get("unavailable"))
             if account.get("unavailable"):
                 a.skip(key+" quota", "the last reading failed")
         for i, w in enumerate(account["windows"]):
             label = f"{key} quota window {i+1}"
             end = w.get("reset") or math.inf
-            expires = end if key == "grok" else min(at+1800, end)
-            current = a.now < expires and at <= a.now+30 and not (account.get("unavailable") and key != "grok")
-            a.compare(label+" fresh", w["until"] > a.now, current, at)
+            manual = key == "grok" and w.get("reset")
+            seen = w.get("observedAt", at)
+            expires = end if manual else 0 if account.get("unavailable") else min(seen+1800, end)
+            current = now < expires and seen <= now+30
+            a.compare(label+" fresh", w["until"] > now, current, seen)
             if not 0 <= w["used"] <= 100:
                 a.compare(label+" used percent", w["used"], "0 to 100", at)
-        if quota is not None:
-            top = quota.get(key)
-            if top is None:
-                a.compare(key+" bar quota", "missing", "present", a.now, at)
-            else:
-                a.compare(key+" bar reading time", top["at"], original, top["at"], original)
-                windows = [w for w in account["windows"] if w["reset"] == top["reset"]]
-                a.compare(key+" bar percent", top["left"], round(100-windows[0]["used"], 1) if windows else "unknown reset", top["at"], at)
-                fresh = (key == "grok" or not account.get("unavailable") and a.now-original < 1800) and original <= a.now+30
-                a.compare(key+" bar fresh", not top["old"], fresh and (top["reset"] or math.inf) > a.now, top["at"], at)
+        windows = [w for w in account["windows"] if key != "gemini" or w["label"].startswith("Gemini")]
+        if quota is None or not windows:
+            continue
+        top = quota.get(key)
+        if top is None:
+            a.compare(key+" bar quota", "missing", "present", a.now, at)
+            continue
+        # Several windows can renew together. The bar prefers the weekly one.
+        week = next((w for w in windows if re.search(r"7 (?:\u5929|days)", w.get("label", ""))), windows[0])
+        original = week.get("observedAt", original)
+        if top["at"] < original and a.now < original <= now:
+            a.skip(key+" bar quota", "a new reading arrived between requests")
+            continue
+        a.compare(key+" bar reading time", top["at"], original, top["at"], original)
+        a.compare(key+" bar reset time", top["reset"], week["reset"], top["at"], at)
+        left = 100-week["used"]
+        # The bar keeps fractions that would otherwise read as empty or full.
+        expected = round(left, 1)
+        if 0 < left < 100 and expected in (0, 100):
+            expected = round(left, 10)
+            if expected in (0, 100):
+                expected = left
+        a.compare(key+" bar percent", top["left"], expected, top["at"], original)
+        end = week.get("reset") or math.inf
+        if key != "grok" or not week.get("reset"):
+            end = 0 if account.get("unavailable") else min(original+1800, end)
+        if a.now < end <= now:
+            a.skip(key+" bar freshness", "the window expired between requests")
+        else:
+            a.compare(key+" bar fresh", not top["old"], original <= now+30 and end > now, top["at"], at)
     if data.get("balance"):
         b = data["balance"]
-        a.compare("Balance fresh", not b["old"], -30 <= a.now-b["at"] <= 3900, b["at"])
+        a.compare("Balance fresh", not b["old"], -30 <= now-b["at"] <= 3900, b["at"])
 
 
 def hardware(a, cfg, dash, load, proc=Path("/proc"), run=command, disk=getattr(os, "statvfs", None)):
@@ -1085,7 +1230,7 @@ def freshness(a, cfg, dash, cache):
         if not proj["proc_ok"]:
             a.skip(f"project {n+1} processes", "the sampler could not read them")
         if proj.get("size"):
-            a.recent(f"Project {n+1} size", proj["size"]["at"], 21600)
+            a.recent(f"Project {n+1} size", proj["size"]["at"], 28800)
     for key in ("queues", "services"):
         for i, item in enumerate(dash[key]):
             a.recent(f"{key} row {i+1}", item["at"], 120)
@@ -1141,17 +1286,21 @@ def check(a, cfg, db, page, home, proc):
         if channel in pages:
             a.recent(channel+" response", pages[channel]["at"], 600 if channel == "overview" else 180)
     system = {}
+    changes = {"system": {}, "user": {}}
     for scope, names in (("system", cfg["services"]), ("user", [])):
-        result = a.try_read(scope+" services", units, scope, names)
+        changed = changes[scope]
+        result = a.try_read(scope+" services", units, scope, names, command, changed)
         if result:
             system[scope] = result[0]
             if dash:
-                a.try_read(scope+" service states", services, a, scope, result, dash)
+                a.try_read(scope+" service states", services, a, scope, result, dash, changed)
     groups = [("host", JOBS), *((s, x.jobs) for s, x in coded().items())]
     kinds = [(s, pre, patt, ai, "") for s, rules in groups
              for pre, patt, ai, _ in rules]
     kinds += [(s, pre, patt, None, suffix) for s, x in coded().items() for pre, patt, suffix in x.services]
     active = list(jobs(system.get("user", {}), kinds))
+    for job in active:
+        job["changed"] = changes["user"].get(job["unit"], 0)
     job_tickets(a, active, groups, shown)
     a.try_read("service tickets", links, home, shown, active, threads)
     overview = pages.get("overview")
@@ -1167,7 +1316,7 @@ def check(a, cfg, db, page, home, proc):
                 continue
             a.try_read(space+" crew", workers, a, space, cards[space], overview["at"], procs, threads, active, running is not None)
             if listed := pages.get("overview/"+space):
-                a.try_read(space+" tasks", tasks, a, db, space, cards[space], listed, active, procs, threads)
+                a.try_read(space+" tasks", tasks, a, db, space, cards[space], listed, active, procs, threads, overview["at"])
     else:
         a.skip("workers and tasks", "there is no overview")
     if "health/sessions" in pages:

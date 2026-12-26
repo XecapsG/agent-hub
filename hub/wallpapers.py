@@ -11,6 +11,7 @@ import time
 
 from . import machine
 from .colours import palette
+from .files import directory, opened
 from .store import Problem, require
 
 INDEX = Path(__file__).parent/"static/img/bg/index.json"
@@ -43,8 +44,13 @@ def file(store, name):
     shape = rest.removesuffix("-small")
     with store.db() as db:
         known = db.execute("SELECT 1 FROM wallpapers WHERE id=? AND shape=?", ("own-"+ident, shape)).fetchone()
-    path = folder(store)/(name+".webp")
-    return path if known and path.is_file() else None
+    if known:
+        try:
+            with opened(folder(store), Path(name+".webp"), BODY) as picture:
+                data = picture.read(BODY+1)
+                return data if len(data) <= BODY else None
+        except (OSError, ValueError):
+            return None
 
 
 def folder(store):
@@ -78,20 +84,39 @@ def add(store, body):
            "palette": json.dumps(palette(raw)), "size": len(large)+len(small), "at": time.time()}
     place, made = folder(store), []
     place.mkdir(mode=0o700, exist_ok=True)
-    try:
-        for end, data in (("", large), ("-small", small)):
-            path = place/f"{row['id']}-{row['shape']}{end}.webp"
-            made.append(path)
-            with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | machine.OURS, 0o600), "wb") as out:
-                out.write(data)
-        # Nobody asks for the files before the list names them.
-        with store.db(True) as db:
-            count, used = db.execute("SELECT count(*),coalesce(sum(size),0) FROM wallpapers").fetchone()
-            if count >= MOST or used+row["size"] > ROOM:
-                raise Problem(413, f"There is no room for more pictures of your own (at most {MOST}, 1 GB together).")
-            db.execute("INSERT INTO wallpapers VALUES(:id,:title,:shape,:ratio,:palette,:size,:at)", row)
-    except BaseException:
-        for path in made:
-            path.unlink(missing_ok=True)
-        raise
+    with directory(place) as root:
+        inserted = False
+        try:
+            for end, data in (("", large), ("-small", small)):
+                path = f"{row['id']}-{row['shape']}{end}.webp"
+                if machine.WINDOWS:
+                    path = place/path
+                with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | machine.OURS, 0o600, dir_fd=root), "wb") as out:
+                    made.append(path)
+                    out.write(data)
+                    out.flush()
+                    os.fsync(out.fileno())
+            if not machine.WINDOWS:
+                os.fsync(root)
+                with directory(store.path.parent) as parent:
+                    os.fsync(parent)
+            # Nobody asks for the files before the list names them.
+            with store.db(True) as db:
+                count, used = db.execute("SELECT count(*),coalesce(sum(size),0) FROM wallpapers").fetchone()
+                if count >= MOST or used+row["size"] > ROOM:
+                    raise Problem(413, f"There is no room for more pictures of your own (at most {MOST}, 1 GB together).")
+                db.execute("INSERT INTO wallpapers VALUES(:id,:title,:shape,:ratio,:palette,:size,:at)", row)
+                inserted = True
+        except BaseException:
+            # An interruption can arrive after SQLite committed. Keep any listed files.
+            if inserted:
+                with store.db() as db:
+                    if db.execute("SELECT 1 FROM wallpapers WHERE id=?", (row["id"],)).fetchone():
+                        raise
+            for path in made:
+                try:
+                    os.unlink(path, dir_fd=root)
+                except FileNotFoundError:
+                    pass
+            raise
     return {"picture": entry(row)}

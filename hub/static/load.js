@@ -1,5 +1,5 @@
 // Who uses this computer: four bars divided by project, a row for each project, and what may be stuck. It only shows.
-import {english,formats,many,say,tr} from "./lang.js";
+import {english,formats,many,roundPercent,say,tr} from "./lang.js";
 import {ago,api,empty,isOld,sampled,stale} from "./ui.js";
 import {targets} from "./targets.js";
 
@@ -10,7 +10,7 @@ export const fillOf=id=>targets.find(t=>t.id===id)?.fill||OTHER;
 
 const measures=[["cpu",tr`CPU`],["memory",tr`Memory`],["graphics",tr`GPU compute`],["video",tr`GPU memory`]];
 const GB=2**30;
-const percent=v=>v==null?"—":v>0&&v<1?tr`under 1%`:Math.round(v)+"%";
+const percent=v=>v==null?"—":v>0&&v<1?tr`under 1%`:roundPercent(v)+"%";
 const few=v=>v>=10?Math.round(v):Number(v.toFixed(1));
 const cores=v=>tr`${few(v)} ${many(few(v),"core","cores")}`;
 const size=v=>(v>=10*GB?Math.round(v/GB):Number((v/GB).toFixed(1)))+" GB";
@@ -54,7 +54,7 @@ function bar(data,rows,key,label){
   const whole={cpu:data.measured?tr`about ${few(rows.reduce((n,r)=>n+r.cpu,0))} / ${data.threads} cores`:"",
     memory:data.memory?size(data.memory.used)+" / "+size(data.memory.total):"",graphics:"",
     video:data.video?video(data.video.used)+" / "+video(data.video.total):""}[key];
-  const used=Math.min(100,Math.max(0,total)),free=used>=1?100-Math.round(used):100-used;
+  const used=Math.min(100,Math.max(0,total)),free=used>=1&&used<99.5?100-Math.round(used):100-used;
   const words=known?[tr`${percent(used)} in use`,whole,tr`${percent(free)} free`].filter(Boolean).map(s=>s.replaceAll(" ","\u00a0")).join(" · "):
     key==="cpu"?tr`Still collecting. The first numbers come in about 20 seconds`:tr`Cannot read how much each project uses`;
   head.append(make("b","",label),make("span","",words));
@@ -190,7 +190,13 @@ export function draw(root,data,propose){
 // Refreshes itself while the page is open and seen.
 export async function loadPanel(propose){
   const root=make("section","load");
-  const read=async()=>draw(root,await api("load"),propose);
+  let sent=0,received=0;
+  const read=async()=>{
+    const turn=++sent,data=await api("load");
+    if(turn<received)return;
+    received=turn;
+    draw(root,data,propose);
+  };
   try{await read();}catch(error){root.innerHTML=('<div class="section-head"><h2>'+tr`Who is using this computer`+"</h2></div>"+empty(error.message||tr`Cannot be read right now`));}
   const timer=setInterval(()=>{
     // Also when the owner left before the first turn: the page would stay in memory for good.

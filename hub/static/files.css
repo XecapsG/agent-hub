@@ -5,7 +5,7 @@
 .fl-git {display:flex;flex-wrap:wrap;gap:2px 12px;font-variant-numeric:tabular-nums}
 .fl-git b {color:var(--ink);overflow-wrap:anywhere}
 .fl-line .fl-age {margin-left:auto;color:var(--muted)}
-.fl-body {flex:1;min-height:0;display:grid;grid-template-columns:minmax(240px,340px) minmax(0,1fr);gap:var(--gap)}
+.fl-body {flex:1;min-height:0;display:grid;grid-template-columns:min(40%,340px) minmax(0,1fr);gap:var(--gap)}
 .fl-side {display:flex;flex-direction:column;gap:8px;min-height:0;min-width:0}
 .workspace .fl-side input[type=search] {width:100%;margin:0}
 .fl-list,.fl-view {min-height:0;overflow:auto;overscroll-behavior:contain;border-radius:var(--r-2);background:var(--card);padding:8px}
@@ -67,4 +67,9 @@
   .fl-head>div {flex:1 1 100%;order:3}
   .fl-head [data-copy] {margin-left:auto}
   .workspace .fl-list button.fl-file,.fl-list summary {padding-block:10px}
+}
+/* A lying tablet with its keyboard open leaves no height for the list. The page scrolls then. */
+@media (min-width:731px) and (max-height:480px) {
+  .fl-page,.fl-body {flex:none}
+  .fl-body {height:260px}
 }

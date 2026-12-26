@@ -4,5 +4,6 @@ data/
 __pycache__/
 art/
 config/private-links.json
+config/cloud.json
 config/hub.json
 config/stand-in.json

@@ -168,7 +168,7 @@ AI 的问题不会淹没在对话里。每一条都写明为什么要定、花�
 
 ### 手机上
 
-同一个页面，功能都在。每台设备用链接、二维码或短码登录一次，之后一直有效，直到你移除它。没有网络时页面会说明，网络回来后，没发出去的消息会自己发出。菜单里有一个“强光下看”的开关。
+同一个页面，功能都在。先设好[私人入口](docs/security.md#ways-to-reach-the-hub)：在手机上，`127.0.0.1` 指的是手机自己。在服务器上运行 `bin/hub login`，用手机浏览器打开链接、扫二维码或输入短码。每个浏览器各登录一次。400 天没有打开，或者清除了浏览器数据，就要重新登录。没有网络时页面会说明，网络回来后，没发出去的消息会自己发出。菜单里有一个“强光下看”的开关。
 
 <p align="center">
   <img src="docs/pictures/phone-chat.webp" width="300" alt="手机上的对话，有前后对比图和一张表">
@@ -182,7 +182,9 @@ AI 的问题不会淹没在对话里。每一条都写明为什么要定、花�
 bin/hub setup
 ```
 
-它先看看这台电脑，问你的名字、语言和放项目的文件夹，陪你登录每一家 AI，建好第一个项目，把一切启动起来，最后给出让浏览器进来的链接。每次改动之前都会先问，并给你看要写什么。它不安装任何东西，也不需要管理员权限。随时可以停下，再运行一次就接着做没做完的。
+先选语言、名字、项目目录和页面地址。向导会帮你登录已安装的 AI 程序。**目前只有 Claude 能运行对话。** 如果跳过了第一个项目，请安装 Claude Code，登录后再运行 `bin/hub setup`。其他账号可以跳过。
+
+向导会在写入设置和启动服务前询问。没有 systemd 时，请把列出的命令分别放在不同的终端里运行，保持终端开启。页面启动后再打开登录链接。要新链接就运行 `bin/hub login`。向导不安装软件包，按 Ctrl+C 可以停下，再运行就能继续。
 
 [docs/setup.md](docs/setup.md)（英文）写了怎样自己一步步来，以及没有 systemd 时怎么办。
 
@@ -258,3 +260,58 @@ AI 给你写字用的语言由 `config/hub.json` 里的 `language` 决定，和�
 ## 许可证
 
 代码用 [MIT](LICENSE)。壁纸、头像和小人用 [CC BY-NC-SA 4.0](LICENSE-PICTURES.md)，人物照 [ZipZipPipe](https://space.bilibili.com/4168597) 的设计再创作，其中鲸鱼娘来自 [@上善无形](https://space.bilibili.com/4456176) 的原创角色。Claude、Codex、Gemini、Grok、DeepSeek 是各家公司的名字，这个项目和它们没有关系。
+
+## 每天备份到另一块磁盘
+
+请自己挂载可信的 Linux 磁盘并安排写入权限。用 ext4 或 XFS，挂载路径不要有空格。
+在用 Git 克隆的目录里运行 `bin/hub setup`。有用户服务、空间够用时会问一次。
+文件和签名密钥都是明文，能保管好磁盘才选是。记下显示的目录，它保存在
+`config/hub.json` 的 `copy_folder`。选否会记为 `false`，去掉这一项才会再问。
+每天世界时 11:30 备份，关机错过会补做。用 `bin/hub setup --check` 看上次成功是多久前。
+
+每份包含最近完成的每日数据库、附件、壁纸、影片、安装包、设置、私有规则、暂停状态、
+交接、签名密钥、用户服务和已提交的 Git 历史。数据库之后的改动可能丢失。项目和没提交的代码
+请另存。AI 和设备都要重新登录。不同日期可能共用文件，不要改备份。
+
+磁盘没挂载、同一块盘的另一个分区、空间不足或别人能读都会停下。复制后至少留出 20 GB 或
+全盘的 5%，取较大值。目录应属于你，权限为 700，上级目录不能让别人写。有些 U 盘不支持权限、硬链接或目录同步，
+请换盘。保留旧备份，接回原盘或从别处腾空间。用 `systemctl --user status agents-copy.service`
+看原因，把 agents 换成你的 slug。
+
+### 在新电脑上恢复
+
+用全新的 Linux 主目录和 Bash，先备好 Git、Python 3.12 和 ionice。不要启动 AI。
+尽量只读挂载可信的原盘。能改脚本的人也能改校验值。依次输入备份目录的完整路径和
+出事前的日期（年-月-日）。任何一步报错就停下。
+
+<!-- disk restore -->
+```bash
+(
+set -eu
+umask 077
+cd "$HOME"
+read -r -p 'Copy folder  ' disk
+read -r -p 'Day YYYY-MM-DD  ' day
+[[ $disk = /* && $day =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || exit 1
+test ! -e agent-hub && test ! -L agent-hub || exit 1
+mkdir hub-rescue
+/usr/bin/python3 -I -B "$disk/$day/second_copy.py" "$disk" --restore "$day" "$HOME/hub-rescue"
+git clone hub-rescue/hub.bundle agent-hub
+git -C agent-hub fsck --full
+for name in config private data .work; do
+    if test -d "hub-rescue/$name"; then cp -a "hub-rescue/$name" agent-hub/; fi
+done
+cd agent-hub
+set -- data/backups/hub-????-??-??.sqlite3
+test "$#" = 1 && test -s "$1" || exit 1
+for file in data/hub.sqlite3{,-wal,-journal,-shm}; do
+    test ! -e "$file" && test ! -L "$file" || exit 1
+done
+install -m 600 "$1" data/hub.sqlite3
+)
+```
+
+保留 `~/hub-rescue`，核对里面的服务文件。把项目放回原处，检查
+`~/agent-hub/config/hub.json`、登录方式和暂停状态。磁盘就绪前不要开定时器。
+核对未完成的任务和待发送的消息后，运行 `cd ~/agent-hub`，再运行 `bin/hub setup`
+重新登录并设置服务。检查最近的对话和附件。拿不准就不要重发。

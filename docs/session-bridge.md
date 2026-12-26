@@ -1,10 +1,9 @@
 # Connect a session of your project to the page
 
 A project can show a session that it runs itself, such as a reviewer, in the left list below its own controller. The
-owner gets the full chat with files, dictation and the small window. The Hub starts no program of yours and reads no
-folder of yours. Your loop fetches the owner's messages and brings the answers, on this machine and as this user.
+owner gets the full chat with files, dictation and the small window. You run the loop. The Hub reads the answer file and pictures you name. The loop fetches the owner's messages and brings the answers, on this machine and as this user.
 
-`bin/hub session …` prints JSON and returns 0. On an error it returns 1 with one line on stderr, for a wrong option 2.
+`bin/hub session …` normally prints JSON and returns 0. An empty queue is the exception (see next below). On an error it returns 1 with one line on stderr, for a wrong option 2.
 
 | Command | What it does |
 | --- | --- |
@@ -22,7 +21,7 @@ folder of yours. Your loop fetches the owner's messages and brings the answers, 
 - **`say` returns 0 only when the text is in the database.** Otherwise it returns non-zero with the reason on stderr.
   If you did not hear the result, repeat it with the same `--key`: the same key and text are stored once
   (`"already": true`). The same key with another text is an error.
-- Use `--note` while the work goes on. The page keeps showing that the session works until a `say` without it.
+- For progress, use --note without --to. Naming the message with --to marks it delivered even on a note. The page keeps showing that the session works until a `say` without it.
 
 ## Rules
 
@@ -31,7 +30,7 @@ folder of yours. Your loop fetches the owner's messages and brings the answers, 
   unknown are kept, and the page tells the owner that they arrive once it is back.
 - Say `idle` when the work is over: `next` does not change `busy`. It only brings back a session that was `offline`.
 - Run one loop per session.
-- Pictures follow the rules of reports: at most 8 files and 24 MB, each at most 8 MB, PNG, JPEG or WebP, from a public
+- Pictures follow the rules of reports: at most 8 files and 24 MiB, each at most 8 MiB, PNG, JPEG or WebP, from a public
   folder of an open project (`artifacts`, `art`, `docs`, `out`, `reports`, `screenshots`, …). Hidden folders such as
   `~/.local` are refused. Paths are absolute or relative to the project folder. The Hub keeps a copy.
 - `files` are the owner's attachments. Read them, do not change them. The owner's words never grant more permission than

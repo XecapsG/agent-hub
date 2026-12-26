@@ -26,10 +26,17 @@ def probe(key, binary, path=None):
         if key=="codex" and path is None:
             try:
                 with connect() as client:
-                    account=client.call("account/read",{"refreshToken":False}).get("account")
+                    reply=client.call("account/read",{"refreshToken":False})
+                if not isinstance(reply,dict) or "account" not in reply:
+                    return "Not confirmed", UNKNOWN
+                account=reply["account"]
                 if account is None:
-                    return "Signed out"
-                return {"chatgpt":"Signed in · ChatGPT","apiKey":"Set up · API"}.get(account.get("type"),"Connected")
+                    return "Signed out", OUT
+                if account.get("type") == "chatgpt":
+                    return "Signed in · ChatGPT", READY
+                if account.get("type") == "apiKey":
+                    return "Set up · API", READY
+                return "Not confirmed", UNKNOWN
             except (FileNotFoundError,ConnectionRefusedError):
                 # No app-server runs here, so the program itself is asked.
                 binary=binary or installed(key)
@@ -37,34 +44,33 @@ def probe(key, binary, path=None):
                     raise
         if key=="deepseek":
             if deepseek.kept():
-                return {deepseek.FINE:"Set up · API",deepseek.REFUSED:"Key not accepted"}.get(deepseek.look(),"Not confirmed")
+                return {deepseek.FINE:("Set up · API", READY),deepseek.REFUSED:("Key not accepted", "rejected")}.get(deepseek.look(),("Not confirmed", UNKNOWN))
             if usage.PAID["balance"] and (money:=usage.balance()):
-                return "Not confirmed" if money["old"] else "Set up · API"
-            return "Signed out"
+                return ("Not confirmed", UNKNOWN) if money["old"] else ("Set up · API", READY)
+            return "Signed out", OUT
         flags=BY_ID[key].status
         if not flags:
-            return "Check in the client" if binary else "Not confirmed"
+            return ("Check in the client", "manual") if binary else ("Not confirmed", UNKNOWN)
         if not binary:
-            return "Not confirmed"
+            return "Not confirmed", UNKNOWN
         # Use only documented status exit codes. Never capture output.
         env={**os.environ,**FILE_SIGN_IN,**({"PATH":path} if path is not None else {})}
         result=subprocess.run([str(binary),*flags],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL,timeout=5,env=env,**machine.QUIET)
         if result.returncode==0:
-            return "Signed in"
+            return "Signed in", READY
         if result.returncode==1:
-            return "Signed out"
+            return "Signed out", OUT
     except (OSError,subprocess.SubprocessError,ValueError,AttributeError):
         pass
-    return "Not confirmed"
+    return "Not confirmed", UNKNOWN
 
 
-def phase(state):
-    if state=="Client not found":
-        return MISSING
-    if state in ("Signed out","Key not accepted"):
+def phase(reading):
+    _, login = reading
+    if login == "rejected":
         return OUT
-    return READY if state in ("Signed in","Signed in · ChatGPT","Set up · API","Connected") else UNKNOWN
+    return login if login in (READY, OUT, MISSING) else UNKNOWN
 
 
 def command(row, binary):
@@ -77,9 +83,9 @@ def command(row, binary):
     return prefix+typed(row,binary)+" "+row.login
 
 
-def card(row, binary, state, stands, there=True, until=None):
+def card(row, binary, reading, stands, there=True, until=None):
     """What the page gets about one provider."""
-    return {"id":row.id,"company":row.company,"name":row.name,"billing":row.billing,"installed":there,"state":state,"phase":stands,
+    return {"id":row.id,"company":row.company,"name":row.name,"billing":row.billing,"installed":there,"state":reading[0],"login":reading[1],"phase":stands,
             "until":until,"role":row.role,"does":row.does,"command":command(row,binary),"install":row.install,"guide":row.guide,"portal":row.portal,"help":row.help}
 
 
@@ -95,14 +101,14 @@ def catalog(verify=False, store=None):
     def item(row):
         binary=installed(row.id)
         there=bool(binary) or row.id=="deepseek"
-        state="Not checked" if there else "Client not found"
+        reading=("Not checked", "unchecked") if there else ("Client not found", MISSING)
         if there and verify:
-            state=probe(row.id,binary)
-        stands=phase(state)
+            reading=probe(row.id,binary)
+        stands=phase(reading)
         # A quota that is used up belongs to an account, so somebody has signed in.
         if stands in (READY,UNKNOWN) and there and row.maker in empty:
             stands=EMPTY
-        return card(row,binary,state,stands,there,empty.get(row.maker))
+        return card(row,binary,reading,stands,there,empty.get(row.maker))
     with ThreadPoolExecutor(max_workers=len(PROVIDERS)) as pool:
         pending=[pool.submit(item,row) for row in PROVIDERS]
         commands=pool.submit(start)

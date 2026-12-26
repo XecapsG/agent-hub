@@ -78,8 +78,9 @@ export function film(canvas,{watched,shown}){
       const whole=await createImageBitmap(await reply.blob());
       // Small screens need no more than she is drawn with. This also saves most of the memory.
       const across=Math.max(1,Math.round(whole.width/FRAME)),down=Math.max(1,Math.round(whole.height/FRAME)),cell=Math.min(FRAME,Math.ceil(130*devicePixelRatio));
-      const picture=await createImageBitmap(whole,{resizeWidth:across*cell,resizeHeight:down*cell,resizeQuality:"high"});
-      whole.close();
+      let picture;
+      try{picture=await createImageBitmap(whole,{resizeWidth:across*cell,resizeHeight:down*cell,resizeQuality:"high"});}
+      finally{whole.close();}
       if(own!==job||clips[state]!==clip)return picture.close();
       Object.assign(clip,{across,cell,picture});
     }catch{
@@ -93,7 +94,6 @@ export function film(canvas,{watched,shown}){
     sync();
   }
   document.addEventListener("visibilitychange",()=>{if(document.hidden){clearTimeout(timer);timer=0;}else if(now)beat();});
-  calm.addEventListener("change",sync);
 
   const player={
     // The character in use. The sheets of the one before are given back.
@@ -101,11 +101,12 @@ export function film(canvas,{watched,shown}){
       if(name===who)return;
       const own=++job;
       Object.keys(clips).forEach(drop);
-      who=name;now="";frame=0;
+      who=name;now="";frame=0;index=null;spared=null;
       shown(false);beat();
       await quiet;
       // Nothing listed means that the still stays.
-      const known=(spared=sparing())?{}:await listed();
+      if(own!==job)return;
+      const known=(spared=calm.matches||sparing())?{}:await listed();
       if(own!==job)return;
       index=known;
       // The others follow when they are needed.
@@ -143,11 +144,13 @@ export function film(canvas,{watched,shown}){
     },
     knows:state=>!calm.matches&&!!entry(state)&&!failed.has(entry(state).file),
     listed:async state=>Object.values((await listed()).characters||{}).some(own=>own[state])};
-  onFilms(()=>{
+  function reconsider(){
     const name=who;
-    if(!index||!name||sparing()===spared)return;
+    if(!name||spared===null||(calm.matches||sparing())===spared)return;
     who="";
-    player.use(name);
-  });
+    return player.use(name);
+  }
+  calm.addEventListener("change",reconsider);
+  onFilms(reconsider);
   return player;
 }

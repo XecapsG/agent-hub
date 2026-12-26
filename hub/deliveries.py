@@ -15,7 +15,8 @@ BLOCK = re.compile(r"(?i)^\.|credential|password|secret|token|api[-_]?key|privat
 
 
 def fingerprint(value):
-    return sha256(dump(value).encode()).hexdigest()
+    # A JS writer can cut a UTF-16 pair in half. Escape only lone surrogates, keeping existing pins stable.
+    return sha256(dump(value).encode(errors="backslashreplace")).hexdigest()
 
 
 def allowed(space, path):
@@ -52,6 +53,8 @@ def submissions(root, space):
 
 
 def receipt(space, row):
+    if not isinstance(row, dict):
+        return None
     batch, version = row.get("batch"), row.get("version")
     files = row.get("files")
     at = timestamp(row.get("submittedAt", row.get("at")))
@@ -113,19 +116,20 @@ def ruling(card, row, rulings, team, owners, now):
     item = card["delivery"]
     if not item or not row or item["retired"]:
         return None
-    candidates = [r for r in rulings if r.get("batch") == item["batch"]
+    candidates = [(timestamp(r.get("at")), r) for r in rulings if r.get("batch") == item["batch"]
                   and isinstance(r.get("taskIds"), list) and card["id"] in r["taskIds"]]
-    if not candidates:
+    # An undated ruling might supersede a pass.
+    if not candidates or any(not when for when, _ in candidates):
         return None
-    r = max(candidates, key=lambda doc: timestamp(doc.get("at")) or 0)
-    at = timestamp(r.get("at"))
+    at, r = max(candidates, key=lambda pair: pair[0])
+    # Equal timestamps do not tell us which verdict superseded the other.
+    if any(when == at and other.get("verdict") != r.get("verdict") for when, other in candidates):
+        return None
     reviewer, shown = extra(card["space"]).signer(row, r, team)
-    if (not at or not item["at"] <= at <= now + 30 or not isinstance(reviewer, str)
-            or reviewer in owners or reviewer == row.get("by") or not r.get("summary")
+    if (not item["at"] <= at <= now + 30 or not shown or not isinstance(reviewer, str)
+            or reviewer in owners or reviewer == row.get("by") or not isinstance(r.get("summary"), str) or not r["summary"].strip()
             or r.get("verdict") not in ("pass","revise","missing")
             or r.get("version",row.get("version")) != row.get("version")):
-        return None
-    if not shown:
         return None
     return {"reviewer": shown, "verdict": r["verdict"], "at":at, "pin":item["pin"],
             "version":item["version"], "batch":item["batch"], "record":fingerprint(r)}

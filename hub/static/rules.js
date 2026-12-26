@@ -1,6 +1,7 @@
-import {formats,many,number,say,tr} from "./lang.js";
+import {serverNow} from "./clock.js";
+import {formats,many,number,roundPercent,say,tr} from "./lang.js";
 import {age,api,esc,opt,when,notice} from "./ui.js";
-import {formDraft} from "./drafts.js";
+import * as drafts from "./drafts.js";
 import {providers,targets} from "./targets.js";
 import {alsoCalled,other,toRead} from "./shown.js";
 
@@ -15,7 +16,7 @@ export function controllerStatus(id){
   const snapshot=sessions.get(id);
   if(!snapshot)return {state:"unknown"};
   const {checked,state,turnStartedAt}=snapshot;
-  const age=Date.now()-checked;
+  const age=serverNow()-checked;
   return {state:age>=-30000 && age<600000?state:"unknown",started:seconds(turnStartedAt)};
 }
 // The server names the controller's provider. Until it answers, use the configured seat.
@@ -27,7 +28,7 @@ export const standingIn=id=>sessions.get(id)?.duty?.holder==="codex";
 // How such a session is, in words. A reading that is too old counts as unknown. Undefined for every other chat.
 export function linkFor(id){
   if(!guest(id))return undefined;
-  const s=sessions.get(id),{state}=controllerStatus(id),now=Date.now()/1000,at=s?.linkAt??null;
+  const s=sessions.get(id),{state}=controllerStatus(id),now=serverNow()/1000,at=s?.linkAt??null;
   const silent=at===null||now-at>600||now-at< -30;
   const link=s?.link==="offline"?"offline":!s?.link||silent||!["idle","active"].includes(state)?"unknown":state==="active"?"busy":s.link;
   const word={idle:tr`Idle`,busy:tr`Busy`,offline:tr`Offline`,unknown:tr`Status unknown`}[link];
@@ -35,7 +36,7 @@ export function linkFor(id){
 }
 const STATUS=["state","agent","link","turnStartedAt","newSince","binding"];
 export function observeSession(id,data){
-  const prev=sessions.get(id),prevLink=linkFor(id)?.link,now=Date.now();
+  const prev=sessions.get(id),prevLink=linkFor(id)?.link,now=serverNow();
   const fresh=prev && now-prev.checked>=-30000 && now-prev.checked<600000;
   let snapshot={...prev};
   if(data.binding && snapshot.binding && data.binding!==snapshot.binding)snapshot={};
@@ -56,7 +57,7 @@ function seconds(value){
 }
 function duration(stamp){
   if(!stamp)return tr`unknown`;
-  const elapsed=Date.now()/1000-stamp;
+  const elapsed=serverNow()/1000-stamp;
   if(elapsed< -30)return tr`wrong time`;
   const n=Math.max(0,Math.floor(elapsed));
   if(n<60)return tr`${n} s`;
@@ -66,11 +67,11 @@ const count=n=>Number.isSafeInteger(n) && n>=0?number.format(n):tr`unknown`;
 function windowReading(stats){
   const {reportedWindow:w,reportedAt:at,lastInput:n,expectedWindow:expected,cached}=stats||{};
   const hasWindow=Number.isSafeInteger(w) && w>0;
-  const elapsed=Date.now()/1000-at;
+  const elapsed=serverNow()/1000-at;
   const fresh=hasWindow && stats.currentReceipt!==false && !cached && Number.isFinite(at) && elapsed>=-30 && elapsed<=600;
   const mismatch=fresh && Number.isSafeInteger(expected) && w!==expected;
   const ratio=Number.isSafeInteger(n) && n>=0 && n<=w && hasWindow?
-    tr` (${(100*n/w).toFixed(1)}%)`:"";
+    tr` (${roundPercent(100*n/w,1)}%)`:"";
   const status=mismatch?tr`Differs from the plan`:!fresh?(hasWindow?tr`Last record, waiting for an update`:tr`Waiting for current data`):
     expected?tr`As planned`:tr`No plan to compare with yet`;
   const input=tr`Last read ${count(n)}${ratio}`;
@@ -106,13 +107,15 @@ export function sessionNote(id){
 }
 // A new session in an old chat, for a day. The chat itself keeps a line where it began, see timeline.js.
 export function newSession(id){
-  const since=sessions.get(id)?.newSince,today=new Date(since).toDateString()===new Date().toDateString();
-  return since&&Date.now()-since<86400000?tr`New session since ${(today?formats.time:formats.day).format(since)}`:"";
+  const since=sessions.get(id)?.newSince,now=serverNow();
+  if(!since||since>now+30000||now-since>=86400000)return "";
+  const today=new Date(since).toDateString()===new Date(now).toDateString();
+  return tr`New session since ${(today?formats.time:formats.day).format(since)}`;
 }
 export function paintSessions(){
   for(const el of document.querySelectorAll("[data-context]")){
     const s=sessions.get(el.dataset.context)||{};
-    const age=Date.now()-s.checked;
+    const age=serverNow()-s.checked;
     const valid=age>=-30000 && age<=600000 && s.state!=="offline";
     const stats=valid?s.contextStats:null;
     const reading=windowReading(stats);
@@ -254,7 +257,8 @@ function edit(item,reload,profiles){
   for(const key of ["title","category","body","source","status"])form.elements[key].value=item?.[key]??(key==="status"?"On trial":"");
   const profile=formProfile(form,item,profiles);
   // The Escape key and a reload keep what was written. Cancel throws it away.
-  const kept=formDraft(form,"rule/"+(item?.id||item?.source||"new")),version=form.elements.version;
+  const place="rule/"+(item?.id||item?.source||"new");
+  const kept=drafts.formDraft(form,place),version=form.elements.version;
   profile.refresh();
   if(kept.found)form.querySelector("[role=status]").textContent=version&&Number(version.value)!==item.version?
     tr`What you had not saved is back. The rule has a newer version since then, so compare before you save. “Cancel” throws your words away.`:tr`What you had not saved is back. “Cancel” throws it away.`;
@@ -263,18 +267,20 @@ function edit(item,reload,profiles){
   form.onsubmit=async e=>{
     e.preventDefault();
     const submit=form.querySelector(".primary");
-    submit.disabled=true;
+    const key=item?.id?null:kept.creationKey(),sent=kept.snapshot();
+    submit.disabled=form.inert=true;
     const data=Object.fromEntries([...new FormData(form)].filter(([name])=>!name.startsWith("profile")));
     data.profile=profile.read();
-    if(item?.id)data.version=item.version;
+    if(item?.id)data.version=item.version;else data.key=key;
     try{
       await api(item?.id?"rules/"+item.id:"rules",item?.id?"PATCH":"POST",data);
-      kept.sent();
+      // Escape can leave a newer draft in another dialog while this save is on the way.
+      if(kept.snapshot()===sent)kept.sent();
       dialog.close();
       await reload();
     }catch(err){
       form.querySelector('[role="alert"]').textContent=err.message;
-      submit.disabled=false;
+      submit.disabled=form.inert=false;
     }
   };
   document.body.append(dialog);

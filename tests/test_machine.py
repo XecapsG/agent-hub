@@ -140,6 +140,15 @@ class Files(unittest.TestCase):
             with self.subTest(name), self.assertRaises(OSError):
                 os.close(machine.beneath(self.folder, Path(name)))
 
+    def test_windows_refuses_a_linked_root(self):
+        root = self.folder/"root"
+        target = self.folder/"target"
+        target.mkdir()
+        (target/"file").write_bytes(b"fixture")
+        ground.link(root, target)
+        with patch.object(machine, "WINDOWS", True), self.assertRaises(OSError):
+            os.close(machine.beneath(root, Path("file")))
+
     def test_names_that_mean_something_else_there(self):
         for name in ("NUL", "con", "Aux.txt", "COM1", "com1.tar.gz", "LPT\u00b2", "CONIN$", "nul .txt", "a.", "a ", "a:b", "a*", "a\nb"):
             self.assertTrue(machine.reserved(name), name)
@@ -179,7 +188,7 @@ class Files(unittest.TestCase):
                 # The clock of this computer, whatever it shows, and no sign in the date that only Linux knows.
                 due, name = morning.hour(datetime.fromisoformat(day+"T03:00").timestamp())
                 self.assertEqual((due, name), (datetime.fromisoformat(day+"T08:00").timestamp(), day))
-                self.assertRegex(morning.clock(due), " [14], 08:00$")
+                self.assertEqual(morning.clock(due), datetime.fromtimestamp(due).astimezone().isoformat(timespec="minutes"))
         with patch.object(machine, "WINDOWS", False), self.assertRaises(ZoneInfoNotFoundError):
             machine.zone("Nowhere/Land")
 
@@ -248,7 +257,8 @@ class Files(unittest.TestCase):
     def test_an_https_address_is_refused_where_nothing_would_listen(self):
         from controller import door, setup
         address = "https://box.example.ts.net:8443"
-        self.assertEqual(setup.an_address("http://127.0.0.1:8190"), "http://127.0.0.1:8190")
+        with patch.object(machine, "free", return_value=True):  # Something else may use this port here.
+            self.assertEqual(setup.an_address("http://127.0.0.1:8190"), "http://127.0.0.1:8190")
         with patch.object(machine, "SOCKETS", True):
             self.assertEqual(setup.an_address(address), address)
         with patch.object(machine, "SOCKETS", False), patch.object(door, "ORIGIN", address), patch.object(door, "run") as run, patch("threading.Thread"):

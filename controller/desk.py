@@ -96,7 +96,9 @@ up to date with `todo start|wait|done|drop ID` (`wait` needs an open `bin/hub as
 `bin/hub todo list` at every start and whenever your context was shortened: it names the open tasks and the numbers of
 messages nobody has sorted yet, and `todo read MESSAGE` shows their words. The owner sees which helpers are open: give each a
 short name in {language} as the description of its Agent call, or later with `todo name AGENT_ID "Name"`, and use exactly that name
-with --who. Your own service is {unit}: stopping or restarting it ends
+with --who. Give each question in Decisions a --meanwhile note saying what goes on without an answer.
+Report finished work with `bin/hub report host`. For each result the owner can open, include --link "NAME=ADDRESS|WHO"
+and say who can open it. Never include credentials. Your own service is {unit}: stopping or restarting it ends
 your turn, so leave that to a detached unit or the owner."""
 
 # An agent of the settings that has no text of its own (`role` in its row).
@@ -367,6 +369,7 @@ class Desk:
                 continue
             if number != SHIFT:
                 self.log.arrived(number)
+                self.retried.discard(number)
                 continue
             try:
                 self.store.note(told=time.time(), began=time.time(), state="on")
@@ -461,45 +464,32 @@ class Desk:
             print("ignored malformed event:", type(exc).__name__, file=sys.stderr, flush=True)
 
     def missed(self, halted):
-        """A turn ended without its message, so that is not in the conversation. It goes out once more, and after that the next session gets it.
-        What the owner has stopped does not begin again by itself."""
+        """Retry missed messages once. After Stop, keep only the briefs for the next owner message."""
         if not self.heard and self.waiting:
             # Not even acknowledged. The oldest one began this turn.
             self.heard.append(self.waiting.pop(next(iter(self.waiting))))
-        if halted:
-            for number in self.heard:
-                if number == SHIFT:
-                    self.back = True
-                    with contexts.heartbeat():
-                        self.tried = self.log.newest()
-                elif number == FIRST:
-                    self.first = self.intro
-                    with contexts.heartbeat():
-                        self.tried = self.log.newest()
-                else:
-                    self.log.stopped(number)
-            self.heard.clear()
-            return
         for number in self.heard:
+            if number not in (SHIFT, FIRST):
+                if halted:
+                    self.log.stopped(number)
+                    self.retried.discard(number)
+                elif number not in self.retried:
+                    self.retried.add(number)
+                    self.log.held.discard(number)
+                continue
+
+            retry = not halted and number not in self.retried
             if number == SHIFT:
-                if SHIFT in self.retried:
-                    self.back = True
-                    with contexts.heartbeat():
-                        self.tried = self.log.newest()
-                else:
-                    self.back = "retry"
-                    self.retried.add(SHIFT)
-            elif number == FIRST:
+                self.back = "retry" if retry else True
+            else:
                 self.first = self.intro
-                if FIRST in self.retried:
-                    with contexts.heartbeat():
-                        self.tried = self.log.newest()
-                else:
-                    self.retried.add(FIRST)
+                if retry:
                     self.tried = None
-            elif number not in self.retried:
+            if retry:
                 self.retried.add(number)
-                self.log.held.discard(number)
+            else:
+                with contexts.heartbeat():
+                    self.tried = self.log.newest()
         self.heard.clear()
 
     # ---- the owner's Stop
@@ -530,13 +520,13 @@ class Desk:
         target = self.wish_turn
         if target is None and not self.busy and self.wish > self.rested and self.claimable():
             target = self.log.waiting()  # An older Hub sent only a timestamp.
-        if (not self.busy or self.preamble) and target is not None and self.log.waiting(target):
+        if target is not None and self.log.waiting(target):
             done = self.log.cancel(target)
             if done is None:
                 return
             if done and not self.busy:
                 self.ended(True)
-            if not self.preamble:
+            if not self.busy:
                 self.wish = self.wish_turn = None
                 return
         if self.wish <= self.rested or not self.busy:
@@ -600,37 +590,32 @@ class Desk:
                 self.child.stdin.close()
                 self.child.wait(15)
             except (OSError, subprocess.TimeoutExpired):
-                for stop in (self.child.terminate, self.child.kill):
-                    stop()
-                    try:
-                        self.child.wait(5)
-                        break
-                    except subprocess.TimeoutExpired:
-                        continue
-                else:
-                    raise OSError("the session does not end")
+                self.stop_child(5)
 
-    def end(self, patience=10):
-        """Somebody else takes over: the program is gone when this returns, also when it no longer answers."""
-        if not self.child:
-            return
+    def stop_child(self, patience):
         for stop in (self.child.terminate, self.child.kill):
             stop()
             try:
                 self.child.wait(patience)
-                break
+                return
             except subprocess.TimeoutExpired:
                 continue
-        else:
-            raise OSError("the session does not end")
+        raise OSError("the session does not end")
+
+    def end(self, patience=10):
+        """Wait for the old session to exit before handing over."""
+        if not self.child:
+            return
+        self.stop_child(patience)
         if self.pending:
             # Said before the change, only not shown yet.
             self.tell(self.pending, False, at=self.since)
             self.pending = None
 
-    def drain(self):
-        """Keep what the session said until it ended."""
+    def drain(self, handle=None):
+        """Read the last events from this child only, then flush any unfinished reply."""
         if self.child and not self.eof:
+            handle = handle or self.handle
             try:
                 while True:
                     child, event = self.events.get(timeout=2)
@@ -639,7 +624,7 @@ class Desk:
                     if event is None:
                         self.eof = True
                         break
-                    self.handle(event)
+                    handle(event)
             except queue.Empty:
                 pass
         if self.pending:
@@ -651,26 +636,20 @@ class Desk:
     def step(self, wait=1):
         """One pass: take what the session said, then hand over at most one owner message."""
         hook.catch_up(self.store.path, self.target)
-        try:
-            entry = self.events.get(timeout=wait)
-        except queue.Empty:
-            # A note followed by a long tool call should not wait for the end of the turn.
-            if self.pending:
-                self.say(self.pending, False)
-        else:
-            for i in range(200):
-                child, event = entry
-                if child is self.child:
-                    if event is None:
-                        self.eof = True
-                        raise ConnectionError("session ended")
-                    self.handle(event)
-                if i == 199:
-                    break
-                try:
-                    entry = self.events.get_nowait()
-                except queue.Empty:
-                    break
+        for index in range(200):
+            try:
+                child, event = self.events.get(timeout=wait) if index == 0 else self.events.get_nowait()
+            except queue.Empty:
+                # A note followed by a long tool call should not wait for the end of the turn.
+                if index == 0 and self.pending:
+                    self.say(self.pending, False)
+                break
+            if child is not self.child:
+                continue
+            if event is None:
+                self.eof = True
+                raise ConnectionError("session ended")
+            self.handle(event)
         if self.waiting and not self.turn and time.monotonic()-self.sent > SILENT:
             # Never acknowledged and no turn either. Count it as arrived, or every new process would send it again.
             print("no acknowledgement for", len(self.waiting), "messages", file=sys.stderr, flush=True)
@@ -686,20 +665,22 @@ class Desk:
         if not self.busy and not self.tasks and self.wish is None and self.wanted() != (self.applied, self.engine):
             self.close()
             self.start()
-        if not self.busy and self.wish is None and not self.preamble and not ({FIRST, SHIFT} & {*self.waiting.values(), *self.heard}):
+        if self.wish is not None or self.preamble or {FIRST, SHIFT} & {*self.waiting.values(), *self.heard}:
+            return
+        if not self.busy and (self.first or self.back):
+            newest = self.log.newest()
             if self.back == "retry":
-                newest = self.log.newest()
                 self.returned()
-                self.tried = newest
-            elif (self.first or self.back) and (newest := self.log.newest()) is not None and newest != self.tried:
-                if self.first:
-                    self.introduce()
-                else:
-                    self.returned()
-                self.tried = newest
-        item = self.log.claim(check_stop=True) if (self.claimable() and self.wish is None and not self.preamble and not self.first and not self.back
-                                                  and not ({FIRST, SHIFT} & {*self.waiting.values(), *self.heard})) else None
-        if item:
+            elif newest is None or newest == self.tried:
+                return
+            elif self.first:
+                self.introduce()
+            else:
+                self.returned()
+            self.tried = newest
+        if self.preamble or self.first or self.back or not self.claimable():
+            return
+        if item := self.log.claim(check_stop=True):
             try:
                 self.send(item)
             except OSError as exc:

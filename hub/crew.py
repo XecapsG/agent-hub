@@ -261,9 +261,16 @@ def threads(home, now):
             began = turns.get(ident, {}).get("busy")
             if not began:
                 continue  # Only open.
-            last = read_rows(home/".codex/thread_history_1.sqlite", "SELECT max(created_at_ms) FROM thread_items WHERE thread_id=?",
-                             (ident,), health.NUMBERS)[0][0]
-            sign = max(began, updated or 0, (last or 0)/1000)
+            try:
+                last = read_rows(home/".codex/thread_history_1.sqlite", "SELECT max(created_at_ms) FROM thread_items WHERE thread_id=?",
+                                 (ident,), health.NUMBERS)[0][0]
+            except (OSError, sqlite3.Error):
+                rows.partial = True
+                continue
+            if any(not isinstance(t, (int, float)) for t in (began, updated, last if last is not None else 0)):
+                rows.partial = True
+                continue
+            sign = max(began, updated, (last or 0)/1000)
             if -30 <= now-sign < SILENT:
                 if ident in other:
                     rows.other[space] += 1
@@ -290,7 +297,13 @@ def look(proc=Path("/proc"), home=None, run=command, sessions=None, chats=pins):
             continue  # A part of the worker above it, such as a tool that is just starting.
         chat = chats.get(session["session"]) if session else None
         space, name, task = called(p, parents, windows, proc)
-        space = (TARGETS[chat].parent or chat) if chat else space or health.place(p["cwd"])
+        if chat:
+            target = TARGETS.get(chat)
+            if not target:  # The workspace closed after pins() ran.
+                continue
+            space = target.parent or chat
+        else:
+            space = space or health.place(p["cwd"])
         if not space:
             continue
         row = {"key": f"{p['pid']}-{int(p['since'] or 0)}", "space": space, "chat": chat, "ai": p["ai"], "name": name, "task": task,
@@ -356,6 +369,7 @@ def level(chat, found, help):
         if h["ended"] is None and not h.get("effort") and (h.get("model") or "").partition("[")[0] == lead["model"].partition("[")[0]:
             h.update(effort=lead["effort"], usual=["effort"])
     for h in help:
+        h["seat"] = chat
         if h.get("model"):
             h["model"] = MODELS.get(h["model"], h["model"])
 
@@ -368,28 +382,34 @@ def match(help, board, seen):
     that somebody has begun, within two minutes after the helper has started, and neither of them fits another one, also none that has
     ended since. `seen`: the signs of all other workers."""
     known = {*seen.get("service", ()), *seen.get("thread", ())}
+    tickets = {t["id"] for t in board}
     free = {t["id"]: t for t in board if t["state"] == "active" and not t["held"] and not t["dropped"]}
     known |= {i for i, t in free.items() if t["owner"] in seen.get("window", ())} | {t["id"] for h in help if h["ended"] is None for t in h["tasks"]}
     several = set()
     left = [h for h in help if h["ended"] is None and not h["tasks"]]
     for h in sorted(left, key=lambda h: -h["since"]):  # Of two with the same ticket the later one.
         # A ticket has a number or a hyphen. A word like API in a title is none.
-        named = [w for w in re.split(r"[^A-Za-z0-9_-]+", h["title"]) if w in free and re.search(r"[\d-]", w)]
+        named = [w for w in re.split(r"[^A-Za-z0-9_-]+", h["title"]) if w in tickets and re.search(r"[\d-]", w)]
         if not named:
             continue
         left.remove(h)  # It says itself what it works on, so its start says nothing about another task.
         if len(set(named)) > 1:
             several.update(named)
-        elif named[0] not in known:
+        elif named[0] in free and named[0] not in known:
             known.add(named[0])
             ticket = re.escape(named[0])
             h["tasks"] = [{"id": named[0], "title": free[named[0]]["title"]}]
             h["title"] = re.sub(rf"^{ticket}\W+|\W+{ticket}$", "", h["title"])
-    fits = [(h, t) for h in help for t in free.values() if t["id"] not in known | several and (h in left or h["ended"] is not None and not h["tasks"])
+    if not left:
+        return
+    fits = [(h, t) for h in help if h in left or h["ended"] is not None and not h["tasks"]
+            for t in free.values() if t["id"] not in known and t["id"] not in several
             and MAKERS.get(t["owner"].split(":")[0].lower()) == "claude" and t["started"] and -10 <= t["started"]-h["since"] <= NEAR
             and (h["ended"] is None or h["ended"] >= t["started"])]
+    per_helper = Counter(id(helper) for helper, _ in fits)
+    per_task = Counter(task["id"] for _, task in fits)
     for h, t in fits:
-        if h["ended"] is None and sum(h is other for other, _ in fits) == sum(t is other for _, other in fits) == 1:
+        if h["ended"] is None and per_helper[id(h)] == per_task[t["id"]] == 1:
             h.update(tasks=[{"id": t["id"], "title": t["title"]}], matched=True)
 
 
@@ -398,11 +418,14 @@ def helping(row, now):
     return row["ended"] is None and (row["sign"] is None or -30 <= now-row["sign"] < SILENT)
 
 
+REVIEW = re.compile(r".*\dR|T\d+R\d+")
+
+
 def ticket(ident, board):
     """A lane can work on one part of a numbered ticket. A real sub-ticket always takes priority."""
     if not ident or ident in board:
         return ident
-    base = re.sub(r"(?<=\d)[A-Za-z]+$", "", ident)
+    base = ident.rsplit("R", 1)[0] if REVIEW.fullmatch(ident) else re.sub(r"(?<=\d)[A-Za-z]+$", "", ident)
     return base if base in board else ident
 
 
@@ -417,7 +440,7 @@ def join(space, found, board, tasks, help, now):
     rows, taken, jobbed, lead = [], set(), set(), None
 
     def add(worker, task=None, own=True, **more):
-        row = {k: worker.get(k) for k in ("key", "ai", "name", "model", "effort", "usual", "since", "sign", "busy")}
+        row = {k: worker.get(k) for k in ("key", "ai", "name", "model", "effort", "usual", "since", "sign", "busy", "seat")}
         if task:
             row.update(task=task["id"], title=task["title"])
             # The owner of the task and what they left on the board. Somebody else who reviews it is neither.
@@ -438,14 +461,18 @@ def join(space, found, board, tasks, help, now):
     for p in found:
         if p["space"] != space:
             continue
-        if p["chat"] and TARGETS[p["chat"]].kind == "controller":
-            lead = p
-            continue
+        if p["chat"]:
+            target = TARGETS.get(p["chat"])
+            if not target:
+                continue
+            if target.kind == "controller":
+                lead = p
+                continue
         ident, name, does = p["task"], p["name"], {"about": p["title"]} if p.get("title") else {}
         if ident:
             # The review of a ticket may have none of its own.
             first = ticket(ident, titles)
-            review = {"review": True} if p.get("review") or re.fullmatch(r".*\dR", ident) else {}
+            review = {"review": True} if p.get("review") or REVIEW.fullmatch(ident) else {}
             if first in titles:
                 task = shown.get(first) or {k: titles[first][k] for k in ("id", "title", "owner")}
                 # Gemini or DeepSeek often does one part of somebody else's ticket.
@@ -457,11 +484,13 @@ def join(space, found, board, tasks, help, now):
                 add(p, task, own, **review, **does)
             elif p.get("job"):
                 add(p, **review, **does)
+            elif name:
+                add(p, about=ident if HANDLE.fullmatch(ident) else None, **review)
             else:
                 add({**p, "name": ident if HANDLE.fullmatch(ident) else None}, **review)
         elif p["chat"]:
             if p["busy"] is not False:
-                add({**p, "name": TARGETS[p["chat"]].title})
+                add({**p, "name": target.title})
         else:
             mine = [t for t in working if name and t["owner"] == name]
             for task in mine:
@@ -470,11 +499,11 @@ def join(space, found, board, tasks, help, now):
                 add(p, **does, **({"several": unsure[name]} if name and unsure[name] else {}))
     for number, h in enumerate(h for h in help if h["ended"] is None):
         worker = {"key": f"help-{number}", "ai": "claude", "name": h["title"], "since": h["since"], "sign": h["sign"], "busy": True,
-                  "model": h.get("model"), "effort": h.get("effort"), "usual": h.get("usual"), "helper": True}
+                  "model": h.get("model"), "effort": h.get("effort"), "usual": h.get("usual"), "seat": h.get("seat")}
         if not helping(h, now):
             worker["busy"] = None
         named = {t["id"] for t in h.get("tasks", ())}
-        mine = [t for t in working if t["id"] in named or h["title"] and t["owner"] == h["title"]]
+        mine = [t for t in working if t["id"] in named or not named and h["title"] and t["owner"] == h["title"]]
         for task in mine:
             add(worker, task, helper=True, **({"matched": True} if h.get("matched") else {}))
         if not mine:

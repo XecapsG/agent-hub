@@ -1,0 +1,397 @@
+"""Slow replies after the owner moves to another form."""
+import shutil
+import unittest
+
+import test_pages
+from hub.server import STATIC
+
+
+@unittest.skipUnless(shutil.which("node"), "needs node")
+class Order(unittest.TestCase):
+    run_js = test_pages.PageBehaviourTests.run_js
+
+    def page(self, script, prompts=""):
+        return self.run_js(("newproject.js", "shift.js", "views.js", "prompts.js", "drafts.js",
+                            "ui.js", "lang.js", "shown.js"), {
+            "targets.js": 'export const targets=[{id:"host",name:"Host"}],providers=[];',
+            "dictation.js": "export const dictation=()=>({current:()=>false,stop(){}});",
+        }, '''
+import {setup} from "./dom.js";
+const env=setup({lang:"en",hub:"hub",prompts:"''' + prompts + '''"}), gate=env.defer();
+const {ready,read}=await import("./drafts.js");
+await ready;
+const {newProject}=await import("./newproject.js");
+const {shiftDialog}=await import("./shift.js");
+const sheet=document.createElement("dialog"),panel=document.createElement("div");
+sheet.append(panel);document.body.append(sheet);
+const modal=(_,html)=>{panel.innerHTML=html;if(!sheet.open)sheet.showModal();};
+const opts={sheet,panel,modal,guarded:f=>f,toast(){},filed(){}};
+const info={folders:[],models:{m:"Model"},efforts:["medium"],items:[]};
+const open=async()=>{
+  await newProject(opts);
+  return panel.querySelector("form");
+};
+const type=(form,title)=>{
+  Object.assign(form.elements.title,{value:title});
+  form.elements.name.value="example";
+  form.elements.purpose.value="Example app";
+  form.oninput();
+};
+env.setFetch(()=>gate.promise);
+''' + script)
+
+    def test_old_tab_keeps_the_other_chats_character(self):
+        code = (STATIC/"helper.js").read_text()
+        prefs = code[code.index("  const mine="):code.index("  // A session that")]
+        events = code[code.index("      feel.onchange"):code.index("      on.onchange")]
+        self.assertEqual(self.page('''
+const KEY="helper",DESKTOP=false,paint=()=>{};
+function tab(id){
+''' + prefs + '''
+  const feel={},sound={},picks=[{dataset:{cast:id},value:"whale"}];
+''' + events + '''
+  return {pick:picks[0].onchange,feel,mine};
+}
+const first=tab("map"),second=tab("host");
+first.pick();
+second.feel.value="off";
+second.feel.onchange();
+second.pick();
+const {cast,feel}=tab("map").mine;
+console.log(JSON.stringify([cast,feel]));
+'''), [{"map":"whale","host":"whale"}, "off"])
+
+    def test_page_change_keeps_the_latest_shared_chat(self):
+        code = (STATIC/"floating.js").read_text()
+        read = code[code.index("function read("):code.index("export function startFloating")]
+        prefs = code[code.index("  const spot="):code.index("  if(!find(spot.target))")]
+        keep = code[code.index("  function keep("):code.index("  const share=")]
+        opened = code[code.index("  function open("):code.index("  function shut(")]
+        self.assertEqual(self.page('''
+{const KEY="floating",find=()=>true,place=()=>{},space="host";
+''' + read + '''
+function tab(sessionStorage){
+''' + prefs + keep + opened + '''
+  return {open,keep,spot};
+}
+const one=new Map(),two=new Map();
+for(const s of [one,two]){s.getItem=s.get;s.setItem=s.set;}
+const a=tab(one),b=tab(two);
+a.open("map");b.open("host");a.keep();
+console.log(JSON.stringify([tab(one).spot.target,tab(two).spot.target,tab({}).spot.target]));}
+'''), ["map","host","host"])
+
+    def test_shift_failure_belongs_to_loading_dialog(self):
+        self.assertEqual(self.page('''
+const problems=[];
+const start=()=>shiftDialog({target:"host"},opts).catch(e=>problems.push(e.message));
+const pending=start();
+sheet.close();modal("Other","<p>Other</p>");
+gate.resolve(env.json({error:"Unavailable"},500));
+await pending;
+const before=[panel.textContent,problems.length];
+await start();
+console.log(JSON.stringify([before,panel.textContent,problems]));
+'''), [["Other", 0], "", ["Unavailable"]])
+
+    def test_old_project_translation_cannot_change_original_words(self):
+        self.assertEqual(self.page(r'''
+let submitted;
+env.setFetch(async (url,opts)=>{
+  const body=JSON.parse(opts.body);
+  if(body.op==="form")return env.json(info);
+  if(body.op==="submit"){submitted=body;return env.json(info);}
+  return url.endsWith("/voice")?gate.promise:env.json({ticket:"test"});
+});
+const first=await open();type(first,"One");
+first.elements.purpose.value="\u5730\u56fe";first.oninput();
+const pending=first.onsubmit(new Event("submit"));
+await env.flush();sheet.close();
+const next=await open();type(next,"Two");
+next.elements.purpose.value="Map routes";next.oninput();
+gate.resolve(env.json({text:"Map"}));await pending;
+await next.onsubmit(new Event("submit"));
+console.log(JSON.stringify([submitted.purpose,submitted.said??null]));
+''', prompts="en"), ["Map routes", None])
+
+    def test_shift_cannot_replace_next_dialog(self):
+        self.assertTrue(self.page('''
+const pending=shiftDialog({target:"host"},opts);
+sheet.close();modal("Other","<p>Other</p>");
+gate.resolve(env.json({stops:[],signedIn:"Offline"}));
+await pending;
+console.log(JSON.stringify(panel.textContent==="Other"));
+'''))
+
+    def test_project_cannot_replace_next_dialog(self):
+        self.assertTrue(self.page('''
+const pending=open();
+sheet.close();modal("Other","<p>Other</p>");
+gate.resolve(env.json(info));await pending;
+console.log(JSON.stringify(panel.textContent==="Other"));
+'''))
+
+    def test_project_saved_after_return(self):
+        self.assertEqual(self.page('''
+env.setFetch(async (url,opts)=>JSON.parse(opts.body).op==="form"?env.json(info):gate.promise);
+const first=await open();type(first,"First");
+const pending=first.onsubmit(new Event("submit"));
+await env.flush();sheet.close();
+type(await open(),"Next");
+gate.resolve(env.json(info));await pending;
+window.dispatchEvent(new Event("pagehide"));
+console.log(JSON.stringify(read("new-project")?.title??null));
+'''), "Next")
+
+    def test_project_progress_before_submit(self):
+        self.assertTrue(self.page('''
+env.setFetch(async (url,opts)=>{
+  const op=JSON.parse(opts.body).op;
+  return op==="progress"?gate.promise:env.json(op==="form"?info:{items:[{title:"First",state:"submitted",at:1}]});
+});
+const form=await open();type(form,"First");
+env.runTimers(t=>t.ms===4000);
+await form.onsubmit(new Event("submit"));
+gate.resolve(env.json(info));await env.flush();
+console.log(JSON.stringify(panel.querySelector("#projectList").textContent.includes("First")));
+'''))
+
+    def test_resource_retry_uses_the_same_key_and_conflict_refreshes(self):
+        import json
+        from hub.store import REQUEST_STATES
+        self.assertEqual(self.page("const states="+json.dumps(REQUEST_STATES)+";"+'''
+const {requests,wireRequests}=await import("./views.js");
+const keys=[];
+let reloads=0,seen;
+env.setFetch(async(url,opts)=>{
+  const body=JSON.parse(opts.body);
+  if(opts.method==="PATCH"){seen=body.seen;return env.json({error:"Changed"},409);}
+  keys.push(body.key);
+  throw Error("offline");
+});
+function mount(){
+  document.body.innerHTML='<div id="notice"></div>'+requests({requests:[{id:1,status:states[0]}]});
+  wireRequests(async()=>{reloads++;document.querySelector("#notice").textContent="";});
+  return document.querySelector("#request-form");
+}
+let f=mount();
+const typeValue=value=>{
+  f.elements.purpose.value=value;
+  f.elements.purpose.dispatchEvent(new Event("input",{bubbles:true}));
+};
+typeValue("First");
+await f.onsubmit(new Event("submit"));
+f=mount();
+await f.onsubmit(new Event("submit"));
+typeValue("Next");
+await f.onsubmit(new Event("submit"));
+const box=document.querySelector("[data-request]");
+box.value=states[1];
+await box.onchange();
+console.log(JSON.stringify([!!keys[0],keys[0]===keys[1],keys[1]!==keys[2],seen,box.value,reloads,document.querySelector("#notice").textContent]));
+'''), [True, True, True, REQUEST_STATES[0], REQUEST_STATES[0], 1, "Changed"])
+
+    def test_resource_edit_during_post(self):
+        self.assertEqual(self.page('''
+const {requests,wireRequests}=await import("./views.js");
+document.body.innerHTML='<div id="notice"></div>'+requests({requests:[]});
+wireRequests(async()=>{});
+const form=document.querySelector("#request-form");
+form.reset=()=>{};
+const typePurpose=value=>{
+  form.elements.purpose.value=value;
+  form.elements.purpose.dispatchEvent(new Event("input",{bubbles:true}));
+};
+typePurpose("First");
+const pending=form.onsubmit(new Event("submit"));
+typePurpose("Next");
+gate.resolve(env.json({}));await pending;
+console.log(JSON.stringify(read("request")?.purpose??null));
+'''), "Next")
+
+    def test_shift_completion_spares_next_dialog(self):
+        self.assertTrue(self.page('''
+env.setFetch(async (url,opts)=>JSON.parse(opts.body).op==="form"?env.json({stops:[],signedIn:"Offline"}):gate.promise);
+await shiftDialog({target:"host",done(){}},opts);
+const button=panel.querySelector(".primary"),pending=button.onclick({currentTarget:button});
+sheet.close();modal("Other","<p>Other</p>");
+gate.resolve(env.json({}));await pending;
+console.log(JSON.stringify(sheet.open));
+'''))
+
+    def test_agent_cannot_replace_next_dialog(self):
+        source = (STATIC/"ultra.js").read_text()
+        block = source[source.index("async function chooseAgent()"):source.index("function askNew(")]
+        self.assertTrue(self.page(block + '''
+AbortSignal.timeout=()=>undefined;
+const space="host",post=()=>gate.promise,checkProviders=()=>{},gathered=ready,tr=s=>s[0];
+const patience=()=>undefined,projects={host:"Host"}, makers={},face=()=>"",esc=String,empty=String,say=String,providerState=()=>"";
+const pending=chooseAgent();
+sheet.close();modal("Other","<p>Other</p>");
+gate.resolve({private:true});await pending;
+console.log(JSON.stringify(panel.textContent==="Other"));
+'''))
+
+    def task(self, script):
+        source = (STATIC/"ultra.js").read_text()
+        block = source[source.index('  const text=$("#draft"),recipient='):source.index("function ownWords(")]
+        return self.page('''
+const $=s=>document.querySelector(s), draft=new Map(),msgKey="task/host/1",roles=[];
+const tr=s=>s[0],sendKeys=()=>{},guarded=f=>f,receiptText=()=>"",load=()=>{};
+let saved,translate=async()=>{},submit=()=>gate.promise;
+const write=(key,v)=>saved=v?.text,forget=()=>saved=null;
+const ownWords=(s,text)=>({ready:translate,words:()=>text.value,said:()=>null});
+const t={id:"1",space:"host",revision:1};
+function mount(){
+  document.body.innerHTML='<form id="compose"><textarea id="draft"></textarea><select id="target"></select><span id="context"></span><button id="plus"></button><button id="revise" type="button"></button><span id="receipt"></span></form>';
+  const formDraft=draft.get(msgKey)||{text:"First",recipient:"",action:"message"};
+  draft.set(msgKey,formDraft);
+''' + block + '''
+const send=()=>$("#compose").onsubmit(new Event("submit"));
+const edit=()=>{$("#draft").value="Next";$("#draft").dispatchEvent(new Event("input"));};
+''' + script)
+
+    def test_task_reply_keeps_newer_draft(self):
+        self.assertEqual(self.task('''
+mount();const pending=send();await env.flush();
+mount();edit();
+gate.resolve({id:"1"});await pending;
+console.log(JSON.stringify(saved??null));
+'''), "Next")
+
+    def test_task_translation_after_return(self):
+        self.assertEqual(self.task('''
+translate=()=>gate.promise;
+const posted=[];submit=async(s,data)=>{posted.push(data.message);return {id:"1"};};
+mount();const pending=send();
+mount();edit();
+gate.resolve();await pending;
+console.log(JSON.stringify([posted,saved??null]));
+'''), [[], "Next"])
+
+    def test_consult_handoff_keeps_the_whole_question_only(self):
+        source = (STATIC/"ultra.js").read_text()
+        start = source.index('  if($("#promote"))')
+        block = source[start:source.index('  const text=$("#draft");', start)]
+        self.assertEqual(self.page(r'''
+const button={},$=()=>button,proposals=[],tr=(parts,topic)=>topic;
+const propose=(space,topic)=>proposals.push([space,topic]);
+const t={space:"map",messages:[{text:"Check the files\nKeep the originals"},{text:"Reply"}],draft:"Next"};
+''' + block + '''
+button.onclick();
+console.log(JSON.stringify(proposals));
+'''), [["map", "Check the files\nKeep the originals"]])
+
+    def test_consult_cannot_take_over_after_translation(self):
+        source = (STATIC/"ultra.js").read_text()
+        block = source[source.index('  const text=$("#draft");', source.index("function consult(t)")):source.index("const former=")]
+        self.assertEqual(self.page('''
+const $=s=>document.querySelector(s),sendKeys=()=>{},ownWords=()=>({
+  ready:()=>gate.promise,words:()=>"First"
+}),guarded=f=>f,tr=s=>s[0],stayAsked=()=>{},uid=()=>"id";
+const t={draft:"First",messages:[],space:"host"},current="elsewhere",rail=()=>{};
+let draws=0;
+const consult=()=>draws++,post=async()=>({}),askedAt=()=>"room",toast=()=>{};
+function mount(){
+  document.body.innerHTML='<form id="compose"><textarea id="draft"></textarea></form>';
+''' + block + '''
+mount();
+const pending=$("#compose").onsubmit(new Event("submit"));
+document.body.replaceChildren();
+gate.resolve();await pending;
+console.log(JSON.stringify([draws,t.draft]));
+'''), [0, "First"])
+
+    def test_settings_reply_spares_next_dialog(self):
+        source = (STATIC/"ultra.js").read_text()
+        menus = source[source.index("function menu("):source.index("function coordinate(")]
+        consult = source[source.index("function consult(t)"):source.index("  const thread=t.messages")]
+        self.assertEqual(self.page(menus + consult + '''
+}
+const space="one",store={},guarded=f=>f,tr=s=>s[0],esc=String,when=String;
+const prefs=()=>gate.promise,release=prefs,rail=()=>{},askedAt=()=>"room",current="elsewhere";
+let room,draws=0;
+const topic=(title,meta,brief,who,menu)=>{room=menu();draws++;};
+const t={id:"1",state:"done",space};
+const pending=[];
+for(const id of ["#pinTask","#move","#archiveTemp"]){
+  if(id==="#archiveTemp")consult(t);
+  const menu=id==="#archiveTemp"?room:taskMenu(t);
+  sheet.showModal();panel.replaceChildren(menu);
+  pending.push(menu.querySelector(id).onclick());sheet.close();
+}
+modal("Other","<p>Other</p>");
+gate.resolve();await Promise.all(pending);
+console.log(JSON.stringify([sheet.open,draws]));
+'''), [True, 1])
+
+    def test_busy_offer_keeps_next_task_message(self):
+        self.assertEqual(self.task('''
+let offer,quoted;
+const toast=(message,fn)=>offer=fn,quote=(space,message)=>{quoted=message;return true;};
+submit=async()=>{throw {busy:true};};
+mount();await send();edit();offer();
+console.log(JSON.stringify([quoted.endsWith("First"),saved]));
+'''), [True, "Next"])
+
+    def test_reopened_task_returns_to_message_after_revision(self):
+        self.assertEqual(self.task('''
+const card=t,taskPath=()=>msgKey,posted=[];
+submit=async(s,data)=>{posted.push(data.action);return gate.promise;};
+draft.set(msgKey,{text:"Fix the title",recipient:"",action:"revise"});
+mount();const pending=send();await env.flush();
+mount();gate.resolve({id:"1"});await pending;
+const empty=$("#draft").value;
+edit();await send();
+console.log(JSON.stringify([empty,posted]));
+'''), ["", ["revise", "message"]])
+
+    def test_task_action_changed_during_translation(self):
+        self.assertEqual(self.task('''
+const posted=[];
+translate=()=>gate.promise;
+submit=async(s,data)=>{posted.push(data.action);return {id:"1"};};
+mount();const pending=send();
+$("#revise").onclick();
+gate.resolve();await pending;
+console.log(JSON.stringify([posted,$("#draft").value,draft.get(msgKey).action]));
+'''), [[], "First", "revise"])
+
+    def test_second_task_send_still_clears(self):
+        self.assertEqual(self.task('''
+mount();gate.resolve({id:"1"});await send();
+edit();await send();
+console.log(JSON.stringify([$("#draft").value,saved??null]));
+'''), ["", None])
+
+    def test_brief_follows_last_click(self):
+        source = (STATIC/"brief.js").read_text()
+        block = source[source.index('  scrollStrip(root.'):source.index("  return root;", source.index("export async function briefPage"))]
+        self.assertEqual(self.page('''
+const space="host",scrollStrip=()=>{},esc=String,tr=s=>s[0],written=version=>version;
+const target={},api=async path=>path.endsWith("/1")?gate.promise:"Second";
+let click;
+const root={querySelector:()=>target,addEventListener:(_,fn)=>click=fn};
+const event=version=>({target:{closest:key=>key==="[data-version]"?{dataset:{version},textContent:version}:null}});
+const errors=[],toast=msg=>errors.push(msg);
+''' + block + '''
+const pending=click(event("1"));
+await click(event("2"));
+gate.resolve("First");await pending;
+console.log(JSON.stringify([target.innerHTML.includes("Second"),errors]));
+'''), [True, []])
+
+    def test_report_reopen_shares_pending_list(self):
+        source = (STATIC/"reports.js").read_text()
+        block = source[source.index('      rest.className="ta-others"'):source.index("      box.append(rest);")]
+        self.assertEqual(self.page('''
+const rest=document.createElement("details"),space="host",data={others:{total:1}},tr=s=>s[0],line=(_,t)=>t;
+let calls=0;
+const api=async()=>{calls++;return calls===1?gate.promise:{tasks:["Second"]};},toast=()=>{};
+''' + block + '''
+rest.open=true;const first=rest.ontoggle();
+rest.open=false;await rest.ontoggle();
+rest.open=true;const second=rest.ontoggle();
+gate.resolve({tasks:["First"]});await Promise.all([first,second]);
+console.log(JSON.stringify([calls,rest.lastElementChild.textContent]));
+'''), [1, "First"])

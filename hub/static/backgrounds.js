@@ -116,8 +116,9 @@ function lines(){
 async function draw(){
   if(!space||!ready&&!index.pictures.length)return;
   const id=current(space,place),p=find(id),key=p&&shape(p),next=p?id+"/"+key:NONE;
+  const mode=!p?NONE:key===(tall?"p":"l")?"full":tall?"top":"side";
   const n=++turn;
-  if(next===drawn){wall.classList.remove("art-change");measure();moving(loop(p,key));return;}
+  if(next===drawn){wall.dataset.art=mode;wall.classList.remove("art-change");measure();moving(loop(p,key));return;}
   let image=null;
   if(p){
     // Kept, so the style below finds the picture in memory instead of asking for it again.
@@ -148,7 +149,7 @@ async function draw(){
     wall.style.setProperty("--ratio",p[key].ratio);
   }
   // A picture without a file for this screen shape keeps its own shape and fades out at the edge.
-  wall.dataset.art=!p?NONE:key===(tall?"p":"l")?"full":tall?"top":"side";
+  wall.dataset.art=mode;
   measure();
   moving(loop(p,key));
   wall.classList.remove("art-change");
@@ -225,6 +226,7 @@ export function backgroundPanel(s,name){
   const sorted=list=>[...list.filter(p=>p.own).reverse(),...list.filter(p=>!p.own)];
   const heading=g=>`<h3>${g}${g===groups[0]&&index.add?`<button type="button" class="soft art-add" data-act="add">${tr`Upload`}</button><input type="file" accept="image/png,image/jpeg,image/webp,image/avif" multiple hidden>`:""}</h3>`;
   root.innerHTML=`<div class="art-scope"><span>${tr`Apply to`}</span><div class="look-tabs" role="group" aria-label="${tr`Apply to`}">${at?`<button type="button" data-scope="here">${tr`This chat`}</button>`:""}<button type="button" data-scope="space">${tr`All of ${esc(name)}`}</button><button type="button" data-scope="all">${tr`Everywhere`}</button></div></div>
+    <small class="art-over" hidden>${tr`A new picture replaces the ones chosen for single workspaces and chats. You can’t undo this.`}</small>
     <div class="row art-actions"><button type="button" class="soft" data-act="follow">${tr`Same as the project`}</button><button type="button" class="soft" data-act="other">${tr`Another wallpaper`}</button><button type="button" class="soft" data-act="open">${tr`See full size`}</button></div>
     <label class="art-daily"><input type="checkbox">${tr`New wallpaper every day`}<small>${tr`It never changes while you are working. One you pick yourself stays until the next day. One picked for a single chat stays for good.`}</small></label>
     ${all.some(p=>p.p?.video||p.l?.video)?`<label class="art-motion"><input type="checkbox">${tr`Animated wallpaper`}<small>${allowed()?tr`Pictures with an animated version move slowly, and stop when you leave the page.`:tr`This device asks for less motion, so only still pictures are shown.`}</small></label>${small()?`<label class="art-films"><input type="checkbox" data-films>${tr`Also on mobile data and slow networks`}<small>${tr`One film is 5 to 15 MB. Unless this is on, this device shows only still pictures and a still character there.`}</small></label>`:""}`:""}
@@ -280,6 +282,7 @@ export function backgroundPanel(s,name){
     const now=shownNow();
     sort();
     for(const b of root.querySelectorAll("[data-scope]"))b.setAttribute("aria-pressed",b.dataset.scope===scope);
+    root.querySelector(".art-over").hidden=scope!=="all";
     root.querySelector("[data-act=follow]").hidden=!own(at);
     daily.checked=look.daily;
     if(motion)motion.checked=look.motion;

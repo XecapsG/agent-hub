@@ -37,6 +37,7 @@ OLD = 600  # Seconds after which a busy session's reading counts as unknown.
 REST = 2*3600  # Codex never says that a worker's thread is over. After this silence it is: nothing is left to hand over.
 START = 60  # Seconds a new session may take until its first turn.
 PASS = "health/pass"
+CODEX_PASS = "health/codex-pass"
 SOURCES = "source NOT LIKE '%subagent%'"  # Codex's own approval helpers.
 NUMBERS = {"thread_turns": {"thread_id", "rollout_ordinal", "started_at", "completed_at", "duration_ms"},
            "thread_items": {"thread_id", "item_type", "created_at_ms"}}
@@ -159,7 +160,9 @@ def history(home, idents, *, strict=False):
     if not idents:
         return found
     try:
-        turns = read_rows(path, "SELECT thread_id,min(rollout_ordinal),min(started_at),sum(duration_ms),"
+        turns = read_rows(path, "SELECT thread_id,min(rollout_ordinal),min(started_at),"
+                          "sum(CASE WHEN duration_ms IS NULL AND completed_at IS NULL THEN 0 ELSE duration_ms END),"
+                          "max(completed_at IS NOT NULL AND duration_ms IS NULL),"
                           "max(CASE WHEN completed_at IS NULL THEN started_at END),max(started_at),"
                           "max(CASE WHEN completed_at IS NULL THEN rollout_ordinal END),max(rollout_ordinal) "
                           f"FROM thread_turns WHERE thread_id IN ({marks}) GROUP BY thread_id", idents, NUMBERS)
@@ -169,15 +172,20 @@ def history(home, idents, *, strict=False):
         if strict:
             raise
         return found
-    for ident, first, began, spent, running, last, opened, latest in turns:
+    for ident, first, began, spent, missing, running, last, opened, latest in turns:
         if number(began) is not None:
             # An open turn that is not the last one was cut off long ago.
-            found[ident] = {"worked": (number(spent) or 0)/1000, "since": None if first is not None and first < 10 else began,
+            worked = None if missing or number(spent) is None else spent/1000
+            found[ident] = {"worked": worked, "since": None if first is not None and first < 10 else began,
                             "busy": running if running == last and opened == latest else None, "cuts": []}
     for ident, at in cuts:
         if ident in found and type(at) is int:
             found[ident]["cuts"].append(at/1000)
     return found
+
+
+def codex_model(value):
+    return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,58}", value) else None
 
 
 def codex(home, now, known=None, *, strict=False):
@@ -194,7 +202,7 @@ def codex(home, now, known=None, *, strict=False):
             if (known or {}).get(ref) != updated:
                 idents[ident] = ref
             rows.append({"ref": ref, "space": space, "chat": None, "name": "Codex session", "role": "worker",
-                         "provider": "codex", "model": model if isinstance(model, str) and len(model) < 60 else None,
+                         "provider": "codex", "model": codex_model(model),
                          "task": None, "started": created, "changed": updated})
     counts = {idents[ident]: numbers for ident, numbers in history(home, list(idents)).items()}
     attempted = set(idents.values())
@@ -211,13 +219,17 @@ def first(item, now):
 
 def advance(row, item, last):
     """Add the turn that ended since the last reading. After a gap only what was surely seen counts."""
-    if row["ended"] is None and item["changed"] == row["changed"]:
+    if item["changed"] > item["now"]+30:
+        return {}  # Keep the last valid turn open until a usable end arrives.
+    if row["ended"] is None and item["changed"] == row["changed"] and item["busy"] == (row["busy"] is not None):
         return {}
     lost, worked = last is None or item["now"]-last > GAP, row["worked"]
     if row["busy"] is not None:
         until = min(last or row["busy"], item["changed"]) if lost else item["changed"]
         worked += max(0, until-row["busy"])
-    return {"worked": worked, "busy": item["changed"] if item["busy"] else None, "ended": None,
+    # A temporarily missing process can return in the same turn. Its first part was booked at exit.
+    start = max(item["changed"], row["ended"]) if row["ended"] is not None else item["changed"]
+    return {"worked": worked, "busy": start if item["busy"] else None, "ended": None,
             "since": row["since"] or (item["changed"] if lost else None)}
 
 
@@ -245,6 +257,7 @@ def record(hub, seen, threads, now):
             if item["provider"] == "codex":
                 counts = item.get("counts")
                 values = {} if not counts else {k: counts[k] for k in ("worked", "since", "busy")}
+                values["ended"] = None
                 if counts:
                     db.executemany("INSERT OR IGNORE INTO session_compactions(ref,at) VALUES(?,?)", [(item["ref"], t) for t in counts["cuts"]])
                     values["compactions"] = len(counts["cuts"])
@@ -256,13 +269,24 @@ def record(hub, seen, threads, now):
             else:
                 values = advance(row, {**item, "now": now}, last)
             values.update({k: item[k] for k in ("space", "chat", "name", "role", "model", "task", "changed")})
-            values["started"] = min(filter(None, (item["started"], row and row["started"])))
+            values["started"] = min(filter(None, (item["started"], row and row["started"])), default=None)
             new = {k: v for k, v in values.items() if row is None or row[k] != v}
             # Only the seat's own process knows its model. Do not wipe it.
             if new.get("model", 0) is None:
                 del new["model"]
             if new:
                 store(db, item["ref"], new)
+        if threads is not None:
+            # An archived thread leaves the list. Count an open turn only up to its last sign.
+            listed = {item["ref"] for item in threads}
+            for ref, row in known.items():
+                if row["provider"] == "codex" and row["ended"] is None and row["changed"] is not None and ref not in listed:
+                    worked = row["worked"]
+                    if worked is not None and row["busy"] is not None:
+                        worked += max(0, row["changed"]-row["busy"])
+                    store(db, ref, {"ended": row["changed"], "busy": None, "worked": worked})
+        # A failed Claude list must neither freeze Codex nor advance Claude's clock.
+        db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", (CODEX_PASS, now, json.dumps(threads is not None)))
         if seen is None:
             return
         here, chats = {item["ref"] for item in seen}, {item["chat"]: item["ref"] for item in seen if item["chat"]}
@@ -273,7 +297,7 @@ def record(hub, seen, threads, now):
                 end = last or now
                 store(db, ref, {"ended": end, "busy": None,
                                 "worked": row["worked"]+(max(0, end-row["busy"]) if row["busy"] is not None else 0)})
-        # The pass time covers Claude. Keep a separate result for the Codex list.
+        # Keep the previous format for older readers.
         db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", (PASS, now, json.dumps(threads is not None)))
 
 
@@ -347,11 +371,12 @@ def sessions(hub, now=None, **wanted):
     now, rows = now or time.time(), []
     with hub.db() as db:
         mark = db.execute("SELECT at,value FROM cache WHERE name=?", (PASS,)).fetchone()
-        codex_ok = bool(mark and mark["value"] != "false")
+        threads = db.execute("SELECT at,value FROM cache WHERE name=?", (CODEX_PASS,)).fetchone() or mark
+        codex_ok = bool(threads and threads["at"] <= now+30 and threads["value"] != "false")
         found = [dict(r) for r in db.execute(
-            "SELECT * FROM session_health WHERE ended>? AND changed IS NOT NULL "
+            "SELECT * FROM session_health WHERE ended>? AND ended<=? AND changed IS NOT NULL "
             "UNION ALL SELECT * FROM session_health WHERE ended IS NULL AND changed IS NOT NULL AND (provider='claude' OR changed>?)",
-            (now-KEEP, now-KEEP))]
+            (now-KEEP, now+30, now-KEEP))]
         times, refs = {}, [r["ref"] for r in found]
         for i in range(0, len(refs), 500):
             chunk = refs[i:i+500]
@@ -365,12 +390,17 @@ def sessions(hub, now=None, **wanted):
         if live and busy and not -30 <= now-live["at"] <= OLD:
             live = None  # An idle session keeps its size, a busy one does not.
         claude = r["provider"] == "claude"
+        if not claude:
+            r["model"] = codex_model(r["model"])  # Older rows predate the check.
+        future = r["changed"] > now+30
+        if future or claude and busy and at is not None and at > now+30:
+            r["worked"] = None
         if not claude and not codex_ok:
             # Leave the last good reading in the store, but do not advance it on the page.
             r.update(worked=None, compactions=None)
         # Claude Code's list is read again and again. A Codex thread tells only when it last did something.
-        shown = current if claude else r["worked"] is not None and -30 <= now-r["changed"] <= OLD
-        until = at if claude or shown else r["changed"]
+        shown = current and not future if claude else r["compactions"] is not None and -30 <= now-r["changed"] <= OLD
+        until = at if claude else threads["at"] if shown else r["changed"]
         over = r["ended"] is not None or not claude and not r["chat"] and now-r["changed"] > REST
         row = {"id": r["ref"], **{k: r[k] for k in ("space", "chat", "name", "role", "provider", "model", "task", "started")},
                "state": "gone" if over else None if not shown else "busy" if busy else "idle",
@@ -386,7 +416,7 @@ def sessions(hub, now=None, **wanted):
         if all(row[k] == v for k, v in wanted.items()):
             rows.append(row)
     rows.sort(key=lambda r: (LEVELS.index(r["level"]), r["state"] == "gone", -(r["compactions"] or 0), -(r["worked"] or 0), r["id"]))
-    return {"at": at, "limits": LIMITS, "sessions": rows, "codex_ok": codex_ok, **({"lacks": machine.LACKS["sessions"]} if "sessions" in machine.LACKS else {})}
+    return {"at": at, "limits": LIMITS, "sessions": rows, "codex_ok": codex_ok, "lacks": machine.LACKS.get("sessions")}
 
 
 CHOICES = {"space": None, "role": ("controller", "agent", "worker", "reviewer"), "provider": ("claude", "codex"),
@@ -401,4 +431,36 @@ def route(hub, query):
         if value not in (CHOICES[key] or TARGETS):
             raise Problem(400, "The filter is not valid")
         wanted[key] = None if value == "unknown" else value
-    return sessions(hub, **wanted)
+    result = sessions(hub, **wanted)
+    from . import cloud
+    result.update(cloud.warning(hub))
+    status = second_copy(hub, time.time())
+    if status and status["late"]:
+        result["copy_late"] = True
+    return result
+
+
+def second_copy(store, now):
+    """The installer or the copy job creates this file. Never send its error to the page."""
+    from . import config
+    path = store.path.parent/"second-copy.json"
+    if store.path == config.ROOT/"data/hub.sqlite3" and path.is_file():
+        try:
+            settings = json.loads((config.ROOT/"config/hub.json").read_text())
+            from ops.second_copy import configured
+            if not configured(config.ROOT, settings):
+                return None
+        except (ImportError, OSError, ValueError, TypeError):  # The copy needs Linux.
+            return None
+    return copy_status(path, now)
+
+
+def copy_status(path, now):
+    try:
+        data = json.loads(path.read_text())
+        counts = {key: int(data[key]) for key in ("at", "days", "good", "bytes")}
+        return dict(counts, error=str(data["error"]), late=not counts["good"] or not -30 <= now-counts["good"] <= 172800)
+    except FileNotFoundError:
+        return None
+    except (ValueError, KeyError, TypeError, OverflowError, OSError):
+        return dict(late=True, error="Cannot read copy status")

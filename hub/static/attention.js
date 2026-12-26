@@ -177,7 +177,7 @@ export function decisions(id,name,way,fill){
     box.append(told("p",say(card.title),id));
     if(card.impact)box.append(told("p",say(card.impact),id));
     if(card.kind==="command")box.append(node("small",tr`Allows only the command above, once. If you deny it, this step does not run.`));
-    if(card.kind==="network")box.append(node("small",tr`If you allow this, the current task can go online several times. If you deny it, this request is turned down.`));
+    if(card.kind==="network")box.append(node("small",tr`Allow repeated network access for this turn only. Deny to block this request.`));
     const actions=document.createElement("div");
     actions.className="row";
     if(["command","network"].includes(card.kind)){
@@ -213,12 +213,15 @@ export function decisions(id,name,way,fill){
       });
       let writing=false;
       actions.append(button(draft?tr`Put into this controller’s draft`:tr`Send choices`,async()=>{
-        if(!current()||writing)return;
+        if(!current()||writing||item.busy)return;
         if(fields.some(fn=>fn()===null)){result.textContent=tr`Please answer every question first.`;return;}
+        // Keep every answer fixed while a different field is translated.
+        const controls=box.querySelectorAll("button,input,select");
         writing=true;
+        for(const control of controls)control.disabled=true;
         try{for(const one of own)await one.ready();}
         catch(err){result.textContent=err.message;return;}
-        finally{writing=false;}
+        finally{writing=false;for(const control of controls)control.disabled=false;}
         if(!current())return;
         const values=fields.map(fn=>fn());
         if(!draft)return submit(values);

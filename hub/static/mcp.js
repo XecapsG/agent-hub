@@ -23,10 +23,9 @@ export async function mcpPage(focus){
   const root=document.createElement("div");
   root.className="mc-page";
   let turn=0;
-  async function load(){
-    const n=++turn;
+  async function load(n,first){
     for(let wait=500,drawn=false;;wait=Math.min(wait*1.5,4000)){
-      const data=await api("mcp");
+      const data=drawn||!first?await api("mcp"):first;
       if(n!==turn)return;
       if(!data.reading||!drawn){
         drawn=true;
@@ -42,16 +41,20 @@ export async function mcpPage(focus){
       if(n!==turn||!root.isConnected)return;
     }
   }
-  const failed=err=>{root.innerHTML=empty(err.message);};
+  function refresh(first){
+    const n=++turn;
+    load(n,first).catch(err=>{if(n===turn)root.innerHTML=empty(err.message);});
+  }
   root.onclick=async e=>{
     const b=e.target.closest("button");
     if(!b)return;
-    if("again" in b.dataset)load().catch(failed);
+    if("again" in b.dataset)refresh();
     if("copy" in b.dataset){
       try{await navigator.clipboard.writeText(b.previousElementSibling.textContent);b.textContent=tr`Copied`;}
       catch{b.textContent=tr`Copying did not work. Please select it by hand`;}
     }
   };
-  await load();
+  // Return the first cards before the poll checks whether the page is still open.
+  refresh(await api("mcp"));
   return root;
 }

@@ -33,6 +33,17 @@ def run_node(files, entry, *args):
 
 class PageTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_overview_includes_child_permissions(self):
+        page = (STATIC/"overview.js").read_text()
+        script = """
+        const targets=[{id:"drawing",parent:"maps"}],decisionCounts=()=>({drawing:2,maps:1,other:4});
+        const many=()=>"",tr=(s,...v)=>v.filter(x=>x!=="").join(" ")||"|",go=(url,text)=>text;
+        """ + re.search(r"const spaceOf=.*", page)[0] + re.search(r"function waiting\(s\).*?\n  }", page, re.S)[0] + """
+        console.log(JSON.stringify([waiting({space:"maps",questions:0}),waiting({space:"maps",questions:1,waiting:2})]));
+        """
+        self.assertEqual(run_node({"try.js": script}, "try.js"), ["3", "2|3"])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_sidebar_tasks_count_excludes_blocked_pinned_and_undecided(self):
         ultra = (STATIC/"ultra.js").read_text(encoding="utf-8")
         block = re.search(r"  const folder=\(t\)=>.*?(?=\n  const before=)", ultra, re.S)[0]
@@ -309,7 +320,7 @@ class PageTests(unittest.TestCase):
           createElement(){
             return {
               className:"",innerHTML:"",addEventListener(){},
-              querySelector(sel){return {".hs-pick":pick,".empty":empty}[sel];},
+              querySelector(sel){return {".hs-pick":pick,".empty":empty,".hs-cloud":{hidden:true},".hs-copy":{hidden:true}}[sel];},
               querySelectorAll(sel){return {".hs-part":parts,".hs-more":more,"[data-order]":[]}[sel]||[];}
             };
           }
@@ -444,25 +455,28 @@ class PageTests(unittest.TestCase):
         self.assertLessEqual(corner_width(3, 0) - 72, 220)
         self.assertLessEqual(corner_width(1, 1) - 72, 220)
         self.assertLessEqual(corner_width(0, 2) - 72, 220)
-        if shutil.which("node"):
+        with self.subTest("quota labels"):
+            if not shutil.which("node"):
+                self.skipTest("needs node")
             ultra = (STATIC/"ultra.js").read_text(encoding="utf-8")
-            plan_src = re.search(r"const plan=\(q,state\)=>\{.*?\n\};", ultra, re.S)[0]
+            plan_src = re.search(r"const plan=\(q,login\)=>\{.*?\n\};", ultra, re.S)[0]
             signal_src = re.search(r'return `<span class="signal"[^\n]+`;', ultra)[0]
             script = f"""
+            const {{serverNow}}=await import("./clock.js");
             Date.now=()=>1797923000000;
             globalThis.document={{documentElement:{{lang:"en"}}}};
-            const {{tr,say}}=await import("./lang.js");
-            const esc=s=>String(s),age=()=>"1m",renews=()=>"",isOld=()=>false;
+            const {{tr,say,roundPercent}}=await import("./lang.js");
+            const esc=s=>String(s),age=()=>"1m",renews=()=>"",isOld=q=>q.until<=Date.now()/1000;
             {plan_src}
-            function render(name,q,state){{
-              const [left,more,past]=plan(q,state),hint=name+" · "+say(state)+more;
+            function render(name,q,login){{
+              const [left,more,past]=plan(q,login);
               {signal_src}
             }}
             const q={{left:6,at:1797922900,reset:1797999000}};
             console.log(JSON.stringify({{
-              signedOut:render("Claude",q,"Signed out"),
-              low:render("Claude",q,"Signed in"),
-              unknownSome:render("Grok",{{...q,left:25}},"Sign-in unknown")
+              signedOut:render("Claude",q,"out"),
+              low:render("Claude",q,"ready"),
+              unknownSome:render("Grok",{{...q,left:25}},"unknown")
             }}));
             """
             out = run_node({"lang.js": STATIC/"lang.js", "try.js": script}, "try.js")

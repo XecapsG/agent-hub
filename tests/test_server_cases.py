@@ -15,6 +15,86 @@ class ServerCases(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
 
+    def test_newest_gemini_workspace_wins_in_either_mirror(self):
+        from hub import projects
+        folders = [{"name": name, "path": "/srv/"+name} for name in ("one", "two")]
+        old = [("a", '["file:///srv/one"]', 10)]
+        new = [("a", '["file:///srv/two"]', 20)]
+        for mirrors in ((new, old), (old, new)):
+            with patch.object(projects, "read_rows", side_effect=mirrors):
+                result = projects.gemini_sessions(folders, self.root)
+            self.assertEqual(result, {"one": {"count": 0, "latest": None}, "two": {"count": 1, "latest": 20}})
+
+    def test_gzip_with_zero_weight_after_a_tab(self):
+        from hub import server
+        self.assertFalse(server.accepts_gzip("br, gzip;\tq=0.000"))
+        self.assertTrue(server.accepts_gzip("br,\tGZIP; q=0.5"))
+
+    def test_chunks_preserve_the_last_bytes_and_close_the_file(self):
+        from hub import server
+        for source in (b"abcdefg", io.BytesIO(b"abcdefg")):
+            self.assertEqual(list(server.blocks(source, 3)), [b"abc", b"def", b"g"])
+        self.assertTrue(source.closed)
+
+    def test_old_task_link_uses_the_selected_page_only(self):
+        from hub import server
+        self.assertEqual(server.entry("/tasks", {"ultra_default": True}), server.ASSETS["/ultra"])
+        self.assertIsNone(server.entry("/tasks", {}))
+        self.assertEqual(server.entry("/boot.js", {"ultra_default": True}), server.ASSETS["/boot.js"])
+
+    def test_page_version_tracks_each_asset(self):
+        from hub import server
+        with patch.multiple(server, STATIC=self.root, OWN=self.root/"private"):
+            first = server.code()
+            page = self.root/"page.css"
+            page.write_text("a")
+            second = server.code()
+            self.assertNotEqual(first, second)
+            page.write_text("ab")
+            third = server.code()
+            self.assertNotEqual(second, third)
+            server.OWN.mkdir()
+            (server.OWN/"notes.txt").write_text("skip")
+            self.assertEqual(third, server.code())
+            (server.OWN/"extra.js").write_text("a")
+            self.assertNotEqual(third, server.code())
+
+    def test_empty_task_fields_skip_text_processing(self):
+        from hub import work
+        with patch.object(work.re, "sub", side_effect=AssertionError("nothing to clean")):
+            self.assertEqual(work.plain(""), "")
+
+    def test_one_asset_scan_per_response(self):
+        from hub import dashboard, server, usage
+        from hub.config import DEFAULTS
+        from hub.store import Store
+        store = Store(self.root/"test.db")
+        with patch.object(usage, "balance", return_value=None), patch.object(server, "code", side_effect=["a", "b"]) as scan:
+            data = dashboard.web_dashboard(store, DEFAULTS, "owner", short=True)
+            self.assertEqual((data["code"], scan.call_count), ("a", 1))
+        with patch.object(server, "code", return_value="a"):
+            self.assertEqual(data["build"], server.build())
+        with patch.object(server, "code", wraps=server.code) as scan:
+            server.versioned(b"<html >")
+            self.assertEqual(scan.call_count, 1)
+
+    def test_dashboard_reuses_one_read_connection(self):
+        import sqlite3
+        from hub import dashboard, server, usage
+        from hub.config import DEFAULTS
+        from hub.store import Store
+        store = Store(self.root/"test.db")
+        with patch.object(usage, "balance", return_value=None), patch.object(sqlite3, "connect", wraps=sqlite3.connect) as connect:
+            result = dashboard.web_dashboard(store, DEFAULTS, "owner", short=True)
+            self.assertEqual(result["opening"], [])
+            self.assertEqual(connect.call_count, 1)
+            cfg = {**DEFAULTS, "project_root": str(self.root)}
+            for path in ("/api/contexts", "/api/brief/host"):
+                with self.subTest(path=path):
+                    connect.reset_mock()
+                    self.assertTrue(server.api(store, cfg, "owner", "GET", path, {}))
+                    self.assertEqual(connect.call_count, 1)
+
     def test_host_worker_plan(self):
         folder = self.root/"job"
         folder.mkdir()
@@ -85,7 +165,7 @@ class ServerCases(unittest.TestCase):
         (home/"gone").mkdir()
         store = Store(self.root/"db")
         with self.subTest(source="names"):
-            sampler = dashboard.Sampler(store, cfg, lambda cfg, at: system.discover(cfg), lambda _: (12, []))
+            sampler = dashboard.Sampler(store, cfg, lambda cfg, at: {"projects": system.discover(cfg)}, lambda _: (12, []))
             sampler.sample()
             sampler.size_pass()
             self.assertIn(good.name, store.sizes())

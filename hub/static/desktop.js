@@ -33,7 +33,8 @@ export function startDesktop({settle,waits,keep,toast,nothingLost,reload}){
     line.onmessage=({data})=>{
       if(data!=="leaving")return;
       const reason=waits();
-      if(reason)line.postMessage({reason});else{keep();putAside();}
+      if(reason)line.postMessage({reason});
+      else if(!keep()||!putAside())line.postMessage({reason:tr`Something is not saved yet. Save it before you update.`});
     };
     return;
   }
@@ -47,7 +48,7 @@ export function startDesktop({settle,waits,keep,toast,nothingLost,reload}){
   button.id="update";button.type="button";button.hidden=true;
   button.innerHTML='<span class="up-long"></span><span class="up-short" aria-hidden="true"></span>';
   document.querySelector("#refresh").before(button);
-  let timer=0,leaving=false;
+  let timer=0,leaving=false,checking=false;
   const paint=()=>{
     const loading=now?.state==="loading",ready=now?.state==="ready";
     const text=leaving?tr`Restarting…`:loading?tr`Downloading the new version, ${now.percent}%`:ready?tr`Update to ${now.next}`:"";
@@ -63,7 +64,11 @@ export function startDesktop({settle,waits,keep,toast,nothingLost,reload}){
     timer=setTimeout(tick,["loading","asking"].includes(now?.state)?1000:15000);
   }
   restart=button.onclick=async()=>{
-    if(leaving||!await settle(tr`Update`))return;
+    // Only one restart may wait for drafts and take the other window's reply.
+    if(leaving||checking)return;
+    checking=true;
+    try{if(!await settle(tr`Update`))return;}
+    finally{checking=false;}
     leaving=true;paint();
     const reason=await others();
     const went=!reason&&putAside()&&await desk.install().catch(()=>false);
@@ -127,7 +132,7 @@ export function desktopRow(){
   box.innerHTML=`<h2>${tr`Windows app`}</h2>
     <div><span role="status">${tr`Reading the version…`}</span><a class="soft" href="/client/${SETUP}" download hidden>${tr`Download`}</a></div>
     <small class="dt-phone" hidden>${tr`Open this page on a Windows computer to download it.`}</small>
-    <ol hidden><li>${tr`Connect the computer to Tailscale, download the file, then double-click ${SETUP}.`}</li><li>${tr`If a blue “Windows protected your PC” notice appears, choose “More info” → “Run anyway”. The app has no paid certificate, so Windows asks once.`}</li><li>${tr`It opens by itself after the setup, with the character on your desktop. New versions download by themselves, and one click installs them.`}</li></ol>`;
+    <ol hidden><li>${tr`Connect the computer to Tailscale, download the file, then double-click ${SETUP}.`}</li><li>${tr`If a blue “Windows protected your PC” notice appears, choose “More info” → “Run anyway”. The app has no paid certificate, so Windows asks once. If there is no “Run anyway”, do not install it and tell the host controller.`}</li><li>${tr`It opens by itself after the setup, with the character on your desktop. New versions download by themselves, and one click installs them.`}</li></ol>`;
   const [state]=box.querySelectorAll("span"),rest=box.querySelectorAll("[hidden]");
   newest.then(({version,size})=>{
     state.textContent=version?`${tr`Version ${version}`} · ${Math.round(size/1048576)} MB`:tr`The installer is not here yet.`;

@@ -206,7 +206,8 @@ def beneath(root, path):
         # write a name there, which a check of the name would not have seen: SECRET~1.TXT, "name.txt." and name.txt:stream.
         whole = os.path.join(os.path.realpath(root), *path.parts)
         def straight():
-            return not any(map(reserved, path.parts)) and os.path.normcase(os.path.realpath(whole)) == os.path.normcase(whole)
+            return (not led_away(Path(root)) and not any(map(reserved, path.parts))
+                    and os.path.normcase(os.path.realpath(whole)) == os.path.normcase(whole))
         if not straight():
             raise OSError(errno.ELOOP, "not a plain name")
         fd = os.open(whole, os.O_RDONLY | OURS)
@@ -229,11 +230,49 @@ def beneath(root, path):
         os.close(fd)
 
 
-def hold(fd, shared=False):
+def open_read(path):
+    """Read an installer without following links or waiting on a pipe."""
+    if WINDOWS:
+        return os.fdopen(beneath(path.parent, Path(path.name)), "rb")
+    return open(path, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW | os.O_NONBLOCK))
+
+
+def sync_folder(directory):
+    """Windows can flush the file but cannot open its folder with os.open."""
+    if not WINDOWS:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def keep_copy(source, backup):
+    """Keep the old release even on Windows disks without hard links."""
+    if WINDOWS:
+        import shutil
+        shutil.copyfile(source, backup)
+    else:
+        os.link(source, backup)
+
+
+def folder_lock(folder):
+    """Linux locks the folder. Windows locks a persistent sibling file."""
+    if WINDOWS:
+        if led_away(folder):
+            raise OSError(errno.ELOOP, "linked directory")
+        lock = folder.with_name(folder.name+".lock")
+        if led_away(lock):
+            raise OSError(errno.ELOOP, "linked lock")
+        return os.open(lock, os.O_RDWR | os.O_CREAT | OURS, 0o600)
+    return os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+
+
+def hold(fd, shared=False, *, blocking=False):
     """Lock an open file until it is closed, or raise BlockingIOError at once. The system lets go when the process ends, however it
     ends. `shared` is for a look whether somebody holds it: two looks do not disturb each other."""
     if not WINDOWS:
-        fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+        fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | (0 if blocking else fcntl.LOCK_NB))
         return
     # The first byte of the file, which nobody reads. Every lock is exclusive here, so a look that meets another look tries again.
     for left in reversed(range(5 if shared else 1)):

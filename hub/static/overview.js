@@ -1,4 +1,5 @@
 // Tasks: where every project stands. One card per workspace, and its task list one tap further. Read-only.
+import {serverNow} from "./clock.js";
 import {many,say,starter,tr} from "./lang.js";
 import {api,age,esc,scrollStrip,when} from "./ui.js";
 import {decisionCounts} from "./attention.js";
@@ -30,7 +31,7 @@ let summary=null,failed="",query="",page=null,open=()=>{};
 // A lost connection keeps the last numbers for ten minutes, then they leave the button and the left list.
 const fresh=()=>!!summary&&seconds()-summary.at>=-30&&seconds()-summary.at<OLD;
 
-const seconds=()=>Date.now()/1000;
+const seconds=()=>serverNow()/1000;
 const past=at=>{const n=seconds()-at;return n>=-30&&n<60?tr`just now`:age(at);};
 // What a moment stands for. The page writes it anew as time passes.
 const after={"":x=>x,start:x=>tr`started ${x}`,sign:x=>tr`last active ${x}`,was:x=>tr`last active ${x}`,done:x=>tr`finished ${x}`,begin:x=>tr`started ${x}`,end:x=>tr`ended ${x}`,
@@ -48,6 +49,7 @@ const running={window:tr`its window is open`,service:tr`its process is running`,
   "unsure agent":tr`an agent is open, unclear for which task`,"unsure seat":tr`the controller is busy, unclear with which task`};
 // Who works right now, with which model and which effort. The controllers choose it, the page only shows it.
 const efforts={none:say("Off"),minimal:tr`Minimal`,low:tr`Low`,medium:tr`Medium`,high:tr`High`,xhigh:tr`Very high`,max:tr`Max`,ultra:tr`Max`},CREW=6;
+const model=r=>r.model?(r.usual?.includes("model")?tr`Default`+" ":"")+r.model:tr`model not reported`;
 const effort=(r,word=tr`Effort:`+" ")=>`<i class="ov-effort" data-level="${esc(r.effort||"")}"${r.usual?.includes("effort")?` title="${r.ai==="codex"?tr`Not stated at the start. This is the default of Codex on this computer`:tr`Not stated at the start. It works at the same level as its controller`}"`:""}>${word}${efforts[r.effort]||tr`not stated`}</i>`;
 const tally=c=>{
   const levels={};
@@ -77,7 +79,7 @@ const spaceOf=seat=>targets.find(t=>t.id===seat)?.parent||seat;
 // First what the helper works on, then who it is. One with several tasks opens the list.
 function helper(seat,r,time){
   const [state,word]=helpState(r),[first,...others]=r.tasks,name=r.title?toRead(r.title,seat):tr`Unnamed agent`,space=spaceOf(seat);
-  const facts=[first&&name,time(r.since,"begin"),r.ended?time(r.ended,"end"):r.sign?time(r.sign,"sign"):tr`no recorded activity`,!r.ended&&r.model&&esc(r.model),!r.ended&&r.effort&&effort(r)].filter(Boolean);
+  const facts=[first&&name,time(r.since,"begin"),r.ended?time(r.ended,"end"):r.sign?time(r.sign,"sign"):tr`no recorded activity`,!r.ended&&esc(model(r)),!r.ended&&effort(r)].filter(Boolean);
   const html=`<span class="ov-what"><b>${first?toRead(first.title,seat)+(others.length?tr`, ${others.length+1} tasks in all`:""):name}</b><small>${facts.map(f=>`<span>${f}</span>`).join("")}</small></span><i class="ov-state" data-state="${state}">${word}</i>`;
   return first?go(others.length?"tasks/"+space:`task/${space}/${first.id}`,html,"ov-helper"):`<div class="ov-helper">${html}</div>`;
 }
@@ -92,7 +94,7 @@ const span=at=>past(at).replace(/\u524d$| ago$/,"");
 function aide(seat,r){
   const [state]=helpState(r),{tasks}=r,name=r.title||tr`Unnamed agent`,fresh=seconds()-r.since<60,space=spaceOf(seat);
   const word=r.ended?past(r.ended):state==="working"?fresh?tr`just started`:tr`Busy ${span(r.since)}`:r.sign?tr`quiet ${span(r.sign)}`:tr`Quiet`;
-  const plain=text=>inChinese(text,seat)||text,more=[plain(name)+" · "+helpState(r)[1],...tasks.map(t=>plain(t.title)),[r.model,r.effort&&tr`Effort:`+" "+efforts[r.effort]].filter(Boolean).join(" · "),[after.begin(past(r.since)),r.ended?after.end(past(r.ended)):r.sign?after.sign(past(r.sign)):tr`no recorded activity`].join(tr`, `)].filter(Boolean).join("\n");
+  const plain=text=>inChinese(text,seat)||text,more=[plain(name)+" · "+helpState(r)[1],...tasks.map(t=>plain(t.title)),!r.ended&&[model(r),tr`Effort:`+" "+(efforts[r.effort]||tr`not stated`)].join(" · "),[after.begin(past(r.since)),r.ended?after.end(past(r.ended)):r.sign?after.sign(past(r.sign)):tr`no recorded activity`].join(tr`, `)].filter(Boolean).join("\n");
   const html=`<span class="aide-who"><i class="live" data-live="${state}"></i><b class="fade">${toRead(name,seat)}</b><span class="aide-state">${esc(word)}</span></span>${
     tasks.length?`<small><span class="fade">${toRead(tasks[0].title,seat)}</span>${tasks.length>1?`<span>${tr`${tasks.length} ${many(tasks.length,"task","tasks")}`}</span>`:""}</small>`:""}`;
   const start=`class="aide" data-state="${state}" title="${esc(more)}"`;
@@ -115,9 +117,10 @@ export function helpersBox(seat,icon){
 function mark(){
   const count=document.querySelector("#tasksCount"),button=document.querySelector("#tasksButton");
   // The number is the agents at work, the same as below each workspace in the left list. Two of them can share a task.
-  count.textContent=fresh()?summary.agents||"":"–";
-  button.title=fresh()?`${tr`Tasks`} · ${tr`${summary.agents} agents at work`} · ${tr`${summary.working} in progress`}`:(tr`Tasks`+" · "+tr`Cannot be read right now`);
-  button.setAttribute("aria-label",button.title);
+  const number=fresh()?summary.agents||"":"–";
+  if(count.textContent!==String(number))count.textContent=number;
+  const title=fresh()?`${tr`Tasks`} · ${tr`${summary.agents} ${many(summary.agents,"agent","agents")} at work`} · ${tr`${summary.working} in progress`}`:(tr`Tasks`+" · "+tr`Cannot be read right now`);
+  if(button.title!==title){button.title=title;button.setAttribute("aria-label",title);}
 }
 
 let turn=0,received=0;
@@ -156,7 +159,7 @@ async function refresh(){
 export function startOverview(go){
   open=go;
   document.querySelector("#tasksButton").onclick=()=>{query="";open("tasks");};
-  setInterval(()=>{mark();refresh();},PERIOD);
+  setInterval(()=>{if(!document.hidden){mark();refresh();}},PERIOD);
   document.addEventListener("visibilitychange",refresh);
   document.querySelector("#hosted").addEventListener("click",e=>{
     // The page opens after this. Then its list of workers comes to the top.
@@ -231,10 +234,10 @@ export function tasksPage(asked,icon){
     "note" in t?reason(s,t):"",`<i class="ov-state" data-state="${t.group}">${named(s,t.group)}</i>`);
   // One worker. The number leads to the task, the dot tells whether there was a sign in the last ten minutes.
   function hand(s,r,part){
-    const quiet=r.idle||r.unknown||r.sign&&seconds()-r.sign>=OLD,name=r.helper?r.name?toRead(r.name,s):tr`Unnamed agent`:esc(r.name?who(r.name):makers[r.ai]||"");
+    const quiet=r.idle||r.unknown||r.sign&&seconds()-r.sign>=OLD,name=r.helper?r.name?toRead(r.name,r.seat||s):tr`Unnamed agent`:esc(r.name?who(r.name):makers[r.ai]||"");
     const title=r.task?`${r.review?tr`Review: `:""}${r.about||r.title?toRead(r.about||r.title,s):`<i class="ov-hidden">${tr`The title seems to contain a file path, so it is hidden`}</i>`}`:
       r.several?tr`Has ${r.several} tasks, unclear which one is in progress`:r.about?toRead(r.about,s):r.helper||r.name?name:tr`No matching task on the board`;
-    const facts=[r.task&&`<b>${esc(r.task)}</b>`,(r.task||r.several||r.about||!r.name&&!r.helper)&&name,r.model&&esc((r.usual?.includes("model")?tr`Default`+" ":"")+r.model),r.since&&ago(r.since,"start"),
+    const facts=[r.task&&`<b>${esc(r.task)}</b>`,(r.task||r.several||r.about||!r.name&&!r.helper)&&name,esc(model(r)),r.since&&ago(r.since,"start"),
       r.told&&tr`known only from the task board`,r.matched&&tr`matched by the time it started`,r.idle?tr`open, idle`:r.unknown&&tr`Activity unknown`,quiet&&r.sign&&ago(r.sign,"sign"),!r.task&&!r.several&&(r.helper||r.name)&&tr`no matching task`].filter(Boolean);
     const key=[part,s,r.task,r.key].filter(Boolean).join("/"),html=`<span class="ov-face" data-state="${quiet?"quiet":"working"}">${face(r.name?.includes(":")?r.name:makers[r.ai]||"",r.task?`task/${s}/${r.task}`:key)}</span>
       <span class="ov-what"><b>${title}</b><small>${facts.map(f=>`<span>${f}</span>`).join("")}</small></span>${effort(r)}`;
@@ -278,7 +281,8 @@ export function tasksPage(asked,icon){
       <p class="ov-by">${tr`${s.total} ${many(s.total,"task","tasks")}: finished in the last 7 days, plus everything unfinished`}</p>`;
   }
   function waiting(s){
-    const permits=decisionCounts()[s.space],what=[s.questions&&tr`${s.questions} ${many(s.questions,"question","questions")}`,permits&&tr`${permits} permission ${many(permits,"request","requests")}`].filter(Boolean).join(tr`, `);
+    const permits=Object.entries(decisionCounts()).reduce((n,[id,count])=>n+(spaceOf(id)===s.space?count:0),0);
+    const questions=s.waiting??s.questions,what=[questions&&tr`${questions} ${many(questions,"question","questions")}`,permits&&tr`${permits} permission ${many(permits,"request","requests")}`].filter(Boolean).join(tr`, `);
     return what&&go("briefing/decide/"+s.space,tr`${what} waiting for you →`,"ov-waiting");
   }
   const head=(s,list)=>`<div class="ov-head"><h2>${esc(titles[s.space]||s.space)}</h2>${alive(s)}${list?"":go("tasks/"+s.space,`<span class="full">${tr`See the task list`}</span><span class="short">${tr`List`}</span> →`,"ov-open")}</div>`;
@@ -290,13 +294,13 @@ export function tasksPage(asked,icon){
     const quiet=s.counts.quiet;
     return top+note(s)+bar(s)+`<div class="ov-cols">${
       now+(quiet?`<p class="ov-rest">${tr`${quiet} more ${many(quiet,"is","are")} marked in progress. ${s.unsure?s.unsure===quiet?tr`Their agents are open, but it is unclear which task they are on`:tr`For ${s.unsure} of them an agent is open, but it is unclear which task it is on. The rest have been quiet`:tr`They have been quiet`}`}</p>`:"")}</div>${
-      part(tr`Waiting for you`,s.yours,s.calls,tr`Nothing for you to do.`)}${part(tr`Blocked`,s.stuck,s.stops,tr`None.`)}${part(tr`Finished in 24 hours`,s.today,s.finished,tr`None.`,"wide")}</div>${helpers(s.space)}`;
+      part(tr`Waiting for you`,s.yours,s.calls,tr`Nothing for you to do.`)}${part(tr`Blocked`,s.stuck,s.stops,tr`None.`)}${part(tr`Finished in the last 24 hours`,s.today,s.finished,tr`None.`,"wide")}</div>${helpers(s.space)}`;
   }
 
   const hit=(s,t)=>!query||[t.id,t.title,t.owner,who(t.owner),named(s,t.group),titles[s],t.note,alsoCalled(t.title,s,query,search),alsoCalled(t.note,t.asker||s)].join(" ").toLowerCase().includes(query.toLowerCase());
   function section(key,name,rows,extra=""){
     const id=(space||"all")+"/"+key,all=opened.has(id),shown=all?rows:rows.slice(0,FEW);
-    return {key:id,cls:"ov-group",html:`<h2 data-group="${key}">${name}<i>${rows.length}</i></h2>${extra}<div class="ov-rows">${shown.map(r=>r[1]).join("")}</div>${
+    return {key:id,cls:"ov-group",html:`<h2 data-group="${key}">${name}<i>${rows.length}</i></h2>${extra}<div class="ov-rows">${shown.map(([,render])=>render()).join("")}</div>${
       rows.length>FEW?`<button type="button" class="ov-more" data-open="${id}">${all?tr`Show only the first ${FEW}`:tr`Show ${rows.length-FEW} more`}</button>`:""}`};
   }
   function drawList(){
@@ -314,19 +318,19 @@ export function tasksPage(asked,icon){
       }
       if(data.failed)parts.push({key:name+"/failed",cls:"ov-group",html:`<p class="gold">${tr`${esc(titles[name]||name)} cannot be read right now. This is the list from ${ago(data.at)}.`}</p>`});
       if(data.problem&&(!space||query||!s?.problem))parts.push({key:name+"/problem",cls:"ov-group",html:`<p class="gold">${tr`${esc(titles[name]||name)}: ${esc(say(data.problem))}`}</p>`});
-      for(const t of data.tasks||[])if(hit(name,t))rows[inGroup(t)].push([t,task(name,t,"list",space?"":name)]);
-      for(const i of data.items||[])if(!query||(i.title+(i.note||"")+alsoCalled(i.title,"host",query,search)).toLowerCase().includes(query.toLowerCase()))(i.kind==="mark"?marks:reports).push([i,item(i,"list")]);
+      for(const t of data.tasks||[])if(hit(name,t))rows[inGroup(t)].push([t,()=>task(name,t,"list",space?"":name)]);
+      for(const i of data.items||[])if(!query||(i.title+(i.note||"")+alsoCalled(i.title,"host",query,search)).toLowerCase().includes(query.toLowerCase()))(i.kind==="mark"?marks:reports).push([i,()=>item(i,"list")]);
     }
     const ready=spaces.every(name=>lists[name]?.stamp&&!lists[name].problem&&!lists[name].failed),found=[...Object.values(rows),reports,marks].some(g=>g.length);
     for(const [key,name] of groups){
       const group=rows[key];
       if(key==="working"&&crewed)continue;
       if(!space)group.sort(([a],[b])=>(a.group==="paused")-(b.group==="paused")||b.at-a.at);
-      if(group.length)parts.push(section(key,space==="host"&&ownGroups[key]||name,group,key==="quiet"?`<p class="ov-by">${tr`${space==="host"?tr`The controller marked these as in progress but has not updated them for 10 minutes`:tr`The board says in progress, but the agents in charge have left no trace for 10 minutes`}, and nothing shows who is on it. They may be busy, or they may have stopped.`}</p>`:["done","dropped"].includes(key)?`<p class="ov-by">${tr`Last 7 days`}</p>`:""));
-      else if(key==="working"&&!query&&lists[space]?.tasks)parts.push({key:space+"/working",cls:"ov-group",html:`<h2>${tr`In progress`}</h2><p class="ov-none">${tr`No tasks in progress.`}</p>`});
+      if(group.length)parts.push(section(key,space==="host"&&ownGroups[key]||name,group,key==="quiet"?`<p class="ov-by">${tr`${space==="host"?tr`The controller marked these as in progress but has not updated them for 10 minutes`:tr`The board says in progress, but the helpers have logged nothing for 10 minutes`}, and nothing shows who is on it. They may be busy, or they may have stopped.`}</p>`:["done","dropped"].includes(key)?`<p class="ov-by">${tr`Last 7 days`}</p>`:""));
+      else if(key==="working"&&!query&&lists[space]?.tasks)parts.push({key:space+"/working",cls:"ov-group",html:`<h2>${tr`In progress`}</h2><p class="ov-none">${tr`No known tasks in progress.`}</p>`});
     }
-    if(reports.length)parts.push(section("reports",tr`Reports of the last 7 days`,reports));
-    if(marks.length)parts.push(section("marks",tr`Marked by the controller`,marks));
+    if(reports.length)parts.push(section("reports",reports.length<30?tr`Reports of the last 7 days`:tr`Reports from the last 7 days (up to 30)`,reports));
+    if(marks.length)parts.push(section("marks",marks.length<30?tr`Marked by the controller`:tr`Controller marks from the last 7 days (up to 30)`,marks));
     if(query&&ready&&!found)parts.push({key:"none",cls:"ov-group",html:`<p class="empty">${tr`Nothing found for “${esc(query)}”. ${space?tr`Only ${esc(titles[space])} was searched. `:""}Tasks finished earlier are not here. The search in the sidebar can find them.`}</p>`});
     return parts;
   }
@@ -338,10 +342,17 @@ export function tasksPage(asked,icon){
     patch(body,parts);
   }
   const current=page={root,draw,wanted:()=>space?[space]:query?[...boards(),"host"]:[]};
-  find.oninput=()=>{
+  let searching=false;
+  find.oninput=async()=>{
     query=find.value.trim();search={};draw();
+    // One read covers all keystrokes until it answers. Draw uses the latest query.
+    if(searching)return;
     const missing=current.wanted().filter(s=>!lists[s]?.stamp);
-    if(missing.length)Promise.all(missing.map(list)).then(()=>{if(root.isConnected)draw();});
+    if(!missing.length)return;
+    searching=true;
+    try{await Promise.all(missing.map(list));}
+    finally{searching=false;}
+    if(root.isConnected)draw();
   };
   root.addEventListener("click",e=>{
     // Marking text on a card is not a tap on it.

@@ -86,23 +86,28 @@ def ident_for(folder, taken):
     raise Problem(409, "Please try another folder name.")
 
 
+def check_new_folder(folder):
+    if device := WINDOWS.fullmatch(folder):
+        raise Problem(400, f"Windows keeps the name “{device[1]}” for itself, so no folder can have it. Please add a word, such as {device[1]}-project.")
+    require(not folder.endswith("."), "The name of a folder cannot end in a dot. Please leave out the last dot.")
+    require(NEW_FOLDER.fullmatch(folder), "A new folder starts with a letter and has only letters, digits, - and _, at most 24.")
+    require(allowed(folder), refused(folder))
+
+
 def submit(store, cfg, actor, body, asked=None):
     """Keep the owner's request and put one message about it into the host controller's queue. `asked`: they asked
     for it in the chat already, so no message is written in their name."""
     require(set(body)-{"said"} == {"title", "folder", "fresh", "purpose", "model", "effort"} and type(body["fresh"]) is bool)
     said = string(body.get("said", ""), 4000)  # The purpose before the page put it into English.
-    title, purpose = string(body["title"], 200, True).strip(), string(body["purpose"], 4000, True).strip()
+    title, purpose = string(body["title"], 200, True).strip(), string(body["purpose"], 4000, True).replace("\r\n", "\n").strip()
     folder, fresh = string(body["folder"], 200, True), body["fresh"]
     require(title_name(title), "Write the name in one line, at most 16 characters, without quotation marks or symbols like < > &.")
     require(title.casefold() not in {t.title.casefold() for t in TARGETS.values()}, "There is already a workspace with this name. Please choose another.")
     require(all(c.isprintable() or c in "\n\t" for c in purpose), "The description contains characters that cannot be saved.")
-    require(body["model"] in engines.MODELS and body["effort"] in engines.EFFORTS, "Please choose the model and reasoning effort again.")
+    require(isinstance(body["model"], str) and body["model"] in engines.MODELS and body["effort"] in engines.EFFORTS,
+            "Please choose the model and reasoning effort again.")
     if fresh:
-        if device := WINDOWS.fullmatch(folder):
-            raise Problem(400, f"Windows keeps the name “{device[1]}” for itself, so no folder can have it. Please add a word, such as {device[1]}-project.")
-        require(not folder.endswith("."), "The name of a folder cannot end in a dot. Please leave out the last dot.")
-        require(NEW_FOLDER.fullmatch(folder), "A new folder starts with a letter and has only letters, digits, - and _, at most 24.")
-        require(allowed(folder), refused(folder))
+        check_new_folder(folder)
     now = time.time()
     with store.db(True) as db:
         # The form says that only Claude reads the purpose. A request from the chat was read there already.
@@ -127,9 +132,13 @@ def submit(store, cfg, actor, body, asked=None):
         colour = min(range(len(COLOURS)), key=lambda i: (used.count(i), i))
         db.execute("""INSERT INTO projects(id,title,folder,fresh,made,purpose,model,effort,colour,state,note,at,actor,changed)
                       VALUES(?,?,?,?,0,?,?,?,?,'submitted','',?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,
-                      fresh=excluded.fresh,purpose=excluded.purpose,model=excluded.model,effort=excluded.effort,
+                      fresh=excluded.fresh,made=0,purpose=excluded.purpose,model=excluded.model,effort=excluded.effort,
                       colour=excluded.colour,state='submitted',note='',at=excluded.at,actor=excluded.actor,changed=excluded.changed""",
                    (ident, title, folder, int(fresh), purpose, body["model"], body["effort"], colour, now, actor, now))
+        # A new request replaces an old choice once. Retries keep later edits even if the clock went back.
+        if old and ident not in RESERVED:
+            db.execute("UPDATE seat_engines SET model=?,effort=?,at=?,actor='project' WHERE space=?",
+                       (body["model"], body["effort"], now, ident))
         if asked:
             return {"id": ident}
         db.execute("INSERT INTO seat_messages(seat,role,text,at,said,final) VALUES('host','owner',?,?,?,1)", (
@@ -205,6 +214,21 @@ def find(store, ident):
     return dict(row)
 
 
+def begin(store, ident):
+    """Claim the current request and its title together, before a second tab can submit."""
+    with store.db(True) as db:
+        row = find(store, ident)
+        if row["state"] != "open":
+            titles = {r["title"].casefold() for r in db.execute(
+                "SELECT title FROM projects WHERE id!=? AND state!='closed'", (ident,))}
+            titles.update(t.title.casefold() for t in TARGETS.values() if t.id != ident)
+            require(row["title"].casefold() not in titles, "There is already a workspace with this name. Please choose another.")
+            now = time.time()
+            db.execute("UPDATE projects SET state='opening',note='',opened=?,changed=? WHERE id=?",
+                       (row["opened"] or now, now, ident))
+        return row
+
+
 def mark(store, ident, **fields):
     fields["changed"] = time.time()
     with store.db(True) as db:
@@ -240,6 +264,8 @@ def put(path, text):
     try:
         with os.fdopen(fd, "w") as out:
             out.write(text)
+            out.flush()
+            os.fsync(out.fileno())
         os.chmod(draft, 0o644)
         machine.place(draft, path)
         return True
@@ -272,9 +298,10 @@ def prepare(store, cfg, row, say):
     ident = row["id"]
     require(ident in TARGETS, "The entry is not valid. Nothing was changed. Please submit again on the page.")
     if not os.path.lexists(path):
-        require(row["fresh"], f"The folder {at(cfg, row['folder'])} is gone. Nothing was changed.")
-        mark(store, ident, made=1)
+        require(row["fresh"] and not row["made"], f"The folder {at(cfg, row['folder'])} is gone. Nothing was changed.")
         path.mkdir(mode=0o755)
+        # Only a successful mkdir belongs to this request.
+        mark(store, ident, made=1)
         say(f"Created the folder {at(cfg, row['folder'])}")
     else:
         require(not row["fresh"] or row["made"], f"Someone created {at(cfg, row['folder'])} after you submitted. It was not touched. Choose it as an "
@@ -298,7 +325,7 @@ def prepare(store, cfg, row, say):
             spoke = db.execute("SELECT 1 FROM seat_messages WHERE seat=? AND (delivered IS NOT NULL OR role='agent') LIMIT 1", (ident,)).fetchone()
         if not spoke:
             # A quiet start may have left an empty session file with no conversation in it, see Desk.session().
-            pin.write_text(str(uuid.uuid4()))
+            desk.put(pin, str(uuid.uuid4()))
     first = (BRIEFS/"project.md").read_text().format(
         title=row["title"], folder=path, date=datetime.fromtimestamp(row["at"], timezone.utc).date(),
         start=f"The folder is new and empty except for `{base.name}/`." if all(p == base for p in path.iterdir()) else
@@ -306,15 +333,15 @@ def prepare(store, cfg, row, say):
         words=quoted(row["purpose"]), brand=names.BRAND, language=names.LANGUAGE, board=collaboration.BOARD, about=f"{base.name}/BOARD.md")
     note = pin.with_name("first.md")
     if not known(ident, path) and (not note.exists() or note.read_text() != first):
-        note.write_text(first)
+        desk.put(note, first)
         say("Wrote the first message to the new controller")
     if not pin.exists():
         put(pin, str(uuid.uuid4()))
         machine.owner_only(pin)
         say("Registered a new session id")
     with store.db() as db:
-        saved = db.execute("SELECT at FROM seat_engines WHERE space=?", (ident,)).fetchone()
-    if not saved or saved["at"] < row["at"]:
+        saved = db.execute("SELECT 1 FROM seat_engines WHERE space=?", (ident,)).fetchone()
+    if not saved:
         engines.save(store, "project", ident, row["model"], row["effort"])
         say(f"Set the model to {engines.MODELS[row['model']]} · {row['effort']}")
     return path
@@ -345,7 +372,7 @@ def start(ident, say, run):
     require(run("enable", "--now", unit(ident)) == 0,
             f"The service {unit(ident)} did not start. See why with systemctl --user status." if machine.SYSTEMD else
             f"The service {unit(ident)} did not start. The reason: {names.reason(unit(ident))}")
-    say(f"Started, and set to start with the computer: {unit(ident)}")
+    say(f"Started and set to run when you sign in: {unit(ident)}")
 
 
 def waits(ident):
@@ -358,9 +385,8 @@ def waits(ident):
 def furnish(store, cfg, ident):
     """A new project without its service, for a computer where the owner starts the chats by hand."""
     with alone():
-        row = find(store, ident)
+        row = begin(store, ident)
         if row["state"] != "open":
-            mark(store, ident, state="opening", note="", opened=row["opened"] or time.time())
             try:
                 prepare(store, cfg, row, lambda text: None)
                 waits(ident)
@@ -438,10 +464,8 @@ def open_project(store, cfg, ident, say=print, run=None, patience=300, poll=2, q
     """`quiet`: the new controller waits for the owner's first message instead of answering now."""
     run = run or systemctl
     with alone():
-        row = find(store, ident)
+        row = begin(store, ident)
         was, launched = row["state"], False
-        if was != "open":
-            mark(store, ident, state="opening", note="", opened=row["opened"] or time.time())
         try:
             path = prepare(store, cfg, row, say)
             if quiet:
@@ -500,7 +524,11 @@ def close_project(store, ident, say=print, run=None):
                 say(f"Stopped, and no longer starts with the computer: {unit(ident)}")
             else:
                 require(not seat.alive(ident), f"The chat of {row['title']} is still running. Stop its controller.desk process first, then run close again.")
-        mark(store, ident, state="closed", note="")
+        # A failed attempt can be resubmitted from the page while its service stops.
+        with store.db(True) as db:
+            changed = db.execute("UPDATE projects SET state='closed',note='',changed=? WHERE id=? AND state=?",
+                                 (time.time(), ident, row["state"]))
+            require(changed.rowcount, "The request changed while closing. The new request is still on the list.")
         say(f"“{row['title']}” is hidden from the page. The folder {row['folder']}, the task board and the chat are still there. Run open to go on with it")
 
 

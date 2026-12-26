@@ -21,7 +21,7 @@ LIMITS = {"active": 12, "blocked": 6, "review": 2, "done": 1}
 
 
 def plain(value, size=80, strip_id=True):
-    if not isinstance(value, str):
+    if not isinstance(value, str) or not value:
         return ""
     line = value[:1000].strip().split("\n", 1)[0]
     line = re.sub(r"\[([^\]\n]+)\]\([^()\n]+\)", r"\1", line)
@@ -36,30 +36,42 @@ def handle(value):
     return value if isinstance(value, str) and HANDLE.fullmatch(value) and not PRIVATE.search(value) else ""
 
 
-def project_work(board, manager, now):
-    rows = board["tasks"]
+def task_rows(board):
+    rows = board.get("tasks") if isinstance(board, dict) else None
     if not isinstance(rows, list):
         raise ValueError("invalid task board")
+    if rows and not any(isinstance(t, dict) and isinstance(t.get("id"), str) and t["id"].strip() for t in rows):
+        raise ValueError("invalid task board")
+    return rows
+
+
+def project_work(board, manager, now):
     grouped = {state: [] for state in LIMITS}
     report = None
-    for row in rows:
-        if not isinstance(row, dict):
-            raise ValueError("invalid work order")
+    skipped = 0
+    for row in task_rows(board):
+        if not isinstance(row, dict) or not handle(row.get("id")):
+            skipped += 1
+            continue
         at = timestamp(row.get("updatedAt"))
         if not at or at > now+30:
+            skipped += 1
             continue
-        if row.get("id") == manager:
+        if row["id"] == manager:
             report = {"at":at, "summary":plain(row.get("summary")), "next":plain(row.get("next"))}
             continue
         state = row.get("state")
+        if not isinstance(state, str):
+            skipped += 1
+            continue
         if state in grouped and row.get("role") != "management" and row.get("owner") != "studio:inbox":
             grouped[state].append((at, row))
-    result = {"report":report, "counts":{}}
+    result = {"report":report, "counts":{}, "skipped":skipped}
     for state, items in grouped.items():
         result["counts"][state] = len(items)
         result[state] = []
         for at, row in sorted(items, key=lambda item:item[0], reverse=True)[:LIMITS[state]]:
-            result[state].append({"at":at, "id":handle(row.get("id")), "owner":handle(row.get("owner")),
+            result[state].append({"at":at, "id":row["id"], "owner":handle(row.get("owner")),
                                   "title":plain(row.get("title")), "summary":plain(row.get("summary")),
                                   "next":plain(row.get("next")) if state != "done" else ""})
     return result

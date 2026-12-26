@@ -1,5 +1,6 @@
+import {syncClock} from "./clock.js";
 import {english,say,tr} from "./lang.js";
-import {stream} from "./lane.js";
+import * as lane from "./lane.js";
 import {api} from "./ui.js";
 import {agentFor,linkFor,observeSession,paintSessions,standingIn} from "./rules.js";
 import {timeline} from "./timeline.js";
@@ -112,7 +113,7 @@ document.addEventListener("workstatus",presence);
 const app=()=>agentFor(target)==="Claude"?tr`the Claude app`:tr`the Codex app`;
 // Status arrives after this panel is built. Only the old Codex controller lacks a send log.
 const offline=()=>knows()?tr`No reply, so it is unclear whether it arrived. Just send again. It will not arrive twice.`:tr`Could not confirm that it was sent. Please check in ${app()}, so it is not sent twice.`;
-const earlier=$("#earlier"), small=thumbs(log,bring,(file,label)=>attachment(file,()=>openFile(file,[{file,label}]),label)), feed=timeline(log,earlier,openFile,by=>writer(by,name,duty.offered()),small,target,!agent);
+const earlier=$("#earlier"), small=thumbs(log,bring,(file,label)=>attachment(file,()=>openFile(file,[{file,label}]),label)), feed=timeline(log,earlier,openFile,by=>writer(by,name,duty.offered()),small,target);
 // Another controller has other models and another state, so the page asks for all of it again.
 const duty=dutyLine(target,$("form"),hint,()=>{models={};disconnect();check();},()=>feed.rename());
 let stand=false;
@@ -211,7 +212,7 @@ function controls(){
   send.title=busy?tr`Add to the task in progress`:tr`Send message`;
   model.disabled=sending || !ready && !standing || !Object.keys(models).length;
   effort.disabled=model.disabled || !model.value || effort.options.length<2;
-  mic.disabled=sending || (!voice.current() && (!ticket || stale));
+  mic.disabled=sending || (!voice.current() && (queued || !ticket || stale));
   $("#check").disabled=sending || checking;
   // The draft stays editable while speaking. The owner's own edits win.
   text.readOnly=sending;
@@ -249,11 +250,11 @@ async function choose(){
   const picked=[model.value,effort.value||currentEffort];
   model.disabled=effort.disabled=true;
   try{
-    const saved=await api("engine","POST",{space:target,model:picked[0],effort:picked[1]});
+    const saved=await api("engine","POST",{space:target,model:picked[0],effort:picked[1],seen:currentModel+"/"+currentEffort});
     current({...saved,standing:true});
     settings();
     hint(tr`Changed to ${models[saved.model].label}`+" · "+tr`${levels[saved.effort]}.${saved.waiting?tr` It switches once the current work is done, and the chat is kept.`:""}`);
-  }catch(err){hint(err.message);settings();}
+  }catch(err){hint(err.message);settings();if(err.status===409)check();}
   controls();
 }
 // One line over the conversation: while work goes on, or when the connection has not come back by itself for a while.
@@ -291,7 +292,7 @@ function state(given, turn){
   resume();
 }
 function post(action,data,signal){
-  return (action==="watch"?stream:fetch)("/controller/"+action,{method:"POST",mode:"same-origin",referrerPolicy:"same-origin",
+  return (action==="watch"?lane.stream:fetch)("/controller/"+action,{method:"POST",mode:"same-origin",referrerPolicy:"same-origin",
     redirect:"error",cache:"no-store",signal,...(action==="watch"&&{near:()=>panel.isConnected}),
     headers:{"X-Hub":"1","Content-Type":"application/json"},body:JSON.stringify({...data,target})});
 }
@@ -318,19 +319,40 @@ function disconnect(){
   fetching=null;
   decisionsForChat.reset();
 }
+function showLatest(data){
+  unsettled.clear();
+  for(const t of data.turns)for(const m of t.messages)track(t.id,m);
+  feed.page(data);
+  hydrated=true;
+}
 async function watch(){
   if(!visible() || observer || !ticket || stale)return;
   if(sending){recheck=true;return;}
   const active=observer=new AbortController();
   background=lazy && !panel.isConnected && !hydrated;
   if(!background){fetching?.abort();fetching=null;}
-  let delay=500;
+  let delay=500,quiet=true;
+  // Some proxies hold a stream until it ends. A finite history page can still get through.
+  const blocked=lazy && !background && setTimeout(async()=>{
+    if(active!==observer || !panel.isConnected || !ticket)return;
+    $("#presence").textContent=tr`Sync dropped. Reconnecting…`;
+    $("#presence").dataset.state="offline";
+    admit();
+    try{
+      const page=await post("history",{ticket,cursor:""},active.signal);
+      if(page.ok)for await(const data of events(page)){
+        if(!quiet || active!==observer)return;
+        if(data.turns)showLatest(data);
+      }
+    }catch{/* The watch has its own timeout and retry. */}
+  },15000);
   try{
-    const since=!background && hydrated?cursor():"";
+    const since=!background && hydrated && !feed.crowded?cursor():"";
     const res=await post("watch",lazy?{ticket,mode:background?"background":"visible",...(since?{since}:{})}:{ticket},active.signal);
     if(!res.ok)throw new Error(say((await res.json()).error) || tr`Could not sync`);
     for await(const data of events(res)){
       if(active!==observer)return;
+      if(quiet){quiet=false;clearTimeout(blocked);}
       if(data.error)throw new Error(say(data.error));
       decisionsForChat.update(data);
       if(data.state || data.syncedAt || data.contextStats || data.duty)observeSession(target,data);
@@ -340,11 +362,7 @@ async function watch(){
       if(data.state)state(data.state,data.activeTurn);
       if(data.notice)hint(say(data.notice));
       if(data.turns || data.background){
-        if(data.turns){
-          unsettled.clear();
-          for(const t of data.turns)for(const m of t.messages)track(t.id,m);
-          feed.page(data);hydrated=true;
-        }
+        if(data.turns)showLatest(data);
         if(data.background && panel.isConnected)loadLatest();
         welcomeText.textContent=agent?about||tr`Just type or speak.`:agentFor(target)==="Claude"?tr`Type or speak to give ${name} work.`:tr`Chats from the desktop app and the web both show up here.`;
         if(!data.standing){
@@ -359,7 +377,7 @@ async function watch(){
         feed.live(data);
       }
       if(data.catchup?.length && data.activeTurn){
-        for(const message of data.catchup)feed.live({turn:data.activeTurn,message});
+        feed.live({turn:data.activeTurn,messages:data.catchup});
       }
       if((data.turn && !data.delta) || data.turns || data.catchup?.length)$("#latest").hidden=feed.nearEnd();
     }
@@ -368,6 +386,8 @@ async function watch(){
     delay=5000;
     state(err.name==="Error" && err.message?err.message:tr`Sync dropped. Reconnecting…`);
   }finally{
+    clearTimeout(blocked);
+    active.abort();  // A local error can end this loop while the lane keeps sending.
     if(active===observer){
       observer=null;
       decisionsForChat.reset();
@@ -375,6 +395,7 @@ async function watch(){
     }
   }
 }
+let backoff=0;
 function check(){
   if(checking || !visible() && !voice.current() || stale)return;
   if(sending){recheck=true;return;}
@@ -382,10 +403,17 @@ function check(){
   clearTimeout(timer);
   checking=true;
   if(!ticket)broken||=setTimeout(admit,PATIENCE);
+  else if(!observer && hydrated){
+    // After sleep the old words stay in view while we check the connection.
+    $("#presence").textContent=tr`Connecting to ${name}…`;
+    $("#presence").dataset.state="offline";
+    head.hidden=false;
+  }
   controls();
   checked=status();
 }
 function replaced(){
+  forgo();  // A new session needs a fresh send. Keep the draft and let the page reload.
   stale=true;
   ticket="";
   gone=false;
@@ -408,12 +436,19 @@ async function renew(){
   }catch{/* The next try asks again. */}
 }
 async function status(){
+  let release,refused=false;
   try{
-    const res=await post("status",lazy && binding && Object.keys(models).length?{renew:true}:{},AbortSignal.timeout?.(15000)), data=await res.json();
+    const request=post("status",lazy && binding && Object.keys(models).length?{renew:true}:{},AbortSignal.timeout?.(15000));
+    if(!observer && !backoff && visible())release=lane.prepare?.();
+    const res=await request;
+    syncClock(res);
+    if(stale)return;
+    refused=res.status===401 || res.status===403;
+    if(refused){disconnect();resetFeed();}
+    const data=await res.json();
     if(stale)return;
     duty(data.duty);
     if(!res.ok){
-      if(res.status===403)resetFeed();
       if(data.duty){observeSession(target,{...(data.duty.offered&&data.duty.name?{agent:data.duty.name}:{}),duty:data.duty});identify();}
       throw new Error(say(data.error)||tr`${name} is not connected`);
     }
@@ -441,6 +476,7 @@ async function status(){
     else if(chosen)hint(tr`The model you chose is no longer available. Please check the current settings.`);
     if(!standing)updateLevels(effort.value);
     ticket=data.ticket;
+    backoff=0;
     gone=false;
     presence();
     state(data.state,data.activeTurn);
@@ -449,18 +485,21 @@ async function status(){
     disconnect();
     // A recording goes on by itself and asks for a new ticket until the server is back.
     ticket="";
-    gone=err.name!=="Error";  // Otherwise the server itself said no.
+    gone=!refused && err.name!=="Error";
+    backoff=refused?60000:gone?Math.min(30000,backoff*2||3000):3000;
     state(err.name==="Error"?err.message:tr`Could not connect. Please try again later`);
   }finally{
+    release?.();
     checking=false;
     controls();
     resume();
-    if(!stale && visible())timer=setTimeout(check,ticket?120000:3000);
+    if(!stale && visible())timer=setTimeout(check,ticket?120000:backoff||3000);
   }
 }
+const HISTORY_WAIT=30000;
 async function loadLatest(){
   if(!background || !ticket || stale || fetching || hydrated)return;
-  const active=fetching=new AbortController();
+  const active=fetching=new AbortController(),limit=setTimeout(()=>active.abort(),HISTORY_WAIT);
   try{
     const res=await post("history",{ticket,cursor:""},active.signal);
     if(active!==fetching)return;
@@ -468,17 +507,14 @@ async function loadLatest(){
     for await(const data of events(res)){
       if(active!==fetching)return;
       if(data.error)throw new Error();
-      if(data.turns && !stale && background && !hydrated){
-        unsettled.clear();
-        for(const t of data.turns)for(const m of t.messages)track(t.id,m);
-        feed.page(data);
-        hydrated=true;
-      }
+      if(data.turns && !stale && background && !hydrated)showLatest(data);
     }
+    if(!hydrated)throw new Error();  // The stream can end before the first page.
   }catch{
     if(active!==fetching)return;
-    hint(tr`The history did not load. It will try again by itself.`,true);setTimeout(loadLatest,5000);
-  }finally{if(active===fetching)fetching=null;}
+    hint(tr`The history did not load. It will try again by itself.`,true);
+    setTimeout(()=>{if(visible()&&panel.isConnected)loadLatest();},5000);
+  }finally{clearTimeout(limit);if(active===fetching)fetching=null;}
   if(hydrated && background && !stale && (high || standing || ai)){
     background=false;
     if(observer){const old=observer;observer=null;old.abort();}
@@ -489,7 +525,7 @@ earlier.onclick=async()=>{
   earlier.disabled=true;
   const cursor=earlier.dataset.cursor;
   try{
-    const res=await post("history",{ticket,cursor});
+    const res=await post("history",{ticket,cursor},AbortSignal.timeout?.(HISTORY_WAIT));
     if(cursor!==earlier.dataset.cursor)return;
     // The Hub has restarted, for example. The same button would never work again, and the answer says what does.
     if(res.status===409)return hint(say((await res.json()).error));
@@ -517,7 +553,8 @@ async function* deliver(body){
   const size=JSON.stringify(body).length;
   let tried=false;
   for(const pause of [500,2000,0]){
-    const hung=new AbortController(),clock=setTimeout(()=>hung.abort(),SILENT+size/SLOWEST);
+    const hung=new AbortController(),limit=SILENT+size/SLOWEST;
+    let clock=setTimeout(()=>hung.abort(),limit);
     try{
       const res=await post("send",{...body,request:number},hung.signal);
       if(res.status===423&&pause){
@@ -535,7 +572,9 @@ async function* deliver(body){
       let heard=false;
       for await(const data of events(res)){
         clearTimeout(clock);
+        // A restart can cut the stream after a heartbeat or even after acceptance, before EOF.
         if(data.accepted || data.already)number="";
+        if(number || canSteer)clock=setTimeout(()=>hung.abort(),limit);
         heard||=data.accepted||!!data.error;
         yield data;
       }
@@ -553,16 +592,9 @@ async function* deliver(body){
 // A message that did not get out waits here for the network, as long as the page is open and nobody changes it. It then goes the usual
 // way with the number it has, so it cannot arrive twice. `tries`: how often it went out by itself. `sent`: an earlier try may have arrived.
 const TRIES=3;
-const written=()=>JSON.stringify([prompts.unturned(text.value,own.kept.pairs),images.list().map(f=>f.name+"/"+f.size).sort(),images.look()]);
+const written=(speaking=false)=>JSON.stringify([speaking?null:prompts.unturned(text.value,own.kept.pairs),images.list().map(f=>f.name+"/"+f.size).sort(),images.look()]);
 // The seat keeps its log when Codex stands in for Claude.
 const knows=()=>standing||!!ai||agentFor(target)==="Claude";
-function hold(tries,sent=false){
-  if(tries>=TRIES || sent && !knows()){hint(sent?offline():tr`Not connected, so this has not been sent. Press send again once it is back.`);return;}
-  later={mark:written(),tries,sent};
-  hint("");
-  $(".chat-wait").textContent=sent?tr`No reply, so it is unclear whether it arrived. It tries again by itself once you are back online, and never arrives twice.`:tr`No network, so this has not been sent. It goes out by itself once you are back online.`;
-  $(".chat-back").hidden=false;
-}
 function forgo(){
   later=null;
   $(".chat-wait").textContent="";
@@ -575,26 +607,46 @@ $(".chat-back").onclick=()=>{
 };
 function resume(){
   if(!later || sending || checking || gone || !ticket || !visible() || voice.current() || send.disabled)return;
-  const {tries,sent}=later;
-  // Another AI may be on duty by now.
-  if(sent && !knows()){forgo();hint(offline());return;}
+  const {tries,sent,expectedTurn}=later;
+  // Codex would take it into the task that runs now, or twice. A seat puts it into its log in order, and only once.
+  if(!knows() && (sent || expectedTurn!==activeTurn)){
+    forgo();
+    hint(sent?offline():tr`The task has changed, so the message was not sent. Please check the draft.`);
+    return;
+  }
   submit(null,tries+1);
 }
 async function submit(e,tries=0){
   e?.preventDefault();
   if(send.disabled)return;
   forgo();
-  if(gone && !stale && !voice.current()){hold(0);check();return;}
   // Bind the click to the task the owner saw, even while finalizing speech.
   const expectedTurn=activeTurn;
+  function hold(tries,sent=false){
+    if(tries>=TRIES || sent && !knows()){hint(sent?offline():tr`Not connected, so this has not been sent. Press send again once it is back.`);return;}
+    later={mark:written(),tries,sent,expectedTurn};
+    hint("");
+    $(".chat-wait").textContent=sent?tr`No reply, so it is unclear whether it arrived. It tries again by itself once you are back online, and never arrives twice.`:tr`No network, so this has not been sent. It goes out by itself once you are back online.`;
+    $(".chat-back").hidden=false;
+  }
+  if(gone && !stale && !voice.current()){hold(0);check();return;}
   // The files of a stored draft may still be on their way into the tray. The message never leaves without them.
   if(checking || images.pending()){
+    const speaking=voice.current(),draft=written(speaking);
+    // Restored placeholders can become files. A file already picked must stay the same object.
+    const picked=images.list().filter(f=>f instanceof File);
     queued=true;
     controls();
     hint(tr`Checking the connection, then sending…`);
     await checked;
     const refused=ticket && !stale && await images.settled();
     queued=false;
+    const replaced=picked.some(file=>!images.list().includes(file));
+    if(!refused && (replaced || speaking!==voice.current() || draft!==written(speaking))){
+      hint(tr`Not sent. It is still in the field.`);
+      controls();
+      return;
+    }
     if(refused || images.undecided()){controls();return;}  // The picker has said why.
   }
   const complete=()=>{
@@ -613,16 +665,21 @@ async function submit(e,tries=0){
     }
     if(!ticket&&!stale&&gone){hold(tries);return;}
     if(!ticket&&!stale){hint(tr`Not connected, so this has not been sent. Press send again once it is back.`);return;}
-    if(!visible() || !ticket || stale || expectedTurn!==activeTurn || (!expectedTurn && !ready)){
+    const changed=()=>!visible() || !ticket || stale || expectedTurn!==activeTurn || (!expectedTurn && !ready);
+    if(changed()){
       hint(tr`The task has changed, so the message was not sent. Please check the draft.`);
       return;
     }
     const whole=()=>[own.words().trim(),...images.references()].filter(Boolean).join("\n");
     // Before the translation, which may write such a line in another way.
-    if(whole() && !images.has() && onlyNames(whole())){hint(tr`You have not said anything about it yet. Write or say something, then send.`);text.focus();return;}
+    if(whole() && !images.has() && onlyNames(whole())){
+      hint(tr`You have not said anything about it yet. Write or say something, then send.`);
+      if(document.activeElement===send || document.activeElement===document.body)text.focus();
+      return;
+    }
     try{await own.ready();}catch(err){if(err.away)hold(tries);else hint(err.message);return;}
     if(tries && !visible()){hold(tries-1);return;}
-    if(!visible() || !ticket || stale){hint(tr`The task has changed, so the message was not sent. Please check the draft.`);return;}
+    if(changed()){hint(tr`The task has changed, so the message was not sent. Please check the draft.`);return;}
     const said=own.said(),message=whole();
     if(message.length>text.maxLength){hint(tr`Too long with the picture notes. Please shorten the draft.`);return;}
     if(!message && !images.has())return;
@@ -710,7 +767,7 @@ window.addEventListener("offline",()=>{
   admit();
   timer=setTimeout(check,3000);
 });
-window.addEventListener("online",()=>{clearTimeout(retry);check();});
+window.addEventListener("online",()=>{backoff=0;clearTimeout(retry);check();});
 window.addEventListener("pageshow",e=>{if(e.persisted)check();});
 unsent=chatDraft("chat/"+target,text,{images,number:{get:()=>number,set:value=>{number=value;}}});
 const blocksReload=allowSaved=>images.has()&&(!allowSaved||!images.canReload()||!unsent.filesKept());

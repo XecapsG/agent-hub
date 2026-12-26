@@ -330,7 +330,7 @@ class Life(unittest.TestCase):
         project = ["star-game", "", "", ""]
         setup = self.run_hub("-c", PERSON, "\n".join(["", "Ada", "", "", "", "", *project, "", "", ""])+"\n")
         self.assertEqual(setup.returncode, 0, setup.stdout+setup.stderr+self.everything())
-        self.assertIn("after each sign-in to Windows", setup.stdout)
+        self.assertIn("when you sign in to Windows", setup.stdout)
         self.assertIn("runas", setup.stdout)
         settings = json.loads((self.hub/"config/hub.json").read_text())
         self.assertEqual((settings["owners"], settings["project_root"], settings["slug"]), (["Ada"], str(self.home), self.slug))

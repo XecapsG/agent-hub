@@ -138,9 +138,20 @@ def pictures():
     return index
 
 
-class Server(machine.Loopback, ThreadingHTTPServer):
-    def __init__(self, port, stage, run, address="", owners=(), language="en"):
+class Site:
+    """The handler also serves in-memory requests while recording, without a socket."""
+    def __init__(self, port, stage, run, address, owners, language):
         self.address, self.owners, self.language = address, owners, language
         self.store, self.cfg, self.stage, self.run, self.pictures = stage.store, stage.cfg, stage, run, pictures()
         known(self.store, clock.now())
-        super().__init__(("127.0.0.1", port), Handler)
+        self.server_port = port
+        self.server_address = ("127.0.0.1", port)
+
+
+class Server(Site, machine.Loopback, ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 512  # One page asks for more than twenty files at once.
+
+    def __init__(self, port, stage, run, address="", owners=(), language="en"):
+        super().__init__(port, stage, run, address, owners, language)
+        ThreadingHTTPServer.__init__(self, self.server_address, Handler)

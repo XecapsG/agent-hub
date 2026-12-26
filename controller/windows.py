@@ -238,12 +238,19 @@ def standby(client, project, role, *, workspace_only=False, folder=None, size=No
         raise NotStarted("a restricted worker needs a folder of its own, and only it has one")
     options = (options or closed_options(project, folder)) if folder else start_options(project)
     client.capture, client.patience = True, 60  # On a busy computer the first answer takes longer than the usual few seconds.
-    try:
-        info = client.call("thread/start", {"cwd": str(root), "model": ASTRA, **options,
-                            "config": {**settings(project, role, size), **options.get("config", {})}})
-    except Refused as error:
-        places = len((options.get("config") or {}).get("permissions", {}).get(PROFILE, {}).get("filesystem", ()))
-        raise NotStarted("Codex refused the start"+(f". {places} closed places may be too many, 182 worked and 2258 did not: close whole folders" if places > 500 else "")) from error
+    for left in (3, 2, 1, 0):
+        try:
+            info = client.call("thread/start", {"cwd": str(root), "model": ASTRA, **options,
+                                "config": {**settings(project, role, size), **options.get("config", {})}})
+            break
+        except Refused as error:
+            # Tests that run elsewhere make and delete folders with a `.env` all the time. When one goes in the very moment in which
+            # Codex closes it off, Codex refuses the whole start, and no chat was made. The list is different then: make it anew.
+            again = closed_options(project, folder) if folder and left else options
+            if again == options:
+                places = len((options.get("config") or {}).get("permissions", {}).get(PROFILE, {}).get("filesystem", ()))
+                raise NotStarted("Codex refused the start"+(f". {places} closed places may be too many, 182 worked and 2258 did not: close whole folders" if places > 500 else "")) from error
+            options = again
     meta = info["thread"]
     key = meta["id"]
     if (not key or info.get("model") != ASTRA or meta.get("cwd") != str(root)

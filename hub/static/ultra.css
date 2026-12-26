@@ -25,7 +25,7 @@
   --clear:85;--usual:85;--open:calc(var(--clear)/100);--past:calc(max(0,var(--clear) - var(--usual))/(100 - var(--usual)));
   --need-box:.22;--need-chat:.3;--need-page:.3;--tall:1.3;
   --thick:calc((1 - min(.5,var(--need-box))*min(1,var(--clear)/var(--usual)))*(1 - var(--past)));
-  --veiled:color-mix(in srgb,var(--tone) 90%,#030309);--box:color-mix(in srgb,var(--veiled) calc(var(--thick)*100%),transparent);--card:var(--box);
+  --veiled:color-mix(in srgb,var(--tone) 90%,#030309);--box:var(--plain-box,color-mix(in srgb,var(--veiled) calc(var(--thick)*100%),transparent));--card:var(--box);
   --well:color-mix(in srgb,color-mix(in srgb,var(--tone) 52%,#030309) calc(var(--thick)*100%),transparent);
   --line:color-mix(in srgb,var(--mist) calc(8%*(1 - var(--past))),transparent);--edge:color-mix(in srgb,var(--shine) calc(12%*(1 - var(--past))),transparent);
   /* The material: light from above, a bright rim all round. --float lifts what lies over words, --groove and --sunk make a field to fill in, --drop
@@ -132,6 +132,7 @@ input::placeholder,textarea::placeholder{color:var(--muted)}
 .cap{margin:18px 9px 6px;color:var(--muted);font-size:var(--t-1);letter-spacing:.04em}
 .portrait{display:inline-grid;place-items:center;flex:none;width:38px;height:38px;border-radius:var(--r-1);background:var(--raised) center / cover no-repeat;color:#e1e4e8}
 /* faces.js adds the pictures. */
+a.room{color:inherit;text-decoration:none}
 .room{width:100%;padding:11px 10px;gap:11px;text-align:left;justify-content:flex-start;margin:2px 0}
 .room b{font-weight:500;color:#e0e3e9;font-size:var(--t-3)}
 .room[aria-current=true] b{color:white;font-weight:580}
@@ -1136,7 +1137,9 @@ select option {background:var(--panel);color:white}
 #stage img {width:100%;height:60vh;object-fit:contain;cursor:zoom-in}
 #stage.full img {width:auto;height:auto;max-width:none;cursor:zoom-out}
 #stage.pair,#stage.group {grid-template-columns:repeat(2,minmax(0,1fr))}
-#stage.group img {height:38vh}
+#stage.group {--row-height:38vh}
+#stage.group:not(.full)>div {min-height:max(160px,var(--row-height))}
+#stage.group img {height:var(--row-height)}
 #stage.wipe>div:last-child {position:absolute;inset:0;clip-path:inset(0 calc(100% - var(--divider,50%)) 0 0)}
 #stage canvas {width:min(100%,68vh);margin:auto;touch-action:none}
 #divider {width:100%;padding:0}
@@ -1167,7 +1170,7 @@ select option {background:var(--panel);color:white}
   #topic #details .mini-version,#topic #details .mini-next {display:none}
   #topic .mini-wrap {max-width:80px}
   #stage img {height:43vh}
-  #stage.group img {height:27vh}
+  #stage.group {--row-height:27vh}
 }
 @media(max-width:370px){
   #view .composer .choices select {max-width:94px}
@@ -1345,9 +1348,9 @@ html.translating body {visibility:hidden}
 .boot-note {position:fixed;inset:auto 0 30% 0;margin:auto;width:fit-content;padding:14px 20px;border-radius:var(--r-2);background:var(--raised);color:#eee;font:16px/1.6 system-ui;z-index:99}
 .boot-note button {margin-left:14px}
 /* Slim bar while the list is folded. Phones keep the drawer. */
-#strip {display:none;flex-direction:column;align-items:center;gap:8px;padding:14px 0;border-right:1px solid var(--edge);background:var(--rail)}
-#strip button {position:relative;display:grid;place-items:center;width:46px;height:46px;padding:0;border:0;border-radius:var(--r-2);background:none;color:var(--soft)}
-#strip button:hover {background:var(--fill-2);color:white}
+#strip {display:none;overflow-y:auto;flex-direction:column;align-items:center;gap:8px;padding:14px 0;border-right:1px solid var(--edge);background:var(--rail)}
+#strip :is(button,a) {flex:none;position:relative;display:grid;place-items:center;width:46px;height:46px;padding:0;border:0;border-radius:var(--r-2);background:none;color:var(--soft)}
+#strip :is(button,a):hover {background:var(--fill-2);color:white}
 #strip button[aria-current=true] {background:var(--wash);color:var(--space)}
 #strip .portrait {width:34px;height:34px;border-radius:var(--r-face)}
 #strip .i {width:20px;height:20px}
@@ -1542,6 +1545,7 @@ html[lang=en] #rail .room>.fill:has(time)>.row:has(>.fresh) b {padding-right:48p
 .use-spoken {position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%);pointer-events:none}
 .use-tip {position:fixed;inset:auto;margin:0;width:max-content;max-width:min(300px,calc(100vw - 16px));padding:11px 15px;border:0;border-radius:var(--r-2);
   background:var(--box) var(--light);backdrop-filter:var(--frost);color:var(--soft);font-size:var(--t-2);pointer-events:none;box-shadow:var(--float);text-shadow:var(--aura)}
+@supports not selector(:popover-open) { .use-tip {display:grid;gap:4px;z-index:25} }
 .use-tip:popover-open {display:grid;gap:4px}
 .use-tip span {display:flex;align-items:center;gap:7px}
 .use-tip b {color:var(--ink)}
@@ -1926,8 +1930,7 @@ header .tools button {transition:filter .15s,transform .12s}
 dialog {border:0;color:var(--ink)}
 dialog,
 #miniPanel,#miniPanel.pinned {background:var(--box) var(--light);backdrop-filter:var(--frost);border:0;border-radius:var(--r-pane);box-shadow:var(--float);text-shadow:var(--aura)}
-dialog:has(>.dialog-head) {padding:0;overflow:hidden}
-dialog:has(>.dialog-head)[open],#miniPanel {display:flex;flex-direction:column;padding:0;overflow:hidden}
+dialog:is(#sheet,#decisions)[open],#miniPanel {display:flex;flex-direction:column;padding:0;overflow:hidden}
 .dialog-head,#miniPanel .head {flex:none;height:auto;min-height:56px;padding:12px 12px 6px 20px;gap:4px;border:0;justify-content:flex-start}
 #miniPanel .head>span {margin-right:6px}
 :is(.dialog-head,#miniPanel .head) h2,.rule-editor h2 {flex:1;font-size:var(--t-5);line-height:1.35}
@@ -2053,4 +2056,69 @@ svg.i.duo path {fill:currentColor;fill-opacity:.17}
   .workspace.reports-page .rp-tabs {flex:none}
   .workspace.reports-page .rp-filter {flex-wrap:nowrap;overflow-x:auto;min-width:0}
   .reports-page .rp-filter button {flex:none}
+}
+
+/* Tablet touch targets. Keep the phone layout on iOS, including landscape. */
+@supports not (-webkit-touch-callout:none) {
+  @media (any-pointer:coarse) and (min-width:491px) {
+    /* Keep readings in their grid track while the bar refits to larger type. */
+    @media (min-width:731px) {
+      header #status {min-width:0;max-width:100%;overflow-x:auto}
+      header #status>button {flex:none}
+      header[data-bar] #status #connections {min-width:36px}
+    }
+    .hs-page button.hs-task {min-width:36px}
+    .extraTools .original,#settings #desktopRow a.soft {min-height:36px}
+    .workspace.host :is(a[href^="#projects/"],a[href^="#plan/"],a[href="#plan"],.accounts-page a) {
+      display:inline-flex;align-items:center;min-height:36px;max-width:100%;overflow-wrap:anywhere
+    }
+    #shelves {--row-height:max(56px,3em + 13px)}
+    #rail .find {min-height:40px}
+    /* Match the space reserved for each fold to the touch minimum in phone.css. */
+    @media (max-height:690px) {
+      #shelves {--fold-height:40px}
+    }
+    .art-tile .art-open,.picked-file button {min-width:40px}
+    .conversation .linked-file,.conversation .chat-player .cp-save,.use-row {min-height:40px}
+    :is(#view,#floating) .conversation .words .linked-file:has(.cp-tiny) {margin-block:0}
+    /* Leave room below the plot for the enlarged tick labels. */
+    .use-time {margin-bottom:2em}
+    #settings label:has([type=checkbox]) {min-height:40px}
+    dialog #settings [type=range] {height:40px}
+    #settings [type=range]::-webkit-slider-thumb {width:40px;height:40px}
+  }
+}
+
+#cloud {min-width:0;overflow-wrap:anywhere}
+#cloud summary {cursor:pointer;font-weight:600;padding-block:10px}
+#cloud>div,#cloud label {display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+#cloud input {min-width:0;width:100%;box-sizing:border-box;padding:10px;font-size:16px}
+#cloud div div {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#cloud strong,#cloud code {user-select:text;white-space:normal;font:600 18px/1.5 ui-monospace,monospace}
+#cloud strong {font-size:26px}
+#cloud a {text-decoration:underline}
+#cloud small {white-space:normal}
+#cloud ol {display:grid;gap:14px;margin:0;padding-left:20px;line-height:1.5}
+#cloud li>:is(button,small,label) {display:block;margin-top:8px}
+#cloud li>label {display:grid}
+#cloud dl {display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 14px;margin:0;font-size:var(--t-2)}
+#cloud dt {color:var(--soft)}
+#cloud dd {margin:0;overflow-wrap:anywhere}
+
+/* Without dynamic viewport units a var() containing dvh would leave the body at auto. */
+@supports not (height:100dvh) {
+  body {height:var(--full,100vh)}
+  dialog {max-height:90vh}
+  #miniPanel {max-height:54vh}
+}
+/* Keep the text and buttons legible over pictures even without colour mixing. */
+@supports not (color:color-mix(in srgb,black,white)) {
+  :root {
+    --base:#060613;--rail:#0b0b1c;--panel:#12122c;--raised:#26263e;
+    --veiled:#101025;--plain-box:rgb(25 25 48/var(--thick));--well:#0e0e20;--line:#39394f;--edge:#53536a;
+    --fill-1:#ffffff10;--fill-2:#ffffff20;--fill-3:#ffffff30;
+  }
+  body {--wash:#282844;--tint:#ffffff20}
+  body,[data-space] {--drop:var(--light)}
+  #rail,#strip,body>header,#thread,body>header #status {--sheet:var(--rail);--ground:var(--box)}
 }

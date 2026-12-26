@@ -433,6 +433,7 @@ class PageBehaviourTests(unittest.TestCase):
     def run_js(self, copy_files, stubs, script):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
+            shutil.copy(STATIC/"clock.js", root)
             (root/"package.json").write_text('{"type":"module"}')
             (root/"dom.js").write_text(DOM_JS)
             for name in copy_files:
@@ -443,6 +444,489 @@ class PageBehaviourTests(unittest.TestCase):
             done = subprocess.run([shutil.which("node"), "run.js"], cwd=folder, capture_output=True, text=True, timeout=30)
             self.assertEqual(done.returncode, 0, done.stderr or done.stdout)
             return json.loads(done.stdout)
+
+    def decisions(self, script):
+        return self.run_js(("attention.js", "ui.js", "lang.js"), {
+            "targets.js": "export const targets=[];",
+            "shown.js": "export const chineseView=false,whenShown=(el,s,id,fn)=>fn(s);",
+            "prompts.js": """export const promptSwitch=()=>[],tongue=({text})=>({
+                words:()=>text.value,ready:()=>globalThis.translate()});""",
+        }, '''
+import {setup} from "./dom.js";
+const env=setup(), pending=env.defer(), posts=[];
+document.body.innerHTML='<button id="attention"></button><dialog id="decisions"><button id="close-decisions"></button><div id="requests"></div></dialog>';
+const {decisions,decisionCounts}=await import("./attention.js");
+const d=decisions("host","Host",{post:(op,data)=>{posts.push([op,data]);return pending.promise;}});
+const add=(key,fields={})=>d.update({request:{key,kind:"command",title:"Check",...fields}});
+const buttons=()=>document.querySelectorAll("details button"), count=()=>decisionCounts().host;
+''' + script)
+
+    def test_decline_is_sent_once_even_during_a_slow_reply(self):
+        self.assertEqual(self.decisions('''
+add("one");
+const [no,yes]=buttons();
+const first=no.onclick();
+yes.onclick();
+console.log(JSON.stringify([posts,no.disabled,yes.disabled,count()]));
+'''), [[["answer", {"key": "one", "value": "decline"}]], True, True, 0])
+
+    def test_unknown_answer_stays_visible_until_acknowledged(self):
+        self.assertEqual(self.decisions('''
+add("one");
+const first=buttons()[1].onclick();
+pending.reject(Error("offline"));await first;
+const uncertain=count();
+d.update({submitted:"one"});
+console.log(JSON.stringify([uncertain,count(),buttons()[1].disabled]));
+'''), [1, 0, True])
+
+    def test_acknowledgment_wins_over_late_failure(self):
+        self.assertEqual(self.decisions('''
+add("one");
+const first=buttons()[1].onclick();
+d.update({submitted:"one"});
+pending.reject(Error("offline"));await first;
+console.log(JSON.stringify(count()));
+'''), 0)
+
+    def test_old_decision_button_cannot_answer_reused_key(self):
+        self.assertEqual(self.decisions('''
+add("one");
+const old=buttons()[0];
+d.update({resolved:"one"});add("one");
+old.onclick();
+console.log(JSON.stringify([posts,count()]));
+'''), [[], 1])
+
+    def test_decision_groups_keep_directory_command_and_owner_separate(self):
+        self.assertEqual(self.decisions('''
+const card={group:"same",cwd:"/srv/a",command:"check"};
+add("one",card);add("two",card);
+add("three",{...card,cwd:"/srv/b"});
+add("four",{...card,command:"list"});
+add("five",{...card,kind:"owner"});
+console.log(JSON.stringify([count(),buttons().length,document.querySelectorAll("pre").map(p=>p.textContent)]));
+'''), [4, 8, ["/srv/a\ncheck", "/srv/b\ncheck", "/srv/a\nlist", "/srv/a\ncheck"]])
+
+    def test_decision_notices_and_group_labels(self):
+        self.assertEqual(self.decisions('''
+add("one",{group:"same"});
+const tag=document.querySelector("#attention"),dialog=document.querySelector("#decisions");
+tag.onclick();
+const single=document.querySelector("summary").hidden;
+add("two",{group:"same"});
+add("admin",{kind:"owner",impact:"Offline"});
+const notice=document.querySelectorAll(".decision-notices").at(-1);
+console.log(JSON.stringify([dialog.open,single,document.querySelectorAll("summary").map(s=>s.hidden),
+  notice.hidden,notice.textContent.includes("administrator"),notice.textContent.includes("paused")]));
+'''), [True, True, [False, False], False, True, False])
+
+    def test_detached_request_cannot_submit(self):
+        self.assertEqual(self.decisions('''
+add("one");
+const button=buttons()[0];
+document.querySelector("#requests").replaceChildren();
+button.onclick();
+console.log(JSON.stringify(posts));
+'''), [])
+
+    def test_account_check_can_retry_after_failure(self):
+        out = self.run_js(("accounts.js", "lang.js", "ui.js"), {}, '''
+import {setup} from "./dom.js";
+const env=setup(),calls=[];
+env.setFetch(async (_,opts)=>{
+  calls.push(JSON.parse(opts.body).verify);
+  return calls.length===2?env.json({},503):env.json({providers:[],start:[]});
+});
+const {accountsPage}=await import("./accounts.js");
+const box=await accountsPage(),check=box.querySelector(".verify");
+await env.flush();
+const ready=!check.disabled;
+await check.onclick();
+console.log(JSON.stringify([ready,calls,check.disabled]));
+''')
+        self.assertEqual(out, [True, [False, True, True], False])
+
+    def test_plugin_switch_locks_all_choices_until_cancel(self):
+        out = self.run_js(("plugins.js", "lang.js", "ui.js"), {}, '''
+import {setup} from "./dom.js";
+const env=setup(),gate=env.defer();
+env.setFetch(async()=>env.json({plugins:[{id:"one",name:"One",about:"Test",parts:{},day:{tokens:0,dollars:0},
+  limit:1,claude_only:[],as_is:[]}]}));
+const {pluginsPanel}=await import("./plugins.js");
+const panel=pluginsPanel(()=>gate.promise,()=>{throw Error("unexpected reload")});
+await env.flush();
+const fields=()=>panel.querySelectorAll("input");
+const pending=fields()[0].onchange(),locked=fields().filter(x=>x.disabled).length;
+gate.resolve(false);await pending;
+console.log(JSON.stringify([locked,fields().some(x=>x.disabled)]));
+''')
+        self.assertEqual(out, [3, False])
+
+    def test_mcp_refresh_replaces_cached_projects(self):
+        out = self.run_js(("mcp.js", "lang.js", "ui.js"), {}, '''
+import {setup} from "./dom.js";
+const env=setup();
+let n=0;
+env.setFetch(async()=>env.json({reading:n++===0,projects:[{private:true,title:"Project "+n}]}));
+const {mcpPage}=await import("./mcp.js");
+const pending=mcpPage().then(root=>{document.body.append(root);return root;});
+await env.flush();env.runTimers();
+const root=await pending;
+await env.flush();
+const title=()=>root.querySelector("h3").textContent;
+const first=title();
+const slow=env.defer(),refresh=()=>root.onclick({target:root.querySelector("[data-again]")});
+env.setFetch(()=>slow.promise);
+await refresh();
+env.setFetch(async()=>env.json({projects:[{private:true,title:"Project 3"}]}));
+await refresh();await env.flush();
+slow.reject(Error("offline"));await env.flush();
+console.log(JSON.stringify([first,title()]));
+''')
+        self.assertEqual(out, ["Project 2", "Project 3"])
+
+    def test_blocked_request_shows_status_without_action(self):
+        self.assertEqual(self.decisions('''
+add("one",{kind:"blocked"});
+const tag=document.querySelector("#attention");
+console.log(JSON.stringify([count(),buttons().length,tag.hidden,tag.classList.contains("status-only")]));
+'''), [0, 0, False, True])
+
+    def test_answers_cannot_change_while_translation_is_pending(self):
+        self.assertEqual(self.decisions('''
+globalThis.translate=()=>pending.promise;
+add("q",{kind:"input",questions:[{title:"Why?",options:[],free:true},
+  {title:"Next?",options:[{label:"Wait"},{label:"Stop"}]}]});
+const pick=document.querySelector("select");
+document.querySelector("input").value="Review";
+pick.value="0";
+const sent=buttons().at(-1).onclick();
+if(!pick.disabled)pick.value="1";
+pending.resolve({ok:true});await sent;
+console.log(JSON.stringify(posts[0][1].value));
+'''), ["Review", 0])
+
+    def devices(self, script):
+        return self.run_js(("devices.js", "ui.js", "lang.js"), {
+            "targets.js": "export const targets=[];",
+        }, '''
+import {setup} from "./dom.js";
+const env=setup({signIn:"device"}), pending=env.defer(), calls=[];
+const devices=[{id:1,name:"Desk",here:true},{id:2,name:"Tablet"}];
+env.setFetch(async (_,opts)=>{
+  if(!opts)return env.json({devices});
+  calls.push(JSON.parse(opts.body));return pending.promise;
+});
+const {devicesRow}=await import("./devices.js");
+const [box]=devicesRow();document.body.append(box);await env.flush();
+const remove=box.querySelectorAll("li").map(row=>row.querySelectorAll("button")[1]);
+''' + script)
+
+    def test_leaving_an_unchanged_device_name_does_not_write_it_back(self):
+        self.assertEqual(self.devices('''
+const row=box.querySelector("li");
+row.querySelector("button").onclick();
+row.querySelector("input").onblur();
+await env.flush();
+row.querySelector("button").onclick();
+const field=row.querySelector("input");
+field.value="Front desk";
+field.onblur();
+console.log(JSON.stringify(calls));
+'''), [{"op":"name", "id":1, "name":"Front desk"}])
+
+    def test_removing_another_device_does_not_sign_this_one_out(self):
+        self.assertEqual(self.devices('''
+await remove[1].onclick();
+const first=calls.length;
+const second=remove[1].onclick();
+pending.resolve(env.json({devices:devices.slice(0,1)}));await second;
+console.log(JSON.stringify([first,calls,location.replaced,box.querySelectorAll("li").length]));
+'''), [0, [{"op": "remove", "id": 2}], [], 1])
+
+    def test_revoked_device_returns_to_login_with_chat_route(self):
+        self.assertEqual(self.devices('''
+location.hash="#chat/map";
+env.setFetch(async()=>env.json({},401));
+await fetch("/api/contexts");
+console.log(JSON.stringify(location.replaced));
+'''), ["/login#chat/map"])
+
+    def test_failed_sign_out_needs_fresh_confirmation(self):
+        self.assertEqual(self.devices('''
+const leave=box.querySelector("[data-do=leave]");
+await leave.onclick();
+if(!env.pendingTimers(t=>t.ms===4000).length)throw Error("wrong confirmation window");
+const second=leave.onclick();
+if(!leave.disabled)leave.onclick();
+pending.reject(Error("offline"));await second;
+await leave.onclick();
+console.log(JSON.stringify([calls,leave.disabled,location.replaced]));
+'''), [[{"op": "leave"}], False, []])
+
+    def test_hide_key_while_confirmation_is_pending(self):
+        out = self.run_js(("cloud.js", "lang.js", "ui.js"), {"targets.js": "export const targets=[];"}, '''
+import {setup} from "./dom.js";
+const env=setup(), gate=env.defer(), calls=[];
+document.documentElement.dataset.cloud="1";
+document.getElementById=()=>document.body;
+env.setFetch(async (url,opts)=>{
+  const {action}=JSON.parse(opts.body);
+  calls.push([action,JSON.parse(opts.body).last,JSON.parse(opts.body).again]);
+  return action==="confirm"?gate.promise:env.json(action==="show"?{key:"example"}:{});
+});
+const {cloudRow}=await import("./cloud.js");
+const [box]=cloudRow();
+document.body.append(box);
+box.open=true;box.ontoggle();await env.flush();
+const panel=box.querySelector("div");
+const click=op=>panel.onclick({target:panel.querySelector('[data-cloud-action="'+op+'"]')});
+await click("show");await env.flush();
+panel.querySelector("input").value="example";
+await click("confirm");
+await click("status");
+const visible=!!panel.querySelector("code");
+gate.resolve(env.json({fault:"key"}));await env.flush();
+console.log(JSON.stringify([visible,box.querySelector("[role=status]").textContent,calls]));
+''')
+        self.assertEqual(out, [False, "", [["status", None, None], ["show", None, False], ["confirm", "example", None], ["status", None, None]]])
+
+    def appearance(self, script):
+        return self.run_js(("look.js", "ui.js", "lang.js"), {"targets.js": "export const targets=[];"}, '''
+import {setup} from "./dom.js";
+const env=setup(), pending=env.defer(), posts=[];
+let index={},read=()=>env.json({choice:{shine:90}});
+env.setFetch(async (url,opts)=>{
+  if(!opts)return env.json(index);
+  if(!opts.body)return read();
+  posts.push(JSON.parse(opts.body));
+  return posts.length===1?pending.promise:env.json({choice:posts.at(-1)});
+});
+const {startLook,save,look,onLook}=await import("./look.js");
+await startLook();
+const refresh=()=>document.dispatchEvent(new Event("visibilitychange"));
+''' + script)
+
+    def test_refresh_only_announces_new_choices(self):
+        self.assertEqual(self.appearance("""
+const changes=[];
+onLook(()=>changes.push(look.shine));
+refresh();await env.flush();
+index={pictures:[{id:"new"}]};refresh();await env.flush();
+read=()=>env.json({choice:{shine:65}});
+refresh();await env.flush();
+console.log(JSON.stringify(changes));
+"""), [90, 65])
+
+    def test_changes_during_save_reach_server_in_order(self):
+        self.assertEqual(self.appearance('''
+save({shine:70});save({shine:60});
+const during=posts.length;
+pending.resolve(env.json({choice:{shine:70}}));await env.flush();
+console.log(JSON.stringify([during,posts,look.shine]));
+'''), [1, [{"shine": 70}, {"shine": 60}], 60])
+
+    def test_offline_choice_overrides_server_on_return(self):
+        self.assertEqual(self.appearance('''
+save({shine:70});pending.reject(Error("offline"));await env.flush();
+refresh();await env.flush();
+console.log(JSON.stringify([posts,look.shine]));
+'''), [[{"shine": 70}, {"shine": 70}], 70])
+
+    def test_refused_choice_is_dropped(self):
+        self.assertEqual(self.appearance('''
+save({shine:70});pending.resolve(env.json({},400));await env.flush();
+console.log(JSON.stringify([posts,look.shine]));
+'''), [[{"shine": 70}], 90])
+
+    def test_old_refresh_cannot_undo_saved_choice(self):
+        self.assertEqual(self.appearance('''
+const old=env.defer();read=()=>old.promise;refresh();
+save({shine:70});pending.resolve(env.json({choice:{shine:70}}));await env.flush();
+old.resolve(env.json({choice:{shine:90}}));await env.flush();
+console.log(JSON.stringify(look.shine));
+'''), 70)
+
+    def test_restart_keeps_both_pending_choices(self):
+        self.assertEqual(self.appearance('''
+save({rooms:{host:"a",map:"b"}});save({rooms:{map:null}});
+console.log(JSON.stringify(JSON.parse(localStorage.getItem("hub-backgrounds")).unsent));
+'''), {"rooms": {"host": "a", "map": None}})
+
+    def attachments(self, script):
+        return self.run_js(("uploads.js", "lang.js"), {"targets.js": "export const targets=[];"}, '''
+import {setup} from "./dom.js";
+const env=setup(), sent=[], pending=env.defer();
+const {uploads,sender}=await import("./uploads.js");
+const tray=uploads(file=>{sent.push(file.name);return pending.promise;},()=>{});
+''' + script)
+
+    def test_upload_keeps_exact_limit_and_skips_empty_and_oversize(self):
+        self.assertEqual(self.attachments('''
+const size=500*1024*1024;
+tray.add([{name:"large",size:size+1},{name:"empty",size:0},{name:"fits",size}]);
+console.log(JSON.stringify(sent));
+'''), ["fits"])
+
+    def test_upload_stops_at_ten_files(self):
+        self.assertEqual(self.attachments('''
+tray.add(Array.from({length:11},(_,i)=>({name:String(i),size:1})));
+console.log(JSON.stringify(sent));
+'''), list(map(str, range(10))))
+
+    def test_removing_a_pending_file_aborts_its_upload(self):
+        self.assertEqual(self.attachments("""
+let signal;
+const queue=uploads((file,s)=>{signal=s;return pending.promise;},()=>{});
+queue.add([{name:"one",size:10}]);
+queue.rows(false)[0].querySelector("button").onclick();
+pending.resolve({id:"late",name:"one"});await env.flush();
+console.log(JSON.stringify([signal.aborted,queue.ids()]));
+"""), [True, []])
+
+    def test_upload_null_reply_ends_wait(self):
+        self.assertEqual(self.attachments('''
+let xhr,state="waiting";
+globalThis.XMLHttpRequest=class {
+  upload={};open(){} setRequestHeader(){} send(){xhr=this;}
+};
+sender("host",()=>"ticket")({name:"a"},new AbortController().signal,()=>{})
+  .then(()=>state="sent",()=>state="failed");
+xhr.status=200;xhr.responseText="null";
+try{xhr.onload();}finally{xhr.onloadend();}
+await env.flush();
+console.log(JSON.stringify(state));
+'''), "failed")
+
+    def test_created_plan_opens_on_the_current_board(self):
+        self.assertEqual(self.plan('''
+const sent=submit();
+gate.resolve(env.json({id:7}));await sent;
+console.log(JSON.stringify(location.hash));
+''', create=True), "plan/7")
+
+    def test_sidebar_uses_only_current_project_links_and_visible_sets(self):
+        src = (STATIC/"ultra.js").read_text()
+        helpers = src[src.index("const onShelf="):src.index("async function putAway")]
+        out = self.run_js((), {}, '''
+const targets=[{id:"host"},{id:"map",links:[{url:"/a",label:"First",zh:"Other"},{url:"/b",label:"Next"}]},
+  {id:"old",shelf:false}];
+const store={map:{pictures:{away:true}},old:{pictures:{away:false}}};
+let english=true;
+''' + helpers + '''
+const hidden=!!onDesk("map"), links=pagesOf("map");
+store.map.pictures.away=false;
+console.log(JSON.stringify([hidden,!!onDesk("map"),!!onDesk("old"),pagesOf("host"),links]));
+''')
+        self.assertEqual(out, [False, True, False, [], [{"url": "/a", "name": "First"}, {"url": "/b", "name": "Next"}]])
+
+    def test_storage_hides_opted_out_projects(self):
+        out = self.run_js(("views.js", "lang.js", "ui.js"), {
+            "drafts.js": "export const formDraft=()=>{};",
+            "shown.js": "export const toRead=x=>x;",
+            "targets.js": "export const targets=[];",
+        }, '''
+import {setup} from "./dom.js";
+setup();
+const {storage}=await import("./views.js");
+const html=storage({storage:{disks:[],devices:[]},projects:[
+  {name:"map",title:"Public map",storage_visible:true},
+  {name:"other",title:"Hidden map",storage_visible:false}]});
+console.log(JSON.stringify([html.includes("Public map"),html.includes("Hidden map")]));
+''')
+        self.assertEqual(out, [True, False])
+
+    def sessions(self, script):
+        return self.run_js(("rules.js", "lang.js", "ui.js"), {
+            "drafts.js": "export const formDraft=()=>{};",
+            "shown.js": "export const alsoCalled=()=>'',other=()=>'',toRead=x=>x;",
+            "targets.js": 'export const targets=[{id:"map",ai:"claude"}],providers=[{maker:"claude",name:"Claude"}];',
+        }, '''
+import {setup} from "./dom.js";
+const env=setup();
+const {observeSession,controllerStatus,linkFor,agentFor}=await import("./rules.js");
+const now=env.now()/1000;
+''' + script)
+
+    def test_agent_link_tolerates_only_small_clock_skew(self):
+        self.assertEqual(self.sessions('''
+console.log(JSON.stringify([-601,-600,30,31].map(offset=>{
+  observeSession("map",{state:"idle",link:"idle",linkAt:now+offset});
+  return linkFor("map").link;
+})));
+'''), ["unknown", "idle", "idle", "unknown"])
+
+    def test_replacement_session_drops_old_agent_and_link(self):
+        self.assertEqual(self.sessions('''
+observeSession("map",{binding:"old",agent:"Codex",state:"idle",link:"idle",linkAt:now});
+observeSession("map",{binding:"new",state:"idle"});
+console.log(JSON.stringify([agentFor("map"),linkFor("map").link]));
+'''), ["Claude", "unknown"])
+
+    def test_context_settings_only_offer_allowed_sizes_and_send_default_as_null(self):
+        out = self.contexts('''
+const options=one.options.map(o=>o.value);
+const saving=change(one,"300000");
+pending.resolve(env.json(data));await saving;
+console.log(JSON.stringify([options,posts]));
+''')
+        self.assertEqual(out, [["272000", "300000", "400000"],
+                               [{"space": "host", "role": "manager", "provider": "claude", "size": None}]])
+
+    def contexts(self, script):
+        return self.run_js(("contexts.js", "ui.js", "lang.js"), {
+            "targets.js": 'export const targets=[{id:"host",title:"Host",name:"Host"}];',
+        }, '''
+import {setup} from "./dom.js";
+const env=setup(), pending=env.defer(), posts=[];
+const data={live:{},items:["manager","worker"].map(role=>({role,space:"host",provider:"claude",
+  min:272000,max:400000,size:272000,default:300000}))};
+env.setFetch(async (_,opts)=>{
+  if(!opts.body)return env.json(data);
+  posts.push(JSON.parse(opts.body));return pending.promise;
+});
+const {contextsPage}=await import("./contexts.js");
+const root=await contextsPage(), [one,two]=root.querySelectorAll("select");
+const change=(target,value)=>{
+  target.value=value;target.selectedOptions=[target.options[target.selectedIndex]];
+  return root.onchange({target});
+};
+''' + script)
+
+    def test_context_save_locks_sibling_until_full_redraw(self):
+        self.assertEqual(self.contexts('''
+const saving=change(one,"400000");
+let second=false;
+if(!two.disabled){
+  second=true;
+  env.setFetch(async()=>env.json({...data,items:data.items.map(row=>({...row,size:400000}))}));
+  await change(two,"400000");
+}
+data.items[0].size=400000;
+pending.resolve(env.json(data));await saving;
+const rows=root.querySelectorAll("select");
+console.log(JSON.stringify([rows.map(s=>s.value),rows.some(s=>s.disabled),second]));
+'''), [["400000", "272000"], False, False])
+
+    def test_restart_keeps_current_tab_and_route_over_saved_ones(self):
+        out = self.run_js(("boot.js",), {}, '''
+import {setup} from "./dom.js";
+const env=setup(), routes=[];
+globalThis.hubUpdate={};
+globalThis.history={replaceState:(_,title,hash)=>routes.push(hash)};
+sessionStorage.setItem("hub-window","current");
+const saved={at:env.now()-590000,hash:"#chat/map",items:{"hub-window":"old","hub-floating":"open"}};
+location.hash="#plan";
+localStorage.setItem("hub-restart",JSON.stringify(saved));
+await import("./boot.js?first");
+const first=[sessionStorage.getItem("hub-window"),sessionStorage.getItem("hub-floating"),routes.length];
+location.hash="";
+localStorage.setItem("hub-restart",JSON.stringify(saved));
+await import("./boot.js?second");
+console.log(JSON.stringify([first,routes,localStorage.getItem("hub-restart")]));
+''')
+        self.assertEqual(out, [["current", "open", 0], ["#chat/map"], None])
 
     def test_new_project_aborts_on_failed_dictation_or_closed_dialog(self):
         dictation_stub = r'''
@@ -478,9 +962,11 @@ import {lastVoice} from "./dictation.js";
 const env = setup({lang: "en", hub: "hub", prompts: "en"});
 const submits = [], errors = [], toasts = [];
 let filedCount = 0, voiceReply = null, voiceCalls = 0;
+const polls=[];
 const formInfo = {model: "m1", effort: "medium", folders: [], models: {m1: "M1"}, efforts: ["medium"], items: []};
 env.setFetch(async (url, opts) => {
   const body = opts?.body ? JSON.parse(opts.body) : {};
+  if (body.op === "progress") { polls.push(opts.signal); return env.defer().promise; }
   if (url === "/controller/project" && body.op === "form") return env.json(formInfo);
   if (url === "/controller/project" && body.op === "submit") { submits.push(body); return env.json({online: true, items: []}); }
   if (url === "/controller/status") return env.json({ticket: "t1"});
@@ -520,10 +1006,12 @@ const afterFailedVoice = {submits: submits.length, hasField: !!form.querySelecto
 // 2. Dialog closes while voice.stop() is finishing: must not submit.
 lastVoice.start();
 lastVoice.deferStop = true;
+for(let n=0;n<3;n++)env.runTimers(t=>t.ms===4000);
 const waitCloseVoice = submit(form);
 await env.flush();
 sheet.close();
 await waitCloseVoice;
+const released=polls.map(signal=>!!signal?.aborted);
 const afterClosedVoice = {submits: submits.length, errors: errors.length};
 
 // 3. Dialog closes while own.ready() is translating Chinese text (translation resolves after close): must not submit.
@@ -591,7 +1079,7 @@ voiceReply = () => Promise.resolve(env.json({text: "Test translation"}));
 await submit(form4);
 const afterReopenRetry = {savedFailed, voiceCalls: voiceCalls - voiceBeforeRetry, purpose: submits.at(-1).purpose, said: submits.at(-1).said};
 
-console.log(JSON.stringify({afterFailedVoice, afterClosedVoice, restoredTitle, afterClosedTranslateOk, afterDetachedFail,
+console.log(JSON.stringify({released,afterFailedVoice, afterClosedVoice, restoredTitle, afterClosedTranslateOk, afterDetachedFail,
   submitted: submits, toasts: toasts.length, filedCount, errors: errors.length, afterReopenRetry}));
 '''
         out = self.run_js(
@@ -600,6 +1088,7 @@ console.log(JSON.stringify({afterFailedVoice, afterClosedVoice, restoredTitle, a
              "dictation.js": dictation_stub},
             script,
         )
+        self.assertEqual(out["released"], [True])
         self.assertEqual(out["afterFailedVoice"], {"submits": 0, "hasField": True, "errors": 0})
         self.assertEqual(out["afterClosedVoice"], {"submits": 0, "errors": 0})
         self.assertEqual(out["restoredTitle"], "Star")
@@ -609,6 +1098,40 @@ console.log(JSON.stringify({afterFailedVoice, afterClosedVoice, restoredTitle, a
         self.assertEqual((out["submitted"][0]["title"], out["submitted"][0]["purpose"], out["submitted"][0]["said"]),
                          ("Moon", "Moon app", "\u6708\u4eae\u5e94\u7528"))
         self.assertEqual(out["afterReopenRetry"], {"savedFailed": "", "voiceCalls": 1, "purpose": "Test translation", "said": "\u6d4b\u8bd5\u7ffb\u8bd1"})
+
+    def test_late_rule_save_keeps_newer_words(self):
+        out = self.run_js(
+            ("rules.js", "shown.js", "lang.js", "chinese.js", "ui.js", "drafts.js", "prompts.js"),
+            {"targets.js": "export const targets=[],providers=[];"},
+            r'''
+import {setup} from "./dom.js";
+const env=setup({lang:"en",hub:"hub"}), gate=env.defer();
+const {rulesPage}=await import("./rules.js");
+const {ready,read}=await import("./drafts.js");
+await ready;
+env.setFetch(()=>gate.promise);
+const root=rulesPage({items:[],studios:[]},async()=>{});
+document.body.append(root);
+const open=()=>{
+  root.querySelector(".primary").onclick();
+  return document.querySelector("dialog form");
+};
+function type(form,text){
+  form.elements.title.value=text;
+  form.elements.title.dispatchEvent(new Event("input",{bubbles:true}));
+}
+const first=open();
+for(const key of ["category","body","source","note"])first.elements[key].value="Example";
+type(first,"First");
+const sent=first.onsubmit({preventDefault(){}});
+const locked=first.inert;
+document.querySelector("dialog").close();
+type(open(),"Next");
+gate.resolve(env.json({id:7,version:1}));
+await sent;
+console.log(JSON.stringify([locked,read("rule/new")?.title]));
+''')
+        self.assertEqual(out, [True, "Next"])
 
     def test_chinese_rules_view_binds_action_buttons_not_language_toggle(self):
         script = r'''
@@ -1047,6 +1570,360 @@ console.log(JSON.stringify({before, after}));
         self.assertIn("Cannot read the Codex session list", out["after"].pop("initial"))
         self.assertIn("Cannot be read right now", out["after"].pop("warning"))
         self.assertEqual(out["after"], {"polls": 2, "text": "1 min ago"})
+
+    def plan(self, script, *, create=False, tags=()):
+        return self.run_js(
+            ("plan.js", "ui.js", "lang.js", "drafts.js"),
+            {"shown.js": "export const alsoCalled=()=>'',toRead=s=>s;",
+             "prompts.js": "", "targets.js": "export const targets=[];"},
+            r'''
+import {setup} from "./dom.js";
+const env=setup({lang:"en",hub:"hub"});
+const {planList,planEditor}=await import("./plan.js");
+const {read,ready}=await import("./drafts.js");
+await ready;
+const data={projects:[],plans:[]}, calls=[], gate=env.defer();
+const p={id:7,title:"One",version:3,tags:''' + json.dumps(tags) + r''',checklist:[0,0],history:[],updated:1000};
+const $=s=>document.querySelector(s);
+const creating=''' + json.dumps(create) + r''';
+location.hash=creating?"#plan":"#plan/7";
+const page=creating?planList(data):planEditor(p,data,()=>{});
+document.body.innerHTML='<div id="notice"></div>'+page.html;
+page.wire();
+const form=$("form"), title=form.elements.title;
+form.reportValidity=()=>true;
+function edit(value){
+  title.value=value;
+  title.dispatchEvent(new Event("input",{bubbles:true}));
+}
+const submit=()=>form.onsubmit({target:form,preventDefault(){}});
+env.setFetch(async (url,opts)=>{
+  if(opts.body)calls.push(JSON.parse(opts.body));
+  return gate.promise;
+});
+edit("First");
+''' + script)
+
+    def test_plan_create_clears_restored_copy_after_return(self):
+        out = self.plan('''
+const sent=submit();
+const back=planList(data);
+document.body.innerHTML=back.html;
+back.wire();
+const restored=$("form").elements.title, before=restored.value;
+gate.resolve(env.json({id:7}));
+await sent;
+console.log(JSON.stringify([before,restored.value,read("new-plan"),location.hash]));
+''', create=True)
+        self.assertEqual(out, ["First", "", None, "#plan"])
+
+    def test_plan_create_preserves_new_title_during_post(self):
+        out = self.plan('''
+const list=$('[data-mode="list"]');
+list.onclick();
+if(list.getAttribute("aria-pressed")!=="true")throw Error("list not selected");
+const sent=submit();
+if(!form.querySelector("button").disabled)throw Error("can create twice");
+edit("Next");
+gate.resolve(env.json({id:7}));
+await sent;
+console.log(JSON.stringify([calls[0].fields.title,read("new-plan")?.title,location.hash,form.querySelector("button").disabled]));
+''', create=True)
+        self.assertEqual(out, ["First", "Next", "#plan", False])
+
+    def test_plan_create_does_not_take_over_another_page(self):
+        out = self.plan('''
+const sent=submit();
+document.body.innerHTML="";
+location.hash="#files";
+gate.resolve(env.json({id:7}));
+await sent;
+console.log(JSON.stringify([location.hash,read("new-plan")]));
+''', create=True)
+        self.assertEqual(out, ["#files", None])
+
+    def test_plan_retry_after_reload_keeps_the_creation_key(self):
+        out = self.plan('''
+gate.reject(new TypeError("offline"));
+await submit();
+const fresh=await import("./plan.js?reload");
+const page2=fresh.planList(data);
+document.body.innerHTML='<div id="notice"></div>'+page2.html;
+page2.wire();
+await $("form").onsubmit({target:$("form"),preventDefault(){}});
+console.log(JSON.stringify(calls.map(x=>x.key)));
+''', create=True)
+        self.assertEqual(len(out), 2)
+        self.assertEqual(out[0], out[1])
+
+    def test_plan_create_retry_key_follows_title(self):
+        out = self.plan('''
+gate.reject(new TypeError("offline"));
+await submit();
+await submit();
+edit("Other");
+await submit();
+const [a,b,c]=calls.map(x=>x.key);
+console.log(JSON.stringify([!!a,a===b,b!==c]));
+''', create=True)
+        self.assertEqual(out, [True, True, True])
+
+    def test_plan_rename_keeps_cli_tags(self):
+        out = self.plan('''
+const first=page.flush();
+gate.resolve(env.json({...p,version:4}));
+await first;
+console.log(JSON.stringify(calls[0].fields.tags));
+''', tags=["One, two", "Three"])
+        self.assertEqual(out, ["One, two", "Three"])
+
+    def test_plan_invalid_edit_blocks_archive(self):
+        out = self.plan('''
+form.reportValidity=()=>false;
+gate.resolve(env.json({error:"unexpected"},400));
+await $("#archive").onclick({currentTarget:$("#archive")});
+console.log(JSON.stringify([calls.length,page.pending(),$("#reread").hidden]));
+''')
+        self.assertEqual(out, [0, True, False])
+
+    def test_plan_newer_detail_blocks_overwrite(self):
+        out = self.plan('''
+let writes=0;
+env.setFetch(async (_,opts)=>env.json(opts.body?{version:4+(writes++)}:{...p,version:5}));
+const ok=await page.flush();
+edit("Later");
+console.log(JSON.stringify([ok,await page.flush(),writes,$("#reread").hidden]));
+''')
+        self.assertEqual(out, [False, False, 1, False])
+
+    def test_plan_offline_retries_same_version(self):
+        out = self.plan('''
+gate.reject(new TypeError("offline"));
+const ok=await page.flush();
+env.setFetch(async (_,opts)=>{
+  if(opts.body)calls.push(JSON.parse(opts.body));
+  return env.json({...p,version:4});
+});
+env.runTimers();
+await env.flush();
+console.log(JSON.stringify([ok,calls.map(x=>x.version),page.pending()]));
+''')
+        self.assertEqual(out, [False, [3, 3], False])
+
+    def test_plan_edits_share_flight_and_advance_version(self):
+        out = self.plan('''
+if(!env.pendingTimers(t=>t.ms>0&&t.ms<1000).length)throw Error("no pause for typing");
+const first=page.flush();
+edit("Second");
+const second=page.flush();
+env.setFetch(async (_,opts)=>{
+  if(opts.body)calls.push(JSON.parse(opts.body));
+  return env.json({...p,version:3+calls.length});
+});
+gate.resolve(env.json({version:4}));
+console.log(JSON.stringify([first===second,await second,calls.map(x=>[x.version,x.fields.title])]));
+''')
+        self.assertEqual(out, [True, True, [[3, "First"], [4, "Second"]]])
+
+
+    def files(self, script):
+        return self.run_js(("files.js", "ui.js", "lang.js"), {}, r'''
+import {setup} from "./dom.js";
+const env=setup(), slow=env.defer(), calls=[];
+const projects=["alpha","beta"].map(space=>({space,key:space,title:space,folder:space,state:"open"}));
+const files=["a","b"].map(id=>({id,path:id+".txt"}));
+env.setFetch(async url=>{
+  calls.push(url);
+  if(url==="/api/files")return env.json({projects});
+  if(url.endsWith("/a"))return slow.promise;
+  if(url.endsWith("/b"))return env.json({kind:"text",text:"Second\n",size:7,at:10});
+  return env.json({key:url.split("/").pop(),state:"open",files});
+});
+const {filesPage}=await import("./files.js");
+document.body.className="workspace";
+const root=await filesPage("beta",()=>{});
+document.body.append(root);
+env.runTimers(t=>!t.ms);
+await env.flush();
+const $=s=>root.querySelector(s), open=id=>root.onclick({target:$(`[data-id="${id}"]`)});
+const pane=$(".fl-view");
+''' + script)
+
+    def test_files_route_selects_requested_project(self):
+        self.assertEqual(self.files('env.runTimers();await env.flush();console.log(JSON.stringify(calls));'), ["/api/files", "/api/files/beta"])
+
+    def test_back_while_file_is_loading(self):
+        out = self.files('''
+await open("a");
+const back=pane.querySelector(".fl-back");
+if(back)await root.onclick({target:back});
+slow.resolve(env.json({kind:"text",text:"First",size:5,at:10}));
+await env.flush();
+console.log(JSON.stringify([$(".fl-body").dataset.pane,!!pane.querySelector("pre")]));
+''')
+        self.assertEqual(out, ["list", False])
+
+    def test_files_late_preview_cannot_replace_new_selection(self):
+        out = self.files('''
+await open("a");
+await open("b");
+await env.flush();
+slow.resolve(env.json({kind:"text",text:"First",size:5,at:10}));
+await env.flush();
+console.log(JSON.stringify([pane.querySelector("code").textContent,...[...pane.querySelectorAll("pre")].map(p=>p.textContent)]));
+''')
+        self.assertEqual(out, ["b.txt", "1", "Second"])
+
+    def test_files_active_preview_failure_shows_reason(self):
+        out = self.files('''
+await open("a");
+slow.resolve(env.json({error:"File moved"},404));
+await env.flush();
+console.log(JSON.stringify(pane.querySelector(".empty")?.textContent ?? null));
+''')
+        self.assertEqual(out, "File moved")
+
+    def test_files_search_requires_every_word(self):
+        out = self.files('''
+const search=$("input");
+search.value="TXT a";
+search.oninput();
+console.log(JSON.stringify($(".fl-list").textContent));
+''')
+        self.assertEqual(out, "a.txt")
+
+    def test_chat_keeps_extra_cells_and_code_around_fences(self):
+        out = self.run_js(("media.js", "uploads.js", "lang.js"), {}, r"""
+import {setup} from "./dom.js";
+setup();
+document.createDocumentFragment=()=>document.createElement("div");
+const {richText}=await import("./media.js");
+richText(document.body,"a|b\n--|--\nx|y|z\n```one```\n```js\n```two\n~~~\n````\nend",[]);
+console.log(JSON.stringify(["td","code","p"].map(tag=>document.querySelectorAll(tag).map(n=>n.textContent))));
+""")
+        self.assertEqual(out, [["x", "y", "z"], ["one", "```two\n~~~"], ["one", "end"]])
+
+    def test_chat_long_gaps_in_headings_and_table_rules(self):
+        out = self.run_js(("media.js", "uploads.js", "lang.js"), {}, r"""
+import {setup} from "./dom.js";
+setup();
+document.createDocumentFragment=()=>document.createElement("div");
+const {richText}=await import("./media.js"),gap=" ".repeat(30000);
+richText(document.body,"# x"+gap+"z ###  \na|b\n"+gap+"-z\na|b\n | -- | -- |  ",[]);
+console.log(JSON.stringify([document.querySelector("h3").textContent==="x"+gap+"z",document.querySelectorAll("th").length]));
+""")
+        self.assertEqual(out, [True, 2])
+
+    def test_chat_code_and_heading_keep_their_text(self):
+        out = self.run_js(("media.js", "uploads.js", "lang.js"), {}, r"""
+import {setup} from "./dom.js";
+setup();
+document.createDocumentFragment=()=>document.createElement("div");
+const {richText}=await import("./media.js");
+richText(document.body,"# C#\nTest `  x  `\n| a | b |\n|--|--|\n| ``a|b`` | $42 |",[]);
+console.log(JSON.stringify(["h3","code","td"].map(tag=>document.querySelectorAll(tag).map(n=>n.textContent))));
+""")
+        self.assertEqual(out, [["C#"], [" x ", "a|b"], ["a|b", "$42"]])
+
+    def test_chat_link_boundaries(self):
+        out = self.run_js(("media.js", "uploads.js", "lang.js"), {}, r"""
+import {setup} from "./dom.js";
+setup();
+document.createDocumentFragment=()=>document.createElement("div");
+const {richText}=await import("./media.js");
+richText(document.body,"(https://example.com/a(b)).\r\nhttps://example.com/a\rnext\n[x](https:example.com) [y](https://example.com/a\\b)",[]);
+console.log(JSON.stringify([document.querySelectorAll("a").map(a=>a.href),document.body.textContent]));
+""")
+        self.assertEqual(out, [["https://example.com/a(b)", "https://example.com/a"],
+                               "(https://example.com/a(b)).https://example.com/anext[x](https:example.com) [y](https://example.com/a\\b)"])
+
+    def test_chat_links_keep_only_plain_web_addresses(self):
+        out = self.run_js(("media.js", "uploads.js", "lang.js"), {}, r'''
+import {setup} from "./dom.js";
+setup();
+document.createDocumentFragment=()=>document.createElement("div");
+const {richText}=await import("./media.js");
+richText(document.body,"Left | right\nKeep this line",[]);
+if(!document.body.textContent.includes("Keep this line")||document.querySelector("table"))throw Error("plain text became a table");
+richText(document.body,"[open](https://example.com) [local](file:///srv/doc) [named](https://user@example.com)",[]);
+console.log(JSON.stringify([...document.querySelectorAll("a")].map(a=>[a.href,a.rel])));
+''')
+        self.assertEqual(out, [["https://example.com/", "noopener noreferrer"]])
+
+    def viewer(self, script):
+        return self.run_js(("ultra-viewer.js", "lang.js", "ui.js"),
+                           {"floating.js": "export const sayThis=()=>'';", "shown.js": "export const toRead=s=>s;"}, '''
+import {setup} from "./dom.js";
+const env=setup(), calls=[];
+const {viewer,thumbnails,dispose}=await import("./ultra-viewer.js");
+const dialog=document.createElement("dialog");
+dialog.id="viewer";
+document.body.append(dialog);
+const post=async (space,{pin,image})=>{calls.push([pin,image]);return new Blob(["sample"]);};
+const history=[{pin:"old",images:["a"]},{pin:"new",images:["b","c"]}];
+globalThis.Image=class {constructor(){return document.createElement("img");}};
+URL.createObjectURL=()=>"blob:sample";
+''' + script)
+
+    def test_viewer_only_current_delivery_can_request_review(self):
+        out = self.viewer('''
+viewer({history,title:"Check",delivery:history[1]},"old",post,()=>{});
+const available=()=>!!dialog.querySelector("#nominate");
+const before=available();
+if(!dialog.querySelector("#against")||!dialog.querySelector('[data-mode="model"]').disabled||dialog.querySelector("#divider"))throw Error("wrong comparison controls");
+dialog.querySelector("#version").onchange({target:{value:"1"}});
+console.log(JSON.stringify([before,available()]));
+''')
+        self.assertEqual(out, [False, True])
+
+    def test_viewer_group_keeps_unpaired_image(self):
+        out = self.viewer('''
+viewer({history,title:"Check"},"new",post);
+dialog.querySelector('[data-mode="group"]').onclick();
+await env.flush();
+console.log(JSON.stringify([calls,dialog.querySelectorAll("img").length]));
+''')
+        self.assertEqual(out, [[["new", "b"], ["old", "a"], ["new", "b"], ["new", "c"]], 3])
+
+    def test_bad_chat_thumbnail_releases_shared_url_once(self):
+        self.assertEqual(self.run_js(("thumbs.js", "lang.js"), {"targets.js": "export const targets=[];"}, '''
+import {setup} from "./dom.js";
+const env=setup(), revoked=[], observers=[];
+Object.assign(Object.getPrototypeOf(document.body),{style:{setProperty(){}},getBoundingClientRect:()=>({top:0,bottom:0})});
+globalThis.IntersectionObserver=class {constructor(fn){observers.push(fn);} observe(){} unobserve(){}};
+globalThis.Image=class {constructor(){return document.createElement("img");}};
+URL.createObjectURL=()=>"blob:bad";
+URL.revokeObjectURL=url=>revoked.push(url);
+const {thumbs}=await import("./thumbs.js");
+const file={id:"a",name:"sample.png"};
+const cache=thumbs(document.body,async()=>({ok:true,blob:async()=>new Blob(["bad"])}),()=>document.createElement("span"));
+const tile=cache.tile(file,"",()=>{});
+document.body.append(tile);
+observers[0]([{target:tile,isIntersecting:true}]);
+await env.flush();
+const other=cache.tile(file,"",()=>{});
+tile.querySelector("img").onerror();
+other.querySelector("img").onerror();
+console.log(JSON.stringify([revoked,cache.known(file)]));
+'''), [["blob:bad"], ""])
+
+    def test_viewer_closed_before_thumbnail_reply_releases_request(self):
+        out = self.viewer('''
+let see,signal;
+globalThis.IntersectionObserver=class {
+  constructor(fn){see=fn;}
+  observe(){} unobserve(){} disconnect(){}
+};
+dialog.innerHTML='<div data-thumb="map/1/new"></div>';
+const target=dialog.firstChild, gate=env.defer();
+thumbnails(dialog,(_,row,action,s)=>{signal=s;return gate.promise;});
+see([{target,isIntersecting:true}]);
+dispose(dialog);
+gate.resolve(new Blob(["sample"]));
+await env.flush();
+console.log(JSON.stringify([signal?.aborted,target.childNodes.length]));
+''')
+        self.assertEqual(out, [True, 0])
 
 
 if __name__ == "__main__":

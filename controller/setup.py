@@ -182,6 +182,8 @@ def write(path, text, mode=0o644):
     try:
         with os.fdopen(fd, "w") as out:
             out.write(text)
+            out.flush()
+            os.fsync(out.fileno())
         os.chmod(draft, mode)
         machine.replace(draft, path)
     except BaseException:
@@ -209,7 +211,10 @@ def a_name(text):
 
 
 def a_folder(text):
-    path = Path(text).expanduser()
+    try:
+        path = Path(text).expanduser()
+    except RuntimeError:
+        raise ValueError("Unknown home folder. Use a full path or ~/projects.") from None
     if not path.is_absolute() or not path.is_dir():
         raise ValueError("There is no such folder. Write the whole path, such as ~/projects.")
     path = path.resolve()
@@ -221,15 +226,24 @@ def a_folder(text):
 
 
 def an_address(text):
-    config.listen(text.rstrip("/"), ["me"])
+    local = config.listen(text.rstrip("/"), ["me"])
     if text.startswith("https:") and not machine.SOCKETS:
         raise config.no_port()
+    if local and not machine.free(port := int(local.split(":")[1])):
+        raise ValueError(f"Port {port} is unavailable. Choose another port.")
     return text.rstrip("/")
+
+
+def checked_settings():
+    data = given()
+    if data.get("address") and (data.get("sign_in") or "device") == "device":
+        config.listen(str(data["address"]), data.get("owners") or ["me"])
+    return data
 
 
 def settings():
     head(2, "Settings (config/hub.json)")
-    data = given()
+    data = checked_settings()
     before = dict(data)
     if data.get("page") in ("en", "zh"):
         config.spoken = data["page"]
@@ -319,6 +333,9 @@ def sign_in(row, program):
     line = accounts.command(row, program)
     if not yes(f"Sign in to {row.called} now? This runs {line}", row.role == providers.CONTROLLER):
         say("     "+"You can run it later: "+line)
+        if machine.SYSTEMD and program.parent == Path.home()/".local/bin" and shutil.which(program.name) != str(program):
+            full = line.replace(program.name+" ", "~/.local/bin/"+program.name+" ", 1)
+            say("     "+"To use the copy checked here, run: "+full)
         return
     say()
     try:
@@ -433,6 +450,12 @@ def new_project(store, cfg):
         if not folder:
             say("   "+"Type one of the names above, or a new name.")
             continue
+        if folder not in there:
+            try:
+                workspaces.check_new_folder(folder)
+            except Problem as exc:
+                say("   "+translated(str(exc)))
+                continue
         title = ask("Its name on the page", re.sub(r"[\W_]+", " ", folder).strip().title()[:16].strip())
         purpose = ask("What is it for? One sentence (Enter: you say so in the first message)")
         base = workspaces.at(cfg, folder)
@@ -497,6 +520,101 @@ def entry():
     return services.PAGE+".service"
 
 
+def candidate(slug):
+    from ops import second_copy as copy
+    if not (ROOT/".git").is_dir() or not shutil.which("ionice"):
+        return None
+    size = None
+    for line in Path("/proc/self/mountinfo").read_text(errors="replace").splitlines():
+        mount = Path(line.split()[4])
+        if not re.fullmatch(r"/[\w./-]+", str(mount)) or mount.is_relative_to(ROOT):
+            continue
+        try:
+            disk = mount/(slug+"-copy")
+            if not (line.split(" - ")[1].startswith(("ext4 ", "xfs ", "ext3 "))
+                    and os.access(mount, os.W_OK) and copy.private_parent(mount) and not os.path.lexists(disk)
+                    and copy.mounted(ROOT, mount)):
+                continue
+            if size is None:
+                size = sum(p.stat().st_size for name in (*copy.SOURCES, ".git/objects", "data/hub.sqlite3")
+                           if (ROOT/name).exists() for p in
+                           (copy.walk(ROOT/name) if (ROOT/name).is_dir() else [ROOT/name]))
+            copy.room(mount, size)
+            return disk
+        except (OSError, copy.Stop):
+            continue
+
+
+def copy_text(text, **values):
+    # Keep both languages in the public terminal too.
+    if config.tongue() == "zh":
+        text = json.loads(Path(__file__).with_name("copy.zh.json").read_text())[text]
+    return text.format(**values)
+
+
+def copy_setup():
+    from hub.names import SLUG
+    from ops import second_copy as copy
+    from . import workspaces
+    data = given()
+    if "copy_folder" not in data and copy.configured(ROOT, data):
+        return  # Private units are managed separately.
+    offered = "copy_folder" not in data
+    if offered:
+        disk = candidate(SLUG)
+        if not disk:
+            return
+        if not yes(copy_text("Copy records, files and keys daily to {disk} without encryption? Use only a trusted private disk. See README.", disk=disk), False):
+            write(SETTINGS, printed(given() | {"copy_folder": False}))
+            return
+        data["copy_folder"] = str(disk)
+    if not data["copy_folder"]:
+        return
+    if not all(isinstance(p, str) and re.fullmatch(r"/[\w./-]+", p) for p in (str(ROOT), data["copy_folder"])):
+        raise Stop(copy_text("Use full paths without spaces or special characters for the Hub and copy."))
+    disk = Path(data["copy_folder"])
+    timer = SLUG+"-copy.timer"
+    files = {}
+    for kind in ("copy.service", "copy.timer"):
+        path = UNITS/(SLUG+"-"+kind)
+        text = (TEMPLATES/kind).read_text().replace("@ROOT@", str(ROOT)).replace("@DISK@", str(disk))
+        if not os.path.lexists(path):
+            files[path] = text
+        elif path.is_symlink() or path.read_text() != text:
+            raise Stop(copy_text("Kept a different unit at ")+str(path))
+    try:
+        if (not disk.exists() and disk.resolve() == disk and not disk.is_relative_to(ROOT)
+                and copy.mounted(ROOT, disk.parent) and copy.private_parent(disk.parent)):
+            disk.mkdir(mode=0o700)
+        copy.destination(ROOT, disk, copy.mounted)
+    except (OSError, copy.Stop):
+        say(copy_text("Skipped the copy. Check the second disk mount, space, permissions (700), hard links and folder sync. See README."))
+        return
+    if offered:
+        write(SETTINGS, printed(given() | {"copy_folder": str(disk)}))
+    for path, text in files.items():
+        with path.open("x") as out:
+            out.write(text)
+    if workspaces.systemctl("daemon-reload") or workspaces.systemctl("enable", "--now", timer):
+        raise Stop(copy_text("Could not start the daily timer. Check ")+timer)
+    say(copy_text("Daily copy in ")+str(disk))
+
+
+def copy_check(data):
+    if not machine.SYSTEMD or not (ROOT/"ops/second_copy.py").is_file():
+        return
+    from ops.second_copy import configured
+    if disk := configured(ROOT, data):
+        from hub.health import copy_status
+        status = copy_status(ROOT/"data/second-copy.json", time.time()) or {}
+        good = status.get("good", 0)
+        age = int(time.time()-good)//3600
+        note = copy_text("last good copy {age} h ago", age=age) if good and age >= 0 else copy_text("no good copy yet")
+        if status.get("error") or not isinstance(disk, str) or not Path(disk).is_dir():
+            note += copy_text(". Check the disk and service. See README.")
+        say(f"   {disk} · {note}")
+
+
 def units():
     """The two user services from config/units. One that is there stays as it is. Returns the name of the page's, or None after a no."""
     if not machine.SYSTEMD:
@@ -522,7 +640,8 @@ def units():
             return None
         for path, text in new.items():
             write(path, text)
-        workspaces.systemctl("daemon-reload")
+        if workspaces.systemctl("daemon-reload"):
+            raise Stop("Service files written. Run systemctl --user daemon-reload. Once it succeeds, run bin/hub setup again.")
         say("   ✓ "+"written")
     return page
 
@@ -536,8 +655,8 @@ def rules(store, chats, unfinished):
         say(f"     {title} · {engines.MODELS[model]} · {effort}")
     say("   "+"They run in the permission mode `auto` of Claude Code: they change files and run commands by themselves, Claude Code checks each step, and nobody asks you or approves for you. "
                      "What the check refuses is not done. "+
-                     ("Administrator commands (sudo, su, pkexec, doas) are refused outright." if machine.SYSTEMD else
-                      "Commands that ask for administrator rights (runas, sudo, Start-Process -Verb RunAs) are refused outright."))
+        ("Administrator commands (sudo, su, pkexec, doas) are refused outright." if machine.SYSTEMD else
+         "Commands that ask for administrator rights (runas, sudo, Start-Process -Verb RunAs) are refused outright."))
 
 
 def endpoint(page, address):
@@ -596,7 +715,7 @@ def by_hand(store, cfg, chats, unfinished):
 
 
 def begin(store, cfg, services, ready, outside=False):
-    """The project, the services and the chats."""
+    """Return whether to offer sign-in after starting or showing manual steps."""
     from hub.store import Problem
     from hub.names import reason
     from hub.targets import BUILT_IN, TARGETS
@@ -604,7 +723,7 @@ def begin(store, cfg, services, ready, outside=False):
     head(4, "Your first project")
     if not ready:
         say("   – "+("Skipped for now: link Claude into ~/.local/bin so the services find it, then run bin/hub setup again." if outside else
-                     "Skipped for now: only Claude can run a chat today. Install it and sign in, then run bin/hub setup again."))
+                     "Skipped for now: only Claude can be the controller today. Install it and sign in, then run bin/hub setup again."))
     elif not controllers() and not begun(store):
         new_project(store, cfg)
     rows, chats, unfinished = begun(store), [], []
@@ -629,29 +748,37 @@ def begin(store, cfg, services, ready, outside=False):
                 raise Stop(translated(str(exc))) from None
         else:
             say("   ✓ "+"everything is running")
-        return
+        return True
     page = units()
     if not page:
         say("   – "+"Not written, so nothing was started.")
-        return
+        return False
+    if machine.SYSTEMD and (ROOT/"ops/second_copy.py").is_file():
+        copy_setup()
     down = workspaces.systemctl("is-active", "--quiet", page) != 0
     names = ([page] if down else [])+[workspaces.unit(ident) for ident in [*chats, *(row["id"] for row in unfinished)]]
     if not names:
         say("   ✓ "+"everything is running")
-        return
+        return True
     if ready:
         rules(store, chats, unfinished)
-    say("   "+("This starts them, now and whenever this computer starts: " if machine.SYSTEMD else
-               "This starts them, now and after each sign-in to Windows: ")+", ".join(names))
+    say("   "+("Start now and when you sign in (at boot if lingering is on): " if machine.SYSTEMD else
+               "Start now and when you sign in to Windows: ")+", ".join(names))
     if not yes("Start?"):
         say("   – "+"Not started. Run bin/hub setup again when you want to.")
-        return
+        return not down
     if down:
+        where = endpoint(page, cfg["address"])
+        local = re.fullmatch(r"http://127\.0\.0\.1:([0-9]+)", where)
+        if local and not machine.free(int(local[1])):
+            if where != cfg["address"]:
+                raise Stop(f"Port {local[1]} is unavailable. Check --tcp in {page} and the proxy settings.")
+            raise Stop(f"Port {local[1]} is unavailable. Choose another port in config/hub.json and run bin/hub setup again.")
         why = f"journalctl --user -u {page} -n 20" if machine.SYSTEMD else reason(page)
         workspaces.systemctl("reset-failed", page)
         if workspaces.systemctl("enable", "--now", page):
             raise Stop(f"{page} did not start. The reason: "+why)
-        where, limit = endpoint(page, cfg["address"]), time.monotonic()+20
+        limit = time.monotonic()+20
         while not answers(where):
             if time.monotonic() > limit:
                 raise Stop(f"{page} started, but the page does not answer. The reason: "+why)
@@ -666,6 +793,7 @@ def begin(store, cfg, services, ready, outside=False):
             say("   ✓ "+f"the chat of {row['title']} is waiting for you")
     except Problem as exc:
         raise Stop(translated(str(exc))) from None
+    return True
 
 
 def entrance(store, cfg):
@@ -690,10 +818,11 @@ def entrance(store, cfg):
 
 def check():
     """What is there and what is missing. Asks nothing and changes nothing."""
-    data = given()
+    data = checked_settings()
     if data.get("page") in ("en", "zh"):
         config.spoken = data["page"]
     services = computer()
+    copy_check(data)
     missing = [name for name in ("language", "owners", "sign_in", "address") if not data.get(name)]
     head(2, "Settings (config/hub.json)")
     say("   "+("– "+"missing: "+", ".join(missing) if missing else "✓ "+"complete"))
@@ -732,12 +861,15 @@ def main(argv=None):
         lead = [found[row.id] for row in providers.PROVIDERS if row.role == providers.CONTROLLER]
         ready = any(stand in ("ready", "unknown") for stand in lead)
         store, cfg = opened()
-        begin(store, cfg, services, ready, outside=not ready and "outside" in lead)
-        entrance(store, cfg)
+        if begin(store, cfg, services, ready, outside=not ready and "outside" in lead):
+            entrance(store, cfg)
         return 0
     except (KeyboardInterrupt, EOFError):
         say("\n"+"Stopped. What is done stays. Run bin/hub setup again to go on.")
         return 130
+    except subprocess.TimeoutExpired:
+        say("Timed out. Check systemctl --user status before running bin/hub setup again.")
+        return 1
     except (Stop, ValueError) as exc:
         say("\n"+str(exc))
         return 1

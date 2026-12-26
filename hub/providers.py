@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 
 from . import machine
 
@@ -124,7 +125,10 @@ def typed(row, path):
     """How somebody types the program: by its name where a shell finds it."""
     if path is None or path.parent in folders(row)[:len(USUAL)] and (machine.SYSTEMD or machine.which(path.stem) == str(path)):
         return path.stem if path else row.programs[-1]
-    return machine.typed(path)
+    if machine.WINDOWS:
+        return machine.typed(path)
+    home = Path.home()
+    return "~/"+shlex.quote(str(path.relative_to(home))) if path.is_relative_to(home) else shlex.quote(str(path))
 
 
 def page(hidden=()):

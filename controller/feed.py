@@ -35,13 +35,25 @@ def visible_text(text):
     return text.removeprefix("::codex-realtime-inline{}").strip()
 
 
+def valid_id(value):
+    return isinstance(value, str) and bool(value)
+
+
 def row(item, root=None):
+    if not isinstance(item, dict) or not valid_id(item.get("id")):
+        return None
     kind = item.get("type")
     if kind == "userMessage":
+        parts = item.get("content")
+        if not isinstance(parts, list):
+            return None
+        item = {**item, "content": [part for part in parts if isinstance(part, dict)]}
         text = "\n".join(visible_text(c.get("text")) for c in item.get("content", [])
                          if c.get("type") == "text")
     elif kind == "agentMessage":
-        text = visible_text(item.get("text"))
+        if not isinstance(item.get("text"), str):
+            return None
+        text = visible_text(item["text"])
     elif kind == "imageGeneration":
         text = ""
     else:
@@ -66,7 +78,9 @@ def _items(client, thread, turn, after=None):
         for record in page["data"]:
             if record.get("turnId") != turn:
                 raise ValueError("wrong turn in item page")
-            item = record["item"]
+            item = record.get("item")
+            if not isinstance(item, dict) or not isinstance(item.get("type"), str):
+                continue
             if not item.get("startedAtMs"):
                 item["startedAtMs"] = record.get("startedAtMs")
             if item.get("completedAtMs") is None:
@@ -98,6 +112,10 @@ def _incomplete(item):
 def _messages(client, thread, turn, tail=None):
     after = tail.get("anchor") if tail is not None else None
     messages = {}
+    # Live events can be older than the cursor. Rebuild drafts from the
+    # saved item order at the cursor plus the items that follow it.
+    if tail is not None:
+        tail["questions"] = tail.get("anchorQuestions", [])
     advance = True
     for item in _items(client, thread, turn, after):
         if tail is not None:
@@ -105,12 +123,13 @@ def _messages(client, thread, turn, tail=None):
             # is needed to recover notifications missed during a subscription.
             if _incomplete(item):
                 advance = False
-            elif advance and item.get("id"):
-                tail["anchor"] = item["id"]
             if item["type"] == "userMessage":
                 tail["questions"] = []
             elif item["type"] == "agentMessage" and item.get("questions"):
                 tail["questions"] = questions(item["questions"])
+            if advance and valid_id(item.get("id")):
+                tail["anchor"] = item["id"]
+                tail["anchorQuestions"] = tail["questions"]
         message = row(item, getattr(client,"media_root",None))
         if message:
             if tail is not None and message["role"] == "agent" and not item.get("completedAtMs"):
@@ -141,8 +160,13 @@ def page(client, thread, cursor=None, tail=None):
 
 
 def reconcile(client, thread, active, tail):
+    # A whole turn can be missed just before a new start. Check the chain
+    # back to the last known head in the same read, within one page.
+    prior = tail.pop("prior", [])
     data = client.call("thread/turns/list", {"threadId":thread,"itemsView":"notLoaded",
-                                            "sortDirection":"desc","limit":1})["data"]
+                                            "sortDirection":"desc","limit":1+len(prior)})["data"]
+    if prior and [t["id"] for t in data[1:]] != [key for key in prior if key]:
+        return None
     head = data[0] if data else {}
     current = head.get("id") if head.get("status") == "inProgress" else None
     if active != current or (not active and head.get("id") != tail.get("lastTurn")):
@@ -238,16 +262,22 @@ def follow(client, thread, verify, duty, interactive=False, mode="", observer=No
             yield {"waiting": True}
             continue
         p = event.get("params") or {}
-        if p.get("threadId") != thread:
+        if not isinstance(p, dict) or p.get("threadId") != thread:
             continue
-        method = event["method"]
+        method = event.get("method")
+        if not isinstance(method, str):
+            continue
         if observer is not None and method in ("thread/tokenUsage/updated", "item/completed",
                                                "thread/settings/updated", "model/rerouted"):
             metrics = observer.record(method, p)
             if metrics is not None:
                 yield {"contextStats": metrics}
         if method == "turn/completed":
+            if not isinstance(p.get("turn", {}), dict):
+                continue
             finished = p.get("turn",{}).get("id")
+            if active and finished and finished != active:
+                continue
             stats = {"contextStats":observer.watch_turn(None)} if observer else {}
             if not mode or not active or finished != active or (prompts and prompts.pending):
                 yield {"state":"idle", **stats}
@@ -257,18 +287,29 @@ def follow(client, thread, verify, duty, interactive=False, mode="", observer=No
             extra = _messages(client,thread,active,tail)
             yield {"state":"idle","activeTurn":active,"catchup":extra,"syncedAt":int(time.time()*1000),
                    **({"questionDrafts":tail.get("questions",[])} if previous != tail.get("questions",[]) else {}),**stats}
-            tail = {"lastTurn":active}
+            tail = {"lastTurn":active, "prior":tail.get("prior", [])}
             active = None
             continue
         if method in ("thread/closed", "thread/archived"):
             return
         if method == "turn/started":
+            if not isinstance(p.get("turn"), dict) or not valid_id(p["turn"].get("id")):
+                continue
+            # Resume can buffer a start already included in the history read.
+            if p["turn"]["id"] == tail.get("lastTurn"):
+                if active:
+                    yield {"state": "active", "activeTurn": active, "turnStartedAt": p["turn"].get("startedAt")}
+                continue
+            if active and not (prompts and prompts.pending):
+                # The previous end never arrived. Reload both turns before losing its cursor.
+                return
+            prior = [tail.get("lastTurn"), *tail.get("prior", [])][:11]
             active = p["turn"]["id"]
             if prompts:
                 for key in list(prompts.pending):
                     if prompts.pending[key][2].get("turnId")!=active:
                         yield prompts.drop(key)
-            tail = {"lastTurn":active}
+            tail = {"lastTurn":active, "prior":prior}
             waiting=False
             stats = {"contextStats":observer.watch_turn(active)} if observer else {}
             yield {"state": "active", "activeTurn": active,"turnStartedAt":p["turn"].get("startedAt"),
@@ -279,7 +320,10 @@ def follow(client, thread, verify, duty, interactive=False, mode="", observer=No
             waiting=bool(prompts.pending)
             verify_pending=time.monotonic()+2
         elif method == "thread/status/changed":
-            flags = p.get("status",{}).get("activeFlags",[])
+            status = p.get("status")
+            if not isinstance(status, dict) or not isinstance(status.get("activeFlags", []), list):
+                continue
+            flags = status.get("activeFlags", [])
             waiting=any(k in flags for k in ("waitingOnApproval","waitingOnUserInput"))
             yield {"needsInput":waiting}
         elif "id" in event and p.get("turnId"):
@@ -289,19 +333,27 @@ def follow(client, thread, verify, duty, interactive=False, mode="", observer=No
                 yield {"notice": "The controller needs your confirmation. Please open the Codex app."}
         elif p.get("turnId"):
             if method == "item/agentMessage/delta":
-                yield {"turn": p["turnId"], "item": p["itemId"], "delta": p["delta"]}
+                if valid_id(p.get("itemId")) and isinstance(p.get("delta"), str):
+                    yield {"turn": p["turnId"], "item": p["itemId"], "delta": p["delta"]}
             elif method in ("item/started", "item/completed"):
-                item = p["item"]
+                item = p.get("item")
+                if not isinstance(item, dict):
+                    continue
                 if prompts and method=="item/completed":
                     yield from prompts.completed(p["turnId"],item.get("id"))
-                if method == "item/completed" and item.get("type") == "agentMessage" and item.get("questions"):
+                current = p["turnId"] == active
+                if current and method == "item/completed" and item.get("type") == "agentMessage" and item.get("questions"):
                     tail["questions"]=questions(item["questions"])
                     yield {"questionDrafts":tail["questions"]}
-                if item.get("type")=="userMessage" and tail.get("questions"):
+                if current and item.get("type")=="userMessage" and tail.get("questions"):
                     tail["questions"]=[]
                     yield {"questionDrafts":[]}
                 message = row(item, getattr(client,"media_root",None))
                 if message:
                     if method == "item/started":
                         message["complete"] = False
-                    yield {"turn": p["turnId"], "message": message}
+                    if active and not current and message["role"] == "owner":
+                        # A live reply dismisses the current draft. History belongs to its own turn.
+                        yield {"activeTurn": p["turnId"], "catchup": [message]}
+                    else:
+                        yield {"turn": p["turnId"], "message": message}

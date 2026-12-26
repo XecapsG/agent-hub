@@ -368,7 +368,7 @@ const sheet = {open: true};
 const tr = (s, ...v) => s.reduce((a, b, i) => a + v[i - 1] + b);
 const say = s => s, esc = s => String(s), face = () => "", empty = s => s;
 const projects = {host: "Agent Hub"}, makers = {claude: "Claude", neon: "Gemini", codex: "Codex"};
-const providerState = () => "Signed in", checkProviders = async () => {}, propose = () => {};
+const patience = () => undefined, providerState = () => "Signed in", checkProviders = async () => {}, propose = () => {};
 const post = async () => ({models: ["Codex"], timeout: 600});
 const uid = () => "new-room-id", go = p => went.push(p);
 const modal = (_title, html) => {
@@ -481,10 +481,170 @@ def _choose_block():
 
 
 class DraftTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_closed_tabs_after_wall_clock_rollback(self):
+        script = "const DRAFTS = " + json.dumps(_drafts_source()) + ";\n" + HARNESS + r"""
+const first=makeStorage(),second=makeStorage(),place="chat/host";
+const {mod:a}=await loadDrafts("a",first);
+await a.ready;
+const {mod:b}=await loadDrafts("b",second);
+await b.ready;
+now+=180000;
+a.write(place,{text:"Earlier"});
+now-=180000;
+b.write(place,{text:"Later"});
+for(const tab of [first,second])held.delete("agents-unsent/"+tab["agents-window"]);
+const {mod:c}=await loadDrafts("c",makeStorage());
+await c.ready;
+console.log(JSON.stringify([c.read(place).text,stored(first["agents-window"])?.text]));
+"""
+        self.assertEqual(self._run_node(script), ["Later", "Earlier"])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_finished_answers_leave_no_draft_entries(self):
+        source = _drafts_source()+"\nexport {saved};"
+        script = "const DRAFTS = " + json.dumps(source) + ";\n" + HARNESS + r"""
+const {mod:a}=await loadDrafts("a",makeStorage());
+await a.ready;
+for(let n=0;n<500;n++){
+  const place="decide/"+n;
+  a.write(place,{words:"Review"});
+  a.forget(place);
+}
+console.log(JSON.stringify([a.saved.size,a.all("decide/").length]));
+"""
+        self.assertEqual(self._run_node(script), [0, 0])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_sending_forms_keeps_later_drafts_from_closed_tabs(self):
+        script = "const DRAFTS = " + json.dumps(_drafts_source()) + ";\n" + HARNESS + r"""
+const {mod:a}=await loadDrafts("a",makeStorage());
+await a.ready;
+const session=makeStorage(),{mod:b}=await loadDrafts("b",session);
+await b.ready;
+const places=["new-plan","request","rule/new","task/map/A","new-project","decide/7"];
+const forms=places.slice(0,3).map(place=>a.formDraft({addEventListener(){}},place));
+await advance(5);
+for(const place of places)b.write(place,{title:place});
+const win=session.getItem("agents-window");
+held.delete("agents-unsent/"+win);
+for(const form of forms)form.sent();
+for(const place of places.slice(3))a.forget(place);
+await drain();
+console.log(JSON.stringify(places.map(place=>stored(win,place)?.title)));
+"""
+        self.assertEqual(self._run_node(script), ["new-plan", "request", "rule/new", "task/map/A", "new-project", "decide/7"])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_form_reload_only_clears_copies_passed_over(self):
+        script = "const DRAFTS = " + json.dumps(_drafts_source()) + ";\n" + HARNESS + r"""
+const session=makeStorage(),other=makeStorage(),place="new-plan";
+const {mod:b}=await loadDrafts("b",other);
+await b.ready;
+for(const [owner,at] of [["first",100],["second",200]])
+  local.setItem("agents-unsent/"+owner+"/"+place,JSON.stringify({at,value:{title:owner}}));
+const {mod:a}=await loadDrafts("a",session);
+await a.ready;
+b.write(place,{title:"Other"});
+held.delete("agents-unsent/"+session["agents-window"]);
+await advance(5);
+const {mod:updated}=await loadDrafts("updated",session);
+await updated.ready;
+held.delete("agents-unsent/"+other["agents-window"]);
+const title=updated.read(place).title;
+updated.forget(place);
+await drain();
+console.log(JSON.stringify([title,stored("first",place),stored(other["agents-window"],place)]));
+"""
+        self.assertEqual(self._run_node(script), ["second", None, {"title": "Other"}])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_reload_never_substitutes_older_bytes_with_identical_metadata(self):
+        script = "const DRAFTS = " + json.dumps(_drafts_source()) + ";\n" + HARNESS + r"""
+const session=makeStorage(),{mod}=await loadDrafts("first",session);
+await mod.ready;
+const c=makeComposer(),photo=body=>new File([body],"photo.png",{lastModified:1});
+c.bind(mod.chatDraft("chat/host",c.text,c));await drain();
+c.images.set([photo("old")]);await drain();
+idb.set=()=>{throw new DOMException("full","QuotaExceededError");};
+c.images.set([photo("new")]);await drain();
+held.delete("agents-unsent/"+session.getItem("agents-window"));
+const {mod:next}=await loadDrafts("reload",session), after=makeComposer();
+await next.ready;
+after.bind(next.chatDraft("chat/host",after.text,after));await drain();
+console.log(JSON.stringify([after.images.restored.length,after.images.missing.map(f=>f.name)]));
+"""
+        self.assertEqual(self._run_node(script), [0, ["photo.png"]])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_reload_restores_request_number_and_both_files(self):
+        script = "const DRAFTS = " + json.dumps(_drafts_source()) + ";\n" + HARNESS + r"""
+const {mod}=await loadDrafts("one",makeStorage());
+await mod.ready;
+const files=["a.txt","b.txt"].map(name=>new File(["text"],name));
+idb.set("tray",files);
+mod.write("chat/map",{text:"Review",number:"first",box:"tray",files:files.map(({name,size})=>({name,size}))});
+const c=makeComposer();
+c.bind(mod.chatDraft("chat/map",c.text,c));
+await drain();
+console.log(JSON.stringify([c.number.get(),c.images.list().map(f=>f.name)]));
+"""
+        self.assertEqual(self._run_node(script), ["first", ["a.txt", "b.txt"]])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_inherit_skips_draft_changed_after_lock_snapshot(self):
+        script = "const DRAFTS = " + json.dumps(_drafts_source()) + ";\n" + HARNESS + r"""
+let finish;
+locks.query=()=>new Promise(resolve=>{finish=resolve;});
+const key="agents-unsent/other/chat/host";
+const write=text=>local.setItem(key,JSON.stringify({at:now,value:{text}}));
+write("Old");
+const {mod}=await loadDrafts("one",makeStorage());
+await drain();
+write("New");
+finish({held:[]});
+await mod.ready;
+console.log(JSON.stringify([mod.read("chat/host"),stored("other")]));
+"""
+        self.assertEqual(self._run_node(script), [None, {"text": "New"}])
+
     def _run_node(self, script):
         run = subprocess.run([shutil.which("node"), "--input-type=module", "-"], input=script, capture_output=True, text=True, timeout=30)
         self.assertEqual(run.returncode, 0, run.stderr)
         return json.loads(run.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_forget_only_clears_older_copies_of_this_chat(self):
+        script = "const DRAFTS = " + json.dumps(_drafts_source()) + ";\n" + HARNESS + r"""
+const {mod}=await loadDrafts("one",makeStorage());
+await mod.ready;
+const save=(chat,box)=>{
+  local.setItem("agents-unsent/closed/chat/"+chat,JSON.stringify({at:now,value:{box}}));
+  idb.set(box,[{name:box}]);
+};
+save("host","one");
+save("map","two");
+mod.forget("chat/host");
+await drain();
+console.log(JSON.stringify([stored("closed"),stored("closed","chat/map"),[...idb.keys()]]));
+"""
+        self.assertEqual(self._run_node(script), [None, {"box": "two"}, ["two"]])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_forget_spares_tab_opened_after_lock_snapshot(self):
+        script = "const DRAFTS = " + json.dumps(_drafts_source()) + ";\n" + HARNESS + r"""
+const {mod}=await loadDrafts("one",makeStorage());
+await mod.ready;
+let finish;
+locks.query=()=>new Promise(resolve=>{finish=resolve;});
+mod.forget("chat/host");
+// The lock list is already fixed, but its reply has not arrived.
+local.setItem("agents-unsent/new/chat/host",JSON.stringify({at:now,value:{text:"Next"}}));
+finish({held:[]});
+await drain();
+console.log(JSON.stringify(stored("new")));
+"""
+        self.assertEqual(self._run_node(script), {"text": "Next"})
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_upgrade_with_copied_tab_and_full_browser_storage(self):
@@ -546,6 +706,7 @@ s.setItem("agents-window","other");check.other=safe();
 s.setItem("agents-window",win);
 const huge=new File(["pdf"],"huge.pdf");
 Object.defineProperty(huge,"size",{value:64*1024*1024});
+c.images.set([huge]);await drain();check.exact=safe();
 c.images.set([next,huge]);await drain();check.partial=safe();
 c.images.set([next]);await drain();check.fits=safe();
 const putFile=idb.set;
@@ -558,7 +719,7 @@ console.log(JSON.stringify(check));
 """
         result = self._run_node(script.replace("__HARNESS__", HARNESS).replace("__DRAFTS__", json.dumps(_drafts_source())))
         self.assertEqual(result, dict(pending=False, saved=True, replacing=False, replaced=True, other=False,
-                                      partial=False, fits=True, full=False, retry=True, missing=False))
+                                      exact=True, partial=False, fits=True, full=False, retry=True, missing=False))
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_a_copied_tab_does_not_steal_or_delete_the_first_tabs_draft(self):
@@ -624,7 +785,85 @@ console.log(JSON.stringify(check));
         })
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
-    def test_readding_missing_attachment_with_same_size_saves_to_indexeddb(self):
+    def test_sending_keeps_another_tabs_closed_chat_draft(self):
+        script = "const DRAFTS = " + json.dumps(_drafts_source()) + ";\n" + HARNESS + r"""
+const {mod:a}=await loadDrafts("a",makeStorage());
+await a.ready;
+const session=makeStorage(),{mod:b}=await loadDrafts("b",session);
+await b.ready;
+const first=makeComposer(),second=makeComposer();
+const draft=a.chatDraft("chat/host",first.text,first);
+first.bind(draft);
+second.bind(b.chatDraft("chat/host",second.text,second));
+await drain();
+second.text.value="Later";
+second.images.set([new File(["notes"],"notes.txt")]);
+await drain();
+const win=session.getItem("agents-window");
+held.delete("agents-unsent/"+win);
+first.text.value="Now";
+draft.save();
+first.text.value="";
+draft.sent();
+await drain();
+const left=stored(win);
+console.log(JSON.stringify([a.read("chat/host"),left?.text,boxNames(left?.box)]));
+"""
+        self.assertEqual(self._run_node(script), [None, "Later", ["notes.txt"]])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_update_with_own_draft_keeps_other_tabs_file(self):
+        script = "const DRAFTS = " + json.dumps(_drafts_source()) + ";\n" + HARNESS + r"""
+const session=makeStorage(), other=makeStorage();
+const {mod:a}=await loadDrafts("a",session);
+await a.ready;
+const {mod:b}=await loadDrafts("b",other);
+await b.ready;
+const file=makeComposer();
+file.bind(b.chatDraft("chat/host",file.text,file));
+await drain();
+file.images.set([new File(["notes"],"notes.txt")]);
+await drain();
+a.write("chat/host",{text:"Send this",files:[]});
+held.delete("agents-unsent/"+session["agents-window"]);
+await advance(200000);
+const {mod:updated}=await loadDrafts("updated",session);
+await updated.ready;
+const own=makeComposer(),draft=updated.chatDraft("chat/host",own.text,own);
+own.bind(draft);
+await drain();
+const sent=own.text.value;
+held.delete("agents-unsent/"+other["agents-window"]);
+own.text.value="";
+draft.sent();
+await drain();
+const left=stored(other["agents-window"]);
+console.log(JSON.stringify([sent,boxNames(left?.box)]));
+"""
+        self.assertEqual(self._run_node(script), ["Send this", ["notes.txt"]])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_inherited_chat_still_clears_older_copy_after_update(self):
+        script = "const DRAFTS = " + json.dumps(_drafts_source()) + ";\n" + HARNESS + r"""
+for(const [owner,at] of [["first",100],["second",200]])
+  local.setItem("agents-unsent/"+owner+"/chat/host",JSON.stringify({at,value:{text:owner,files:[]}}));
+const session=makeStorage(),{mod:a}=await loadDrafts("a",session);
+await a.ready;
+held.delete("agents-unsent/"+session["agents-window"]);
+const {mod:b}=await loadDrafts("b",session);
+await b.ready;
+const c=makeComposer(),draft=b.chatDraft("chat/host",c.text,c);
+c.bind(draft);
+await drain();
+const sent=c.text.value;
+c.text.value="";
+draft.sent();
+await drain();
+console.log(JSON.stringify([sent,stored("first"),stored("second"),b.read("chat/host")]));
+"""
+        self.assertEqual(self._run_node(script), ["second", None, None, None])
+
+    def _picker_case(self, case):
         script = r"""
         const put = (name, value) => Object.defineProperty(globalThis, name, {value, configurable: true, writable: true});
         if (!globalThis.crypto?.randomUUID) put("crypto", {randomUUID: (await import("node:crypto")).randomUUID});
@@ -705,6 +944,51 @@ console.log(JSON.stringify(check));
           return {p, input, tray, draft, read};
         };
 
+        """ + case
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root/"package.json").write_text('{"type":"module"}')
+            for name in ("drafts.js", "media.js", "uploads.js"):
+                shutil.copy(STATIC/name, root/name)
+            (root/"lang.js").write_text('export const english=true,called=s=>s,many=(n,a,b)=>n===1?a:b,say=s=>s,tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b),formats={exact:{format:()=>""}};')
+            page_words(root)
+            (root/"prompts.js").write_text("export const tongueOf=()=>null;")
+            (root/"run.mjs").write_text(script)
+            run = subprocess.run([shutil.which("node"), "run.mjs"], cwd=root, capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            return json.loads(run.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_distinct_files_with_equal_metadata_both_enter_tray(self):
+        out = self._picker_case("""
+        const t=await makeTab("one");
+        const file=v=>new File([v],"a.pdf",{lastModified:1});
+        const a=file("a"),b=file("b");
+        t.input.files=[a,b];
+        await t.input.onchange();
+        await drain();
+        console.log(JSON.stringify(t.p.list().map(f=>f===a?"a":f===b?"b":"other")));
+        """)
+        self.assertEqual(out, ["a", "b"])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_one_saved_file_cannot_cover_two_after_reload(self):
+        for size in (1, 64*1024*1024):
+            with self.subTest(size=size):
+                out = self._picker_case("const size="+str(size)+";"+"""
+                const t=await makeTab("one");
+                const file=(size,lastModified)=>Object.defineProperty(new File(["a"],"a.pdf",{lastModified}),"size",{value:size});
+                t.input.files=[file(64*1024*1024,1),file(size,2)];
+                await t.input.onchange();
+                await drain();
+                const r=await makeTab("two");
+                console.log(JSON.stringify([r.p.whole(),r.p.list().map(f=>f instanceof File)]));
+                """)
+                self.assertEqual(out, [False, [True, False]])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_readding_missing_attachment_with_same_size_saves_to_indexeddb(self):
+        out = self._picker_case(r"""
         const bytes = "x".repeat(50);
         const t1 = await makeTab("1");
         t1.input.files = [new File([bytes], "photo.png", {type: "image/png", lastModified: 100})];
@@ -739,19 +1023,7 @@ console.log(JSON.stringify(check));
           whole: t3.p.whole(),
         };
         console.log(JSON.stringify({savedFirst, afterEvict, afterReadd, afterSecondReload}));
-        """
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            (root/"package.json").write_text('{"type":"module"}')
-            for name in ("drafts.js", "media.js", "uploads.js"):
-                shutil.copy(STATIC/name, root/name)
-            (root/"lang.js").write_text('export const english=true,called=s=>s,many=(n,a,b)=>n===1?a:b,say=s=>s,tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b),formats={exact:{format:()=>""}};')
-            page_words(root)
-            (root/"prompts.js").write_text("export const tongueOf=()=>null;")
-            (root/"run.mjs").write_text(script)
-            run = subprocess.run([shutil.which("node"), "run.mjs"], cwd=root, capture_output=True, text=True, timeout=30)
-            self.assertEqual(run.returncode, 0, run.stderr)
-            out = json.loads(run.stdout)
+        """)
         self.assertEqual(out["savedFirst"], ["photo.png"])
         self.assertEqual(out["afterEvict"], {"sameBox": True, "idbHas": False, "goneListed": [{"name": "photo.png", "size": 50, "isFile": False}]})
         self.assertEqual(out["afterReadd"], {"idbNames": ["photo.png"], "idbIsFile": True})

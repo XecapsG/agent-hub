@@ -11,9 +11,9 @@ async function ask(target,op,number){
     headers:{"X-Hub":"1","Content-Type":"application/json"},body:JSON.stringify({target,op,...(op==="form"?{}:{number})})}),tr`No connection. Please try again.`);
 }
 const clock=formats.day;
-const until=at=>at?tr`, back ${clock.format(at*1000)}`:"";
+const until=at=>at?tr`, resets on ${clock.format(at*1000)}`:"";
 function why(s){
-  if(s.kind==="login")return tr`Claude has been signed out`;
+  if(s.kind==="login")return tr`Claude sign-in is no longer valid`;
   if(s.kind==="quota")return tr`Claude says its quota is used up${until(s.reset)}`;
   return tr`Claude has only ${s.left}% of its quota left (${say(s.window)}${until(s.reset)})`;
 }
@@ -69,9 +69,15 @@ const share=q=>q?tr`${reading(q,esc(q.left)+"%")} left (${esc(say(q.window))}${e
 // What the owner should know before the tap: what Codex gets, what stops, and what it may not do.
 export async function shiftDialog({target,done},{modal,sheet,panel,toast,guarded}){
   modal(tr`Ask Codex to stand in`,"<small>"+tr`Checking…`+"</small>");
-  const info=await ask(target,"form");
-  if(!sheet.open)return;
-  const ready=/^(Signed in|Set up|Connected)/.test(info.signedIn);
+  const loading=panel.firstChild;
+  const current=()=>sheet.open&&panel.firstChild===loading;
+  const info=await ask(target,"form").catch(error=>{
+    if(!current())return;
+    panel.replaceChildren();
+    throw error;
+  });
+  if(!current())return;
+  const ready=info.login==="ready";
   modal(tr`Ask Codex to stand in`,`<div class="stack shift-form">
     ${info.suggest?`<p>${tr`${esc(why(info.suggest))}.`}</p>`:""}
     <p>${tr`When you press the button below, Claude stops in this chat right away and Codex takes over. It gets the history, unanswered messages and the brief.`}</p>
@@ -87,9 +93,10 @@ export async function shiftDialog({target,done},{modal,sheet,panel,toast,guarded
     ${info.online?"":("<p>"+tr`The controller is not running right now. The change is noted, and Codex takes over when it starts, usually within a minute.`+"</p>")}
     ${ready?"":('<p class="warn">'+tr`Codex has not confirmed that it is signed in, so it may not be able to take over. If it cannot, the chat goes back to Claude by itself.`+"</p>")}
     <button type="button" class="primary">${tr`Ask Codex to stand in`}</button></div>`);
-  panel.querySelector(".shift-form .primary").onclick=guarded(async()=>{
+  const button=panel.querySelector(".shift-form .primary");
+  button.onclick=guarded(async()=>{
     done(await ask(target,"codex",info.number));
-    sheet.close();
+    if(button.isConnected)sheet.close();
     toast(tr`Noted. Handing over to Codex.`);
   });
 }

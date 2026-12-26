@@ -109,7 +109,11 @@ class Lanes:
                 del self.open[actor, name]
 
     def drop(self, actor, name, number):
-        self.find(actor, name).gone.add(number)
+        lane = self.find(actor, name)
+        lane.gone.add(number)
+        # A drop may beat its watch or arrive after it ended. Reconnect before forgetting any unmatched drops.
+        if len(lane.gone) >= FULL:
+            lane.closed.set()
 
     def divert(self, handler, mark, work):
         """Answer the request, close its connection and let `work` go on with its answer in the lane."""
@@ -141,3 +145,4 @@ class Lanes:
             pass  # The page left, or no longer wants this stream.
         finally:
             handler.wfile = real
+            lane.gone.discard(number)

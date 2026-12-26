@@ -27,9 +27,10 @@ header .workspaces nav {justify-content:flex-start;gap:12px}
 @keyframes sw-breathe {from {opacity:.9;scale:1}70%,to {opacity:0;scale:1.42}}
 
 /* The panel floats over words, so it has the ground of the menus and the rim of the jelly. */
-#spaces {position:fixed;inset:auto;left:var(--x,8px);top:var(--y,62px);width:min(440px,100vw - 16px);max-height:min(720px,100dvh - var(--y,62px) - 12px);margin:0;padding:8px;border:0;border-radius:var(--r-pane);
+#spaces {position:fixed;inset:auto;left:var(--x,8px);top:var(--y,62px);width:min(440px,100vw - 16px);max-height:min(720px,100vh - var(--y,62px) - 12px);max-height:min(720px,100dvh - var(--y,62px) - 12px);margin:0;padding:8px;border:0;border-radius:var(--r-pane);
   color:var(--ink);background:var(--box) var(--light);backdrop-filter:var(--frost);text-shadow:var(--aura);overflow:hidden;
   box-shadow:var(--float)}
+#spaces.sw-fallback:not([hidden]) {display:flex;flex-direction:column;gap:2px;z-index:100}
 #spaces:popover-open {display:flex;flex-direction:column;gap:2px;animation:sw-open .16s ease-out}
 @keyframes sw-open {from {opacity:0;translate:0 -6px;scale:.985}}
 .sw-find {display:flex;align-items:center;gap:9px;flex:none;margin:2px 2px 6px;padding:0 13px;border-radius:15px;background:var(--well);color:var(--muted)}

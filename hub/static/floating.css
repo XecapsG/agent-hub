@@ -101,6 +101,9 @@ header .tools #update:disabled {color:var(--soft);background:var(--fill-2);curso
 #floating .fl-chat,#floating .conversation {display:flex;flex-direction:column;flex:1;min-height:0;height:auto}
 #floating .conversation {background:none;border:0;border-radius:0;box-shadow:none}
 #floating .chat-head {display:none}
+@supports not selector(:has(*)) {
+  #floating .chat-head:not([hidden]) {display:flex;align-items:center;gap:8px;padding:6px 12px}
+}
 #floating .chat-head:has([data-state=offline]) {display:flex;gap:8px;padding:6px 12px;background:none;border:0;border-radius:0}
 #floating .chat-head>div {flex:1}
 #floating .chat-head :is(img,h2,.last-sync,.chat-context,.account-link) {display:none}

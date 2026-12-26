@@ -2,7 +2,7 @@ import {say,tr} from "./lang.js";
 import {answer,esc,when} from "./ui.js";
 
 // What each one may do here, see `role` in hub/providers.py.
-const roles={controller:tr`Can run your chats`,"stand-in":tr`Helper, can also stand in`,helper:tr`Helper only`};
+const roles={controller:tr`Can be a controller`,"stand-in":tr`Helper, can also stand in`,helper:tr`Helper only`};
 const steps={missing:tr`Install the program from its official page, then sign in from a terminal on the server`,out:tr`Next: sign in from a terminal on the server`,ready:tr`To change the account or sign in again`,empty:tr`To change the account or sign in again`,unknown:tr`To sign in, run this in a terminal on the server`};
 function external(label,url){
   return '<a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">'+esc(label)+' ↗</a>';
@@ -16,7 +16,7 @@ export async function accountsPage(){
   const root=document.createElement("div");
   root.className="accounts-page";
   root.innerHTML=`<section class="card stack welcome" hidden><h2>${tr`Connect your AI first`}</h2>
-      <p>${tr`The Hub brings no AI of its own. It uses the accounts that you sign in to on this server. Today only Claude can run a chat, so connect it first, or nobody answers. The others can wait.`}</p>
+      <p>${tr`The Hub uses your AI accounts on this server. Only Claude can be the controller today. Connect it first so your chats get replies. The others can wait.`}</p>
       <ol><li>${tr`Open the install page on the card below and install the program on this server.`}</li><li>${tr`Copy the sign-in command from the card, run it in a terminal on the server and follow what it says.`}</li><li>${tr`Come back and press “Check again”.`}</li><li>${tr`Start the services of your chats:`}<div class="starts"></div></li></ol></section>
     <section>
     <div class="section-head"><h2>${tr`Providers`}</h2><button class="primary verify">${tr`Check again`}</button></div>
@@ -49,7 +49,7 @@ export async function accountsPage(){
           <small class="next">${steps[provider.phase]}</small>
           <div class="command"><code></code><button type="button">${tr`Copy command`}</button></div>
           <div class="row">${external(say(name),url)}${provider.installed?"":external(tr`Install page`,provider.install)}${external(tr`Setup guide`,provider.guide)}</div>`;
-        if(provider.state==="Not confirmed"){
+        if(provider.login==="unknown"){
           const explain=document.createElement("small");
           explain.textContent=tr`The Hub cannot confirm this sign-in. Check in a terminal where you already use the tool before you sign in again.`;
           card.querySelector(".next").before(explain);

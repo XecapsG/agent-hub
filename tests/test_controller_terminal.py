@@ -233,6 +233,7 @@ class TerminalTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.store = Store(self.root / "hub.sqlite3")
         self.enterContext(patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(self.root / "run")}))
+        self.enterContext(patch.object(machine, "passing", return_value=self.root / "run"))
         self.enterContext(patch.object(seat, "INBOX", self.root / "inbox"))
         self.enterContext(patch.object(terminal, "PROC", self.root / "proc"))
         (self.root / "proc").mkdir()
@@ -485,6 +486,7 @@ class HookTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.store = Store(self.root / "hub.sqlite3")
         self.enterContext(patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(self.root / "run")}))
+        self.enterContext(patch.object(machine, "passing", return_value=self.root / "run"))
 
     def test_spool_and_handle_do_not_grow_sys_path(self):
         before = list(sys.path)

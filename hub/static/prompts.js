@@ -120,7 +120,9 @@ function set(value,pairs,want){
   return chunks.map(s=>typeof s==="string"?s:pairs[s][want]).join("");
 }
 // Words of a draft with every English part turned back into what the owner said.
-export const unturned=(value,pairs=[])=>chineseView?set(value,pairs,0):pairs.reduceRight((all,[own,words])=>all.replace(words,()=>own),value);
+export const unturned=(value,pairs=[])=>chineseView?set(value,pairs,0):pairs.reduceRight((all,[own,words])=>
+  // Undo successive edits in reverse order, shielding a longer original already restored.
+  own.includes(words)?set(all,[[own,words]],0):all.replace(words,()=>own),value);
 export function tongue({text,swap,kept,changed=()=>{},hint=()=>{},...way}){
   const data={...fresh(),...usable(kept)?kept:{}};
   const plain=asIs(way.about);
@@ -144,7 +146,8 @@ export function tongue({text,swap,kept,changed=()=>{},hint=()=>{},...way}){
   }
   const turned=(own,words)=>{
     own=own.trim();words=words.trim();
-    if(own!==words)data.pairs.push([own,words]);
+    // A reopened field may still have the same list as this one.
+    if(own!==words)data.pairs=[...data.pairs,[own,words]];
     offer();
     changed();
   };
@@ -192,7 +195,7 @@ export function tongue({text,swap,kept,changed=()=>{},hint=()=>{},...way}){
       hint(tr`Putting it into English…`);
       try{
         if(done)long(field.words());
-        const words=await english(own,way,undefined,heard);
+        const words=await english(text.value.trimEnd(),way,undefined,heard);
         if(chineseView){
           long(words);
           data.pairs=[];

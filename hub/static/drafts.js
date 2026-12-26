@@ -15,8 +15,13 @@ remember();
 const hold=name=>new Promise(done=>{
   navigator.locks.request(ROOT+name,{ifAvailable:true},lock=>{const ok=!!lock&&name===me;done(ok);return ok&&new Promise(()=>{});}).catch(()=>done(false));
 });
-// The names of the windows that are open at this moment.
-const windows=async()=>new Set((await navigator.locks.query()).held.map(lock=>lock.name.slice(ROOT.length)));
+// A new tab can write before the lock list arrives. Only touch copies unchanged since we asked.
+async function closed(place){
+  const copies=stored().filter(([,owner,where])=>owner!==me&&(place===undefined||where===place))
+    .map(([key,owner,where])=>({key,owner,where,line:localStorage.getItem(key)}));
+  const open=new Set((await navigator.locks.query()).held.map(lock=>lock.name.slice(ROOT.length)));
+  return copies.filter(copy=>!open.has(copy.owner));
+}
 // Resolves once the drafts of closed windows are here too. Nothing waits for it at the top of the file: older versions of Safari would start the other files too early.
 let late=false,owned=false,timer;
 const counted=(async()=>{
@@ -30,26 +35,39 @@ const counted=(async()=>{
     remember();
   }
   owned=true;
-  return await windows();
+  return await closed();
 })().catch(()=>{/* Only its own then. */}).finally(()=>clearTimeout(timer));
 // The page waits for this, but not for ever.
 export const ready=Promise.race([counted,new Promise(done=>{timer=setTimeout(()=>{
   late=true;
   if(known&&!owned){me=crypto.randomUUID();remember();if(navigator.locks)hold(me).catch(()=>{});}
   done();
-},2000);})]).then(open=>{
+},2000);})]).then(copies=>{
   try{migrate();}catch{/* No session storage. */}
-  if(open)try{inherit(open);}catch{/* Only its own then. */}
+  if(copies)try{inherit(copies);}catch{/* Only its own then. */}
 });
 
 const full=new Map(),saved=new Map();  // Places whose words this browser did not take, and the last line it took.
 export function kept(){for(const [place,value] of [...full])write(place,value);return !full.size;}
+// Form values go straight to their controls. Keep cleanup history outside those values.
+// Closed tabs share an order even if the device clock was set back between edits.
+const ORDER=HUB+"-draft-order";
+function nextStamp(){
+  try{return Math.max(Date.now(),(Number(localStorage.getItem(ORDER))||0)+1);}
+  catch{return Date.now();}
+}
+const OPENED=nextStamp(),formCopies=new Map();
 export function write(place,value){
   try{
     if(value==null)localStorage.removeItem(ROOT+me+"/"+place);
-    else localStorage.setItem(ROOT+me+"/"+place,JSON.stringify({at:Date.now(),value}));
+    else{
+      const at=nextStamp();
+      localStorage.setItem(ROOT+me+"/"+place,JSON.stringify({at,value,older:formCopies.get(place)}));
+      try{localStorage.setItem(ORDER,at);}catch{/* The draft itself fit. */}
+    }
     full.delete(place);
-    saved.set(place,value==null?"null":JSON.stringify(value));
+    if(value==null&&!place.startsWith("chat/"))saved.delete(place);
+    else saved.set(place,value==null?"null":JSON.stringify(value));
     try{prior.get(place)?.();prior.delete(place);}catch{/* The old copy stays. */}
   }catch{if(value!=null||full.has(place)||saved.get(place)&&saved.get(place)!=='null')full.set(place,value);}
 }
@@ -57,21 +75,45 @@ export function write(place,value){
 const stored=()=>Object.keys(localStorage).filter(key=>key.startsWith(ROOT)).map(key=>{const rest=key.slice(ROOT.length),cut=rest.indexOf("/");return [key,rest.slice(0,cut),rest.slice(cut+1)];});
 // Once for each page, right after the windows were counted: a window that opens later must not lose its drafts to this one.
 // For each place without a draft of its own this window takes the newest that a closed one left.
-function inherit(open){
-  const found=new Map(),own=new Set(stored().filter(([,owner])=>owner===me).map(([,,place])=>place));
-  for(const [key,owner,place] of stored()){
-    if(owner===me||open.has(owner)||own.has(place)||full.has(place))continue;
-    const entry=parsed(localStorage.getItem(key));
-    if(entry?.value!=null&&!(found.get(place)?.at>=entry.at))found.set(place,{...entry,key});
+function inherit(copies){
+  const found=new Map(),versions=new Map(),own=new Set(stored().filter(([,owner])=>owner===me).map(([,,place])=>place));
+  for(const place of own){
+    if(place.startsWith("chat/"))continue;
+    const older=parsed(localStorage.getItem(ROOT+me+"/"+place))?.older;
+    if(older)formCopies.set(place,older);
   }
-  for(const [place,{value,key}] of found){write(place,value);if(full.has(place))full.delete(place);else localStorage.removeItem(key);}
+  for(const {key,owner,where:place,line} of copies){
+    if(own.has(place)||full.has(place)||line!==localStorage.getItem(key))continue;
+    const entry=parsed(line);
+    if(entry?.value==null)continue;
+    if(!versions.has(place))versions.set(place,Object.create(null));
+    versions.get(place)[owner]=entry.at;
+    if(!(found.get(place)?.at>=entry.at))found.set(place,{...entry,key,owner});
+  }
+  for(const [place,{value,key,owner}] of found){
+    // Only drafts passed over when choosing this one are older copies. A reload with its own draft chose none.
+    const older=versions.get(place);
+    delete older[owner];
+    if(Object.keys(older).length){
+      if(!place.startsWith("chat/"))formCopies.set(place,older);
+      else if(typeof value==="object")value.older=older;
+    }
+    write(place,value);
+    if(full.has(place))full.delete(place);else localStorage.removeItem(key);
+  }
 }
-// Sent or thrown away: then what closed windows left for the same place is old too, and must not come back after a reload.
-export function forget(place){
+// Sending a form clears only copies passed over during recovery. A draft in another
+// open tab can predate this page and still be new to us when that tab closes.
+export function forget(place,until=place.startsWith("chat/")?Infinity:OPENED,older=formCopies.get(place)){
+  formCopies.delete(place);
   write(place,null);
-  navigator.locks&&windows().then(open=>{
-    for(const [key,owner,where] of stored())if(where===place&&owner!==me&&!open.has(owner)){
-      const files=parsed(localStorage.getItem(key))?.value?.box;
+  if(!older&&!place.startsWith("chat/"))return;
+  navigator.locks&&closed(place).then(copies=>{
+    for(const {key,owner,line} of copies){
+      const entry=parsed(line);
+      if(older&&(!Object.hasOwn(older,owner)||older[owner]!==entry?.at))continue;
+      if(entry?.at>=until||line!==localStorage.getItem(key))continue;
+      const files=entry?.value?.box;
       localStorage.removeItem(key);
       if(files)box("readwrite",all=>all.delete(files)).catch(()=>{/* Only room is lost. */});
     }
@@ -163,10 +205,14 @@ const sameFiles=(files,other)=>files.length===other?.length&&files.every((f,i)=>
 
 // The draft of one chat: its words, the owner's own words behind them, the number of a message that may have arrived already, and the attachments.
 export function chatDraft(place,text,{number,images}){
-  let id=crypto.randomUUID(),listed=[],storedFiles=null,coming=null,settled=false,turn=Promise.resolve(),failed=null,retryAt=0;  // `coming`: a draft whose files are still being read.
+  let id=crypto.randomUUID(),revision,listed=[],storedFiles=null,coming=null,settled=false,turn=Promise.resolve(),failed=null,retryAt=0;  // `coming`: a draft whose files are still being read.
+  let older;
   function store(files){
     let room=ROOM;
     const take=files.filter(f=>f.size<=room&&(room-=f.size,true)),name=id;
+    // A failed replacement can leave a different file with the same name, size and date.
+    // IndexedDB copies enumerable array properties along with the files.
+    take.revision=revision=crypto.randomUUID();
     listed=files;
     storedFiles=null;
     turn=turn.then(()=>box("readwrite",all=>take.length?all.put(take,name):all.delete(name))).then(
@@ -177,10 +223,11 @@ export function chatDraft(place,text,{number,images}){
   function save(force=false){
     if(!settled)return;
     const files=images.list(),names=coming?coming.files:files.map(({name,size})=>({name,size})),own=prompts.tongueOf?.(text)?.kept;
-    const line=JSON.stringify(text.value||names.length?{text:text.value,number:number.get(),files:names,
-      ...names.length?{box:id,look:coming?coming.look:images.look()}:{},...own?{own}:{}}:null),list=files.filter(f=>f instanceof File);
-    if(force===true||line!==saved.get(place)||full.has(place))write(place,JSON.parse(line));
+    const list=files.filter(f=>f instanceof File);
     if(!coming&&!sameFiles(list,listed)&&(!sameFiles(list,failed)||force===true||Date.now()>=retryAt))store(list);
+    const line=JSON.stringify(text.value||names.length?{text:text.value,number:number.get(),files:names,older,
+      ...names.length?{box:id,revision,look:coming?coming.look:images.look()}:{},...own?{own}:{}}:null);
+    if(force===true||line!==saved.get(place)||full.has(place))write(place,JSON.parse(line));
   }
   // A reload needs the whole tray in a completed transaction and its draft in this window.
   function filesKept(){
@@ -192,18 +239,25 @@ export function chatDraft(place,text,{number,images}){
   }
   function fill(before){
     if(!before)return;
+    older=before.older;
     number.set(before.number||"");
     if(before.files?.length){
       coming=before;
-      id=before.box;
+      id=before.box;revision=before.revision;
       images.expect(before.files,before.look);
       // A browser that never answers must not hold back the message for ever: then the page says that the files are gone.
       Promise.race([box("readonly",all=>all.get(id)),wait(OPEN)]).catch(()=>null).then(found=>{
         // A failed write can leave an older set of attachments under this key.
-        const files=(found||[]).filter(f=>before.files.some(one=>same(f,one)));
+        const missing=before.files.slice();
+        const files=(found&&found.revision===before.revision?found:[]).filter(f=>{
+          const index=missing.findIndex(one=>same(f,one));
+          if(index<0)return false;
+          missing.splice(index,1);
+          return true;
+        });
         coming=null;
         listed=storedFiles=files;
-        images.restore(files,before.files.filter(one=>!files.some(f=>same(f,one))));
+        images.restore(files,missing);
       });
     }
     if(before.text){
@@ -215,7 +269,13 @@ export function chatDraft(place,text,{number,images}){
   // Wait until this window has its own name, so a copied tab does not read or overwrite the first one's draft.
   ready.then(()=>{if(!text.value&&!coming&&!images.list().length)fill(read(place));settled=true;saved.delete(place);save();});
   addEventListener("pagehide",()=>save(true));
-  return {save,filesKept,sent(){if(!settled)return;forget(place);saved.delete(place);save();}};
+  return {save,filesKept,sent(){
+    if(!settled)return;
+    if(older)forget(place,OPENED,older);
+    older=undefined;
+    saved.delete(place);
+    save();
+  }};
 }
 
 // A plain form: what stands in it comes back until it was sent.
@@ -227,5 +287,14 @@ export function formDraft(form,place){
     const values=Object.fromEntries(new FormData(form));
     write(place,Object.values(values).some(v=>v.trim())?values:null);
   });
-  return {found:!!before,sent:()=>forget(place)};
+  // Keep the key with the exact draft until a reply arrives. An edit writes fresh fields above.
+  function creationKey(){
+    const fields=Object.fromEntries(new FormData(form));
+    const {creationKey,...prior}=read(place)||{};
+    if(creationKey&&JSON.stringify(prior)===JSON.stringify(fields))return creationKey;
+    const key=crypto.randomUUID();
+    write(place,{...fields,creationKey:key});
+    return key;
+  }
+  return {found:!!before,creationKey,snapshot:()=>JSON.stringify(read(place)),sent:()=>forget(place)};
 }

@@ -451,9 +451,409 @@ class PageTests(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
             return json.loads(done.stdout)
 
+    def test_desktop_restart_recovers_written_draft(self):
+        out = self.run_js(["desktop.js", "boot.js", "drafts.js", "lang.js"], {
+            "prompts.js": "", "ui.js": "export const age=String, api=()=>{};",
+        }, '''
+            import {installGlobals,fakeTimers} from "./dom.js";
+            const doc=installGlobals({dataset:{hub:"sample"}});
+            fakeTimers();
+            const storage=()=>Object.create({
+                getItem(k){return this[k]??null;},setItem(k,v){this[k]=String(v);},removeItem(k){delete this[k];}
+            });
+            globalThis.window=globalThis;
+            globalThis.localStorage=storage();
+            globalThis.sessionStorage=storage();
+            globalThis.location={hash:"#chat/map"};
+            globalThis.history={replaceState:(_,title,hash)=>location.hash=hash};
+            Object.defineProperty(globalThis,"navigator",{value:{language:"en",userAgent:"sample-desktop/1.0"}});
+            globalThis.BroadcastChannel=class {};
+            globalThis.sampleUpdate={read:async()=>null};
+            doc.querySelector=()=>({before(){}});
+            doc.createElement=()=>({firstChild:{},lastChild:{},setAttribute(){}});
+            let leave;
+            globalThis.addEventListener=(name,fn)=>{if(name==="beforeunload")leave=fn;};
+            const draft=await import("./drafts.js");
+            await draft.ready;
+            draft.write("chat/map",{text:"first"});
+            const {startDesktop}=await import("./desktop.js");
+            startDesktop({keep:draft.kept});
+            leave();
+            sessionStorage=storage();
+            location.hash="";
+            await import("./boot.js");
+
+            const back=await import("./drafts.js?new");
+            await back.ready;
+            console.log(JSON.stringify([location.hash,back.read("chat/map"),localStorage.getItem("sample-language")]));
+        ''')
+        # An existing private browser keeps Chinese. The public build defaults to English without saving a choice.
+        self.assertEqual(out, ["#chat/map", {"text":"first"}, "zh" if (STATIC/"english.js").exists() else None])
+
+    def test_small_paid_counts_in_the_top_bar(self):
+        source = (STATIC/"ultra.js").read_text()
+        code = source[source.index("const money="):source.index("const prompted=")]
+        for lang in ("en", "zh-CN"):
+            out = self.run_js(["lang.js"], {"targets.js": "export const targets=[];"}, '''
+                import {installGlobals} from "./dom.js";
+                installGlobals({lang:''' + json.dumps(lang) + '''});
+                const {tr,large,english,many}=await import("./lang.js");
+            ''' + code + '''
+                console.log(JSON.stringify(money({tokens:421,day:123})[1]));
+            ''')
+            self.assertIn("421", out)
+            self.assertIn("123", out)
+
+    def test_top_bar_keeps_cents_and_counts_page_translations(self):
+        source = (STATIC/"ultra.js").read_text()
+        code = source[source.index("const money="):source.index("let heading=")]
+        for lang in ("en", "zh-CN"):
+            balances, title = self.run_js(["lang.js"], {"targets.js": "export const targets=[];"}, '''
+                import {installGlobals} from "./dom.js";
+                installGlobals({lang:''' + json.dumps(lang) + '''});
+                const {tr,large,english}=await import("./lang.js");
+                const age=String,isOld=()=>false,esc=String;
+            ''' + code + '''
+                const empty={calls:0,tokens:0};
+                console.log(JSON.stringify([
+                  [0.02,-0.02,0].map(total=>money({balance:{sign:"$",total}})[0]),
+                  prompted({english:empty,polish:empty,shown:{calls:1,tokens:321},tokens:321,dollars:0.00002})
+                ]));
+            ''')
+            with self.subTest(lang=lang, check="balance"):
+                self.assertEqual(balances, ["$0.02", "$-0.02", "$0.0"])
+            with self.subTest(lang=lang, check="page"):
+                self.assertEqual(title.count("321"), 2)
+                self.assertIn("into Chinese 1 / 321" if lang == "en" else "\u9875\u9762\u8f6c\u4e2d\u6587 1", title)
+                self.assertIn("$0.00002", title)
+
+    def test_back_navigation_keeps_pending_task_thumbnails(self):
+        source = (STATIC/"ultra.js").read_text()
+        hide = next(line for line in source.splitlines() if 'window.addEventListener("pagehide"' in line)
+        out = self.run_js(["lang.js","ultra-viewer.js"], {
+            "ui.js":"export const esc=String,opt=String;",
+            "floating.js":"export const sayThis=String;",
+            "shown.js":"export const toRead=String;",
+        }, '''
+            import {installGlobals} from "./dom.js";
+            const doc=installGlobals(),view=doc.body,$=()=>({open:false}),leaving=()=>{};
+            const {dispose,thumbnails}=await import("./ultra-viewer.js");
+            const window={};let hide,seen,closed=0,asked=0;
+            window.addEventListener=(type,fn)=>{if(type==="pagehide")hide=fn;};
+            globalThis.IntersectionObserver=class {
+                constructor(fn){seen=fn;}
+                disconnect(){closed++;}
+                observe(){} unobserve(){}
+            };
+            view.innerHTML='<span data-thumb="a/b/c"></span>';
+            thumbnails(view,async()=>{asked++;return null;});
+        ''' + hide + '''
+            hide({persisted:true});
+            seen([{target:view.querySelector("span"),isIntersecting:true}]);
+            const cached=closed;
+            hide({persisted:false});
+            console.log(JSON.stringify({cached,closed,asked}));
+        ''')
+        self.assertEqual(out, {"cached": 0, "closed": 1, "asked": 1})
+
+    def test_update_before_first_dashboard_and_while_send_waits(self):
+        source = (STATIC/"ultra.js").read_text()
+        code = source[source.index("let loaded="):source.index('for(const kind of ["keydown"')]
+        out = self.run_js([], {}, '''
+let now=100000, reloads=0, queued=false;
+Date.now=()=>now;
+const button={classList:{toggle(_,value){button.old=value;}}};
+const $=q=>q==="#refresh"?button:null, view={querySelector:()=>null};
+const scopes=["host"], agents=new Map(), temps=new Map(), editor=null, replaced=new Set();
+const panelOf=()=>({querySelector:q=>q===".chat-back:not([hidden])"&&queued?{}:null});
+const attachmentsBlock=()=>false, kept=()=>true, location={reload(){reloads++;}};
+const tr=s=>s[0], current="chat/host", READING=/never/, grow=async()=>true;
+''' + code.replace("import.meta.url", '"https://example.com/v/aaaaaaaaaaaa/ultra.js"') + '''
+const next={build:"bbbbbbbbbbbb",code:"new"};
+await follow(next);
+const results=[button.old];
+queued=true;
+now+=200000;
+await follow(next);
+results.push(button.old,reloads);
+queued=false;
+await follow(next);
+console.log(JSON.stringify([...results,reloads]));
+''')
+        self.assertEqual(out, [True, True, 0, 1])
+
+    def test_manual_refresh_waits_for_unsaved_work(self):
+        source = (STATIC/"ultra.js").read_text()
+        code = source[source.index("function keepDrafts()"):source.index("const nothingLost=")]
+        out = self.run_js(["lang.js"], {}, '''
+import {installGlobals} from "./dom.js";
+installGlobals();
+const {tr,lower=s=>s}=await import("./lang.js");  // The public edition needs `lower`.
+let reason="recording", saved=false, room=false, reloads=0;
+const location={reload(){reloads++;}},temps=new Map(),confirm=()=>false,toast=()=>{};
+const blocked=()=>reason,editor={flush:async()=>saved},kept=()=>room;
+''' + code + '''
+const attempt=async()=>{await reloadByHand();return reloads;};
+saved=room=true;
+const counts=[await attempt()];
+reason="";
+temps.set("chat",{messages:["draft"]});
+counts.push(await attempt());
+temps.clear();
+saved=false;
+counts.push(await attempt());
+saved=true;room=false;
+counts.push(await attempt());
+room=true;
+counts.push(await attempt());
+console.log(JSON.stringify(counts));
+''')
+        self.assertEqual(out, [0, 0, 0, 0, 1])
+
+    POLLS = """
+        import {installGlobals,settle} from "./dom.js";
+        installGlobals();
+        const at=1700000000,json=data=>({ok:true,json:async()=>data});
+        Date.now=()=>at*1000;
+        let poll;
+        globalThis.setInterval=(fn,ms)=>{if(ms===20000)poll=fn;};
+    """
+
+    def sessions(self, check):
+        return self.run_js(
+            ("health.js", "ui.js", "lang.js", "shown.js"),
+            {"overview.js": "export const who=name=>name;",
+             "targets.js": "export const targets=[];",
+             "faces.js": 'export const face=()=>"";',
+             "floating.js": 'export const sayThis=id=>`<button data-chat="${id}"></button>`;'},
+            self.POLLS + """
+            const {healthPage}=await import("./health.js");
+            const seat={name:"Lead",role:"controller",space:"pixel",state:"busy",level:"fresh",worked:600};
+            async function open(sessions){
+              globalThis.fetch=async()=>json({sessions,at});
+              const root=await healthPage({projects:{pixel:"Pixel"},agents:new Map()});
+              document.body.append(root);
+              return root;
+            }
+            """ + check)
+
+    def test_late_sessions_cannot_clear_a_backup_warning(self):
+        out = self.sessions("""
+            const root=await open([]),first=Promise.withResolvers();
+            globalThis.fetch=()=>first.promise;
+            poll();
+            globalThis.fetch=async()=>json({at,copy_late:true,sessions:[seat]});
+            poll();await settle();
+            first.resolve(json({at,sessions:[]}));await settle();
+            console.log(JSON.stringify([root.querySelector(".hs-copy").hidden,root.querySelectorAll("article").length]));
+        """)
+        self.assertEqual(out, [False, 1])
+
+    def test_only_live_permanent_seats_get_handover_buttons(self):
+        out = self.sessions("""
+            const root=await open([seat,{...seat,state:"gone"},{...seat,role:"worker",name:"Build"}]);
+            console.log(JSON.stringify(root.querySelectorAll("article").map(a=>
+              [a.dataset.role,a.dataset.level,a.querySelector("button")?.dataset.chat||""])));
+        """)
+        self.assertEqual(out, [["controller", "fresh", "pixel"], ["worker", "watch", ""], ["controller", "fresh", ""]])
+
+    def test_session_warning_clock_tolerance(self):
+        out = self.sessions("""
+            const root=await open([]),flags=[];
+            for(const age of [-31,-30,90,91]){
+              globalThis.fetch=async()=>json({at:at-age,sessions:[]});
+              poll();await settle();
+              flags.push(root.querySelector(".hs-warning").hidden);
+            }
+            console.log(JSON.stringify(flags));
+        """)
+        self.assertEqual(out, [False, True, True, False])
+
+    def load_panel(self, check):
+        return self.run_js(("load.js", "ui.js", "lang.js"), {"targets.js": "export const targets=[];"}, self.POLLS + """
+            const {loadPanel}=await import("./load.js");
+            const sample=stuck=>json({at,every:20,threads:64,stuck});
+            const job={what:"job",space:"pixel",title:"Pixel",name:"Render",state:"stuck",since:at-3600};
+            const calls=[];
+            globalThis.fetch=async()=>sample([job,{...job,name:"Build",state:"busy"}]);
+            const root=await loadPanel(id=>calls.push(id));
+            document.body.append(root);
+            """ + check)
+
+    def test_late_load_cannot_bring_back_a_stuck_job(self):
+        out = self.load_panel("""
+            const first=Promise.withResolvers();
+            globalThis.fetch=()=>first.promise;poll();
+            globalThis.fetch=async()=>sample([]);poll();await settle();
+            first.resolve(sample([job]));await settle();
+            console.log(JSON.stringify([root.querySelectorAll(".load-card").length,root.querySelectorAll(".load-suspect").length]));
+        """)
+        self.assertEqual(out, [1, 0])
+
+    def test_only_stuck_jobs_offer_their_own_controller(self):
+        out = self.load_panel("""
+            const rows=root.querySelectorAll(".load-suspect");
+            for(const b of root.querySelectorAll("button"))b.onclick();
+            console.log(JSON.stringify([rows.map(r=>[r.dataset.state,!!r.querySelector("button")]),calls]));
+        """)
+        self.assertEqual(out, [[["stuck", True], ["busy", False]], ["pixel"]])
+
+    def quota_timeline(self, times, carried=False):
+        from hub.metering import parse_codex
+        week = parse_codex({"rateLimits": {"primary": {"windowDurationMins": 10080, "usedPercent": 87}}})[0]["minutes"]
+        return self.run_js(
+            ["usage.js", "usage-sums.js", "ui.js", "lang.js"],
+            {"rules.js": "export const paintSessions=()=>{};", "load.js": "export const fillOf=()=>'';",
+             "targets.js": "export const targets=[];"},
+            """
+            import {installGlobals} from "./dom.js";
+            const doc=installGlobals(),timers=new Map();
+            globalThis.setInterval=fn=>{timers.set(fn,fn);return fn;};
+            globalThis.clearInterval=fn=>timers.delete(fn);
+            let now=1800100000;
+            Date.now=()=>now*1000;
+            const {usagePage}=await import("./usage.js");
+            const account=(used,reset)=>({at:now,windows:[{observedAt:CARRIED,label:"Weekly",minutes:WEEK_MINS,used,reset:now+reset,
+              until:now+reset,baseAt:now-21600,baseUsed:10}]});
+            const root=usagePage({now,at:now,providers:{},accounts:{codex:"Codex",claude:"Claude","grok-xai":"Grok"},
+              sources:{claude:{at:now,since:1,samples:3,totals:{Maps:17}}},hours:{claude:{Maps:[[1800097200,17]]}},
+              minutes:{},hide:["deepseek"],limits:{codex:account(90,900),claude:account(87,20000),"grok-xai":account(70,1800)}},()=>{});
+            doc.body.append(root);
+            const rows=TIMES.map(t=>{
+              now=1800100000+t;
+              for(const fn of timers.values())fn();
+              return [[...root.querySelectorAll(".quota-grid .quota")].map(q=>q.querySelector("b").textContent),
+                root.querySelector(".use-story").textContent.includes("13%"), root.querySelectorAll(".quota-grid .quota")[1].querySelector("time")?.getAttribute("data-at")];
+            });
+            console.log(JSON.stringify(rows));
+            """.replace("WEEK_MINS", json.dumps(week)).replace("CARRIED", "1800098000" if carried else "undefined").replace("TIMES", json.dumps(times)))
+
+    def test_carried_week_keeps_its_time_and_has_no_forecast(self):
+        row = self.quota_timeline([0], carried=True)[0]
+        self.assertEqual(row[1:], [False, "1800098000"])
+
+    def test_each_quota_expires_at_its_own_reset(self):
+        rows = self.quota_timeline([0, 900, 1800, 20000])
+        self.assertEqual([r[0] for r in rows], [["10%", "13%", "30%"], ["—", "13%", "30%"],
+                                               ["—", "13%", "—"], ["—", "—", "—"]])
+
+    def test_offline_forecast_expires_before_the_week_resets(self):
+        rows = self.quota_timeline([0, 600, 605])
+        self.assertEqual([r[1] for r in rows], [True, True, False])
+
+    def test_scrolled_pictures_wait_for_their_return(self):
+        out = self.run_js(["thumbs.js", "lang.js"], {}, """
+            import {installGlobals} from "./dom.js";
+            const doc=installGlobals(),asked=[],watchers=[],watch=new Set();
+            globalThis.IntersectionObserver=class {
+              constructor(fn){watchers.push(fn);}
+              observe(el){watch.add(el);}
+              unobserve(el){watch.delete(el);}
+            };
+            const {thumbs}=await import("./thumbs.js");
+            const view=thumbs(doc.body,async file=>{asked.push(file.id);return {status:415};});
+            const tiles=[1,2,3,4,5].map(id=>view.tiny({id},"x"));
+            doc.body.append(...tiles);
+            const move=(list,isIntersecting)=>watchers[0](list.filter(t=>watch.has(t)).map(target=>({target,isIntersecting})));
+            move(tiles,true);
+            move([tiles[3]],false);
+            await new Promise(done=>setImmediate(done));
+            const first=asked.slice();
+            move([tiles[3]],true);
+            await new Promise(done=>setImmediate(done));
+            console.log(JSON.stringify([first,asked]));
+        """)
+        self.assertEqual(out, [[1, 2, 3, 5], [1, 2, 3, 5, 4]])
+
+    def test_hidden_face_choices_are_lazy(self):
+        out = self.run_js(["faces.js", "lang.js", "look.js"], {
+            "targets.js": 'export const targets=[{id:"host",kind:"controller"}];',
+            "backgrounds.js": 'export const backgroundPanel=()=>document.createElement("section");',
+            "ui.js": 'export const esc=String,api=()=>{};',
+        }, """
+            import {installGlobals} from "./dom.js";
+            const doc=installGlobals();
+            doc.adoptedStyleSheets=[];
+            Object.defineProperty(Object.getPrototypeOf(doc.body),"lastChild",{get(){return this.children.at(-1);}});
+            globalThis.CSSStyleSheet=class{replaceSync(){}};
+            const {index}=await import("./look.js");
+            index.faces={codex:{0:"a",1:"b"},claude:{0:"c"}};
+            const {looksPanel}=await import("./faces.js");
+            const panel=looksPanel("host","Hub",{id:"host",who:"Codex",title:"Hub"});
+            console.log(JSON.stringify(panel.querySelectorAll("#faces img").map(i=>i.getAttribute("loading"))));
+        """)
+        self.assertEqual(out, ["lazy"]*5)
+
+    def test_gallery_reuses_original_when_preview_failed(self):
+        out = self.run_js(["pictures.js", "lang.js"], {
+            "targets.js": 'export const targets=[];',
+            "ui.js": 'export const ago=String,when=String,esc=String,api=()=>{};',
+            "shown.js": 'export const inChinese=String,toRead=String;',
+        }, """
+            import {installGlobals} from "./dom.js";
+            const doc=installGlobals(),extra=[];
+            globalThis.innerWidth=390;
+            globalThis.Image=class{constructor(){extra.push(this);}};
+            const {gallery}=await import("./pictures.js");
+            const row=gallery("/asks/2","Choice","host",[{original:true},{}]);
+            row.querySelector("button").onclick();
+            console.log(JSON.stringify([...row.querySelectorAll("img").map(i=>i.src),
+              doc.querySelector(".main img").src,...extra.map(i=>i.src)]));
+        """)
+        self.assertEqual(out, ["/asks/2/0", "/asks/2/1/small", "/asks/2/0"])
+
+    def test_revised_review_versions_preview_and_original(self):
+        out = self.run_js(["pictures.js", "lang.js"], {
+            "targets.js": 'export const targets=[{id:"pixel",title:"Pixel"}];',
+            "ui.js": 'export const ago=String,when=String,esc=String,api=()=>{};',
+            "shown.js": 'export const inChinese=String,toRead=String;',
+        }, """
+            import {installGlobals} from "./dom.js";
+            const doc=installGlobals(),images=[];
+            globalThis.innerWidth=390;
+            globalThis.Image=class{constructor(){images.push(this);}};
+            const {enlarge}=await import("./pictures.js");
+            enlarge({id:"one",rows:["Front"],columns:[{label:"A"}],
+              cells:[[{tag:"abcdef012345"}]]},"pixel",0,0,()=>{});
+            console.log(JSON.stringify([doc.querySelector("dialog").querySelector(".main img").src,images[0].src]));
+        """)
+        self.assertEqual(out, ["/pictures/pixel/one/0-0"+part+"?v=abcdef012345" for part in ("/small", "")])
+
+    def test_late_original_cannot_replace_the_version_under_review(self):
+        out = self.run_js(["pictures.js", "lang.js"], {
+            "targets.js": 'export const targets=[{id:"pixel",title:"Pixel"}];',
+            "ui.js": 'export const ago=String,when=String,esc=String,api=()=>{};',
+            "shown.js": 'export const inChinese=String,toRead=String;',
+        }, """
+            import {installGlobals,dispatch} from "./dom.js";
+            const doc=installGlobals(),images=[],votes=[];
+            globalThis.innerWidth=390;
+            globalThis.Image=class{constructor(){images.push(this);}};
+            const {enlarge}=await import("./pictures.js");
+            enlarge({id:"one",rows:["Front"],columns:["A","B","C"].map(label=>({label})),
+              cells:[[{},null,{}]]},"pixel",0,0,(r,c)=>votes.push([r,c]));
+            const box=doc.querySelector("dialog");
+            dispatch(box.querySelector('[data-step="0,1"]'),"click");
+            images[1].onload();images[0].onload();
+            dispatch(box.querySelector("[data-verdict]"),"click");
+            console.log(JSON.stringify([box.querySelector(".main img").src,votes]));
+        """)
+        self.assertEqual(out, ["/pictures/pixel/one/0-2", [[0, 2]]])
+
+    def test_ring_finds_nearest_unread_chat_on_each_side(self):
+        out = self.run_js(["ring.js", "lang.js"], {}, """
+            import {installGlobals} from "./dom.js";
+            installGlobals();
+            const {news,beside}=await import("./ring.js");
+            const ids=["a","b","c","d","e","f"];
+            console.log(JSON.stringify([news(ids,"e",id=>"abcdf".includes(id)),
+              news(ids,"e",id=>id==="b"),beside(ids,"f",1),beside(ids,"a",-1)]));
+        """)
+        self.assertEqual(out, [{"left": "d", "right": "f"}, {"left": "", "right": "b"}, "a", "f"])
+
     def test_quota_cards_drop_expired_percentages_even_on_an_open_page(self):
         from hub.metering import parse_codex
-        week = parse_codex({"rateLimits": {"primary": {"windowDurationMins": 10080, "usedPercent": 87}}})[0]["label"]
+        week = parse_codex({"rateLimits": {"primary": {"windowDurationMins": 10080, "usedPercent": 87}}})[0]["minutes"]
         out = self.run_js(
             ["usage.js", "usage-sums.js", "ui.js", "lang.js"],
             {"rules.js": "export const paintSessions=()=>{};", "load.js": "export const fillOf=()=>'';",
@@ -469,7 +869,7 @@ class PageTests(unittest.TestCase):
             const data={now,at:900,providers:{},accounts:{codex:"Codex",claude:"Claude","grok-xai":"Grok"},
               sources:{},hours:{},minutes:{},hide:["deepseek"],
               limits:{codex:account(1000),claude:account(1020),"grok-xai":account(1020)}};
-            data.limits.claude.windows[0]={...account(1020).windows[0],label:WEEK_LABEL,baseAt:-20000,baseUsed:10};
+            data.limits.claude.windows[0]={...account(1020).windows[0],label:"Weekly",minutes:WEEK_MINS,baseAt:-20000,baseUsed:10};
             data.sources.claude={at:900,since:-18000,samples:3,totals:{Maps:17}};
             data.hours.claude={Maps:[[0,17]]};
             const root=usagePage(data,()=>{});
@@ -479,7 +879,7 @@ class PageTests(unittest.TestCase):
             const before=read(),was=forecast();
             now=1020;tick();checks.forEach(fn=>fn());
             console.log(JSON.stringify([before,read(),root.querySelectorAll(".grok-reading").length,was,forecast()]));
-            """.replace("WEEK_LABEL", json.dumps(week)),
+            """.replace("WEEK_MINS", json.dumps(week)),
         )
         self.assertEqual(out, [["—", "13%", "13%"], ["—", "—", "—"], 1, True, False])
 
@@ -497,6 +897,36 @@ class PageTests(unittest.TestCase):
           })));
         """)
         self.assertEqual(out, [[57, 787], [69, 863], [10, 758], [10, 1430], [10, 2550]])
+
+    def test_group_waits_for_lower_rows_and_stops_on_close(self):
+        out = self.run_js(["ultra-viewer.js", "lang.js", "ui.js"], {
+            "floating.js": "export const sayThis=()=>'';", "shown.js": "export const toRead=String;",
+        }, """
+            import {installGlobals} from "./dom.js";
+            const doc=installGlobals(),calls=[],waiting=new Set();
+            doc.body.innerHTML='<dialog id="viewer"></dialog>';
+            const dialog=doc.querySelector("#viewer");
+            let see,closed=false;
+            globalThis.innerWidth=390;
+            globalThis.IntersectionObserver=class {
+              constructor(fn){see=fn;}
+              observe(node){waiting.add(node);}
+              unobserve(node){waiting.delete(node);}
+              disconnect(){closed=true;}
+            };
+            const {viewer}=await import("./ultra-viewer.js");
+            const history=["old","new"].map(pin=>({pin,images:[0,1,2,3]}));
+            viewer({history,title:"Check"},"new",async(_,row)=>{calls.push(row.pin+row.image);return new Blob();});
+            calls.length=0;
+            dialog.querySelector('[data-mode="group"]').onclick();
+            const first=calls.slice(),rows=[...waiting].map(target=>({target,isIntersecting:true}));
+            see?.(rows.slice(0,2));
+            dialog.close();
+            see?.(rows.slice(2));
+            console.log(JSON.stringify([first,calls,closed]));
+        """)
+        first = ["old0", "new0", "old1", "new1"]
+        self.assertEqual(out, [first, first+["old2", "new2"], True])
 
     def test_conflicting_delivery_viewer_can_close(self):
         out = self.run_js(
@@ -557,7 +987,9 @@ const row={isConnected:true,clientWidth:200,dataset:{key:"one",set:"first"},setP
   classList:{add(){},remove(){}},style:{}};
 const child={closest:s=>s===".putaway"?row:null};
 pushable({addEventListener:(type,fn)=>hooks[type]=fn},{row:".putaway",busy:b=>busy.push(b),done:(k,id)=>done.push([k,id])});
-const fire=(type,target=child,clientX=0)=>hooks[type]?.({type,target,clientX,clientY:0,pointerId:1,isPrimary:true,button:0});
+const fire=(type,target=child,clientX=0,pointerId=1)=>hooks[type]?.({type,target,clientX,clientY:0,pointerId,isPrimary:true,button:0});
+fire("pointermove",child,120);
+fire("pointerdown");fire("pointermove",child,120,2);fire("pointerup",row);
 fire("pointerdown");fire("pointermove",child,120);
 fire("lostpointercapture",child); // Implicit capture moves from the child to the row.
 const moving=row.style.transform;
@@ -650,6 +1082,90 @@ console.log(JSON.stringify({busy,done,moving,reset}));
             "afterRelease": [0.5, 0.3],
         })
 
+    def test_task_match_keeps_a_fixed_date_on_a_page_left_open(self):
+        source = (STATIC/"reports.js").read_text()
+        align = source[source.index("const clock="):source.index("const go=")] + source[source.index("const FEW="):]
+        out = self.run_js(["lang.js"], {}, """
+            import {installGlobals} from "./dom.js";
+            const doc=installGlobals(),body=doc.createElement("div");
+            const {formats,tr,zh}=await import("./lang.js");
+            const at=new Date(2026,11,31,23,59)/1000;
+            globalThis.Date=class extends Date{constructor(...args){super(...(args.length?args:[at*1000]));}};
+            const api=async()=>({messages:[{id:1,text:"Test",tasks:[],at}],others:{total:0}});
+            const when=t=>formats.exact.format(t*1000),targets=[],esc=String,ownFirst=String;
+            """ + align + """
+            await alignment(body,["host"],{projects:{host:"Hub"}});
+            console.log(JSON.stringify(body.querySelector("time").textContent));
+        """)
+        self.assertIn("2026", out)
+
+    def test_usage_slot_separates_the_two_one_oclocks(self):
+        slot = extract_function((STATIC/"usage.js").read_text(), "slot")
+        out = self.run_js(["lang.js", "usage-sums.js"], {}, """
+            process.env.TZ="America/Los_Angeles";
+            const {clock}=await import("./usage-sums.js");
+            const hourly=()=>true;
+            """ + slot + """
+            const marks=[8,9,10].map(h=>Date.UTC(2027,10,7,h)/1000);
+            console.log(JSON.stringify(slot({key:"24h",marks,now:marks[2]},0).split("–")));
+        """)
+        self.assertEqual(len(out), 2)
+        self.assertNotEqual(*out)
+
+    def test_notes_and_answers_cross_new_year_together(self):
+        stamps = self.run_js(["timeline.js", "lang.js"], {
+            "ui.js": "export const explainTerms=()=>null;",
+            "pieces.js": "export const pieces=()=>({arrange(){},note(){}});",
+            "media.js": "export const words=String,richText=()=>{};",
+            "shown.js": "export const other=String,ownFirst=String,ownRest=String,whenShown=()=>{};",
+        }, """
+            import {installGlobals,fakeTimers} from "./dom.js";
+            const doc=installGlobals(),log=doc.createElement("div"),timers=fakeTimers();
+            doc.body.append(log);
+            log.innerHTML='<div class="welcome"></div>';
+            log.insertBefore=node=>log.append(node);
+            let now=new Date(2026,11,31,23,59).getTime();
+            Date.now=()=>now;
+            const {timeline}=await import("./timeline.js");
+            const feed=timeline(log,doc.createElement("button"));
+            feed.page({turns:[{id:"1",messages:[false,true].map((final,id)=>({
+              id,role:"agent",text:"Update",at:now,final
+            }))}]});
+            const stamps=()=>Array.from(log.querySelectorAll("time"),t=>t.textContent);
+            const before=stamps();
+            now+=120000;
+            timers.flush();
+            console.log(JSON.stringify([before,stamps()]));
+        """)
+        self.assertEqual(stamps[0], ["23:59"]*2)
+        self.assertEqual(len(stamps[1]), 2)
+        for stamp in stamps[1]:
+            self.assertIn("2026", stamp)
+
+    def test_reconnect_replaces_changed_chat_thumbnail(self):
+        out = self.run_js(["timeline.js", "lang.js"], {
+            "ui.js": "export const explainTerms=()=>null;",
+            "pieces.js": "export const pieces=()=>({arrange(){},note(){}});",
+            "media.js": "export const words=String,richText=(_,text,[file])=>seen.push(file.id);",
+            "shown.js": "export const other=String,ownFirst=String,ownRest=String,whenShown=()=>{};",
+        }, """
+            import {installGlobals,fakeTimers} from "./dom.js";
+            const doc=installGlobals(),log=doc.createElement("div");
+            fakeTimers();
+            globalThis.seen=[];
+            log.innerHTML='<div class="welcome"></div>';
+            log.insertBefore=node=>log.append(node);
+            const {timeline}=await import("./timeline.js");
+            const feed=timeline(log,doc.createElement("button"));
+            for(const change of [{revision:"a"},{revision:"a"},{revision:"b"},{gone:true},{revision:"c"}]){
+              const files=[{name:"a.png",key:"same",image:true,...change}];
+              feed.page({turns:[{id:"1",messages:[{id:"1",role:"agent",by:"hub",text:"Image",files}]}]});
+            }
+            console.log(JSON.stringify(seen));
+        """)
+        self.assertEqual(len(out), 4)
+        self.assertEqual(len(set(out)), 4)
+
     def test_thumbnail_recovers_when_the_body_breaks_after_headers(self):
         out = self.run_js(["thumbs.js", "lang.js"], {}, r"""
             import {installGlobals} from "./dom.js";
@@ -697,7 +1213,9 @@ console.log(JSON.stringify({busy,done,moving,reset}));
             const page=await open();doc.body.append(page);
             for(const fn of frames)fn();
             await Promise.resolve();
-            await page.querySelector(".picture-home").onclick();
+            const keep=page.querySelector(".picture-home"),saving=keep.onclick();
+            if(!keep.disabled)throw Error("can hide twice");
+            await saving;
             store.host.pictures={id:"s2",away:true};
             await undo();
             await page.querySelector(".picture-home").onclick();
@@ -865,6 +1383,88 @@ console.log(JSON.stringify({busy,done,moving,reset}));
             "recoveredInPlace": {"knows": True, "playing": "idle", "fetches": 2},
         })
 
+    def test_closed_links_and_report_history(self):
+        source = (STATIC/"ultra.js").read_text()
+        code = "\n".join(("async " if name in ("route", "settingsHere") else "") + extract_function(source, name)
+                         for name in ("normalize", "go", "settingsHere", "route"))
+        out = self.run_js([], {}, """
+          const entries=[{hash:"#chat/host"}],location={get hash(){return entries[i].hash}};
+          let i=0,current="",space="host",editor=null,epoch=0,card,previous="chat/host",dialog=false,finish;
+          const history={get state(){return entries[i].state},
+            replaceState(state,_,hash){entries[i]={state,hash:hash||location.hash}},
+            pushState(state,_,hash){entries.splice(++i,Infinity,{state,hash})}};
+          const targets=[{id:"host"},{id:"map"}],scopes=["host","map"],agents=new Map(),positions=new Map();
+          const gathered=Promise.resolve(),initial=new Promise(r=>finish=r),grow=async()=>true;
+          const noop=()=>{},settings=()=>dialog=true,sheet={},sidebar=noop,former=noop,pages={},chatPath=s=>"chat/"+s;
+          const tools={host:{},map:{}},projects={},store={},sessionStorage={setItem:noop},LAST="last";
+          const $=()=>({insertAdjacentHTML:noop}),floating={page:noop},view={replaceChildren:noop,append:noop};
+          const remember=noop,background=noop,rail=noop,topic=noop,dispose=noop,setTimeout=noop,toast=noop;
+          const tr=noop,agentFor=noop,standingIn=noop,chat=noop,decorateComposer=noop,panelBrief=noop,diskNotice=noop;
+          const tasksPage=noop,icon=noop,tabName=noop,jump=noop,reportsPage=noop,states={},dashboard={},post=noop,permits={},api=noop,link=noop,taskDetail=noop;
+        """ + code + """
+          await route();
+          await go("briefing");await go("task/map/A");i--;await route();
+          const back=[space,previous];
+          const pending=go("settings");await Promise.resolve();await Promise.resolve();
+          await go("briefing/decide");finish();await pending;
+          const lateDialog=dialog;
+          await go("task/map/A");await go("tasks");await go("settings");
+          await go("chat/host");i--;await route();
+          const viaSettings=space;
+          const closed=[];
+          for(const path of ["chat/ink","task/ink/A"]){
+            const before=i;await go(path);await Promise.resolve();
+            closed.push([i-before,location.hash,current]);
+          }
+          console.log(JSON.stringify({back,viaSettings,lateDialog,closed}));
+        """)
+        self.assertEqual(out["closed"], [[1, "#chat/host", "chat/host"]]*2)
+        self.assertEqual(out["back"], ["host", "chat/host"])
+        self.assertFalse(out["lateDialog"])
+        self.assertEqual(out["viaSettings"], "map")
+
+    def test_delivery_keeps_its_task_marked(self):
+        source = (STATIC/"ultra.js").read_text()
+        room = source[source.index("const room=(route"):source.index("const hosted=", source.index("const room=(route"))]
+        out = self.run_js([], {}, """
+          const current="task/map/A/P",face=()=>"",esc=x=>x;
+        """ + room + """
+          console.log(JSON.stringify(["task/map/A","task/map/AB","task/ink/A"].map(path=>
+            room(path,"A","",null).includes('aria-current="true"'))));
+        """)
+        self.assertEqual(out, [True, False, False])
+
+    def test_late_brief_cannot_replace_newer_card_or_cache(self):
+        source = (STATIC/"ultra.js").read_text()
+        code = source[source.index("const briefs="):source.index("function briefPanel(")]
+        out = self.run_js([], {}, """
+          const current="chat/map",space="map",card=null,drawn=[],requests=[];
+          const briefCard=()=>new Promise(r=>requests.push(html=>r({html:()=>html,data:{lines:{next:"A"}}})));
+          const $=()=>({set innerHTML(v){drawn.push(v)}}),dispose=()=>{},renew=dispose,starter=String,whenShown=dispose;
+        """ + code + """
+          const first=panelBrief(space),second=panelBrief(space);
+          requests[1]("new");await second;requests[0]("old");await first;await panelBrief(space);
+          console.log(JSON.stringify(drawn));
+        """)
+        self.assertEqual(out, ["new", "new"])
+
+    def test_switch_from_agent_to_project_uses_each_chat(self):
+        route = extract_function((STATIC/"ultra.js").read_text(), "route")
+        out = self.run_js([], {}, """
+          const opened=[],location={},targets=[{id:"map"},{id:"ink"}],scopes=["host","map"];
+          const agents=new Map([["ink",{id:"ink",parent:"map",title:"Ink"}]]);
+          const normalize=()=>location.hash.slice(1),gathered=Promise.resolve(),positions=new Map();
+          const tools={map:{},host:{}},projects={map:"Map"},store={},sessionStorage={setItem(){}},LAST="last";
+          let current="",space="host",editor=null,epoch=0,card,previous;
+          const noop=()=>{},$=()=>({}),floating={page:noop},view={replaceChildren:noop,append:id=>opened.push([space,id])};
+          const remember=noop,background=noop,rail=noop,topic=noop,dispose=noop,setTimeout=noop,whenShown=noop;
+          const tr=noop,agentFor=noop,standingIn=noop,chat=id=>id,decorateComposer=noop,panelBrief=noop,diskNotice=noop;
+          async """ + route + """
+          for(const target of ["ink","map"]){location.hash="#chat/"+target;await route();}
+          console.log(JSON.stringify(opened));
+        """)
+        self.assertEqual(out, [["map", "ink"], ["map", "map"]])
+
     def test_closed_workspace_discuss_and_stranded_draft_do_not_throw(self):
         ultra = (STATIC/"ultra.js").read_text()
         prepare_fn = extract_function(ultra, "prepare")
@@ -966,11 +1566,50 @@ console.log(JSON.stringify({busy,done,moving,reset}));
             "tellAgent": True,
         })
 
+    def test_shown_keeps_code_indent_and_separates_chats(self):
+        calls = self.run_js(["shown.js", "lang.js"], {"ui.js": "export const esc=String;", "targets.js": "export const targets=[];"}, """
+            import {fakeTimers, installGlobals, settle} from "./dom.js";
+            const timers = fakeTimers(), calls = [];
+            installGlobals({lang:"zh-CN",dataset:{shown:"zh"}});
+            globalThis.fetch = async (_,opts) => {
+              const {about,texts} = JSON.parse(opts.body);
+              calls.push([about,texts]);
+              return {ok:true,json:async()=>({texts:texts.map(()=>"done")})};
+            };
+            const {inChinese} = await import("./shown.js");
+            inChinese("    build local target\\n\\nRead the output below.", "private");
+            inChinese("Read the next report.", "work");
+            timers.flush(t=>t.ms===50);
+            await settle();
+            console.log(JSON.stringify(calls));
+        """)
+        self.assertCountEqual(calls, [["private", ["    build local target\n\nRead the output below."]], ["work", ["Read the next report."]]])
+
+    def test_small_chat_reload_keeps_this_tabs_recipient(self):
+        source = (STATIC/"floating.js").read_text()
+        init = source[source.index("const spot="):source.index("const fresh=")]
+        out = self.run_js([], {}, """
+          const store=()=>({getItem(){return this.value},setItem(k,value){this.value=value}});
+          const KEY="float",localStorage=store(),first=store(),second=store(),find=id=>["host","map"].includes(id);
+          function tab(sessionStorage){
+        """ + extract_function(source, "read") + init + extract_function(source, "keep") + extract_function(source, "open") + """
+            function place(){}
+            return {open,keep,recipient:()=>live.open?spot.target:""};
+          }
+          const a=tab(first),b=tab(second);
+          a.open("map");
+          b.keep();
+          const afterPage=tab(first).recipient();
+          b.open("host");
+          console.log(JSON.stringify([afterPage,tab(first).recipient(),tab(second).recipient()]));
+        """)
+        self.assertEqual(out, ["map", "map", "host"])
+
     def test_original_chinese_toggle_works_in_mini_chat_over_viewer(self):
         out = self.run_js(
             ["shown.js", "lang.js", "floating.js", "spring.js", "touch.js"],
             {
-                "targets.js": "export const targets=[{id:'host',name:'Host controller',title:'Host',kind:'controller'}];",
+                "targets.js": "export const targets=[{id:'host',name:'Host controller',title:'Host',kind:'controller'},{id:'map',name:'Map',kind:'controller'}];",
                 "helper.js": """
                     export function startHelper() {
                       const root = document.createElement("div"); root.hidden = true;
@@ -1031,12 +1670,15 @@ console.log(JSON.stringify({busy,done,moving,reset}));
             const afterSecond = body.textContent;
             const labelRestored = turn.textContent === labelBefore;
             const clicksAfterSecond = dialogClicks;
+            chatRoot.querySelector("#mic").setAttribute("aria-pressed","true");
+            floating.talk("map");
+            const recordingIn = box.dataset.space;
 
-            console.log(JSON.stringify({reparented, before, afterFirst, labelSwitched, clicksAfterFirst, afterSecond, labelRestored, clicksAfterSecond}));
+            console.log(JSON.stringify({recordingIn, reparented, before, afterFirst, labelSwitched, clicksAfterFirst, afterSecond, labelRestored, clicksAfterSecond}));
             """,
         )
         self.assertEqual(out, {
-            "reparented": True,
+            "recordingIn": "host", "reparented": True,
             "before": "translated reply",
             "afterFirst": "Hello world from agent",
             "labelSwitched": True,

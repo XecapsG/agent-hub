@@ -12,11 +12,12 @@ import unittest
 
 HERE = Path(__file__).resolve().parent
 GROUPS = {
+    "night": "night cloud data second_copy storage".split(),
     "accounts_setup": "accounts setup_setup2 workspaces_setup".split(),
     "chat_seats": "asks_decisions asks_seat2 bridge_public chat seat_and_page uploads_seat2".split(),
     "desk_hooks": "desk_desk desk_public hook controller_terminal terminal_seat2".split(),
     "reports": "brief health_brief2 morning_dates morning_gateway overview_crew reports_dates usage_usage".split(),
-    "page_views": "drafts language_language layout layout_bar layout_cards mobile page page_counts page_crew page_page pages polling ultra_a11y".split(),
+    "page_views": "order page_links pending_forms weak_line device_clock webview drafts language_language layout layout_bar layout_cards mobile page page_counts page_crew page_page pages polling ultra_a11y".split(),
     "projects_check": "android hub load_usage projects projects_git repairs self_check server_cases".split(),
     "linux_seats": "shifts stand_in stand_in_closed stand_in_seat2 temporary".split(),
 }

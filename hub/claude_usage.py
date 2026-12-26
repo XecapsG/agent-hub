@@ -43,7 +43,7 @@ def keep(pairs):
 
 def answer(line):
     """The numbers of one line. None: no answer of a model. False: an answer that cannot be read."""
-    if b'"usage":' not in line or b'"type":"assistant"' not in line:
+    if b'"usage"' not in line or b'"assistant"' not in line:
         return None
     try:
         row = json.loads(line, object_pairs_hook=keep)
@@ -56,6 +56,8 @@ def answer(line):
         counts = [usage[k] for k in COUNTS]
         hour = (usage.get("cache_creation") or {}).get(HOUR)
         if not all(map(valid, counts)) or not re.fullmatch(r"[A-Za-z0-9._:@/\[\]-]{1,80}", model):
+            return False
+        if not isinstance(message["id"], str) or not message["id"]:
             return False
         ident = f"{message['id']} {row.get('requestId') or ''}"
         return {"ref": int.from_bytes(hashlib.sha256(ident.encode()).digest()[:8], "big") >> 1,
@@ -87,29 +89,41 @@ def place(cwd, root, names):
     return studio(cwd, root, names)
 
 
-def files(home):
+def files(home, onerror=None):
     """Every session file with its state, the latest first. Links are not followed."""
     base, found = home/".claude/projects", []
-    for folder, _, names in os.walk(base):
+    for folder, _, names in os.walk(base, onerror=onerror):
+        if Path(folder) == base:  # No project or session to attribute here.
+            continue
         for name in names:
             path = Path(folder)/name
             if path.suffix != ".jsonl":
                 continue
             try:
                 info = path.lstat()
-            except OSError:
+            except OSError as exc:
+                if onerror:
+                    onerror(exc)
                 continue
             if stat.S_ISREG(info.st_mode):
                 found.append((info.st_mtime, path, path.relative_to(base).parts, info))
     return [row[1:] for row in sorted(found, key=lambda row: row[0], reverse=True)]
 
 
-def piece(path, inode, offset):
+def piece(path, inode, offset, marker):
     """Answers from the next part of a file: rows, unreadable lines, new offset. A line still being written waits."""
     rows, bad, start = {}, 0, offset
     with open(os.open(path, os.O_RDONLY | machine.OURS), "rb") as handle:
         if os.fstat(handle.fileno()).st_ino != inode:
             return [], 0, None  # Replaced since the folder was read. The next pass takes the new file.
+        # A session can be cut and grow again between passes. Check only the
+        # last counted answer, using the same permitted fields as the ledger.
+        if marker:
+            handle.seek(marker[0])
+            previous = answer(handle.readline())
+            if not previous or [previous["ref"], total(previous)] != marker[1:]:
+                marker.clear()
+                return [], 0, 0
         handle.seek(offset)
         while offset-start < PIECE:
             line = handle.readline()
@@ -120,6 +134,7 @@ def piece(path, inode, offset):
             if row is False:
                 bad += 1
             elif row and total(row) > total(rows.get(row["ref"])):
+                marker[:] = [offset-len(line), row["ref"], total(row)]
                 first = rows.get(row["ref"])
                 rows[row["ref"]] = {**row, "at": first["at"]} if first else row
     return list(rows.values()), bad, offset
@@ -149,27 +164,41 @@ def book(db, file, row, project):
 def collect(store, home, names=NAMES, pause=PAUSE, root=None):
     """One pass over everything that was added since the last one. `root` holds the projects, when that is not the home folder."""
     root = root or home
-    if not store.cache(STATE)[0]:
+    last_pass = store.cache(STATE)[0]
+    if not last_pass:
         store.cache_put(STATE, time.time(), {"complete": False, "since": None, "bad": 0})
     with store.db() as db:
-        known = {r["name"]: r for r in db.execute("SELECT * FROM claude_files")}
+        known = {r["name"]: r for r in db.execute(
+            "SELECT f.*,c.value AS checkpoint FROM claude_files f LEFT JOIN cache c ON c.name='claude-offset/'||f.name")}
     left = 0
-    for path, parts, info in files(home):
+    def missed(_):
+        nonlocal left
+        left += 1
+
+    for path, parts, info in files(home, missed):
         name = hashlib.sha256("/".join(parts).encode()).hexdigest()[:24]
         row = known.get(name)
         same = row and row["inode"] == info.st_ino and row["done"] <= info.st_size
-        done = row["done"] if same else 0
+        stamp, marker = json.loads(row["checkpoint"]) if same and row["checkpoint"] else (None, [])
+        # Old stores have offsets but no checkpoints. Recheck the prefix on
+        # the first change only. book() counts each answer once.
+        done = row["done"] if stamp is not None else 0
         if same and row["size"] == info.st_size:
-            continue
+            if stamp == info.st_mtime_ns or (stamp is None and last_pass and info.st_mtime <= last_pass):
+                continue
+            done, marker = 0, []
         project, session = owner(parts[0], root, names, home), Path(parts[1]).stem
         while True:
             try:
-                rows, bad, end = piece(path, info.st_ino, done)
+                rows, bad, end = piece(path, info.st_ino, done, marker)
             except OSError:
                 end = None
             if end is None:
                 left += 1
                 break
+            if end < done:  # The old answer was replaced. Read again from the start.
+                done = 0
+                continue
             last = end-done < PIECE
             with store.db(True) as db:
                 # While the end of a file is still being written its size stays unknown, so the next pass looks again.
@@ -177,6 +206,8 @@ def collect(store, home, names=NAMES, pause=PAUSE, root=None):
                               ON CONFLICT(name) DO UPDATE SET inode=excluded.inode,size=excluded.size,done=excluded.done,
                               bad=bad+excluded.bad""",
                            (name, reference("claude", session), len(parts) > 2, info.st_ino, end if last else None, end, bad))
+                db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)",
+                           ("claude-offset/"+name, time.time(), json.dumps([info.st_mtime_ns, marker])))
                 file = db.execute("SELECT id FROM claude_files WHERE name=?", (name,)).fetchone()[0]
                 for item in rows:
                     book(db, file, item, project or place(item["cwd"], root, names))

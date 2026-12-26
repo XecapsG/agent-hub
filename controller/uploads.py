@@ -14,7 +14,7 @@ import time
 import unicodedata
 
 from hub import machine
-from hub.files import opened
+from hub.files import directory, opened
 from hub.store import Problem, require
 from . import media
 
@@ -36,8 +36,9 @@ def clean(name):
     stem, dot, suffix = name.rpartition(".")
     if not dot or not re.fullmatch(r"\w{1,12}", suffix):
         stem, suffix = name, ""
-    while len(stem.encode()) > 160:
-        stem = stem[:-1]
+    # Drop only a partial UTF-8 character at the byte limit.
+    if len(stem) > 40:  # UTF-8 takes at most four bytes per character.
+        stem = stem.encode()[:160].decode(errors="ignore")
     stem = stem.strip(" .") or "file"
     if DEVICE.match(stem):
         stem = "_"+stem
@@ -58,12 +59,19 @@ def readable(size):
 
 def prune(store):
     """Drop copies that were picked but never sent. The owner still has the original."""
-    with store.db(True) as db:
-        old = [row["id"] for row in db.execute("SELECT id FROM uploads WHERE message IS NULL AND at<?",
-                                               (time.time()-UNSENT,))]
-        db.executemany("DELETE FROM uploads WHERE id=? AND message IS NULL", [(i,) for i in old])
-    for ident in old:
-        shutil.rmtree(folder(store)/ident, ignore_errors=True)
+    with directory(folder(store)) as root:
+        with store.db(True) as db:
+            old = [row["id"] for row in db.execute("SELECT id FROM uploads WHERE message IS NULL AND at<?",
+                                                   (time.time()-UNSENT,))]
+            db.executemany("DELETE FROM uploads WHERE id=? AND message IS NULL", [(i,) for i in old])
+        for ident in old:
+            shutil.rmtree(folder(store)/ident if machine.WINDOWS else ident, dir_fd=root, ignore_errors=True)
+
+
+def check_space(db, size):
+    used = db.execute("SELECT coalesce(sum(size),0) FROM uploads").fetchone()[0]
+    if used+size > QUOTA:
+        raise Problem(413, "Attachments on the server have reached 20 GB. Ask the controller to clean up before you upload more.")
 
 
 def save(store, target, name, size, source):
@@ -71,33 +79,62 @@ def save(store, target, name, size, source):
     if size > LIMIT:
         raise Problem(413, "A file can be up to 500 MB.")
     require(size > 0, "The file is empty.")
+    folder(store).mkdir(mode=0o700, exist_ok=True)
     prune(store)
     with store.db() as db:
-        used = db.execute("SELECT coalesce(sum(size),0) FROM uploads").fetchone()[0]
-    if used+size > QUOTA:
-        raise Problem(413, "Attachments on the server have reached 20 GB. Ask the controller to clean up before you upload more.")
+        check_space(db, size)
     row = {"id": secrets.token_hex(8), "name": clean(name)}
-    place = path(store, row)
-    folder(store).mkdir(mode=0o700, exist_ok=True)
-    place.parent.mkdir(mode=0o700)
-    try:
-        digest, left = hashlib.sha256(), size
-        fd = os.open(place, os.O_WRONLY | os.O_CREAT | os.O_EXCL | machine.OURS, 0o600)
-        with os.fdopen(fd, "wb") as out:
-            while left:
-                block = source.read(min(left, MIB))
-                if not block:
-                    raise Problem(400, "The upload was interrupted. Please try again.")
-                out.write(block)
-                digest.update(block)
-                left -= len(block)
-        with store.db(True) as db:
-            db.execute("INSERT INTO uploads(id,seat,name,size,sha256,at) VALUES(?,?,?,?,?,?)",
-                       (row["id"], target, row["name"], size, digest.hexdigest(), time.time()))
-    except BaseException:
-        shutil.rmtree(place.parent, ignore_errors=True)
-        raise
+    with directory(folder(store)) as root:
+        dest_name = path(store, row).parent if machine.WINDOWS else row["id"]
+        os.mkdir(dest_name, mode=0o700, dir_fd=root)
+        inserted = False
+        try:
+            with directory(dest_name, parent=root) as dest:
+                digest = write(dest, path(store, row) if machine.WINDOWS else row["name"], size, source)
+                if not machine.WINDOWS:
+                    os.fsync(dest)
+            if not machine.WINDOWS:
+                os.fsync(root)
+                with directory(store.path.parent) as parent:
+                    os.fsync(parent)
+            with store.db(True) as db:
+                check_space(db, size)  # Another upload may have finished during the read.
+                db.execute("INSERT INTO uploads(id,seat,name,size,sha256,at) VALUES(?,?,?,?,?,?)",
+                           (row["id"], target, row["name"], size, digest, time.time()))
+                inserted = True
+        except BaseException:
+            # An interruption can arrive after SQLite committed. Keep any listed files.
+            if inserted:
+                with store.db() as db:
+                    if db.execute("SELECT 1 FROM uploads WHERE id=?", (row["id"],)).fetchone():
+                        raise
+            shutil.rmtree(dest_name, dir_fd=root, ignore_errors=True)
+            raise
     return {**row, "size": size}
+
+
+def write(dest, name, size, source):
+    digest, left = hashlib.sha256(), size
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | machine.OURS, 0o600, dir_fd=dest)
+    with os.fdopen(fd, "wb") as out:
+        while left:
+            block = source.read(min(left, MIB))
+            if not block:
+                raise Problem(400, "The upload was interrupted. Please try again.")
+            out.write(block)
+            digest.update(block)
+            left -= len(block)
+        out.flush()
+        os.fsync(out.fileno())
+    return digest.hexdigest()
+
+
+def intact(store, row):
+    try:
+        with opened(folder(store), Path(row["id"])/row["name"]) as file:
+            return os.fstat(file.fileno()).st_size == row["size"]
+    except (OSError, ValueError):
+        return False
 
 
 def pending(store, target, idents):
@@ -108,7 +145,7 @@ def pending(store, target, idents):
         rows = {row["id"]: dict(row) for row in db.execute(
             f"SELECT * FROM uploads WHERE seat=? AND message IS NULL AND id IN ({','.join('?'*len(idents))})",
             (target, *idents))}
-    if len(rows) != len(idents) or not all(path(store, row).is_file() for row in rows.values()):
+    if len(rows) != len(idents) or not all(intact(store, row) for row in rows.values()):
         raise Problem(409, "An attachment has expired. Please remove it and add it again.")
     return [rows[i] for i in idents]
 
@@ -127,13 +164,8 @@ def shown(store, row):
     _, dot, ext = row["name"].rpartition(".")
     if not dot or "."+ext.lower() not in media.RASTER:
         return info
-    try:
-        with opened(folder(store), Path(row["id"])/row["name"]) as f:
-            return media.measured({**info, "image": True}, f.read(media.HEAD))
-    except FileNotFoundError:
-        return {**info, "image": True, "gone": True}
-    except (OSError, ValueError):
-        return {**info, "image": True}
+    info["image"] = True
+    return media.described(info, Path(row["id"], row["name"]), folder(store))
 
 
 def content(store, row):

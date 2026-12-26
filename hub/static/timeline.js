@@ -1,16 +1,18 @@
 // Keep only the current page's in-memory view. History, live input and
 // missed-item recovery all address the same (turn ID, item ID) pair.
+import {serverNow} from "./clock.js";
 import {english,formats,say,tr} from "./lang.js";
 import {explainTerms} from "./ui.js";
 import {richText,words} from "./media.js";
 import {pieces} from "./pieces.js";
 import {other,ownFirst,ownRest,whenShown} from "./shown.js";
-const shortFormat=formats.time;
-const dateFormat=formats.second;
-const dayFormat=formats.day;
 // The minute is enough. The day appears once it is over, and the second is in the tooltip.
-const today=()=>new Date(Date.now()).toDateString();
-const clock=date=>(date.toDateString()===today()?shortFormat:dayFormat).format(date);
+const today=()=>new Date(serverNow()).toDateString();
+function clock(date){
+  const now=new Date(serverNow());
+  if(date.getFullYear()!==now.getFullYear())return formats.exact.format(date);
+  return (date.toDateString()===now.toDateString()?formats.time:formats.day).format(date);
+}
 const calendars=new Set();
 let dayTimer=0, lastDay=today();
 function sweep(){
@@ -21,17 +23,12 @@ function sweep(){
     lastDay=now;
     for(const refresh of calendars)refresh(now);
   }
-  arm();
-}
-function arm(){
-  clearTimeout(dayTimer);
-  dayTimer=0;
-  if(document.hidden || !calendars.size)return;
-  const next=new Date(Date.now());
+  if(!calendars.size)return;
+  const next=new Date(serverNow());
   next.setHours(24,0,1,0);
-  dayTimer=setTimeout(sweep,Math.min(60000,Math.max(1000,next.getTime()-Date.now())));
+  dayTimer=setTimeout(sweep,Math.min(60000,Math.max(1000,next.getTime()-serverNow())));
 }
-document.addEventListener?.("visibilitychange",()=>{if(document.hidden){clearTimeout(dayTimer);dayTimer=0;}else sweep();});
+document.addEventListener?.("visibilitychange",sweep);
 if(typeof window!=="undefined")for(const kind of ["focus","online"])window.addEventListener?.(kind,sweep);
 // What the Hub itself wrote, and its frame around a decision or a new project, in the language of the page. What people and AIs wrote stays.
 const told=({role,by,text})=>english?text:by==="hub"?say(text):
@@ -40,22 +37,22 @@ const told=({role,by,text})=>english?text:by==="hub"?say(text):
 export function timeline(log, older, open, speaker, thumbs, about="", translated=true){
   const turns = new Map(), work = pieces(log,about,translated);
   // Where another session took the chat over. It has read the brief, not what stands above.
-  const line=document.createElement("p");
+  const line=document.createElement("p"),welcome=log.querySelector(".welcome");
   let since=null, day=today(), busy=false;
   line.className="new-session";
   const sessionLine=()=>since?tr`New session since ${clock(new Date(since))}. It knows the brief, not the messages above.`:"";
   function refreshStamps(now=today()){
     if(day===now || !log.isConnected)return;
     day=now;
-    for(const {rows} of turns.values())for(const {stamp,note} of rows.values()){
-      if(!stamp||note)continue;
+    for(const {rows} of turns.values())for(const {stamp} of rows.values()){
+      if(!stamp)continue;
       const text=clock(new Date(stamp.dateTime));
       if(stamp.textContent!==text)stamp.textContent=text;
     }
     if(since){const text=sessionLine();if(line.textContent!==text)line.textContent=text;}
   }
   calendars.add(refreshStamps);
-  if(!dayTimer)arm();
+  if(!dayTimer)sweep();
   function arrange(held){
     const text=sessionLine();
     if(line.textContent!==text)line.textContent=text;
@@ -83,7 +80,7 @@ export function timeline(log, older, open, speaker, thumbs, about="", translated
       const block=document.createElement("div");
       block.className="chat-turn";
       log.insertBefore(block,before?.parentNode===log?before:null);
-      turns.set(id,{block,rows:new Map()});
+      turns.set(id,{block,rows:new Map(),latest:-Infinity});
     }
     return turns.get(id);
   }
@@ -119,15 +116,17 @@ export function timeline(log, older, open, speaker, thumbs, about="", translated
         const stamp=document.createElement("time");
         const date=new Date(at);
         stamp.dateTime=date.toISOString();
-        stamp.textContent=note?shortFormat.format(date):clock(date);
-        stamp.title=dateFormat.format(date);
+        stamp.textContent=clock(date);
+        stamp.title=formats.second.format(date);
         if(!note)who.append("  ·  ");
         row.label.append(stamp);
         row.stamp=stamp;
         // Later notes of one run have no visible label, so the time stays in reach.
-        row.body.title=role==="agent"?dateFormat.format(date):"";
+        row.body.title=role==="agent"?stamp.title:"";
         // A delayed item may precede a message already delivered live.
-        const following=Array.from(turn.block.children).find(el=>el!==row.el && Number(el.dataset.stamp)>at);
+        // Most arrive in order. Only an older stamp needs to search the rows above it.
+        const following=at<turn.latest&&Array.from(turn.block.children).find(el=>el!==row.el && Number(el.dataset.stamp)>at);
+        turn.latest=Math.max(turn.latest,at);
         row.el.dataset.stamp=at;
         if(following)turn.block.insertBefore(row.el,following);
         else if(row.el.nextElementSibling)turn.block.append(row.el);
@@ -138,8 +137,8 @@ export function timeline(log, older, open, speaker, thumbs, about="", translated
       row.body.firstChild.firstChild.appendData(message.text);
     }else if(complete){
       // The key of a file changes with the connection. Its place in the conversation does not.
-      const files=(message.files||[]).map((f,i)=>({...f,id:id+"/"+i+"/"+f.name}));
-      const keys=files.map(f=>f.key+(f.src||"")).join(",");
+      const files=(message.files||[]).map((f,i)=>({...f,id:id+"/"+i+"/"+(f.gone?"gone":f.revision||"")+"/"+f.name}));
+      const keys=files.map(f=>f.key+(f.src||"")+":"+f.id).join(",");
       if(!row.complete || row.source!==message.text || row.keys!==keys){
         const write=text=>richText(row.body,text,files,open,role==="agent",thumbs),item=note?"":"chat/"+about+"/"+id;
         row.other?.remove();
@@ -168,9 +167,12 @@ export function timeline(log, older, open, speaker, thumbs, about="", translated
       row.complete=true;
     }else if(!row.body.textContent.startsWith(message.text))row.body.replaceChildren(words(message.text));
   }
+  // A seat page holds at most 400 rows. At the next watch get a fresh cursor
+  // before releasing older rows. Leave a reader or a playing film in place.
+  const crowded=()=>turns.size>400 && nearEnd() && ![...log.querySelectorAll("audio,video")].some(m=>!m.paused);
   function page(data,prepend=false){
     // After a long sleep there may be a gap. Start again at the new cursor so earlier pages can fill it.
-    if(!prepend&&turns.size&&data.turns.length&&!data.turns.some(t=>turns.has(t.id)))clear();
+    if(!prepend&&turns.size&&data.turns.length&&(!data.turns.some(t=>turns.has(t.id)) || data.cursor&&crowded()))clear();
     const initial=!turns.size;
     steady(held=>fill(data,prepend,held),initial || !prepend && nearEnd());
     if(initial)scroll();
@@ -186,14 +188,18 @@ export function timeline(log, older, open, speaker, thumbs, about="", translated
         turn.rows.delete("draft");
         turn.pending=false;
       }
-      for(const m of entry.messages)put(turn,m,false,m.complete!==false);
+      for(const m of entry.messages){
+        // A fresh watch already includes the parts queued by the old one.
+        if(!prepend && deltas.get(m.id)?.turn===entry.id)deltas.delete(m.id);
+        put(turn,m,false,m.complete!==false);
+      }
     }
     if(prepend || !log.dataset.paged){
       older.hidden=!data.cursor;
       older.dataset.cursor=data.cursor||"";
     }
     if(prepend)log.dataset.paged="1";
-    log.querySelector(".welcome").hidden=!!turns.size;
+    welcome.hidden=!!turns.size;
     arrange(held);
   }
   const deltas=new Map();
@@ -216,12 +222,19 @@ export function timeline(log, older, open, speaker, thumbs, about="", translated
       if(!frame)frame=requestAnimationFrame(flush);
       return;
     }
-    deltas.delete(event.message?.id??event.item);
+    const messages=event.messages||(event.message&&[event.message]);
     steady(held=>{
       const turn=group(event.turn);
-      log.querySelector(".welcome").hidden=true;
-      if(event.message)put(turn,event.message,false,event.message.complete!==false);
-      else put(turn,{id:event.item,role:"agent",text:event.text??event.delta},event.text==null,event.text!=null);
+      welcome.hidden=true;
+      if(messages){
+        for(const message of messages){
+          deltas.delete(message.id);
+          put(turn,message,false,message.complete!==false);
+        }
+      }else{
+        deltas.delete(event.item);
+        put(turn,{id:event.item,role:"agent",text:event.text??event.delta},event.text==null,event.text!=null);
+      }
       arrange(held);
     });
   }
@@ -236,8 +249,8 @@ export function timeline(log, older, open, speaker, thumbs, about="", translated
   function accepted(id,text){
     const turn=group(id);
     turn.pending=true;
-    log.querySelector(".welcome").hidden=true;
-    put(turn,{id:"draft",role:"owner",text,at:Date.now()});
+    welcome.hidden=true;
+    put(turn,{id:"draft",role:"owner",text,at:serverNow()});
     scroll();
   }
   function clear(){
@@ -249,7 +262,7 @@ export function timeline(log, older, open, speaker, thumbs, about="", translated
     delete log.dataset.paged;
     older.hidden=true;
     delete older.dataset.cursor;
-    log.querySelector(".welcome").hidden=false;
+    welcome.hidden=false;
   }
   // Whether somebody can stand in is known only after the first answer about the chat. What is already drawn gets the longer names then.
   function rename(){
@@ -260,5 +273,5 @@ export function timeline(log, older, open, speaker, thumbs, about="", translated
       who.className=name===speaker()?"who usual":"who";
     }
   }
-  return {page,live,working,began,accepted,clear,scroll,nearEnd,rename};
+  return {get crowded(){return crowded();},page,live,working,began,accepted,clear,scroll,nearEnd,rename};
 }

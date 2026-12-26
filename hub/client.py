@@ -5,7 +5,6 @@ The installer files belong into data/client. Only the names below are ever serve
 """
 import json
 import os
-from pathlib import Path
 import re
 import stat
 import time
@@ -30,27 +29,38 @@ def folder(store):
 def download(store, path):
     """Open a fixed file in the installer folder. Never follow a link to another file."""
     name, mime = FILES[path]
-    file = os.fdopen(machine.beneath(folder(store), Path(name)), "rb")
+    return regular(folder(store)/name), mime
+
+
+def regular(path):
+    file = machine.open_read(path)
     if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
         file.close()
         raise FileNotFoundError
-    return file, mime
+    return file
 
 
 def windows(store):
     try:
-        version = re.search(r"^version: (\d{1,4}(?:\.\d{1,4}){2})$", (folder(store)/"latest.yml").read_text(), re.M)
-        size = (folder(store)/SETUP).stat().st_size
+        with regular(folder(store)/"latest.yml") as listing, regular(folder(store)/SETUP) as setup:
+            text = listing.read().decode().replace("\r\n", "\n")
+            size = os.fstat(setup.fileno()).st_size
     except (OSError, UnicodeDecodeError):
         return {}
-    return {"version": version[1], "size": size} if version and size else {}
+    versions = re.findall(r"^version: (.*)$", text, re.M)
+    sizes = re.findall(r"^ *size: *(.*)$", text, re.M)
+    if (size and (not sizes or sizes == [str(size)]) and len(versions) == 1
+            and re.fullmatch(r"[0-9]{1,4}(?:\.[0-9]{1,4}){2}", versions[0])):
+        return {"version": versions[0], "size": size}
+    return {}
 
 
 def installer(store):
     """Keep the Windows fields at the top level, even when only one app is on offer."""
     result = windows(store)
     try:
-        info = json.loads((folder(store)/APK_INFO).read_text())
+        with regular(folder(store)/APK_INFO) as metadata:
+            info = json.load(metadata)
         apk = (folder(store)/APK).lstat()
     except (OSError, ValueError):
         return result

@@ -50,10 +50,9 @@ def run(path, *args, most=None, more={}):
     except OSError:
         return None
     with ThreadPoolExecutor(max_workers=1) as pool:
-        reading = pool.submit(proc.stdout.read, most+1)
         try:
-            out = reading.result(timeout=TIME)
-        except (TimeoutError, OSError):
+            out = pool.submit(proc.stdout.read, most+1).result(timeout=TIME)
+        except (RuntimeError, OSError):  # Includes reader startup failure and timeout.
             out = None
         if out is None or len(out) > most:
             end(proc)
@@ -198,6 +197,8 @@ def read(path, now):
         return {"at": now, "error": True}
     branch_out = run(path, "rev-parse", "--abbrev-ref", "HEAD")
     log_out = run(path, "log", "-z", "-10", "--format=%h%x00%ct%x00%s")
+    if log_out is None and branch_out:  # An unborn HEAD has neither a branch result nor a log.
+        return {"at": now, "error": True}
     calm = unfiltered(path)
     # A new folder counts as one. Git does not look into a submodule, which has settings of its own.
     status_out = None if calm is None else run(path, "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=dirty", more=calm)
