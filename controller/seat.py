@@ -13,6 +13,7 @@ from functools import cache
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import sqlite3
 import sys
@@ -22,7 +23,7 @@ import time
 from hub.deliveries import fingerprint
 from hub import contexts, engines, health, machine, shifts
 from hub.names import BRAND, LANGUAGE, LOGIN, RUN, SLUG, starts
-from hub.store import Problem, Store, locked, string
+from hub.store import Problem, Store, dump, locked, string
 from hub.targets import BUILT_IN, TARGETS, bridged
 from . import media, setup, uploads
 from .targets import STUDIOS
@@ -443,36 +444,58 @@ class Log:
 
     def state(self):
         """Busy means the owner still waits for a final answer, or the seat reports work."""
+        working = contexts.live(self.store, self.target)
+        busy = bool(working and working["fresh"] and working["busy"])
         with self.store.db() as db:
             row = db.execute("SELECT id,role,at,stopped FROM seat_messages WHERE seat=? AND (role='owner' OR final=1) ORDER BY id DESC LIMIT 1",
                              (self.target,)).fetchone()
             # A reply to the previous turn may have crossed a send that still waits in the queue.
             if row and (row["role"] == "agent" or row["stopped"] is not None):
                 row = db.execute("SELECT id,role,at,stopped FROM seat_messages INDEXED BY seat_waiting WHERE seat=? AND role='owner' AND delivered IS NULL "
-                                 "AND handed IS NULL AND stopped IS NULL AND author IS NULL ORDER BY id DESC LIMIT 1",
-                                 (self.target,)).fetchone() or row
-        working = contexts.live(self.store, self.target)
-        if (working and working["fresh"] and working["busy"] or
-                row and row["role"] == "owner" and row["stopped"] is None and time.time()-row["at"] < WAIT):
+                                 "AND (handed IS NULL OR ?) AND stopped IS NULL AND author IS NULL ORDER BY id DESC LIMIT 1",
+                                 (self.target, busy)).fetchone() or row
+        if (busy or
+                row and row["role"] == "owner" and row["stopped"] is None and -30 <= time.time()-row["at"] < WAIT):
             return {"state": "active", "activeTurn": "m"+str(row["id"]) if row else None,
                     "turnStartedAt": row["at"] if row else None}
         return {"state": "idle", "activeTurn": None, "turnStartedAt": None}
 
 
     def more(self):
-        began = health.renewed(self.store, self.target)
-        return {**gauge(self), **engine(self), "newSince": began and int(began*1000),
-                "canStop": self.store.cache(STOPS+self.target)[1] is True}
+        with self.store.db():
+            began = health.renewed(self.store, self.target)
+            return {**gauge(self), **engine(self), "newSince": began and int(began*1000),
+                    "canStop": self.store.cache(STOPS+self.target)[1] is True}
 
     def stop(self, turn):
         """The owner's tap on Stop, for the turn that the page showed. The process of the seat takes it, once, see Desk.asked_to_stop."""
+        # The checks can outlast the turn. Keep the time the request came in.
+        at = machine.up()
         if not self.more().get("canStop"):
             return {"error": "This chat cannot be stopped from the page.", "attempted": False}
         now = self.state()
         if now["state"] != "active" or now["activeTurn"] != turn:
             return {"error": "That turn ended or changed. Nothing was stopped. Check the chat.", "attempted": False}
-        self.store.cache_put(STOP+self.target, time.time(), {"at": machine.up(), "turn": turn})
+        self.replace_stop({"at": at, "turn": turn})
         return {"stopped": True}
+
+    def replace_stop(self, request):
+        """A restart or another tap can replace an interrupt, but must keep a queued cancellation."""
+        key = STOP+self.target
+        with self.store.db(True) as db:
+            row = db.execute("SELECT value FROM cache WHERE name=?", (key,)).fetchone()
+            old = json.loads(row[0]) if row else None
+            # Two tabs can finish their checks in reverse order. Keep the later tap.
+            if (request and isinstance(old, dict) and "turn" in old and type(old.get("at")) in (int, float)
+                    and request["at"] < old["at"] <= machine.up()):
+                old, request = request, old
+            if isinstance(old, dict) and (match := re.fullmatch(r"m([0-9]+)", str(old.get("turn")))):
+                # Once this tap is replaced, a restart has no other record of it.
+                replaced = request is None or request["turn"] != old["turn"]
+                db.execute("UPDATE seat_messages SET stopped=? WHERE seat=? AND id=? AND role='owner' "
+                           "AND (handed IS NULL OR ?) AND delivered IS NULL AND stopped IS NULL",
+                           (time.time(), self.target, match[1], replaced))
+            db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", (key, time.time(), dump(request)))
 
     def holds(self, seat):
         """Whether the same session still answers here."""
@@ -505,7 +528,7 @@ def engine(log):
     return {"model": row["model"] or "codex", "effort": row["effort"] or "", "waiting": False, "standing": True, "agent": "Codex", "duty": duty}
 
 
-def choices(log, now):
+def choices(now):
     if now["agent"] == "Claude":
         return {k: {"label": v, "levels": engines.EFFORTS} for k, v in engines.MODELS.items()}
     return {now["model"]: {"label": now["model"], "levels": [now["effort"]] if now["effort"] else []}}
@@ -546,7 +569,11 @@ def gauge(log):
 
 def follow(log, seat, poll=1, lifetime=600, mode="", since=None):
     def look():
-        return log.state(), shifts.mark(log.store, log.target)
+        with log.store.db() as db:
+            # A stop and a final reply can both leave the chat idle. Send only the last answer number.
+            last = db.execute("SELECT id FROM seat_messages WHERE seat=? AND role='agent' AND final=1 "
+                              "ORDER BY id DESC LIMIT 1", (log.target,)).fetchone()
+            return {**log.state(), "answerId": last[0] if last else 0}, shifts.mark(log.store, log.target)
 
     def remember(turns):
         # A row can arrive between reached() and page() or since(). Keep the earlier mark if we have one.
@@ -656,7 +683,7 @@ def asset(log, reference):
     return {"mime": kind, "content": base64.b64encode(data).decode()}
 
 
-def serve(log, seat, payload, about):
+def serve(log, seat, payload, about=None):
     """Answer one request of the page about a chat that is there. `about`: who answers and what can be chosen."""
     action = payload.get("action")
     if action == "history":
@@ -678,7 +705,10 @@ def serve(log, seat, payload, about):
             return
         yield {"accepted": True, "turn": "m"+str(number), "steered": bool(payload.get("expectedTurn"))}
     else:
-        yield {**log.state(), **log.more(), "thread": seat, **about}
+        status = {**log.state(), **log.more(), "thread": seat}
+        if about is None:
+            about = {"models": choices(status)}
+        yield {**status, **about}
 
 
 def failed(exc, payload):
@@ -707,9 +737,7 @@ def exchange(payload, store=None):
         if (action or "text" in payload) and payload.get("thread") != seat:
             yield {"error": f"The session of {TARGETS[target].called} has changed. Please refresh.", "attempted": False}
             return
-        # Who answers can change, so that comes with more(). The rest is asked for only when a page connects.
-        about = {} if action or "text" in payload else {"models": choices(log, engine(log))}
-        yield from serve(log, seat, payload, about)
+        yield from serve(log, seat, payload)
     except (OSError, ValueError, KeyError, IndexError, sqlite3.Error) as exc:
         yield failed(exc, payload)
 

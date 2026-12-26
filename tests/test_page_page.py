@@ -221,6 +221,7 @@ const make=new Function("env",`
   const drawn=new WeakMap();
   ${cut("function providerState(key){")}
   const namedAs=(el,name)=>el.setAttribute("aria-label",name);
+  ${cut("function labelButton(el,text){")}
   ${cut("function status(){")}
   ${cut("async function chooseAgent(){")}
   return {set(d,a){dashboard=d;availability=a;},providerState,status,chooseAgent};
@@ -259,10 +260,16 @@ if(data.mode==="temps"){
   api.set({hardware:{monitor:data.noGpu,gpus:[]}},null);
   api.status();
   const noGpu=node("#hardware").innerHTML;
+  api.set({hardware:{monitor:data.noGpu,gpus:[{memory:"24576"}]}},null);
+  api.status();
+  const missing=node("#hardware").innerHTML;
+  api.set({hardware:{monitor:{latest:null},gpus:[]}},null);
+  api.status();
+  const bare=node("#hardware").innerHTML;
   api.set({hardware:{monitor:data.noCpuZeroGpu,gpus:[{memory:"24576"}]}},null);
   api.status();
   const noCpuZeroGpu=node("#hardware").innerHTML;
-  console.log(JSON.stringify({noGpu,noCpuZeroGpu}));
+  console.log(JSON.stringify({noGpu,noCpuZeroGpu,missing,bare}));
 }else{
   const runCase=async(at,providers,ctrl="offline",quota={},payer="")=>{
     controllerState=ctrl;
@@ -364,7 +371,9 @@ class PageTests(unittest.TestCase):
             "data.json": json.dumps({"mode": "temps", "now": at + 10, "noGpu": no_gpu, "noCpuZeroGpu": no_cpu}),
             "run.js": ULTRA_RUN,
         })
-        self.assertEqual(out["noGpu"], '<span data-tone="">CPU<b>65°</b></span><span data-tone="">GPU<b>—</b></span><span data-tone=""><i>Free</i> VRAM<b>—</b></span>')
+        self.assertEqual(out["noGpu"], '<span data-tone="">CPU<b>65°</b></span>')
+        self.assertNotRegex(out["bare"], "CPU|GPU|VRAM")
+        self.assertEqual(out["missing"], '<span data-tone="">CPU<b>65°</b></span><span data-tone="">GPU<b>—</b></span><span data-tone=""><i>Free</i> VRAM<b>—</b></span>')
         self.assertEqual(out["noCpuZeroGpu"], '<span data-tone="">CPU<b>—</b></span><span data-tone="">GPU<b>0°</b></span><span data-tone=""><i>Free</i> VRAM<b>23 G</b></span>')
 
     @unittest.skipUnless(shutil.which("node"), "needs node")

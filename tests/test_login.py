@@ -499,6 +499,20 @@ class LocalTests(Base):
 
 
 class SettingsTests(unittest.TestCase):
+    def test_device_link_issue_time_tracks_replacements(self):
+        store = Store(Path(self.enterContext(tempfile.TemporaryDirectory()))/"test.sqlite3")
+        devices.prepare(store)
+        with store.db(True) as db:
+            db.execute("INSERT INTO devices VALUES(1,'one','Phone',1,1)")
+        with patch.object(devices.time, "time", return_value=100) as clock:
+            made = door.change(store, "https://hub.example.com", 1, {"op":"add"})
+            self.assertEqual(door.listing(store, 1)["issued"], made["issued"])
+            clock.return_value += 60
+            devices.make_code(store)
+            self.assertNotEqual(door.listing(store, 1)["issued"], made["issued"])
+            clock.return_value += devices.LIFE
+            self.assertIsNone(door.listing(store, 1)["issued"])
+
     def test_busy_write_keeps_the_latest_visit(self):
         state = SimpleNamespace(lock=threading.Lock(), seen={1: 10, 2: 20}, store=object())
 
@@ -590,7 +604,7 @@ class SettingsTests(unittest.TestCase):
 
 PAGE = """
 import {readFileSync} from "node:fs";
-const element=()=>({hidden:true,value:"",textContent:"",innerHTML:"",focus(){},setAttribute(){}}),box=element(),button=element(),form={...element(),elements:{code:box},querySelector:s=>s==="button"?button:element()},went=[];
+const element=()=>({hidden:true,value:"",textContent:"",innerHTML:"",focus(){},setAttribute(){}}),box=element(),button=element(),warning=element(),form={...element(),elements:{code:box},querySelector:s=>s==="button"?button:s==="output"?warning:element()},went=[];
 const location={hash:process.argv[2],replace:to=>went.push(to)},history={replaceState:(a,b,to)=>{location.hash="";went.push("address "+to);}};
 const answer={json:async()=>({known:process.argv[3]==="in"})},run=Object.getPrototypeOf(async()=>{}).constructor;
 const tongues=["zh","en"].map(value=>({...element(),value})),heading=element(),kept={...JSON.parse(process.argv[5]||"{}")};
@@ -600,6 +614,23 @@ let read,reply;
 const fetchPage=url=>url==="/login"?new Promise(resolve=>{reply=resolve;}):Promise.resolve(answer);
 await new run("document","location","history","fetch","addEventListener","navigator","localStorage",readFileSync(process.argv[1],"utf8"))(page,location,history,fetchPage,(_,fn)=>{read=fn;},{language:process.argv[4]||"zh-CN"},store);
 await new Promise(resolve=>setImmediate(resolve));  // Let the known-device check finish.
+if(process.argv[3]==="paste"){
+  location.origin="https://hub.example.com";
+  const paste=text=>box.onpaste?.({clipboardData:{getData:()=>text},preventDefault(){}});
+  paste("https://other.example.com/login#TEST-LINK-0001");
+  if(box.value)throw Error("other address");
+  paste('  "https://hub.example.com/login#TEST-LINK-0001"  ');
+  if(reply)throw Error("submitted on paste");
+}
+if(process.argv[3]==="edit"){
+  box.value="first";
+  const pending=form.onsubmit({preventDefault(){}});
+  reply({status:403,json:async()=>({error:"expired"})});
+  await pending;
+  if(warning.textContent!=="expired")throw Error("missing warning");
+  box.value="new";box.oninput?.();tongues[1].onclick();
+  if(warning.textContent)throw Error("old warning on a new code");
+}
 if(process.argv[3]==="late"){
   box.value="first";
   const pending=form.onsubmit({preventDefault(){}});
@@ -633,6 +664,14 @@ class PageTests(unittest.TestCase):
         for browser, kept, before in (("zh-TW", "{}", "Sign in"), ("en-US", "{}", "Sign in"), ("zh", '{"agents-language":"en"}', "Sign in")):
             seen = self.opened("", "out", browser, kept)
             self.assertEqual((seen["before"], seen["after"], seen["title"], seen["lang"], seen["kept"]), (before, "Sign in", "Sign in · Hub", "en", {"agents-language": "en"}))
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_paste_link(self):
+        self.assertEqual(self.opened("", "paste"), {"went": [], "code": "TEST-LINK-0001"})
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_edit_clears_the_old_code_warning(self):
+        self.assertEqual(self.opened("", "edit")["code"], "new")
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_late_reply_keeps_the_new_link(self):

@@ -16,7 +16,11 @@ export async function hostView(key,id,reload,toast,propose){
   const root=document.createElement("div");
   root.className="workspace host";
   let page;
-  if(key==="usage")root.append(usagePage(await api("usage"),reload));
+  if(key==="usage"){
+    // Whole-hour zones need only the smaller hourly totals.
+    const headers=new Date().getTimezoneOffset()%60?{}:{"X-Short":"1"};
+    root.append(usagePage(await api("usage","GET",null,headers),reload));
+  }
   else if(key==="contexts")root.append(await contextsPage(toast));
   else if(key==="accounts")root.append(await accountsPage());
   else if(key==="git")root.innerHTML=reposPage(await api("git"));
@@ -25,7 +29,7 @@ export async function hostView(key,id,reload,toast,propose){
   else if(key==="rules"){
     const data=await api("rules");
     for(const studio of data.studios)studio.url=null;
-    root.append(rulesPage(data,reload));
+    root.append(rulesPage(data,reload,toast));
     if(id==="context")page={wire:()=>{paintSessions();root.querySelector("#controller-context")?.scrollIntoView({block:"start"});}};
   }else{
     const data=await api("ultra/host/dashboard");

@@ -54,6 +54,25 @@ class HookTests(unittest.TestCase):
             hook.handle(db, "host", dict(event, prompt_id="two"), 11)
             self.assertEqual(db.execute("SELECT count(*) FROM seat_messages").fetchone()[0], 2)
 
+    def test_old_helper_list_cannot_undo_the_new_list(self):
+        def snapshot(at, title):
+            event = {"hook_event_name": "Helpers", "live": [hook.helper("a", title=title)]}
+            hook.write(self.store.path, "host", event, at)
+        snapshot(10, "First")
+        snapshot(30, "Current")
+        snapshot(20, "Previous")
+        with self.store.db() as db:
+            self.assertEqual(db.execute("SELECT title FROM helpers").fetchone()[0], "Current")
+
+    def test_late_helper_events_respect_the_last_full_list(self):
+        with self.store.db(True) as db:
+            hook.helpers(db, "host", 10, live=[hook.helper("a")])
+            hook.helpers(db, "host", 30, live=[hook.helper("a", title="Current")])
+            hook.helpers(db, "host", 20, changed=[hook.helper("a", run=False)])
+            hook.helpers(db, "host", 25, changed=[hook.helper("b", run=True)])
+            live = db.execute("SELECT ident FROM helpers WHERE ended IS NULL")
+            self.assertEqual([row[0] for row in live], ["a"])
+
     def test_late_stop_cannot_clear_a_newer_quota_warning(self):
         with self.store.db(True) as db:
             hook.handle(db, "host", {"hook_event_name": "StopFailure", "error": "rate_limit"}, 20)

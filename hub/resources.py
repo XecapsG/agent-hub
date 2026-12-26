@@ -112,7 +112,11 @@ def graphics(run):
 def card(run):
     """Memory of all graphics cards together, in MiB."""
     out = run(["nvidia-smi", "--query-gpu=memory.total,memory.used", "--format=csv,noheader,nounits"]) or ""
-    rows = [[int(v) for v in line.split(",")] for line in out.splitlines() if re.fullmatch(r"\s*\d+\s*,\s*\d+\s*", line)]
+    rows = []
+    for line in out.splitlines():
+        if not re.fullmatch(r"\s*\d+\s*,\s*\d+\s*", line):
+            return None
+        rows.append([int(v) for v in line.split(",")])
     return {"total": sum(r[0] for r in rows), "used": sum(r[1] for r in rows)} if rows else None
 
 
@@ -183,6 +187,11 @@ class Reader:
     """Looks at all processes again and again and remembers what it needs for the next look."""
     def __init__(self, proc="/proc", run=command, line=QUEUE, groups=GROUPS):
         self.proc, self.run, self.line, self.groups = str(proc), run, Path(line), str(groups)
+        # PID 2 can be an ordinary process inside a PID namespace.
+        try:
+            self.kthreadd = 2 if re.match(rb"2 \(kthreadd\) \S 0 ", small(self.proc+"/2/stat")) else None
+        except OSError:
+            self.kthreadd = None
         self.used, self.mounts = {}, {}
         self.known, self.passes, self.at, self.total = {}, 0, None, None
         self.shares, self.minutes = deque(maxlen=SMOOTH), {}
@@ -196,7 +205,10 @@ class Reader:
         if found is MISSING:
             found = project_for(cwd, self.projects)
             if not found and (match := TEMP.match(cwd)):
-                names = {re.sub(r"[^A-Za-z0-9]", "-", p["path"]): p["name"] for p in self.projects}
+                names = {}
+                for project in self.projects:
+                    key = re.sub(r"[^A-Za-z0-9]", "-", project["path"])
+                    names[key] = None if key in names else project["name"]
                 near = [n for n in names if match[1] == n or match[1].startswith(n+"-")]
                 found = names[max(near, key=len)] if near else None
             if len(self.folders) > 4000:
@@ -205,12 +217,8 @@ class Reader:
         return found
 
     def study(self, p):
-        """What seldom changes: folder, unit and program."""
+        """What seldom changes: unit and program."""
         base = f"{self.proc}/{p.pid}/"
-        try:
-            p.place = self.place(machine.process_folder(base+"cwd"))
-        except OSError:
-            p.place = None
         try:
             p.group = small(base+"cgroup").decode(errors="replace").strip().rsplit("::", 1)[-1]
         except OSError:
@@ -221,16 +229,15 @@ class Reader:
         except OSError:
             path = ""
         p.program = named(path, p.comm)
-        if not p.place and p.unit.startswith("docker-"):
-            p.place = self.mounted(p)
 
     def mounted(self, p):
         """The project whose folders a container was given. Its own working directory says nothing."""
         if p.unit not in self.mounts:
             try:
                 paths = [line.split(" ", 5)[3] for line in Path(self.proc, str(p.pid), "mountinfo").read_text().splitlines()]
-            except (OSError, IndexError):
+            except (OSError, IndexError, UnicodeError):
                 return None
+            paths = [re.sub(r"\\(040|011|012|134)", lambda m: chr(int(m[1], 8)), path) for path in paths]
             found = [place for path in paths if (place := self.place(path))]
             if not found and p.looks < 2:
                 return None  # It is being set up.
@@ -247,7 +254,7 @@ class Reader:
             pid = int(entry.name)
             old = self.known.get(pid)
             # Threads of the kernel are more than half of the list and belong to nobody.
-            if old and old.parent == 2 and (pid+self.passes) % REVIEW:
+            if old and old.parent == self.kthreadd and (pid+self.passes) % REVIEW:
                 found[pid] = old
                 continue
             try:
@@ -261,13 +268,22 @@ class Reader:
             p = old if old and old.start == start else Process(pid, start)
             comm = raw[raw.index(b"(")+1:end].decode(errors="replace")
             found[pid], p.parent = p, parent
-            if parent == 2 or pid == 2:
-                p.comm, p.parent = comm, 2
+            if parent == self.kthreadd or pid == self.kthreadd:
+                p.comm, p.parent = comm, self.kthreadd
                 continue
             # A program that has just begun may still change its folder and its name.
             if p.looks < 2 or comm != p.comm or (pid+self.passes) % REVIEW == 0:
                 p.comm = comm
                 self.study(p)
+            # A rename changes cwd even when the program and PID stay the same.
+            try:
+                place = self.place(machine.process_folder(f"{self.proc}/{pid}/cwd"))
+            except OSError:
+                place = None
+            if not place and p.unit.startswith("docker-"):
+                place = self.mounted(p)
+            if p.place != place:
+                p.place, p.project = place, None
             if pages != p.pages:
                 p.pages = pages
                 try:
@@ -282,7 +298,7 @@ class Reader:
         """What ended programs used since the last look, by unit: its own count less that of the programs still there."""
         members, before, self.used = {}, self.used, {}
         for p in self.known.values():
-            if p.parent != 2 and p.group.count("/") > 1:
+            if p.parent != self.kthreadd and p.group.count("/") > 1:
                 members.setdefault(p.group, []).append(p)
         for group in members:
             try:
@@ -318,7 +334,7 @@ class Reader:
         units = {unit: next(iter(places)) for unit, places in votes.items() if len(places) == 1}
         for p in self.known.values():
             chain, result, at = [], None, p
-            while at and at.parent != 2 and len(chain) < 64:
+            while at and at.parent != self.kthreadd and len(chain) < 64:
                 if at.pid in sure:
                     result = sure[at.pid]
                     break
@@ -373,7 +389,7 @@ class Reader:
         rows[None] = {"cpu": 0.0, "rss": 0, "gpu": 0, "share": None if shares is None else 0.0, "count": 0, "top": []}
         programs, used = {}, {}
         for p in found.values():
-            if p.parent == 2:
+            if p.parent == self.kthreadd:
                 continue
             p.video, p.share = video.get(p.pid, 0), (shares or {}).get(p.pid, 0)
             folder = p.project if p.project in rows else None
@@ -398,9 +414,9 @@ class Reader:
             folder = folder if folder in rows else None
             rows[folder]["cpu"] += cores
             programs.setdefault((folder, name), [0.0, 0, 0])[0] += cores
-        if shares is None:
+        if shares is None or elapsed is None or elapsed > EVERY*SMOOTH:
             self.shares.clear()
-        else:
+        if shares is not None:
             self.shares.append(used)
         cards = card(self.run)
         whole = threads, cards, memory
@@ -472,7 +488,7 @@ class Reader:
         """Every process with its children, by number."""
         found = {}
         for p in self.known.values():
-            if p.parent != 2:
+            if p.parent != self.kthreadd:
                 found.setdefault(p.parent, []).append(p)
         return found
 

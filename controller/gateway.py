@@ -629,7 +629,9 @@ class OwnerHandler(Handler):
                 line = json.dumps(event,ensure_ascii=False,separators=(",",":")).encode("utf-8","replace")
                 if not started:
                     started, (write, end) = True, self.lines()
-                    line = line if packs(self.headers) else line.ljust(FIRST)
+                    # The lane already padded its own first line.
+                    if not (action == "watch" and "X-Lane" in self.headers) and not packs(self.headers):
+                        line = line.ljust(FIRST)
                 write(line + b"\n")
                 self.wfile.flush()
             if started:

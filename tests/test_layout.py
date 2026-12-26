@@ -146,6 +146,28 @@ def px(val):
 
 
 class Layout(unittest.TestCase):
+    def test_retired_widgets_have_no_rules(self):
+        old = (r"body\[data-view=briefing\]|\[data-pinned=true\]|"
+               r"(?:#controllers|\.(?:skip|showBrief|gauge|g-track|g-scale|g-use|issue|"
+               r"chat-context|last-sync|account-link))(?![\w-])")
+        for name in ("app.css", "ultra.css", "floating.css"):
+            with self.subTest(name=name):
+                self.assertEqual([s for _, s, _ in parse_rules(name) if re.search(old, s)], [])
+
+    def test_no_wholly_overridden_declarations(self):
+        # Compare only identical selectors in the same media. Keep shared
+        # defaults if any selector still uses them, and fallbacks within a rule.
+        for name in ("app.css", "ultra.css"):
+            later = set()
+            dead = []
+            for media, head, props in reversed(parse_rules(name)):
+                for prop in props:
+                    keys = {(media, s, prop) for s in split_selectors(head)}
+                    if keys <= later:
+                        dead.append((head, prop))
+                    later.update(keys)
+            self.assertEqual(dead, [], name)
+
     def test_folded_shortcuts_scroll_in_short_windows(self):
         # Controller, six agents, pictures, tasks, search and settings at 962 x 600.
         strip = cascade(("ultra.css", "phone.css"), lambda s: s == "#strip", 962, coarse=True, height=600)

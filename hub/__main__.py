@@ -73,20 +73,24 @@ def run(argv, root):
     subs.add_parser("rules")
     from . import contexts
     limits = ", ".join(f"{name} {low//1000}k to {high//1000}k" for name, (low, high) in contexts.LIMITS.items())
-    size = subs.add_parser("context", help="Show or set context sizes: context [space role provider [size|default]]",
+    size = subs.add_parser("context", help="Show or set context sizes: context [WORKSPACE role provider [size|default]]",
                            description="Choose manager, worker or reviewer. Context limits in tokens: "+limits+".")
     size.add_argument("choice", nargs="*")
-    engine = subs.add_parser("engine", help="Show or set a controller's or agent's model and effort: engine space [model effort]")
-    engine.add_argument("space")
+    engine = subs.add_parser("engine", help="Show or set a controller's or agent's model and effort: engine WORKSPACE [model effort]")
+    engine.add_argument("space", metavar="WORKSPACE")
     engine.add_argument("choice", nargs="*")
     shift = subs.add_parser("shift", help="Who is on duty in a chat, or change it when the page cannot: shift WORKSPACE [codex|claude]")
     shift.add_argument("space", metavar="WORKSPACE")
     shift.add_argument("holder", nargs="?", choices=("codex", "claude"))
+
+    def limit(size):
+        return f"{size} characters" if room(size) == size else f"{room(size)} characters ({size} in Chinese projects)"
+
     report = subs.add_parser("report", help="Tell the owner about one finished big task or important version")
     # Added projects are known only after the database is open, so each command checks the id itself.
     report.add_argument("space", metavar="WORKSPACE", nargs="?", help="Not needed with --add")
-    report.add_argument("--title", help=f"One line, at most {room(60)} characters")
-    report.add_argument("--summary", help=f"Plain words, at most {room(600)} characters")
+    report.add_argument("--title", help=f"One line, at most {limit(60)}")
+    report.add_argument("--summary", help=f"Plain words, at most {limit(600)}")
     report.add_argument("--picture", nargs="+", action="extend", default=[], metavar="FILE",
                         help="At most 8 PNG, JPEG or WebP files, absolute or relative to the project folder")
     report.add_argument("--task", nargs="+", action="extend", default=[], metavar="ID")
@@ -117,31 +121,34 @@ def run(argv, root):
     for verb in ("add", "start", "wait", "done", "drop", "note"):
         todo.choices[verb].add_argument("--all", action="store_true", help="Include task titles in the receipt")
         todo.choices[verb].add_argument("--from", type=int, dest="source", metavar="MESSAGE",
-                                        help="Number of the owner's message. 0 for a task that no message asked for")
-        todo.choices[verb].add_argument("--who", metavar="NAME", help="Who does it. Nobody named: the controller itself")
+                                        help="Number of the owner's message. 0 for a task that no message asked for" if verb == "add" else
+                                        "Log a positive owner message number with this change")
+        todo.choices[verb].add_argument("--who", metavar="NAME", help="Who does it. By default the controller" if verb == "add" else
+                                        "Who does it. Omit to keep the current worker")
         todo.choices[verb].add_argument("--note", metavar="TEXT", help=f"At most {room(500)} characters")
     todo.add_parser("nothing", help="These messages need no task").add_argument("messages", nargs="+", metavar="MESSAGE", help="12, or 3-12")
     named = todo.add_parser("name", help=f"Give a helper of yours the name in {LANGUAGE} that the owner sees. Tasks with this --who are its tasks")
     named.add_argument("agent", metavar="AGENT", help="Its id, or the first characters of it")
     named.add_argument("name", metavar="NAME")
     todo.add_parser("read", help="Show the owner's words again").add_argument("messages", nargs="+", metavar="MESSAGE")
-    todo.add_parser("list", help="Messages not sorted yet, and every open task").add_argument("--all", action="store_true", help="Also what is closed")
+    todo.add_parser("list", help="Messages not sorted yet, and every open task").add_argument("--all", action="store_true", help="Include closed tasks and both helper labels")
     ask = subs.add_parser("ask", help="Ask the owner something, open or with options, and keep your questions up to date")
     ask.add_argument("space", metavar="CHAT", help="Your own id: "+", ".join(BUILT_IN)+" or an added project")
-    ask.add_argument("--question", metavar="TEXT", help=f"One line in plain words, at most {room(120)} characters")
+    ask.add_argument("--question", metavar="TEXT", help=f"One line in plain words, at most {limit(120)}")
     ask.add_argument("--option", action="append", default=[], metavar="TEXT", help="Two to five short answers, or none for a free answer")
     ask.add_argument("--recommend", type=int, metavar="N", help="Number of the option you recommend, from 1")
-    ask.add_argument("--why", default="", help=f"Why it matters, at most {room(300)} characters")
+    ask.add_argument("--why", default="", help=f"Why it matters, at most {limit(300)}")
     ask.add_argument("--run", action="append", default=[], metavar="COMMAND",
                      help="A command that the owner has to type in a terminal, one line. The card shows it with a copy button. Up to five times")
     ask.add_argument("--waiting", default="", metavar="TEXT", help="What stands still until the answer. Leave it out when nothing does")
     ask.add_argument("--costs", default="", metavar="TEXT", help="Money this would spend, such as 'about 10 USD'")
     ask.add_argument("--public", action="store_true", help="This would put something on the open internet")
-    ask.add_argument("--meanwhile", default="", help=f"What goes on without an answer, at most {room(200)} characters")
+    ask.add_argument("--meanwhile", default="", help=f"What goes on without an answer, at most {limit(200)}")
     ask.add_argument("--until", default="", metavar="'YYYY-MM-DD HH:MM'", help="Server time. Passing it is never a yes")
     ask.add_argument("--task", nargs="+", action="extend", default=[], metavar="ID")
     ask.add_argument("--picture", nargs="+", action="extend", default=[], metavar="FILE")
     ask.add_argument("--list", action="store_true", help="Show your open questions and the latest answers")
+    ask.add_argument("--all", action="store_true", help="With --list, include empty fields and false flags")
     ask.add_argument("--withdraw", type=int, metavar="ID")
     ask.add_argument("--explain", nargs=2, metavar=("ID", "TEXT"), help=f"Add an explanation to an open question, at most {room(300)*2} characters")
     ask.add_argument("--answered", nargs=2, metavar=("ID", "WORDS"), help="The owner answered in the chat: close it with their words")
@@ -149,7 +156,7 @@ def run(argv, root):
     session = session.add_subparsers(dest="verb", required=True)
     verbs = {verb: session.add_parser(verb, help=about) for verb, about in (
         ("open", "Show it, or change its title and words"), ("next", "Wait for the owner's next message and print it as JSON. Exit code 3: none came"),
-        ("say", "Show an answer or a progress note"), ("state", "Say how it is. After ten minutes without a sign the page says unknown"),
+        ("say", "Show an answer or a progress note"), ("state", "After ten minutes of silence idle and busy become unknown. Offline stays offline"),
         ("close", "Take it out of the list. Its messages are kept"))}
     verbs["open"].add_argument("parent", metavar="WORKSPACE")
     for verb in verbs.values():
@@ -162,7 +169,7 @@ def run(argv, root):
                               help="Markdown, at most 20000 characters, absolute or relative to the project folder. - reads standard input")
     verbs["say"].add_argument("--picture", nargs="+", action="extend", default=[], metavar="FILE", help="As in a report")
     verbs["say"].add_argument("--to", type=int, metavar="MESSAGE", help="The message it answers. Only then `next` goes on to the next one")
-    verbs["say"].add_argument("--key", default="", metavar="TEXT", help="The same key with the same text is stored once")
+    verbs["say"].add_argument("--key", default="", metavar="TEXT", help="One line of at most 100 characters. The same key with the same text is stored once")
     verbs["say"].add_argument("--note", action="store_true", help="Work goes on. The answer follows")
     verbs["state"].add_argument("state", choices=("idle", "busy", "offline"))
     subs.add_parser("wallpapers", help="The wallpapers that the owner deleted from the gallery")
@@ -253,9 +260,10 @@ def run(argv, root):
                     used=float(args.grok[0])
                 except ValueError:
                     used=None
-                at=metering.stamp(args.read_at) if args.read_at else None
-                require(at or not args.read_at,"The time of the reading is wrong")
-                usage.limit_by_hand(store,{"account":"grok-xai","used":used,"reset":metering.stamp(args.grok[1])},at)
+                at=usage.stamp(args.read_at, require_zone=True) if args.read_at else None
+                reset=usage.stamp(args.grok[1], require_zone=True)
+                require(reset and (at or not args.read_at), "Include Z or a UTC offset in each time, like 2027-03-14T09:00Z.")
+                usage.limit_by_hand(store,{"account":"grok-xai","used":used,"reset":reset},at)
             result=usage.report(store, short=not args.all)
         elif args.cmd == "context":
             if len(args.choice) == 3:
@@ -284,6 +292,7 @@ def run(argv, root):
             from . import asks
             asks.require(args.space in TARGETS, "There is no such chat.")
             asks.require(args.withdraw is None or 0 < args.withdraw < 2**63, "The id is a number, see --list.")
+            asks.require(not args.all or args.list, "Use --all with --list.")
             noted = args.explain or args.answered
             asks.require((args.question is not None)+args.list+(args.withdraw is not None)+bool(args.explain)+bool(args.answered) == 1,
                          "Give exactly one of --question, --list, --explain, --answered or --withdraw.")
@@ -295,6 +304,12 @@ def run(argv, root):
                       asks.add(store, cfg, actor, args.space, args.question, args.option, args.recommend, args.why,
                                args.task, args.picture, args.until, args.meanwhile, args.waiting, args.costs, args.public,
                                args.run))
+            if args.list and not args.all:
+                for group in result.values():
+                    for row in group:
+                        for key in ("until", "overdue", "later", "notes", "choice", "words"):
+                            if not row.get(key):
+                                row.pop(key, None)
         elif args.cmd == "align":
             from . import alignment
             alignment.require(args.message is not None or not args.task and args.understood is None, "Give the number of a message with --message.")
@@ -303,6 +318,12 @@ def run(argv, root):
         elif args.cmd == "todo":
             from . import todos
             result = todos.run(store, actor, args)
+            if args.verb == "list" and not args.all:
+                for agent in result["agents"]:
+                    if not agent["name"]:
+                        del agent["name"]
+                    if not agent["title"] or agent["title"] == agent.get("name"):
+                        del agent["title"]
             if args.verb in ("add", "start", "wait", "done", "drop", "note") and not args.all:
                 for task in result:
                     del task["title"]

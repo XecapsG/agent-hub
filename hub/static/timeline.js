@@ -7,7 +7,7 @@ import {richText,words} from "./media.js";
 import {pieces} from "./pieces.js";
 import {other,ownFirst,ownRest,whenShown} from "./shown.js";
 // The minute is enough. The day appears once it is over, and the second is in the tooltip.
-const today=()=>new Date(serverNow()).toDateString();
+const today=()=>{const d=new Date(serverNow());return d.toDateString()+d.getTimezoneOffset();};
 function clock(date){
   const now=new Date(serverNow());
   if(date.getFullYear()!==now.getFullYear())return formats.exact.format(date);
@@ -44,9 +44,11 @@ export function timeline(log, older, open, speaker, thumbs, about="", translated
   function refreshStamps(now=today()){
     if(day===now || !log.isConnected)return;
     day=now;
-    for(const {rows} of turns.values())for(const {stamp} of rows.values()){
+    for(const {rows} of turns.values())for(const {stamp,body} of rows.values()){
       if(!stamp)continue;
-      const text=clock(new Date(stamp.dateTime));
+      const date=new Date(stamp.dateTime),text=clock(date);
+      stamp.title=formats.second.format(date);
+      if(body.title)body.title=stamp.title;
       if(stamp.textContent!==text)stamp.textContent=text;
     }
     if(since){const text=sessionLine();if(line.textContent!==text)line.textContent=text;}

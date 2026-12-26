@@ -26,7 +26,7 @@ def measure():
         ultra = (STATIC/"ultra.js").read_text()
         (base/"board.js").write_text("""
 import {api} from "./ui.js";
-const loads={},offline={},current="",space="",chatPath=s=>s,status=()=>{};
+const $=()=>({value:""}),loads={},offline={},current="",space="",chatPath=s=>s,status=()=>{};
 export const store={};
 export """ + ultra[ultra.index("async function load("):ultra.index("async function prefs(")])
         shutil.copy(Path(__file__).with_name("weak_line.mjs"), base)

@@ -15,6 +15,17 @@ from hub.store import SCHEMA, Problem, Store
 
 
 class UploadTests(unittest.TestCase):
+    def test_file_would_exceed_limit_with_space_still_free(self):
+        store = self.drafts(["kept.pdf"])
+        with store.db() as db:
+            db.execute("UPDATE uploads SET size=?", (uploads.QUOTA-10,))
+            uploads.check_space(db, 10)
+            with self.assertRaises(Problem) as error:
+                uploads.check_space(db, 11)
+            self.assertEqual(error.exception.status, 413)
+            self.assertRegex(str(error.exception), r"would exceed|\u4f1a\u8d85\u8fc7")
+            self.assertEqual(db.execute("SELECT size FROM uploads").fetchone()[0], uploads.QUOTA-10)
+
     def drafts(self, names):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         db = sqlite3.connect(":memory:")

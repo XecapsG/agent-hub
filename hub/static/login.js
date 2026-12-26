@@ -46,6 +46,19 @@ for(const one of tongues)one.onclick=()=>{
   draw();learn();
 };
 
+box.oninput=()=>{if(wrong)wrong=said.textContent="";};
+// Devices copies the whole link. Keep the code here until the owner presses Sign in.
+box.onpaste=event=>{
+  let text=event.clipboardData?.getData("text/plain").trim()||"";
+  text=text.replace(/^(["'])([\s\S]*)\1$/,"$2").trim();
+  const prefix=location.origin+"/login#";
+  if(text.startsWith(prefix))text=text.slice(prefix.length);
+  const code=text.replace(/[\s-]/g,"");
+  if(!/^[0-9a-z]{12}$/i.test(code))return;
+  event.preventDefault();
+  box.value=code.match(/.{4}/g).join("-");
+  box.oninput();
+};
 form.onsubmit=async event=>{
   event.preventDefault();
   const submitted=box.value;

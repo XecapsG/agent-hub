@@ -192,6 +192,31 @@ class GateAndShiftTests(Case):
 
 
 class PrepareTests(Case):
+    def test_link_after_lookup(self):
+        folder = self.add_project()
+        self.lists.write_text('{"alpha": {"folders": [], "files": []}}')
+        self.assertTrue(shifts.offered("alpha"))
+        folder.rename(self.home/"moved")
+        folder.symlink_to("moved")
+        with self.assertRaises(stand_in.Refused):
+            stand_in.prepare("alpha", 1)
+
+    def test_move_during_copy(self):
+        folder = self.add_project()
+        self.put(folder, "note.txt")
+        self.lists.write_text('{"alpha": {"folders": [], "files": []}}')
+        listing = stand_in.lying
+
+        def move(source, repo):
+            result = listing(source, repo)
+            source.rename(self.home/"moved")
+            self.put(source, "note.txt", "another project")
+            return result
+
+        with mock.patch.object(stand_in, "lying", move), self.assertRaises(stand_in.Refused):
+            stand_in.prepare("alpha", 1)
+        self.assertFalse((stand_in.workplace("alpha", 1)["home"]/"ready").exists())
+
     def test_ready_disk_full(self):
         self.add_project()
         self.lists.write_text(json.dumps({"alpha": {"folders": [], "files": [], "names": True}}))
@@ -207,6 +232,15 @@ class PrepareTests(Case):
         with mock.patch.object(Path, "write_text", full), mock.patch("os.replace", side_effect=OSError(28, "full")), self.assertRaises(OSError):
             stand_in.prepare("alpha", 1)
         self.assertTrue(stand_in.intact(stand_in.prepare("alpha", 1)))
+
+    def test_restart_rechecks_permission_before_reusing_a_copy(self):
+        self.add_project()
+        self.lists.write_text(json.dumps({"alpha": {"folders": [], "files": []}}))
+        place = stand_in.prepare("alpha", 1)
+        self.lists.write_text("{}")
+        with self.assertRaises(stand_in.Refused):
+            stand_in.prepare("alpha", 1)
+        self.assertTrue(place["files"].is_dir())
 
     def test_prepare_refuses_unlisted_project(self):
         self.add_project("alpha")

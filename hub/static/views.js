@@ -79,16 +79,17 @@ export function server(data){
   // Without a file of readings only what can be read right now is shown.
   const watched=h.monitor.set!==false;
   const mib=n=>n==null?null:n*1048576;
-  // Eight values are read at a glance. The rest are details in a list below them.
-  const seen=(...rows)=>watched?rows:[];
-  const cards=[...seen(metric(tr`CPU temperature`,val(m.cpu_temp_c," °C"),m.at,60),metric(tr`GPU temperature`,val(m.gpu_temp_c," °C"),m.at,60),
-    metric(tr`CPU load`,val(m.cpu_util_pct,"%"),m.at,60),metric(tr`GPU load`,val(m.gpu_util_pct,"%"),m.at,60)),
+  // Keep a missing reading visible if the monitor has seen it today.
+  const available=key=>m[key]!=null||(h.monitor.history||[]).some(row=>row[key]!=null);
+  const seen=(key,row)=>watched&&available(key)?[row]:[];
+  const cards=[...seen("cpu_temp_c",metric(tr`CPU temperature`,val(m.cpu_temp_c," °C"),m.at,60)),...seen("gpu_temp_c",metric(tr`GPU temperature`,val(m.gpu_temp_c," °C"),m.at,60)),
+    ...seen("cpu_util_pct",metric(tr`CPU load`,val(m.cpu_util_pct,"%"),m.at,60)),...seen("gpu_util_pct",metric(tr`GPU load`,val(m.gpu_util_pct,"%"),m.at,60)),
     metric(tr`Memory used`,portion(mem.MemAvailable==null?null:mem.MemTotal-mem.MemAvailable,mem.MemTotal),h.at),
-    ...seen(metric(tr`GPU memory used`,h.gpus.length===1?portion(mib(m.gpu_mem_mib),mib(h.gpus[0].memory)):val(m.gpu_mem_mib," MiB"),m.at,60)),
-    metric(tr`Load, 1 minute`,val(h.load),h.at),...seen(metric(tr`GPU power`,val(m.gpu_power_w," W"),m.at,60))];
+    ...seen("gpu_mem_mib",metric(tr`GPU memory used`,h.gpus.length===1?portion(mib(m.gpu_mem_mib),mib(h.gpus[0].memory)):val(m.gpu_mem_mib," MiB"),m.at,60)),
+    metric(tr`Load, 1 minute`,val(h.load),h.at),...seen("gpu_power_w",metric(tr`GPU power`,val(m.gpu_power_w," W"),m.at,60))];
   // Which sensors there are, and what they are called, comes from the settings or from the computer itself.
   const turns=" "+tr`rpm`,sensor=s=>detail(say(s.label),val(s.value,s.unit==="rpm"?turns:" "+s.unit),s.at),fan=s=>s.unit==="rpm";
-  const details=[...sensors.filter(s=>!fan(s)).map(sensor),...(watched?[detail(tr`GPU fan`,val(m.gpu_fan_pct,"%"),m.at,60)]:[]),...sensors.filter(fan).map(sensor),
+  const details=[...sensors.filter(s=>!fan(s)).map(sensor),...seen("gpu_fan_pct",detail(tr`GPU fan`,val(m.gpu_fan_pct,"%"),m.at,60)),...sensors.filter(fan).map(sensor),
     detail(tr`Uptime`,h.uptime==null?tr`unknown`:tr`${(h.uptime/3600).toFixed(1)} h`,h.at),
     detail(tr`Last start`,boot?esc(when(boot.at)):h.uptime!=null?esc(when(h.at-h.uptime)):tr`unknown`,h.at)];
   for(const g of h.gpus) details.push(detail(g.name+" · "+tr`power limit`,val(g.limit," W"),h.at),detail(tr`Driver / GPU memory`,esc(g.driver)+" / "+val(g.memory," MiB"),h.at));
@@ -99,9 +100,9 @@ export function server(data){
   if(s.set!==false)q.push(card("<h3>"+esc(say(s.name)||tr`Render queue`)+"</h3>"+labelValue(tr`Waiting / running / failed`,[s.incoming,s.running,s.failed].map(v=>val(v)).join(" / "))+source(s.at)+labelValue(tr`Heartbeat`,source(s.heartbeat))+labelValue(tr`Heartbeat file updated`,source(s.heartbeat_mtime))));
   const charts=[["cpu_temp_c",tr`CPU temperature`,"°C"],["gpu_temp_c",tr`GPU temperature`,"°C"],["cpu_util_pct",tr`CPU load`,"%"],
     ["gpu_util_pct",tr`GPU load`,"%"],["gpu_power_w",tr`GPU power`,"W"],["gpu_mem_mib",tr`GPU memory`,"MiB"],["gpu_fan_pct",tr`GPU fan`,"%"],
-    ...sensors.filter(s=>s.chart).map(s=>[s.chart,say(s.label),fan(s)?tr`rpm`:s.unit]),["load1",tr`Load, 1 minute`,""]];
-  return section(tr`Live readings`,'<div class="grid readings">'+cards.join("")+'</div><dl class="reading-details">'+details.join("")+'</dl>'+(h.gpus.length||!watched?"":empty(tr`No GPU model or power limit`)),!watched?"":"<span "+holds(sampled(m.at,60))+'><span class="current">'+pill(tr`Monitoring works`)+'</span><span class="stale pill gold">'+tr`Monitoring data missing or out of date`+"</span></span>")+
-    (watched?section(tr`Last 24 hours`,grid(charts.map(args=>chart(h.monitor.history,...args)))):"")+
+    ...sensors.filter(s=>s.chart).map(s=>[s.chart,say(s.label),fan(s)?tr`rpm`:s.unit]),["load1",tr`Load, 1 minute`,""]].filter(([key])=>available(key));
+  return section(tr`Live readings`,'<div class="grid readings">'+cards.join("")+'</div><dl class="reading-details">'+details.join("")+'</dl>'+(watched&&!h.gpus.length&&charts.some(([key])=>key.startsWith("gpu_"))?empty(tr`No GPU model or power limit`):""),!watched?"":"<span "+holds(sampled(m.at,60))+'><span class="current">'+pill(tr`Monitoring works`)+'</span><span class="stale pill gold">'+tr`Monitoring data missing or out of date`+"</span></span>")+
+    (watched&&charts.length?section(tr`Last 24 hours`,grid(charts.map(args=>chart(h.monitor.history||[],...args)))):"")+
     section(tr`Services`,units+(data.user_units_ok?"":empty(tr`The user services in use cannot be read`)))+(q.length?section(tr`Task queues`,grid(q)):"")+
     section(tr`Starts and shutdowns`,table([tr`Event`,tr`Time`,tr`Evidence`],h.boots.map(r=>[r.kind==="reboot"?tr`Start`:tr`Shutdown`,source(r.at),r.unclean?pill(tr`power loss`):"—"]),tr`No starts or shutdowns recorded`));
 }
@@ -138,15 +139,16 @@ function resourceUse(data){
     (u.count||u.gpu?busy:idle).push({p,u});
   }
   busy.sort((a,b)=>(b.u.cpu??0)-(a.u.cpu??0)||b.u.gpu-a.u.gpu||b.u.rss-a.u.rss);
+  const gpu=data.hardware?.gpus?.length||busy.some(({u})=>u.gpu);
   const rows=busy.map(({p,u})=>[projectLink(p),
     cores(u.cpu)+(u.cpu==null?'':'<br><progress class="load" aria-label="'+tr`Share of all threads`+'" max="'+(threads*100)+'" value="'+u.cpu+'"></progress>'),
-    bytes(u.rss),u.gpu?esc(u.gpu)+" MiB":"—",esc(u.count),
+    bytes(u.rss),...(gpu?[u.gpu?esc(u.gpu)+" MiB":"—"]:[]),esc(u.count),
     p.storage_visible&&p.size?bytes(p.size.bytes)+'<br><small>'+source(p.size.at)+'</small>':"—",
     u.top.slice(0,3).map(procLine).join("<br>")||"—"]);
   const sum=k=>busy.reduce((n,{u})=>n+(u[k]||0),0),sampling=busy.some(({u})=>u.cpu==null);
-  const total="<small>"+tr`Total ${sampling?tr`CPU sampling`:tr`${cores(sum("cpu"))} / ${threads} threads`}`+" · "+tr`memory ${bytes(sum("rss"))}`+" · "+tr`GPU memory ${sum("gpu")} MiB`+" · "+source(r.at)+"</small>";
+  const total="<small>"+tr`Total ${sampling?tr`CPU sampling`:tr`${cores(sum("cpu"))} / ${threads} threads`}`+" · "+tr`memory ${bytes(sum("rss"))}`+(gpu?" · "+tr`GPU memory ${sum("gpu")} MiB`:"")+" · "+source(r.at)+"</small>";
   const rest=idle.length?'<p class="meta">'+tr`No processes: ${idle.map(({p})=>projectLink(p)).join(tr`, `)}`+"</p>":"";
-  return section(tr`Resources in use`,(table([tr`Project`,"CPU",tr`Memory`,tr`GPU memory`,tr`Processes`,tr`Disk`,tr`Main processes`],rows,tr`No project has running processes`,"stacked")+rest)+"<p><small>"+tr`CPU is the average between two readings, and 1 core is one thread at full load. Processes are assigned to projects by working folder, container and session. Memory leaves out what several programs share. Disk use is counted in the background and can be a few hours old.`+"</small></p>",total);
+  return section(tr`Resources in use`,(table([tr`Project`,"CPU",tr`Memory`,...(gpu?[tr`GPU memory`]:[]),tr`Processes`,tr`Disk`,tr`Main processes`],rows,tr`No project has running processes`,"stacked")+rest)+"<p><small>"+tr`CPU is the average between two readings, and 1 core is one thread at full load. Processes are assigned to projects by working folder, container and session. Memory leaves out what several programs share. Disk use is counted in the background and can be a few hours old.`+"</small></p>",total);
 }
 const STALE=86400;
 function staleSessions(data){

@@ -88,6 +88,8 @@ CREATE TABLE IF NOT EXISTS reports (
  tasks TEXT NOT NULL, link TEXT NOT NULL, at REAL NOT NULL, actor TEXT NOT NULL, digest TEXT NOT NULL UNIQUE, seen REAL);
 CREATE INDEX IF NOT EXISTS reports_unread ON reports(space) WHERE seen IS NULL;
 CREATE INDEX IF NOT EXISTS reports_at ON reports(at);
+CREATE INDEX IF NOT EXISTS reports_space_at ON reports(space,at);
+CREATE INDEX IF NOT EXISTS reports_space ON reports(space,id);
 CREATE TABLE IF NOT EXISTS report_pictures (
  report INTEGER NOT NULL REFERENCES reports(id), position INTEGER NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL,
  sha256 TEXT NOT NULL, width INTEGER, height INTEGER, data BLOB NOT NULL, preview BLOB, PRIMARY KEY(report,position));
@@ -140,6 +142,7 @@ CREATE INDEX IF NOT EXISTS todo_changed ON todos(changed);
 CREATE INDEX IF NOT EXISTS todo_open ON todos(state) WHERE state IN ('doing','waiting','todo');
 CREATE INDEX IF NOT EXISTS todo_finished ON todo_log(at,todo) WHERE state='done';
 CREATE INDEX IF NOT EXISTS todo_events ON todo_log(todo,id);
+CREATE INDEX IF NOT EXISTS sorted_messages ON todo_log(message) WHERE message IS NOT NULL;
 CREATE INDEX IF NOT EXISTS todo_messages ON todo_log(message) WHERE message IS NOT NULL AND todo IS NOT NULL;
 CREATE INDEX IF NOT EXISTS origin_unlinked ON task_origins(space,task) WHERE message IS NULL;
 CREATE INDEX IF NOT EXISTS origin_messages ON task_origins(space,message,task) WHERE message IS NOT NULL;
@@ -556,14 +559,15 @@ class Store:
     def size_attempts(self):
         with self.db() as db:
             return {r["name"][3:]: {"attempt_at": r["at"], "state": json.loads(r["value"])}
-                    for r in db.execute("SELECT * FROM cache WHERE name LIKE 'du/%'")}
+                    for r in db.execute("SELECT * FROM cache WHERE name GLOB 'du/*'")}
 
-    def sizes(self):
+    def sizes(self, now=None):
         with self.db() as db:
             rows = db.execute("""SELECT s.*, (SELECT p.bytes FROM sizes p WHERE p.project=s.project
                 AND p.at<=s.at-604800 ORDER BY p.at DESC LIMIT 1) AS base,
                 (SELECT max(p.at) FROM sizes p WHERE p.project=s.project AND p.at<=s.at-604800) AS base_at
-                FROM sizes s WHERE s.project NOT LIKE '%/%' AND day=(SELECT max(day) FROM sizes WHERE project=s.project)""")
+                FROM sizes s WHERE s.project NOT LIKE '%/%' AND day=(SELECT max(day) FROM sizes WHERE project=s.project AND at<=?)""",
+                              (float("inf") if now is None else now+30,))
             return {r["project"]: {"at": r["at"], "bytes": r["bytes"], "folders": json.loads(r["folders"]),
                                    "base_at": r["base_at"], "growth": None if r["base"] is None else r["bytes"]-r["base"]}
                     for r in rows}

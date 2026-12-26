@@ -17,7 +17,7 @@ addressed to the controller before you."""
 
 
 def clock(at):
-    return time.strftime("%Y-%m-%d %H:%M", time.localtime(at)) if at else "unknown"
+    return time.strftime("%Y-%m-%d %H:%M%z", time.localtime(at)) if at else "unknown"
 
 
 def quoted(text, limit):
@@ -59,23 +59,35 @@ def unanswered(log, before, brief=None):
     from .desk import STOPPED
     # Only a confirmed owner Stop closes work without an answer. Other Hub notes, failures and the brief do not.
     last = log.rows("m.role='agent' AND m.final=1 AND m.at<? AND ((m.author='hub' AND m.text=?) OR "
-                    "(coalesce(m.author,'')!='hub' AND instr(m.text,?)=0 AND m.text!=?))",
-                    (before, STOPPED, hook.BROKEN, brief or ""), "DESC", 1)
+                    "(coalesce(m.author,'')!='hub' AND coalesce(m.ref,'') NOT LIKE 'shift/%' AND instr(m.text,?)=0))",
+                    (before, STOPPED, hook.BROKEN), "DESC", 2)
+    # Older briefs lack a shift reference. Only the last such row can be the brief.
+    if brief and last and last[0]["author"] == "codex" and last[0]["text"] == brief:
+        last = last[1:]
     # What was written during an answer and handed over only after it belongs to the next turn. That answer is not about it.
     # Typed into a running turn it counts as arrived at the end of that turn, so there the time says nothing.
     rows = log.rows("m.role='owner' AND coalesce(m.author,'')!='hub' AND (m.id>? OR m.delivered>? AND NOT coalesce(m.steered,0)) AND m.delivered IS NOT NULL AND m.at<?",
-                    (last[0]["id"], last[0]["at"], before) if last else (0, 0, before), "ASC", 5)
-    return "\n\n".join(quoted(words(row), WORDS) for row in rows)
+                    (last[0]["id"], last[0]["at"], before) if last else (0, 0, before), "ASC", 51)
+    # Keep the same text budget across many short orders in one turn.
+    texts = [words(row) for row in rows[:50]]
+    width = WORDS if sum(min(len(t), WORDS) for t in texts) <= 5*WORDS else 5*WORDS//len(texts)
+    lines = [quoted(t, width) for t in texts]
+    if len(rows) > 50:
+        lines.append("More orders are open. Check with the owner before acting.")
+    return "\n\n".join(lines)
 
 
-def stopped(store, target, former, end):
+def stopped(store, target, former, end, *, opening=False):
     """The helpers of Claude that ended with its session. They live inside its program."""
     with store.db() as db:
-        rows = db.execute("SELECT title,ident FROM helpers WHERE seat=? AND started<=? AND ended>=? AND ended<=? ORDER BY started LIMIT 20",
+        rows = db.execute("SELECT title,ident FROM helpers WHERE seat=? AND started<=? AND ended>=? AND ended<=? ORDER BY started LIMIT 21",
                           (target, former["at"], former["at"], end)).fetchall()
     if not rows:
         return ""
-    names = "\n".join(f"- {row['title'] or 'without a name'} ({row['ident']})" for row in rows)
+    if opening:
+        count = "over 20" if len(rows) > 20 else str(len(rows))
+        return f"Claude's session ended with {count} helper{'s' if len(rows) != 1 else ''} still at work. They stopped too. Leave independent workers alone."
+    names = "\n".join(f"- {row['title'] or 'without a name'} ({row['ident']})" for row in rows[:20])
     return f"\n\nThese helpers of yours were running and ended with your session. See what they left behind before you start one again:\n{names}"
 
 
@@ -115,8 +127,9 @@ def opening(store, target, row, place):
     log, name = seat.Log(store, target), TARGETS[target].title
     left = unanswered(log, row["at"])
     return f"""[HUB] Since {clock(row['at'])} you are the acting controller of {name}. The owner asked for it, because Claude cannot
-go on. Claude's session in this chat has ended. Begin now with one short message in {LANGUAGE} to the owner: what you take over,
+go on. Claude's session in this chat has ended. Begin now with one short message in {extra(target).language or LANGUAGE} to the owner: what you take over,
 what you will not touch, and what you do next. Then go on.
+{stopped(store, target, row, time.time(), opening=True)}
 
 {'Claude had taken these messages and was stopped before it finished. Take care of them first:' if left else 'No message was left half done.'}
 {left}
@@ -126,7 +139,7 @@ what you will not touch, and what you do next. Then go on.
 Your working copy: {place['files']}
 Your branch: {place['branch']}
 It holds the project's files as they were at {clock(place['at'])}, with work that was not committed yet{f" (last commit there: {place['source'][:12]})" if place['source'] else ", and the project has no commit so far"}.
-Left out: what Git ignores, private files, the history, and files over 1 MB, whose names are in {place['tmp']}/larger-files.txt.
+The copy leaves out history and blocked files. Some ignored files may be included. See {place['tmp']}/larger-files.txt for files skipped by size.
 The project folder itself, {TARGETS[target].folder}, is closed to you, so you do not see what changes there. A path
 that starts with it means the same path in your copy.
 {again(target, place)}
@@ -163,14 +176,15 @@ def returning(store, target, row):
             stopped(store, target, former, row["at"])
         return f"""You are on duty again. At {clock(former['at'])} the owner asked Codex to stand in for you, and it did not start. Nothing was
 changed. Check your own last step, then go on.{half}"""
-    late = unanswered(log, row["at"], row["brief"])
+    tagged = log.rows("m.ref=?", (f"shift/{former['id']}/brief",), "DESC", 1)
+    late = unanswered(log, row["at"], None if tagged else row["brief"])
     half = (f"\n\nThese messages were taken and not answered. Take care of them first:\n{late}" if late else "")+\
         stopped(store, target, former, former["began"])
     spoken = messages(log, "m.at>=? AND m.at<=?", (former["at"], row["at"]), 40, WORDS)
     if len(spoken) > 4*ANSWERS:
         spoken = "(older messages left out)\n"+spoken[-4*ANSWERS:]
     return f"""You are on duty again. Codex stood in for you from {clock(former['began'])} to {clock(row['at'])}. Before you go on, compare what it says
-with the files. Tell the owner in one short message in {LANGUAGE} what you take over from it. {DATA}
+with the files. Tell the owner in one short message in {extra(target).language or LANGUAGE} what you take over from it. {DATA}
 
 # What Codex wrote for you
 

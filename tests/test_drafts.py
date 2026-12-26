@@ -647,6 +647,21 @@ console.log(JSON.stringify(stored("new")));
         self.assertEqual(self._run_node(script), {"text": "Next"})
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_upgrade_keeps_chat_names_ending_in_own(self):
+        script = "const DRAFTS = " + json.dumps(_drafts_source()) + ";\n" + HARNESS + r"""
+const s=makeStorage({"agents-draft-my":"First","agents-draft-my-own":"Second",
+  "agents-draft-my-own-own":'{"pairs":[]}',"agents-draft-one-own":"Third"});
+const {mod}=await loadDrafts("upgrade",s);
+await mod.ready;
+console.log(JSON.stringify([mod.read("chat/my"),mod.read("chat/my-own"),mod.read("chat/one-own"),
+  mod.read("chat/my-own-own"),Object.keys(s).filter(k=>k!=="agents-window")]));
+"""
+        self.assertEqual(self._run_node(script), [
+            {"text": "First", "files": [], "own": None},
+            {"text": "Second", "files": [], "own": {"pairs": []}},
+            {"text": "Third", "files": [], "own": None}, None, []])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_upgrade_with_copied_tab_and_full_browser_storage(self):
         script = r"""
 const DRAFTS = __DRAFTS__;
@@ -941,7 +956,7 @@ console.log(JSON.stringify([sent,stored("first"),stored("second"),b.read("chat/h
           await ready;
           await p.settled();
           await drain();
-          return {p, input, tray, draft, read};
+          return {p, input, tray, draft, read, original};
         };
 
         """ + case
@@ -950,13 +965,26 @@ console.log(JSON.stringify([sent,stored("first"),stored("second"),b.read("chat/h
             (root/"package.json").write_text('{"type":"module"}')
             for name in ("drafts.js", "media.js", "uploads.js"):
                 shutil.copy(STATIC/name, root/name)
-            (root/"lang.js").write_text('export const english=true,called=s=>s,many=(n,a,b)=>n===1?a:b,say=s=>s,tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b),formats={exact:{format:()=>""}};')
+            (root/"lang.js").write_text('export const english=true,called=s=>s,downloadName=s=>s,many=(n,a,b)=>n===1?a:b,say=s=>s,tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b),formats={exact:{format:()=>""}};')
             page_words(root)
             (root/"prompts.js").write_text("export const tongueOf=()=>null;")
             (root/"run.mjs").write_text(script)
             run = subprocess.run([shutil.which("node"), "run.mjs"], cwd=root, capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stderr)
             return json.loads(run.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_resizing_cannot_replace_another_missing_image(self):
+        out = self._picker_case("""
+        const t=await makeTab("one"), file=new File(["x"],"photo.png",{type:"image/png"});
+        t.input.files=[file];
+        await t.input.onchange();
+        t.p.restore([], [{name:file.name,size:file.size}]);
+        t.original.checked=true;
+        await t.original.onchange();
+        console.log(JSON.stringify([t.p.whole(),t.p.list().length]));
+        """)
+        self.assertEqual(out, [False, 2])
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_distinct_files_with_equal_metadata_both_enter_tray(self):

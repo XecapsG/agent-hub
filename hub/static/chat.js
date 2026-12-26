@@ -59,7 +59,8 @@ panel.innerHTML = `
       <small>${tr`For small print, measurements and final checks, send the original or a full-size crop.`}</small>
     </div>
     <div class="attachment-tray"></div>
-    <textarea aria-label="${tr`Message the controller`}" maxlength="16000" rows="3" placeholder="${tr`Type or speak, check it, then send…`}"></textarea>
+    <div class="upload-errors use-spoken" aria-live="polite" aria-relevant="additions"></div>
+    <textarea aria-label="${tr`Message the controller`}" maxlength="16000" rows="3" placeholder="${tr`Type, check it, then send…`}"></textarea>
     <div class="compose-actions">
       <button type="button" id="mic" aria-pressed="false" disabled title="${tr`Click to start speaking, click again to stop. Chinese and English both work, and speech is recognized on your own server.`}">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="8.8" y="2.8" width="6.4" height="11.6" rx="3.2" fill="currentColor" fill-opacity=".17"/><path d="M5.3 11.2a6.7 6.7 0 0 0 13.4 0M12 17.9V21M9 21h6"/></svg>
@@ -77,7 +78,7 @@ const $ = selector => panel.querySelector(selector);
 const text = $("textarea"), send = $("button[type=submit]"), mic = $("#mic");
 $(".chat-head h2").textContent=name;
 text.setAttribute("aria-label",tr`Message ${name}`);
-text.placeholder=(tr`To ${name}`+" · "+tr`Type or speak…`);
+text.placeholder=(tr`To ${name}`+" · "+tr`Type…`);
 $("#presence").textContent=tr`Connecting to ${name}…`;
 $(".welcome h2").textContent=tr`Chat with ${name}`;
 $(".dialogue").setAttribute("aria-label",tr`Chat with ${name}`);
@@ -364,7 +365,7 @@ async function watch(){
       if(data.turns || data.background){
         if(data.turns)showLatest(data);
         if(data.background && panel.isConnected)loadLatest();
-        welcomeText.textContent=agent?about||tr`Just type or speak.`:agentFor(target)==="Claude"?tr`Type or speak to give ${name} work.`:tr`Chats from the desktop app and the web both show up here.`;
+        welcomeText.textContent=agent?about||tr`Just type.`:agentFor(target)==="Claude"?tr`Send ${name} a task.`:tr`Chats from the desktop app and the web both show up here.`;
         if(!data.standing){
           currentModel=data.model||"";
           currentEffort=data.effort||"";
@@ -438,10 +439,10 @@ async function renew(){
 async function status(){
   let release,refused=false;
   try{
-    const request=post("status",lazy && binding && Object.keys(models).length?{renew:true}:{},AbortSignal.timeout?.(15000));
+    const started=Date.now(),request=post("status",lazy && binding && Object.keys(models).length?{renew:true}:{},AbortSignal.timeout?.(15000));
     if(!observer && !backoff && visible())release=lane.prepare?.();
     const res=await request;
-    syncClock(res);
+    syncClock(res,started);
     if(stale)return;
     refused=res.status===401 || res.status===403;
     if(refused){disconnect();resetFeed();}
@@ -625,7 +626,7 @@ async function submit(e,tries=0){
   function hold(tries,sent=false){
     // A drop while sending waits in the picker. A retry must never take it along.
     if(sending && images.pending()){hint(sent?offline():tr`Not sent. It is still in the field.`);return;}
-    if(tries>=TRIES || sent && !knows()){hint(sent?offline():tr`Not connected, so this has not been sent. Press send again once it is back.`);return;}
+    if(tries>=TRIES || sent && !knows()){hint(sent?offline():tr`Not connected, so this has not been sent. Press “Send ↑” again once it is back.`);return;}
     later={mark:written(),tries,sent,expectedTurn};
     hint("");
     $(".chat-wait").textContent=sent?tr`No reply, so it is unclear whether it arrived. It tries again by itself once you are back online, and never arrives twice.`:tr`No network, so this has not been sent. It goes out by itself once you are back online.`;
@@ -666,7 +667,7 @@ async function submit(e,tries=0){
       if(!await voice.stop())return;
     }
     if(!ticket&&!stale&&gone){hold(tries);return;}
-    if(!ticket&&!stale){hint(tr`Not connected, so this has not been sent. Press send again once it is back.`);return;}
+    if(!ticket&&!stale){hint(tr`Not connected, so this has not been sent. Press “Send ↑” again once it is back.`);return;}
     const changed=()=>!visible() || !ticket || stale || expectedTurn!==activeTurn || (!expectedTurn && !ready);
     if(changed()){
       hint(tr`The task has changed, so the message was not sent. Please check the draft.`);
@@ -675,7 +676,7 @@ async function submit(e,tries=0){
     const whole=()=>[own.words().trim(),...images.references()].filter(Boolean).join("\n");
     // Before the translation, which may write such a line in another way.
     if(whole() && !images.has() && onlyNames(whole())){
-      hint(tr`You have not said anything about it yet. Write or say something, then send.`);
+      hint(tr`Write a message first.`);
       if(document.activeElement===send || document.activeElement===document.body)text.focus();
       return;
     }
@@ -712,7 +713,7 @@ async function submit(e,tries=0){
           feed.accepted(legacyTurn,message);
         }
         if(!away())state("active",data.turn);
-        hint(away()?tr`Saved. It arrives once the chat is back online.`:data.steered?tr`Added to the current task.`:tr`Sent. You can keep typing or speaking.`,true);
+        hint(away()?tr`Saved. It arrives once the chat is back online.`:data.steered?tr`Added to the current task.`:tr`Sent. You can keep typing.`,true);
         feed.scroll();
       }else if(legacyTurn && data.item)feed.live({...data,turn:legacyTurn});
       else if(data.notice)hint(say(data.notice));

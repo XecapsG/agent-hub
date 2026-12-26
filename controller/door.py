@@ -305,7 +305,8 @@ class DeviceHandler(OwnerHandler):
 
 
 def listing(store, here):
-    return {"devices": devices.listing(store, here), "waiting": devices.waiting(store)}
+    issued = devices.pending_since(store)
+    return {"devices": devices.listing(store, here), "waiting": issued is not None, "issued": issued}
 
 
 def change(store, origin, here, body):
@@ -313,9 +314,9 @@ def change(store, origin, here, body):
     op = body.get("op")
     require(op in ("add", "name", "remove", "leave") and set(body) == {"op"}|{"name": {"id", "name"}, "remove": {"id"}}.get(op, set()))
     if op == "add":
-        code = devices.make_code(store, here)
+        code, issued = devices.issue(store, here)
         link = origin+"/login#"+code
-        return {"link": link, "code": code, "minutes": devices.LIFE//60, "qr": qr.matrix(link)}
+        return {"link": link, "code": code, "issued": issued, "minutes": devices.LIFE//60, "qr": qr.matrix(link)}
     if op == "name":
         devices.rename(store, body["id"], body["name"], here)
     elif op == "remove":

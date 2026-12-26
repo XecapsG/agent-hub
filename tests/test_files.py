@@ -68,6 +68,16 @@ class Case(unittest.TestCase):
 
 
 class ListTests(Case):
+    def test_private_move(self):
+        old = self.make("Diary")
+        new = old.rename(self.home/"Archive")
+        ground.link(self.home/"alias", new)
+        ground.link(old, self.home/"alias")
+        self.cfg["projects"]["Archive"] = {}
+        with mock.patch.dict(targets.SETTINGS, claude_only=["journal"]), mock.patch.dict(targets.MORE, Diary="journal"):
+            self.assertEqual(self.seen("Archive"), {})
+            self.assertEqual(self.last["state"], "private")
+
     def test_private_project_never_returns_a_cached_list(self):
         key = files.mark("one", size=12)
         (self.home/"one").mkdir()
@@ -396,6 +406,18 @@ class OpenTests(Case):
         for name in ("../outside.txt", "/etc/passwd", ".git/config", ".env"):
             files.kept.rows[key] = (time.time(), {"state": "open", "files": {"0"*24: name}})
             self.refused("0"*24)
+
+    def test_old_tab_after_move(self):
+        folder = self.make()
+        old = self.seen()["keep.txt"]
+        folder.rename(self.home/"moved")
+        self.make()
+        self.refused(old)
+        stale = files.view(self.store, self.cfg, files.mark("one", size=12))
+        self.assertEqual((stale["state"], stale["files"]), ("error", []))
+        new = self.seen()["keep.txt"]
+        self.assertNotEqual(old, new)
+        self.refused(old)
 
     def test_an_old_list_opens_nothing_by_itself(self):
         path = self.make()

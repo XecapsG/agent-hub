@@ -115,7 +115,7 @@ function lines(){
 }
 async function draw(){
   if(!space||!ready&&!index.pictures.length)return;
-  const id=current(space,place),p=find(id),key=p&&shape(p),next=p?id+"/"+key:NONE;
+  const id=current(space,place),p=find(id),key=p&&shape(p),next=p?id+"/"+key+"/"+p[key].v:NONE;
   const mode=!p?NONE:key===(tall?"p":"l")?"full":tall?"top":"side";
   const n=++turn;
   if(next===drawn){wall.dataset.art=mode;wall.classList.remove("art-change");measure();moving(loop(p,key));return;}

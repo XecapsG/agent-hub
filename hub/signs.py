@@ -6,8 +6,8 @@ request waits a moment for them and otherwise goes on with the last ones, or wit
 import math
 import re
 import threading
-import time
 
+from . import machine
 from .extras import coded
 from .system import command
 
@@ -45,7 +45,7 @@ class Signs:
         self.last = -math.inf, {}
 
     def read(self):
-        at, found = time.monotonic(), {}
+        at, found = machine.up(), {}
         try:
             names = windows(self.run)
             if names is not None:
@@ -60,14 +60,14 @@ class Signs:
     def current(self):
         """By workspace: {"window": names of workers, "service": ids of tickets}. What cannot be read is missing."""
         with self.lock:
-            if time.monotonic()-self.last[0] >= KEEP and not (self.job and self.job.is_alive()):
+            if machine.up()-self.last[0] >= KEEP and not (self.job and self.job.is_alive()):
                 self.job = threading.Thread(target=self.read, daemon=True)
                 self.job.start()
             job = self.job
         if job:
             job.join(WAIT)
         at, found = self.last
-        return found if time.monotonic()-at < GRACE else {}
+        return found if machine.up()-at < GRACE else {}
 
 
 workers = Signs()

@@ -1,5 +1,15 @@
 import {serverNow,syncClock} from "./clock.js";
 import {formats,many,say,tr} from "./lang.js";
+// Fold only for comparison. Keep the original path or id for opening a result.
+export function searchFor(query){
+  const fold=text=>text.normalize("NFKC").toLowerCase();
+  const words=fold(query).split(/\s+/).filter(Boolean);
+  if(!words.length)return ()=>true;
+  return values=>{
+    const text=fold(values.join(" "));
+    return words.every(word=>text.includes(word));
+  };
+}
 export const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 export const empty = (msg,art="") => art ?
   '<div class="empty art"><img src="/img/'+esc(art)+'.webp" alt="" width="400" height="300" loading="lazy"><p>'+esc(msg)+'</p></div>' :
@@ -62,6 +72,8 @@ export function tick(){
     el.textContent=say(old?"Unknown":el.dataset.original);
   });
 }
+export const contextPercent=s=>s.used!=null&&s.size?100*s.used/s.size:null;
+export const hours=s=>s<5400?tr`${Math.round(s/60)} min`:s<36000?tr`${(s/3600).toFixed(1)} h`:tr`${Math.round(s/3600)} h`;
 export const bytes = n => {
   if(n == null) return tr`unknown`;
   let i=0, v=Math.abs(n);
@@ -105,9 +117,9 @@ export const patience=(ms=30000)=>{
 export const reach=request=>request.catch(err=>{throw err.name==="AbortError"?err:away();});
 // How many seconds the clock of this device is ahead of the server's, by the last answer.
 export let ahead=0;
-export async function answer(request,failed=tr`Could not load`){
+export async function answer(request,failed=tr`Could not load`,started=Date.now()){
   const response=await reach(request);
-  syncClock(response);
+  syncClock(response,started);
   ahead=(Date.now()-serverNow())/1000;
   // A server that restarts, or the way to it, may send half an answer or an empty page.
   const value=await response.json().catch(err=>{if(err.name==="AbortError")throw err;if(response.ok||response.status>=500)throw away();return {};});

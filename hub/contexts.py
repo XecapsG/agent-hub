@@ -1,7 +1,7 @@
 """One table of context sizes. Launchers, the page and the CLI share its defaults.
 
-A size is where the session compacts its history. It applies to a new session, or
-to a controller or an agent at its next idle moment. It never grants work or duty.
+Claude uses the size for compaction. bin/codex-window sets the Codex window
+to that size and targets 85% for compaction. A size never grants work or duty.
 """
 from contextlib import contextmanager
 import re

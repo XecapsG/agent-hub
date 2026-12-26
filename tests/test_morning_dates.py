@@ -84,6 +84,26 @@ class MorningTests(unittest.TestCase):
         with self.store.db() as db:
             return [r["seat"] for r in db.execute("SELECT seat FROM seat_messages ORDER BY id")]
 
+    def test_reused_title_does_not_move_old_lines_to_a_new_project(self):
+        from hub import reports
+        due = self.at("2026-06-10 08:00")
+        morning.owe(self.store, "meadow", "Trial result", now=due-100)
+        morning.write(self.store, {}, "cli", "meadow", {"done": ["Checked trial"]}, now=due-60)
+        morning.step(self.store, {}, due)
+
+        def spaces():
+            rows = reports.listing(self.store)["items"][0]["morning"]["rows"]
+            return [r["space"] for r in rows if r["kind"] in ("owed", "line")]
+
+        self.assertEqual(spaces(), ["meadow", "meadow"])
+        with self.store.db(True) as db:
+            db.execute("UPDATE projects SET state='closed' WHERE id='meadow'")
+        self.assertEqual(spaces(), [None, None])
+        with self.store.db(True) as db:
+            db.execute("INSERT INTO projects(id,title,folder,fresh,purpose,model,effort,colour,state,at,actor,opened,changed) "
+                       "VALUES('field','Meadow','field',0,'','claude','medium',0,'open',?,'test',?,?)", (due+1, due+2, due+2))
+        self.assertEqual(spaces(), [None, None])
+
     def test_fall_back_dst_keeps_reports_from_the_extra_hour(self):
         self.report("meadow", "Before yesterday eight", self.at("2026-10-31 07:45"))
         self.report("meadow", "In the extra hour", self.at("2026-10-31 08:15"))

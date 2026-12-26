@@ -8,7 +8,7 @@ from .names import room
 from .store import Problem
 from .extras import Project, extra
 from .readonly import read_json
-from .system import timestamp
+from .system import project_time
 from .targets import BUILT_IN, CODED, TARGETS, workspaces
 from .work import handle, plain, task_rows
 
@@ -67,12 +67,12 @@ def cards(data, space, now):
         if (counts[uid] != 1 or state not in STATES or t.get("role") == "management"
                 or uid == extra(space).manager):
             continue
-        at = timestamp(t.get("updatedAt"))
+        at = project_time(t.get("updatedAt"))
         if not at or at > now + 30:
             continue
         yield t, {"space": space, "id": uid, "state": state, "at": at,
                   "title": plain(t.get("title"), room(110)) or uid, "owner": person(data, t.get("owner")),
-                  "due": timestamp(t.get("dueAt"))}
+                  "due": project_time(t.get("dueAt"))}
 
 
 def linked(store, cfg, space, now, uid=None):
@@ -91,7 +91,7 @@ def linked(store, cfg, space, now, uid=None):
         key = task.get("association") if space == "host" else card["id"]
         link = links.pop(key, None)
         if link:
-            card["due"] = card["due"] or timestamp(link["dueAt"])
+            card["due"] = card["due"] or project_time(link["dueAt"])
             card["reviewer"] = link["reviewer"]
             card["requested"] = link["executor"]
             card["requestedModel"] = link.get("requestedModel")
@@ -199,7 +199,7 @@ def detail(store, cfg, space, uid, now=None, *, cursor=None):
         for e in data.get("events", []):
             if not isinstance(e, dict) or e.get("taskId") != uid or not isinstance(e.get("kind"), str):
                 continue
-            label, at = EVENTS.get(e["kind"]), timestamp(e.get("at"))
+            label, at = EVENTS.get(e["kind"]), project_time(e.get("at"))
             if label and at and at <= now + 30:
                 events.append({"at": at, "label": label, "by": person(data, e.get("by"))})
         return {**card, "summary": plain(task.get("summary"), room(200)), "next": plain(task.get("next"), room(120)),

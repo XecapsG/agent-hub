@@ -12,7 +12,7 @@ from . import machine
 from .closed import closed
 from .names import SETTINGS
 from .store import Problem, Store, require
-from .targets import BUILT_IN, TARGETS, whose
+from .targets import BUILT_IN, TARGETS, private
 from .usage import cached, exhausted, lasts, remaining
 
 NAMES = {"claude": "Claude", "codex": "Codex"}
@@ -40,7 +40,7 @@ class Relieved(Exception):
 def kept(target):
     """Claude-only rules apply to every name of this folder, including closed projects."""
     folder = target.folder.name
-    return target.id in KEPT or folder in KEPT or bool(KEPT and not whose(folder).isdisjoint(KEPT))
+    return target.id in KEPT or private(folder, KEPT)
 
 
 def offered(seat):

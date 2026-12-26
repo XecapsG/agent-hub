@@ -37,13 +37,20 @@ class OverviewTests(unittest.TestCase):
             path.write_text(json.dumps(board))
             overview.known.clear()
 
+    def test_sleep_expires_worker_list(self):
+        with mock.patch("time.monotonic", return_value=100), mock.patch("hub.machine.up", return_value=100) as boot:
+            reader = crew.Crew(mock.Mock(side_effect=[crew.Reading([1]), crew.Reading()]))
+            self.assertEqual(list(reader.current()), [1])
+            boot.return_value += 8*3600
+            self.assertEqual(list(reader.current()), [])
+
     def test_recent_work_skips_unmarked_messages_before_limiting(self):
         with self.store.db(True) as db:
             db.executemany("INSERT INTO seat_messages(seat,role,text,at,final) VALUES('host','owner','hello',?,1)",
                            [(self.now-i,) for i in reversed(range(31))])
             db.execute("INSERT INTO message_notes VALUES(1,'First mark',?,'test')", (self.now,))
         for latest in (False, True):
-            items = overview.hub(self.store, self.cfg, self.now, latest)
+            items = overview.hub(self.store, self.now, latest)
             self.assertEqual([i["title"] for i in items], ["First mark"])
 
     def test_recent_reports_skip_future_dates_before_limiting(self):
@@ -51,7 +58,7 @@ class OverviewTests(unittest.TestCase):
             db.executemany("INSERT INTO reports(space,title,summary,tasks,link,at,actor,digest) "
                            "VALUES('host','Report','','[]','',?,'test',?)",
                            [(self.now, 'first')]+[(self.now+60, str(i)) for i in range(30)])
-        self.assertEqual([i["id"] for i in overview.hub(self.store, self.cfg, self.now)], ["1"])
+        self.assertEqual([i["id"] for i in overview.hub(self.store, self.now)], ["1"])
 
     def test_tied_tickets_have_one_order_across_lists(self):
         from hub import alignment, collaboration, ultra
@@ -78,6 +85,13 @@ class OverviewTests(unittest.TestCase):
             return [r["request"] for r in detail["receipts"]]
         self.assertEqual(requests("A"), ["0"])
         self.assertEqual(requests("B"), [str(i) for i in range(101, 1, -1)])
+
+    def test_ticket_separator_keeps_the_helper_name(self):
+        board = [dict(id="T1", title="Build", owner="claude:build", state="active", held=False, dropped=False)]
+        for title, expected in (("Check C++ · T1", "Check C++"), ("T1 · (Draft)", "(Draft)")):
+            helper = dict(title=title, since=1, ended=None, tasks=[])
+            crew.match([helper], board, {})
+            self.assertEqual(helper["title"], expected)
 
     def test_helper_leading_ticket_id_matches_project_task(self):
         self.add_project("maptest", board={

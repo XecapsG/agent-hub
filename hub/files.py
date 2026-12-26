@@ -47,11 +47,11 @@ def directory(path, *, parent=None):
         os.close(fd)
 
 
-def opened(root, path, limit=None):
+def opened(root, path, limit=None, *, expected=None):
     """Open one regular file below root. Every folder on the way is opened without following a link, and so is the file."""
     if not path.parts or path.is_absolute() or ".." in path.parts:
         raise ValueError("file unavailable")
-    file_fd = machine.beneath(root, path)
+    file_fd = machine.beneath(root, path, expected=expected)
     # A folder opens as well, and os.fdopen would raise for it and leave it open.
     try:
         st = os.fstat(file_fd)
@@ -125,6 +125,7 @@ def names(row):
         return {"state": "private"}
     if not repos.present(row["path"]):
         return {"state": "none"}
+    root = machine.tree(os.lstat(row["path"]))
     own = repos.own(row["path"])
     if not own:
         return {"state": "error" if own is None else "foreign"}
@@ -143,7 +144,7 @@ def names(row):
         seen += 1
         if not rules.hides(path):
             shown.append(path)
-    return {"state": "open", "files": {mark(row["name"], path): path for path in shown}, "more": len(every)-seen, "hidden": seen-len(shown)}
+    return {"state": "open", "tree": root, "files": {mark(row["name"], root, path): path for path in shown}, "more": len(every)-seen, "hidden": seen-len(shown)}
 
 
 def listing(cfg):
@@ -157,7 +158,13 @@ def view(store, cfg, key):
     if row["private"]:
         return {"key": key, "at": None, "reading": False, "state": "private", "files": [], "git": None}
     at, found, reading = kept.get(key, lambda: names(row))
-    found = found or {"state": "reading"}
+    found = dict(found or {"state": "reading"})
+    if root := found.pop("tree", None):
+        try:
+            if machine.tree(os.lstat(row["path"])) != root:
+                found = {"state": "error"}
+        except OSError:
+            found = {"state": "error"}
     git = next((r for r in repos.view(store)["rows"] if r["name"] == row["name"] and not r.get("error")), None)
     return {"key": key, "at": at, "reading": reading, **found,
             "files": [{"id": ident, "path": path} for ident, path in found.get("files", {}).items()],
@@ -175,7 +182,7 @@ def chosen(cfg, key, ident):
     if rules is None or rules.hides(path):
         raise Problem(404, "This file is not on the current list. Please read it again.")
     try:
-        return opened(row["path"], Path(path)), path
+        return opened(row["path"], Path(path), expected=found.get("tree", "")), path
     except (OSError, ValueError):
         raise Problem(404, "This file cannot be opened, or it is gone.") from None
 

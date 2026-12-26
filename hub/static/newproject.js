@@ -35,7 +35,7 @@ export async function newProject({modal,sheet,panel,toast,guarded,filed}){
       ${info.folders.map(f=>opt(f,f,f===kept.folder)).join("")}</select></label>
     <label class="fresh">${tr`Name of the new folder`}<input name="name" maxlength="24" pattern="[A-Za-z][A-Za-z0-9_\\-]*" autocomplete="off" spellcheck="false"
       placeholder="${tr`for example star-game`}" aria-describedby="folderRule" value="${esc(kept.name)}"><small id="folderRule">${tr`Starts with a letter. Only letters, digits, - and _`}</small></label>
-    <small class="old" hidden>${tr`Existing files are left alone. Only a folder named ${document.documentElement.dataset.hub} with the task board is added.`}</small>
+    <small class="old" hidden>${tr`Existing files are left alone. Only a folder named ${document.documentElement.dataset.hub.split(":")[0]} with the task board is added.`}</small>
     <label>${tr`What is this project for`}<textarea name="purpose" required rows="5" maxlength="4000" placeholder="${tr`Just use your own words`}">${esc(kept.purpose)}</textarea></label>
     <div class="row"><button type="button" class="soft project-mic" aria-pressed="false"><span>${tr`Voice input`}</span></button><span class="project-tongue"></span><button type="button" class="soft project-swap" hidden></button><small class="project-hint fill" role="status"></small></div>
     <small class="project-reader" hidden>${tr`Only Claude puts these words into English. No other AI gets them for that.`}</small>
@@ -57,7 +57,7 @@ export async function newProject({modal,sheet,panel,toast,guarded,filed}){
     target.setCustomValidity("");
     if(!target.validity.valid)target.setCustomValidity(target.validity.valueMissing?tr`Please fill this in.`:tr`Starts with a letter. Only letters, digits, - and _`);
   },true);
-  function keep(){
+  function keep(save=true){
     if(!sheet.open||!form.isConnected||!fields.title)return;
     for(const field of fields)field.setCustomValidity?.("");
     draft={title:fields.title.value,folder:fields.folder.value,name:fields.name.value,purpose:fields.purpose.value,
@@ -67,6 +67,7 @@ export async function newProject({modal,sheet,panel,toast,guarded,filed}){
     form.querySelector(".old").hidden=fresh;
     fields.name.required=fresh;
     fields.name.disabled=!fresh;
+    if(save)store();  // Reload checks for a full browser before pagehide.
   }
   function show(items){
     list.innerHTML=items.length?"<h2>"+tr`Submitted projects`+"</h2>"+items.map(p=>`<div class="project-row" data-state="${p.state}">
@@ -124,7 +125,7 @@ export async function newProject({modal,sheet,panel,toast,guarded,filed}){
     toast(tr`New project submitted`);
     filed();
   });
-  keep();
+  keep(false);
   show(info.items);
   way.renew();
   // On a phone the keyboard would cover half of the form.

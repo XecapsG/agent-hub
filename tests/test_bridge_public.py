@@ -116,6 +116,17 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual((got2["id"], got2["text"], got2["again"]), (m2, "Second task", False))
         self.assertEqual(bridge.link(bridge.find(self.store, "critic"))["link"], "busy")
 
+    def test_lost_receipt_after_commit(self):
+        bridge.open_session(self.store, "owner", "alpha", "critic", "Critic", "gemini")
+        args = ("say", "critic", "--file", "-", "--key", "one")
+        with patch("sys.stdout") as out, patch("sys.stdin", io.StringIO("Done")), redirect_stderr(io.StringIO()):
+            out.flush.side_effect = BrokenPipeError
+            with patch("os.dup2"):
+                self.assertEqual(main(["session", *args], root=self.root), 1)
+        code, reply, _ = self.cli(*args, text="Done")
+        self.assertEqual(code, 0)
+        self.assertTrue(json.loads(reply)["already"])
+
     def test_reply_key_taken_while_loading_pictures(self):
         bridge.open_session(self.store, "owner", "alpha", "critic", "Critic", "gemini")
         log = bridge.Log(self.store, "critic")

@@ -24,7 +24,7 @@ export function film(canvas,{watched,shown}){
   function due(){
     if(calm.matches)return "";
     if(held)return ready("carried")?"carried":"";
-    if(turn&&(index&&!entry(turn)||soon&&performance.now()>soon))turn="",soon=0;
+    if(turn&&(index&&(!entry(turn)||failed.has(entry(turn).file))||soon&&performance.now()>soon))turn="",soon=0;
     if(turn)return ready(turn)?turn:now;
     if(!entry(want))return "";
     if(!ready(want))return failed.has(entry(want).file)?"":now;
@@ -89,7 +89,6 @@ export function film(canvas,{watched,shown}){
       delete clips[state];
       failed.add(data.file);
       setTimeout(()=>{failed.delete(data.file);if(entry(state)?.file===data.file)bring(state);},20000);
-      if(turn===state)turn="";
     }
     sync();
   }
@@ -110,7 +109,7 @@ export function film(canvas,{watched,shown}){
       if(own!==job)return;
       index=known;
       // The others follow when they are needed.
-      for(const state of new Set(["idle",turn||want]))if(own===job)await bring(state);
+      for(const state of new Set(["idle",turn,want]))if(own===job)await bring(state);
       if(own===job)sync();
     },
     show(state){

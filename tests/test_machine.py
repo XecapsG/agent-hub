@@ -140,6 +140,29 @@ class Files(unittest.TestCase):
             with self.subTest(name), self.assertRaises(OSError):
                 os.close(machine.beneath(self.folder, Path(name)))
 
+    def test_moved_private_project_with_a_windows_device_path(self):
+        from pathlib import PureWindowsPath
+        from hub import targets
+        home = PureWindowsPath("C:/srv")
+        for dest in (r"\\?\C:\srv\Archive", r"\\?\UNC\server\share\Archive"):
+            root = home if "UNC" not in dest else PureWindowsPath("//server/share")
+            with (targets.TARGETS.attached(None, root), patch.object(machine, "WINDOWS", True),
+                  patch.object(PureWindowsPath, "readlink", return_value=PureWindowsPath(dest), create=True)):
+                self.assertTrue(targets.private("Archive", {"Diary"}))
+
+    def test_session_junctions_are_left_out(self):
+        from hub import claude_usage, load, projects
+        base = self.folder/".claude/projects"
+        project = base/"-srv-lab"
+        project.mkdir(parents=True)
+        (project/"sample.jsonl").touch()
+        for link in (base.parent, base, project):
+            with self.subTest(link=link.name), patch.object(machine, "WINDOWS", True), patch.object(Path, "is_junction", lambda path: path == link):
+                self.assertEqual(claude_usage.files(self.folder), [])
+                self.assertIsNone(load.written(self.folder, "/srv/lab", "sample"))
+                rows = projects.claude_sessions([dict(name="lab", path="/srv/lab")], base)
+                self.assertEqual(rows["lab"]["count"], 0 if link == project else None)
+
     def test_windows_refuses_a_linked_root(self):
         root = self.folder/"root"
         target = self.folder/"target"

@@ -12,8 +12,10 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
+
 from unittest.mock import patch
 
+import ground
 from controller import accounts, desk, gateway, seat
 from hub import machine, closed, shifts, targets, usage
 from hub.__main__ import main
@@ -123,6 +125,12 @@ class ShiftTests(unittest.TestCase):
         with self.assertRaises(Problem) as told:
             shifts.ask(self.store, "owner", "unknown", "claude", 0)
         self.assertEqual(told.exception.status, 400)
+
+    def test_shift_names_only_running_helpers_of_this_chat(self):
+        with self.store.db(True) as db:
+            db.executemany("INSERT INTO helpers(seat,ident,kind,title,started,ended) VALUES(?,?,'worker',?,10,?)",
+                           [("host", "one", "Files", None), ("host", "two", "Done", 25), ("other", "three", "Map", None)])
+        self.assertEqual(shifts.form(self.store, "host", True, True, 30)["stops"], ["Files"])
 
     @unittest.skipIf(machine.WINDOWS, "Linux stand-in and peer credentials")
     def test_stand_in_form_checks_codex_cli_without_a_control_socket(self):
@@ -250,6 +258,17 @@ class ShiftTests(unittest.TestCase):
             for kept in (frozenset({"secret-diary"}), frozenset({"Secret_Diary"}), frozenset({"kept-group"}), frozenset({"alpha-notes"})):
                 with self.subTest(kept=kept), patch.object(shifts, "KEPT", kept):
                     self.assertFalse(shifts.offered("alpha-notes"))
+
+    def test_moved_private_folder(self):
+        home = self.root/"home"
+        home.mkdir()
+        (home/"Archive").mkdir()
+        ground.link(home/"Secret_Diary", home/"Archive")
+        with targets.TARGETS.attached(self.store, home), patch.object(shifts, "KEPT", {"secret-diary"}):
+            with self.store.db(True) as db:
+                db.execute("INSERT INTO projects(id,title,folder,fresh,purpose,model,effort,colour,state,at,actor,changed) "
+                           "VALUES('notes','Notes','Secret_Diary',1,'','','',0,'closed',1,'owner',1)")
+            self.assertTrue(shifts.kept(targets.Target("new", "controller", "New", "New", home/"Archive")))
 
     def test_quota_and_suggestion_use_live_claude_readings_and_true_time(self):
         t0 = 1797923000

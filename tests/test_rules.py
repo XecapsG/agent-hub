@@ -16,7 +16,7 @@ from hub import contexts, health, rules, shifts
 from hub.__main__ import main
 from hub.server import STATIC, api
 from hub.store import Problem,Store
-from page_words import page_words
+from page_words import page_words, search_helper
 
 
 class RulesTests(unittest.TestCase):
@@ -171,21 +171,28 @@ class RulesTests(unittest.TestCase):
             (base/"package.json").write_text('{"type":"module"}')
             shutil.copy(STATIC/"lang.js", base/"lang.js")
             page_words(base)
-            (base/"ui.js").write_text(
+            (base/"ui.js").write_text(search_helper()+
                 'export const age=t=>"A"+t,api=()=>null,esc=s=>String(s),opt=()=>"",when=t=>t==null?"time unknown":"W"+t,notice=()=>{};\n')
             (base/"drafts.js").write_text('export const formDraft=()=>({found:false,sent(){}});\n')
-            (base/"targets.js").write_text('export const providers=[],targets=[{id:"host",kind:"controller",name:"Agent Hub controller"}];\n')
+            (base/"targets.js").write_text('export const providers=[],targets=[{id:"host",kind:"controller",name:"Agent Hub controller"},{id:"guest",ai:"guest"}];\n')
             (base/"shown.js").write_text('export const alsoCalled=()=>"",other=()=>"",toRead=s=>s;\n')
             (base/"check.js").write_text(
-                'Date.now=()=>1700000000000;\n'
+                'Date.now=()=>1700172800000;\n'
+                'Object.defineProperty(globalThis,"performance",{value:{now:()=>0}});\n'
+                'const {syncClock}=await import("./clock.js");\n'
+                'syncClock({headers:new Headers({Date:new Date(1700000000000).toUTCString()})},Date.now());\n'
                 'globalThis.setInterval=()=>{};\n'
                 'globalThis.Event??=class{};\n'
                 'const parts={b:{},small:{hidden:false},".window-size":{},".window-state":{},".context-stats":{}};\n'
                 'const card={dataset:{context:"host"},classList:{contains:c=>c==="rule-session"},title:"",querySelector:s=>parts[s]};\n'
                 'globalThis.document={documentElement:{lang:"en"},hidden:false,addEventListener(){},dispatchEvent(){},querySelectorAll:()=>[card]};\n'
-                'const {observeSession}=await import("./rules.js");\n'
+                'const {observeSession,linkFor,newSession}=await import("./rules.js");\n'
+                'const {default:assert}=await import("node:assert/strict");\n'
+                'observeSession("guest",{state:"idle",link:"idle",linkAt:1700000000,newSince:1699999900000});\n'
+                'assert.equal(linkFor("guest").link,"idle");assert.ok(newSession("guest"));\n'
                 'const stats={reportedWindow:500000,expectedWindow:500000,targetWindow:500000,compactTarget:500000,lastInput:180000,reportedAt:1700000000};\n'
                 'observeSession("host",{state:"idle",createdAt:null,contextStats:stats});\n'
+                'assert.equal(card.dataset.windowState,"live");\n'
                 'const missing={hidden:parts.small.hidden,age:parts.small.textContent,stats:parts[".context-stats"].textContent,title:card.title};\n'
                 'observeSession("host",{state:"idle",createdAt:1699996400,contextStats:{...stats,observed:2,at:1699999000,before:480000,after:60000}});\n'
                 'const full={hidden:parts.small.hidden,age:parts.small.textContent,stats:parts[".context-stats"].textContent,title:card.title};\n'

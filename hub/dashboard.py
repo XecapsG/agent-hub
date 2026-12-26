@@ -1,6 +1,8 @@
 """Background sampling, evidence-based briefing and independent reader cursors."""
 import json
 import logging
+import os
+import stat
 import sqlite3
 import threading
 import time
@@ -52,10 +54,23 @@ class Sampler:
             with self.store.db(True) as db:
                 last = db.execute("SELECT at,value FROM cache WHERE name=?", (key,)).fetchone()
                 # Nobody else measures: one that is still under way was cut off by a restart.
-                if last and at-last["at"] < {"Collecting": 0, "Collecting failed": 3600}.get(json.loads(last["value"]), 21600):
+                if last and 0 <= at-last["at"] < {"Collecting": 0, "Collecting failed": 3600}.get(json.loads(last["value"]), 21600):
                     continue
                 db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", (key, at, '"Reading"'))
-            result = self.size_fn(path) if path else (0, [])
+            result = (0, [])
+            if path:
+                try:
+                    before = os.lstat(path)
+                    result = self.size_fn(path) if stat.S_ISDIR(before.st_mode) else None
+                    after = os.lstat(path)
+                    if not os.path.samestat(before, after):
+                        result = None
+                    elif result and before.st_ctime_ns != after.st_ctime_ns and any(
+                            not stat.S_ISDIR((Path(path)/item["name"]).lstat().st_mode) for item in result[1]):
+                        # A large folder counted here may already be on the next disk.
+                        result = None
+                except OSError:
+                    result = None
             if result is not None:
                 finished = time.time()
                 day = datetime.fromtimestamp(finished, timezone.utc).date().isoformat()
@@ -77,7 +92,14 @@ class Sampler:
             except Exception:
                 last_error = None
                 logging.exception("Collector failed: %s", fn.__name__)
-            self.stop.wait(interval)
+            # Event.wait pauses in suspend. Recheck long waits against time since boot
+            # so one overdue pass runs soon after wake, without replaying missed passes.
+            if self.stop.is_set():
+                break
+            left = interval
+            end = machine.up()+interval
+            while left > 0 and not self.stop.wait(min(left, 30)):
+                left = end-machine.up()
 
     def usage_pass(self):
         from .metering import collect as collect_usage
@@ -88,8 +110,11 @@ class Sampler:
         start()
 
     def preview_pass(self):
+        from .reports import share_previews
         from .thumbnails import collect
         collect(self.store, self.cfg, self.stop)
+        if not self.stop.is_set():
+            share_previews(self.store)
 
     def answers_pass(self):
         from .asks import release
@@ -142,7 +167,8 @@ def service_problem(service):
     failed_results = {"exit-code", "signal", "core-dump", "timeout", "watchdog", "resources",
                       "protocol", "start-limit-hit", "oom-kill"}
     if (state == "failed" or service.get("substate") == "failed"
-            or (state == "inactive" and service.get("result") in failed_results)):
+            or ((state == "inactive" or service.get("substate") in ("auto-restart", "auto-restart-queued"))
+                and service.get("result") in failed_results)):
         return "Failed"
     if state == "inactive" and service.get("type") in ("simple", "exec", "forking", "dbus", "notify", "notify-reload", "idle"):
         return "Not running"
@@ -250,11 +276,12 @@ def dashboard(store, cfg, now=None, *, boots_seen=0, short=False):
         issues = blockers(data, cfg, now, boots_seen)
         hw = data.get("hardware")
         if hw and "monitor" in hw:
-            hw = {**hw, "monitor": {k: v for k, v in hw["monitor"].items() if k != "history"}}
+            # The bar needs the latest reading and the first card's memory. Alerts above use the full sample.
+            hw = {"monitor": {"latest": hw["monitor"]["latest"]}, "gpus": hw.get("gpus", [])[:1]}
         return {"at": at, **({"hardware": hw} if "hardware" in data else {}), "issues": issues}
     _, load = store.cache("load")
     data["resources"] = load and {k: load[k] for k in ("at", "threads", "projects")}
-    sizes = store.sizes()
+    sizes = store.sizes(now)
     for disk in data.get("storage", {}).get("disks", ()):
         for part in disk.get("parts", ()):
             part["folders"] = storage.visible(part.get("folders", ()))

@@ -5,7 +5,12 @@
 // A text that begins with \x01 stands for a value that depends on the time: b after the story began, t after the step that brought it,
 // n before now, w a reading that moves. The clock of the page starts at the time of the story, in the time zone of the visitor.
 (()=>{
-  const HUB="demo-hub",PLACE=HUB+"-story",LONGEST=3*3600,BEAT=10,FILES=new Set(%FILES%);
+  // Two exports can share an origin and even the same tab. Keep reloads in their own folder.
+  // desktop.js also uses the name in a regular expression.
+  const folder=location.pathname.replace(/\/index\.html$/,"/");
+  const HUB="demo-hub:"+new TextEncoder().encode(folder).join("_")+":";
+  document.documentElement.dataset.hub=HUB;
+  const PLACE=HUB+"-story",LONGEST=3*3600,BEAT=10,FILES=new Set(%FILES%);
   const Real=Date,native=globalThis.fetch?.bind(globalThis),text=new TextEncoder();
   const language=()=>document.documentElement.lang.startsWith("zh")?"zh":"en";
   // The sentences of this script come with the answers. They stand in demo/web.py.
@@ -15,7 +20,11 @@
 
   // Without a store the page keeps its things in the name of the window, which stays when the page loads again.
   for(const name of ["localStorage","sessionStorage"]){
-    try{const store=globalThis[name];store.setItem("probe","1");store.removeItem("probe");continue;}catch{/* Below. */}
+    try{
+      const store=globalThis[name],key=HUB+"-probe";
+      if(store.getItem(key)===null){store.setItem(key,"1");store.removeItem(key);}
+      continue;
+    }catch{/* Below. */}
     let kept={};
     try{kept=JSON.parse(globalThis.name)[name]||{};}catch{/* Nothing was kept. */}
     const items=Object.assign(Object.create(null),kept);

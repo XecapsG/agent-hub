@@ -32,8 +32,8 @@
 #helper.plain #floatingOpen .portrait {width:50px;height:50px;border-radius:50%}
 #helper.plain #floatingOpen .i {width:24px;height:24px}
 #floatingOpen.fresh::after {content:"";position:absolute;right:0;top:0;width:15px;height:15px;border-radius:50%;background:var(--red);border:2px solid var(--base)}
-/* The list and the briefing lie over the page on a small screen. */
-main:is(.showList,.showBrief)~#helper {visibility:hidden}
+/* The list lies over the page on a small screen. */
+main.showList~#helper {visibility:hidden}
 #helper .hp-line {text-wrap:balance;position:absolute;z-index:1;width:max-content;max-width:180px;margin:0;padding:6px 12px;border-radius:14px;background:#f4f5f7;color:#16181d;font-size:var(--t-2);line-height:1.5;text-align:center;box-shadow:0 5px 18px #0008;pointer-events:none}
 /* The end of a page can be scrolled out from under her. */
 body {--mini-room:72px}
@@ -106,7 +106,7 @@ header .tools #update:disabled {color:var(--soft);background:var(--fill-2);curso
 }
 #floating .chat-head:has([data-state=offline]) {display:flex;gap:8px;padding:6px 12px;background:none;border:0;border-radius:0}
 #floating .chat-head>div {flex:1}
-#floating .chat-head :is(img,h2,.last-sync,.chat-context,.account-link) {display:none}
+#floating .chat-head :is(img,h2) {display:none}
 #floating #check {font-size:var(--t-2);margin:0;background:var(--fill-2)}
 #floating .dialogue {flex:1;min-height:0;padding:8px 14px 10px;margin-right:5px;overflow:auto;overscroll-behavior:contain}
 #floating .welcome img {display:none}

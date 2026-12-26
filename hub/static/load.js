@@ -8,7 +8,7 @@ import {targets} from "./targets.js";
 const OTHER="#8b90a6";
 export const fillOf=id=>targets.find(t=>t.id===id)?.fill||OTHER;
 
-const measures=[["cpu",tr`CPU`],["memory",tr`Memory`],["graphics",tr`GPU compute`],["video",tr`GPU memory`]];
+const allMeasures=[["cpu",tr`CPU`],["memory",tr`Memory`],["graphics",tr`GPU compute`],["video",tr`GPU memory`]];
 const GB=2**30;
 const percent=v=>v==null?"—":v>0&&v<1?tr`under 1%`:roundPercent(v)+"%";
 const few=v=>v>=10?Math.round(v):Number(v.toFixed(1));
@@ -101,7 +101,7 @@ function line(row,key,label,data,top){
 
 const work=p=>[p.cores>=.1?cores(p.cores):"",p.share>=1?tr`GPU ${percent(p.share)}`:"",p.video>=100?tr`GPU memory ${video(p.video)}`:"",
   p.cores<.1&&p.video<100&&p.memory>=GB?tr`memory ${size(p.memory)}`:""].filter(Boolean).join(tr`, `);
-function project(row,data,tops){
+function project(row,data,tops,measures){
   const el=make("article","load-row"),name=make("h3");
   el.dataset.load=row.space||(row.key?"folder":"other");
   name.append(dot(row),row.title);
@@ -174,14 +174,17 @@ export function draw(root,data,propose){
   head.insertAdjacentHTML("beforeend","<small>"+ago(data.at)+stale()+"</small>");
   root.dataset.until=sampled(data.at).until;root.toggleAttribute("data-old",isOld(sampled(data.at)));
   const card=make("div","load-card"),bars=make("div","load-bars"),legend=make("p","load-legend"),list=make("div","load-rows"),titles=make("div","load-row load-heads");
+  const measures=data.video||data.graphics?allMeasures:allMeasures.slice(0,2);
+  if(measures.length===2)list.className+=" load-cpu";
   for(const [key,label] of measures)bars.append(bar(data,rows,key,label));
   for(const row of rows){const item=make("span");item.append(dot(row),row.title);legend.append(item);}
   const free=make("span");free.append(make("i","load-dot load-free"),tr`Idle`);legend.append(free);
   for(const text of [tr`Project`,...measures.map(m=>m[1]),tr`Last hour`])titles.append(make("small","",text));
   const top=key=>Math.max(10,...rows.flatMap(r=>r.hour[key].filter(v=>v!=null)));
   const tops={cpu:top("cpu"),graphics:top("graphics")};
-  list.append(titles,...rows.map(row=>project(row,data,tops)));
-  const note=make("p","load-note",tr`Checked every ${data.every} seconds. GPU compute is the average of the last minute. This computer counts as ${data.threads} cores. Memory shared by several programs, temporary files in memory and what the system uses are under “Other”. “Short jobs” are small programs that finish quickly.`);
+  list.append(titles,...rows.map(row=>project(row,data,tops,measures)));
+  const note=make("p","load-note",measures.length===4?tr`Checked every ${data.every} seconds. GPU compute is the average of the last minute. This computer counts as ${data.threads} cores. Memory shared by several programs, temporary files in memory and what the system uses are under “Other”. “Short jobs” are small programs that finish quickly.`:
+    tr`Checked every ${data.every} seconds. This computer counts as ${data.threads} cores. Memory shared by several programs, temporary files in memory and what the system uses are under “Other”. “Short jobs” are small programs that finish quickly.`);
   card.append(bars,legend);
   root.replaceChildren(head,card,list,stuck(data,propose),note);
   if(focus)[...root.querySelectorAll("[data-key]")].find(b=>b.dataset.key===focus)?.focus({preventScroll:true});

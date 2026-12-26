@@ -1,4 +1,6 @@
 @import url("app.css") layer(host);
+/* This edition has no speech recognizer. */
+#mic,.dc-mic,.project-mic {display:none!important}
 /* The shared scale. Change a value here, not in a rule below. */
 :root {
   color-scheme:dark;
@@ -116,7 +118,7 @@ nav{flex-shrink:0}
 .signal[data-state="busy"]::before{background:var(--gold)}
 .signal[data-state="wrong"]::before{background:#f1867a}
 main{display:grid;min-height:0;flex:1;position:relative;isolation:isolate}
-#rail{background:var(--rail);min-height:0}
+#rail{min-height:0}
 #rail{display:flex;flex-direction:column;}
 .rail-head{padding:19px 19px 0}
 #create{font-size:var(--t-3)}
@@ -169,7 +171,7 @@ footer{border-top:1px solid var(--line);margin:0 15px;padding:7px 0 calc(8px + e
 #context button{padding:4px 7px;font-size:var(--t-1)}
 #context button[aria-pressed=true]{background:var(--fill-2);color:var(--ink)}
 #compose{display:flex;align-items:flex-end;}
-#draft{display:block;flex:1;background:none;width:100%;height:38px;max-height:min(126px,25dvh);resize:none;padding:8px 4px}
+#draft{display:block;flex:1;background:none;width:100%;resize:none;padding:8px 4px}
 #compose button{height:38px;min-width:38px}
 #compose .i{width:19px;height:19px}
 #send .i{stroke-width:2.1}
@@ -203,7 +205,7 @@ fieldset{border:0;padding:0;margin:0}
 legend{display:block;padding:0;margin-bottom:6px}
 dialog form>.primary{justify-self:end}
 .error:not(:empty){font-size:var(--t-2);margin-top:10px}
-#toast{position:fixed;left:50%;transform:translateX(-50%);width:max-content;max-width:93%;display:flex;align-items:center;gap:12px;font-size:var(--t-2);padding:9px 14px;z-index:9}
+#toast{position:fixed;left:50%;transform:translateX(-50%);width:max-content;max-width:93%;display:flex;align-items:center;gap:12px;font-size:var(--t-2);z-index:9}
 #undo{font-weight:600;padding:3px 7px;background:#10121710}
 #undo:hover{color:black;background:#1012171f}
 @media(max-width:1470px){
@@ -222,7 +224,6 @@ dialog form>.primary{justify-self:end}
  .brand svg{display:none}
  #hardware,#connections{gap:7px}
  .tools{gap:1px}
- #status{font-size:var(--t-1)}
 }
 @media(max-width:1160px){
  .rail-head{padding-inline:14px}
@@ -230,23 +231,17 @@ dialog form>.primary{justify-self:end}
  .room{gap:9px;padding-inline:8px}
  #topic .soft span{display:none}
  #target{font-size:var(--t-1)}
- #connections{display:none}
- #status>[data-icon]{display:flex}
- #status{font-size:var(--t-1)}
 }
 @media(max-width:1000px){
  main.showList #cover{display:block;position:absolute;inset:0;background:#0008;z-index:4;border-radius:0}
  header{padding-inline:13px;gap:11px}
  .brand{font-size:var(--t-2)}
  #connections{padding:0;}
- #status{font-size:var(--t-1)}
 }
 @media(max-width:870px){
- #connections{display:none}
  #status{padding:8px}
  #status,#status .i{color:var(--soft)}
  #status+.tools{margin-left:0}
- #status{margin-left:auto}
  header{gap:5px}
 }
 @media(max-width:730px){
@@ -347,17 +342,13 @@ main{grid-template-columns:clamp(254px,20vw,307px) minmax(0,1fr)}
 }
 @media(max-width:1000px){
  main{grid-template-columns:234px minmax(0,1fr)}
- #hardware{display:flex}
- #connections{display:none}
 }
 @media(max-width:870px){
- #hardware{display:none}
  #refresh{display:inline-flex}
 }
 @media(max-width:730px){
  main{grid-template-columns:minmax(0,1fr)}
  #dock{margin-top:4px}
- .gauge{font-size:var(--t-1)}
  .mini-wrap{max-width:51%}
  #topic #details{padding:5px 9px;column-gap:6px;row-gap:0}
  #miniPanel{right:10px;}
@@ -388,9 +379,6 @@ header nav {height:100%;background:transparent;box-shadow:none;border:0;border-r
   header .brand small {letter-spacing:.07em;font-size:var(--t-1);white-space:nowrap}
   #status {padding:6px;font-size:var(--t-1);margin-left:auto}
   #connections,#hardware {display:flex;align-items:center;gap:14px}
-  #connections {padding-left:14px}
-  #status>[data-icon] {display:none}
-  #hardware b {margin-left:5px;font-size:var(--t-1)}
   .tools {margin-left:0;gap:4px}
   .tools button {padding:7px 9px;font-size:var(--t-2)}
 }
@@ -403,9 +391,6 @@ header nav {height:100%;background:transparent;box-shadow:none;border:0;border-r
   .tools,.tools #pendingButton {gap:3px}
   .tools button {padding-inline:7px;font-size:var(--t-1)}
   #briefs .wide {display:none}
-  #hardware,#connections,#status {gap:9px;font-size:var(--t-1)}
-  #connections {padding-left:9px}
-  #hardware b {margin-left:3px;font-size:var(--t-1)}
   #connections .signal {gap:4px}
 }
 @media(min-width:731px) and (max-width:1020px) {
@@ -413,15 +398,11 @@ header nav {height:100%;background:transparent;box-shadow:none;border:0;border-r
   .tools .wide {display:none}
   #hardware span {display:grid;gap:1px;line-height:1.35;text-align:left}
   #hardware b {margin:0}
-  #connections,#hardware {gap:8px}
   #status,.tools button {padding-inline:5px}
 }
 @media(min-width:731px) and (max-width:835px) {
   header {padding-inline:8px 5px;gap:4px}
   header .brand>span {font-size:var(--t-1)}
-  #connections {gap:5px;padding-left:6px}
-  #connections .signal {gap:3px}
-  #hardware {gap:6px}
   #status,.tools button {padding-inline:4px}
 }
 
@@ -460,7 +441,6 @@ header nav {height:100%;background:transparent;box-shadow:none;border:0;border-r
 #topic .meta {margin-top:4px}
 #topic .mini-wrap #details {
   box-shadow:none;}
-.mini-version {color:var(--accent)}
 #details .i {color:var(--muted)}
 #miniPanel .head>span {color:var(--accent)}
 @media(min-width:731px) {
@@ -571,7 +551,6 @@ dialog::backdrop {background:#04040e99}
   header .brand>span {font-size:var(--t-1);letter-spacing:.08em}
   header .brand small {width:auto;white-space:nowrap;font-size:var(--t-1);letter-spacing:.06em;line-height:1.2}
   header .brand {justify-items:center;}
-  #topic h1 {font-size:16px}
   #topic .meta {margin-top:2px}
   .stream::before {background-size:auto 120%;background-position:58% bottom;opacity:.17;
     mask-image:linear-gradient(90deg,#0004,#000),linear-gradient(0deg,transparent,#000 18%,#000 77%,transparent)}
@@ -620,13 +599,11 @@ header .tools #refresh{display:inline-flex}
 @media(max-width:1060px){
  #hardware{display:none}
  #status>[data-icon]{display:flex}
- #connections{display:flex}
 }
 @media(max-width:920px){#connections{display:none}}
 @media(max-width:730px){
  header .brand>span{display:none}
  header .brand>small{font-size:var(--t-1);letter-spacing:0;line-height:1.3}
- header .tools{gap:0}
  header button#status,#menu,header .tools button{padding-inline:5px}
  #topic .mini-wrap{flex-shrink:1}
  #topic .mini-wrap #details{width:100%;grid-template-columns:auto auto auto 13px;padding:5px 8px;line-height:1.4;}
@@ -828,7 +805,6 @@ header .tools button {border-radius:var(--r-3)}
 #topic .meta span+span::before {color:#78787f}
 #topic .mini-wrap #details {
   border:0;
-  border-radius:var(--r-3);
   background:linear-gradient(110deg,var(--fill-1),var(--fill-1));
 }
 .mini-next {color:#c2c2ca}
@@ -912,7 +888,6 @@ header .tools button {border-radius:var(--r-3)}
 }
 @media (max-width:730px) {
   main.showList #rail {
-    background:var(--rail);
     border-radius:0 23px 23px 0;
     box-shadow:18px 0 60px #0007;
   }
@@ -930,11 +905,9 @@ header .tools button {border-radius:var(--r-3)}
 
 header .workspaces {display:contents}
 header .tools #pendingButton.active {
-  color:#ffd39b;
   background:color-mix(in srgb,color-mix(in srgb,#f6b363 14%,var(--tone)) 78%,transparent);
   border:0;
   box-shadow:none;
-  border-radius:var(--r-3);
   font-weight:600;
 }
 header .tools #pendingButton.active:hover {background-color:#f6b36320}
@@ -993,7 +966,6 @@ header .tools #pendingButton.active #decisionCount {font-weight:650;color:inheri
 #hubRoom .portrait {height:35px;width:35px;border-radius:var(--r-face)}
 #rail .room .row .i {width:14px;height:14px;color:var(--muted)}
 #rail .room[aria-current=true] .row .i {color:var(--accent)}
-#rail .room[data-pinned=true] .row .i {color:var(--soft)}
 #list,#archiveList,#doneList {
   scrollbar-width:thin;
   scrollbar-color:#ffffff52 var(--fill-1);
@@ -1004,8 +976,7 @@ header .tools #pendingButton.active #decisionCount {font-weight:650;color:inheri
 }
 #list .cap {margin-top:5px}
 #rail #manager {padding-block:9px}
-#settings {display:grid;gap:var(--gap)}
-#settings #tidyNow {justify-self:start;margin-top:5px}
+#settings #tidyNow {justify-self:start}
 #compose #target:disabled {opacity:1;background:transparent}
 @media (max-height:690px) {
   #hubRoom {padding-block:5px;margin-top:0}
@@ -1189,7 +1160,7 @@ select option {background:var(--panel);color:white}
 
 /* The fixed controller composer keeps the idle state on a single line. */
 #view .composer[data-project] {padding:9px 12px;margin:9px var(--pad) calc(17px + env(safe-area-inset-bottom));
-  max-width:var(--column);border:0;gap:0;background:var(--box);border-radius:var(--r-4)}
+  max-width:var(--column);border:0;gap:0;background:var(--box)}
 #view .u-input {display:flex;align-items:center;gap:8px;flex-wrap:nowrap}
 #view .u-input button {flex:none;display:inline-flex;align-items:center;justify-content:center;margin:0;
   height:38px;min-width:38px;padding:5px;gap:7px;background:none;color:var(--soft)}
@@ -1348,7 +1319,7 @@ html.translating body {visibility:hidden}
 .boot-note {position:fixed;inset:auto 0 30% 0;margin:auto;width:fit-content;padding:14px 20px;border-radius:var(--r-2);background:var(--raised);color:#eee;font:16px/1.6 system-ui;z-index:99}
 .boot-note button {margin-left:14px}
 /* Slim bar while the list is folded. Phones keep the drawer. */
-#strip {display:none;overflow-y:auto;flex-direction:column;align-items:center;gap:8px;padding:14px 0;border-right:1px solid var(--edge);background:var(--rail)}
+#strip {display:none;overflow-y:auto;flex-direction:column;align-items:center;gap:8px;padding:14px 0;border-right:1px solid var(--edge)}
 #strip :is(button,a) {flex:none;position:relative;display:grid;place-items:center;width:46px;height:46px;padding:0;border:0;border-radius:var(--r-2);background:none;color:var(--soft)}
 #strip :is(button,a):hover {background:var(--fill-2);color:white}
 #strip button[aria-current=true] {background:var(--wash);color:var(--space)}
@@ -1679,7 +1650,7 @@ header[data-bar~=corner] .tools :is(#decisionCount,#tasksCount,#reportCount):not
 .picture-column .row {gap:4px;flex-wrap:nowrap;justify-content:flex-start}
 .picture-column .row button {flex:1 1 auto;max-width:110px;font-size:var(--t-2);padding:6px 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:34px}
 .picture-cell {position:relative;min-width:0}
-.picture-cell.none {display:grid;place-content:center;color:var(--muted);font-size:var(--t-2);border:1px dashed var(--edge);border-radius:var(--r-2);min-height:120px}
+.picture-cell.none {display:grid;place-content:center;color:var(--muted);font-size:var(--t-2);border:1px dashed var(--edge);min-height:120px}
 .picture-angle {position:absolute;left:8px;top:8px;padding:3px 10px;border-radius:var(--r-1);background:#000a;color:#ffd9b5;font-size:var(--t-2);pointer-events:none}
 .picture-open {display:block;padding:0;border:0;background:var(--well);border-radius:var(--r-2);overflow:hidden;aspect-ratio:var(--shape,1);width:100%;cursor:zoom-in}
 .picture-open img {width:100%;height:100%;object-fit:contain;display:block}
@@ -1867,11 +1838,11 @@ dialog #backgrounds label small {flex-basis:100%}
 
 /* Glass over the picture. The panes are plain, so a moving picture costs nothing more under them. Only what floats over other
    content blurs it. */
-#rail,#strip,body>header {background:var(--sheet);--ground:var(--box);--muted:#d6d7e6;text-shadow:0 1px 3px #000a,var(--aura)}
+#rail,#strip,body>header {background:var(--sheet);--muted:#d6d7e6}
 #rail,#strip {border:0;box-shadow:none}
 /* The top bar: one ground per group. In the list the words of a row share one, and the picture shows around it. */
 body>header nav {height:auto}
-body>header :is(#menu,.brand,nav,#status,.tools) {background:var(--ground);box-shadow:0 0 8px 6px var(--ground);border-radius:var(--r-2)}
+body>header :is(#menu,.brand,nav,#status,.tools) {border-radius:var(--r-2)}
 #rail :is(.side-action,.find,.cap,.rail-head .icon),#list p,#strip button:not([aria-current=true]) {
   background-image:linear-gradient(var(--ground) 0 0);box-shadow:var(--feather);border-radius:var(--r-1)}
 #list :is(.room,.side-action),#hosted :is(.room,.side-action) {margin-block:3px}
@@ -1927,7 +1898,7 @@ header .tools button {transition:filter .15s,transform .12s}
 /* Opened panels: the brief, the dialogs, the small window (floating.css) and the board of the pet (ring.css). They lie over words, so they
    keep their ground and the frost, and take the rim and the light of the jelly. One radius, one head with the title at the left and
    the actions at the right, 20px around, and what can be pressed on them is a small drop or plain text. */
-dialog {border:0;color:var(--ink)}
+dialog {color:var(--ink)}
 dialog,
 #miniPanel,#miniPanel.pinned {background:var(--box) var(--light);backdrop-filter:var(--frost);border:0;border-radius:var(--r-pane);box-shadow:var(--float);text-shadow:var(--aura)}
 dialog:is(#sheet,#decisions)[open],#miniPanel {display:flex;flex-direction:column;padding:0;overflow:hidden}
@@ -2079,7 +2050,7 @@ svg.i.duo path {fill:currentColor;fill-opacity:.17}
       #shelves {--fold-height:40px}
     }
     .art-tile .art-open,.picked-file button {min-width:40px}
-    .conversation .linked-file,.conversation .chat-player .cp-save,.use-row {min-height:40px}
+    .conversation .linked-file,.conversation :is(.cp-save,.chat-player .cp-save),.use-row {min-height:40px}
     :is(#view,#floating) .conversation .words .linked-file:has(.cp-tiny) {margin-block:0}
     /* Leave room below the plot for the enlarged tick labels. */
     .use-time {margin-bottom:2em}
@@ -2099,7 +2070,8 @@ svg.i.duo path {fill:currentColor;fill-opacity:.17}
 #cloud a {text-decoration:underline}
 #cloud small {white-space:normal}
 #cloud ol {display:grid;gap:14px;margin:0;padding-left:20px;line-height:1.5}
-#cloud li>:is(button,small,label) {display:block;margin-top:8px}
+#cloud li>:is(button,small,label,code) {display:block;margin-top:8px}
+#cloud li>code {font-size:15px;overflow-wrap:anywhere}
 #cloud li>label {display:grid}
 #cloud dl {display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 14px;margin:0;font-size:var(--t-2)}
 #cloud dt {color:var(--soft)}

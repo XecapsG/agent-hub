@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import ground
 from hub import load, resources, targets
 from hub.store import Store
 from hub.targets import Target
@@ -30,6 +31,14 @@ class LoadTests(unittest.TestCase):
         self.store = Store(self.root/"test.sqlite3")
         self.enterContext(patch("hub.helpers.folder", return_value=None))
         self.enterContext(targets.TARGETS.attached(self.store, self.root))
+
+    def test_moved_session(self):
+        folder = self.root/".claude/projects/-srv-lab"
+        folder.mkdir(parents=True)
+        (folder/"sample.jsonl").touch()
+        moved = folder.rename(self.root/"archive")
+        ground.link(folder, moved)
+        self.assertIsNone(load.written(self.root, "/srv/lab", "sample"))
 
     def test_preexisting_cpu_runaway_is_flagged_after_restart(self):
         home, proc = self.root/"home", self.root/"proc"

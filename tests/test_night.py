@@ -211,6 +211,25 @@ class Night(unittest.TestCase):
 
 
 class Workers(unittest.TestCase):
+    def test_long_poll_runs_once_after_sleep(self):
+        sampler = dashboard.Sampler(None, {})
+        calls, waits = [], []
+        with patch("hub.machine.up", return_value=100) as boot:
+            def sample():
+                calls.append(boot.return_value)
+                if len(calls) == 2:
+                    sampler.stop.set()
+
+            def wait(seconds):
+                waits.append(seconds)
+                boot.return_value += 8*3600+seconds
+                return sampler.stop.is_set()
+
+            sampler.stop.wait = wait
+            sampler.loop(sample, 300)
+        self.assertLessEqual(calls[1]-calls[0]-8*3600, 60)
+        self.assertEqual(len(waits), 1)
+
     def test_outage_logs_once_and_rearms(self):
         sampler = dashboard.Sampler(None, {})
         calls = []

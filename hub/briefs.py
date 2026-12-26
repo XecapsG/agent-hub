@@ -13,13 +13,14 @@ import time
 from . import asks, contexts, engines, health, overview, reports, repos, shifts, todos, usage
 from .config import english
 from .deliveries import fingerprint
+from .extras import extra
 from .names import room
 from .store import Problem, dump, require
 from .targets import HUB, TARGETS, workspace, workspaces
 from .words import many
 
 # Characters in a line, and lines in a section. The whole text stays within what one reader takes in at once.
-GOAL, LINE, ONWARD = room(160), room(120), room(240)
+GOAL, LINE, ONWARD = 160, 120, 240
 LISTS = {"state": (6, LINE), "next": (7, LINE), "decided": (12, LINE), "holds": (10, LINE), "onward": (16, ONWARD)}
 NAMES = {"goal": "Goal", "state": "Where things stand", "next": "Next steps", "decided": "What the owner decided",
          "holds": "Do not touch, and risks", "onward": "For whoever takes over"}
@@ -75,15 +76,16 @@ def versions(store, space):
 def write(store, actor, space, given):
     """Save a new version. A section that is not given keeps its text, so an update names only what changed."""
     workspace(space)
+    language = extra(space).language
     old = latest(store, space)
     new = {k: old[k] for k in NAMES} if old else {"goal": "", **{name: [] for name in LISTS}}
     if given.get("goal") is not None:
-        new["goal"] = line(given["goal"], GOAL, NAMES["goal"])
+        new["goal"] = line(given["goal"], room(GOAL, language), NAMES["goal"])
     for name, (most, limit) in LISTS.items():
         if given.get(name) is None:
             continue
         # One empty value clears the section.
-        rows = [row for value in given[name] if (row := line(value, limit, NAMES[name]))]
+        rows = [row for value in given[name] if (row := line(value, room(limit, language), NAMES[name]))]
         require(len(rows) <= most, f"“{NAMES[name]}”: at most {most} entries.")
         new[name] = [dated(row) for row in rows] if name == "decided" else rows
     require(new["goal"] and new["state"] and new["next"], "The first brief needs at least a goal, the current state and the next steps.")
@@ -121,11 +123,11 @@ def answers(store, space):
     for r in rows:
         choice = asks.chosen(r)
         answers.append({"seat": r["seat"], "question": r["question"], "at": r["decided"], "choice": choice,
-                        "words": r["words"], "said": r["said"], "answer": ". ".join(filter(None, (choice, r["words"])))})
+                        "words": r["words"], "said": r["said"], "answer": ". ".join(filter(None, (asks.chosen(r, terminal=True), r["words"])))})
     return answers
 
 
-def vcs(store, cfg, space):
+def vcs(store, space):
     """The collector's last reading. No git command runs here."""
     at, snap = store.cache("overview")
     name = TARGETS[space].folder.name
@@ -160,6 +162,7 @@ def session(store, space, now):
     if duty["holder"] == "codex":
         return {"model": "Codex, standing in", "effort": duty["effort"], "began": duty["began"], "used": None, "size": None, "busy": None, "at": None,
                 "fresh": None, "health": None}
+    live = health.session_context(live, now, live.get("busy"))
     model, effort = engines.applied(store, space)
     return {"model": engines.MODELS.get(model, model), "effort": effort,
             **{k: live.get(k) for k in ("used", "size", "busy", "at", "fresh")}, "health": wear(store, space, now)}
@@ -216,7 +219,7 @@ def view(store, cfg, space, now=None, *, running=0):
     return {"space": space, "title": TARGETS[space].title, "at": now, "brief": brief, "versions": versions(store, space),
             "lines": lines, "since": news, "behind": behind(brief, news, now), "questions": part(questions, store, cfg, space), "answers": answers(store, space)[:SHOWN],
             "work": busy, "reports": told,
-            "quota": part(usage.quota, store, now), "git": part(vcs, store, cfg, space), "session": part(session, store, space, now)}
+            "quota": part(usage.quota, store, now), "git": part(vcs, store, space), "session": part(session, store, space, now)}
 
 
 # One Markdown file for a successor.
@@ -229,7 +232,7 @@ OPENING = """> For whoever takes over this workspace, person or model. The Hub p
 
 
 def clock(at):
-    return time.strftime("%Y-%m-%d %H:%M", time.localtime(at)) if at else "at an unknown time"
+    return time.strftime("%Y-%m-%d %H:%M%z", time.localtime(at)) if at else "at an unknown time"
 
 
 def ago(at, now):
@@ -323,14 +326,17 @@ def markdown(data):
     def chat(s):
         if "began" in s:
             return [f"- Codex is standing in, since {when(s['began'])}" if s["began"] else "- The owner has asked Codex to stand in. It has not begun yet"]
-        used = f"context {s['used']:,} / {s['size']:,}" if s["used"] and s["size"] else "context unknown"
+        used = f"context {s['used']:,} / {s['size']:,}" if s["used"] is not None and s["size"] else "context unknown"
         rows = [f"- {s['model']}, reasoning effort {s['effort']}, {used}, "+(f"last active {since(s['at'])}" if s["at"] else "no recorded activity")]
         worn = s["health"] or {}
         least = "at least " if worn.get("since") else ""
-        rows += [f"- Time worked: {least}{worn['worked']/HOUR:.1f} hours"] if worn.get("worked") is not None else ["- Time worked: unknown"]
+        worked = worn.get("worked")
+        duration = "unknown" if worked is None else least+(
+            f"{(worked+30)//60} min" if worked < 5400 else f"{worked/HOUR:.1f} hours")
+        rows.append(f"- Time worked: {duration}")
         return rows+([f"- Compactions: {least}{worn['compactions']}"] if worn.get("compactions") is not None else ["- Compactions: unknown"])
     given("Waiting for the owner’s answer", data["questions"], waiting)
-    given("The owner’s latest answers", data["answers"], lambda rows: [f"- {when(a['at'])}  {a['question']}  Answer: {english(' '.join(a['answer'].split()))}" for a in rows])
+    given("The owner’s latest answers", data["answers"], lambda rows: [f"- {when(a['at'])}  {a['question']}  Answer: {' '.join(a['answer'].split())}" for a in rows])
     given("Tasks", data["work"], tasks)
     given("Latest reports", data["reports"], lambda rows: [f"- {when(r['at'])}  {r['title']}" for r in rows])
     given("Version", data["git"], version)

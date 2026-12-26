@@ -42,9 +42,10 @@ function prompts(q){
   const cents=n=>n>0&&n<.0001?tr`less than $0.0001`:"$"+n.toFixed(4);
   return `<section class="prompt-use"><div class="section-head"><h2>${tr`Between Chinese and English`}</h2><small>${tr`Counted since ${when(q.since)}`}</small></div>
     <article class="card quota" data-tone="ok"><div class="row"><b>${exact(q.day.tokens)}</b><span>${tr`tokens in the last 24 hours`}</span><span class="push">${tr`about ${cents(q.day.dollars)}, last 7 days about ${cents(q.week.dollars)}`}</span></div>
-    ${table([tr`What`,tr`Times, last 24 hours`,tr`Tokens, last 24 hours`,tr`Last 7 days`,tr`All`],[...q.speech?[[tr`Speech to text`,"—","0","0","0"]]:[],...kinds],"")}
-    <small>${q.speech?tr`Speech becomes text on this server's own graphics card and uses no tokens. `:""}${tr`Each prompt carries about 700 tokens of instructions, which DeepSeek mostly reads from its cache at a much lower price. `}${q.all.claude?tr`Claude used ${exact(q.all.claude)} ${many(exact(q.all.claude),"token","tokens")} at no extra cost under your subscription.`:""}</small></article></section>`;
+    ${table([tr`What`,tr`Times, last 24 hours`,tr`Tokens, last 24 hours`,tr`Last 7 days`,tr`All`],kinds,"")}
+    <small>${tr`Each prompt carries about 700 tokens of instructions, which DeepSeek mostly reads from its cache at a much lower price. `}${q.all.claude?tr`Claude used ${exact(q.all.claude)} ${many(exact(q.all.claude),"token","tokens")} at no extra cost under your subscription.`:""}</small></article></section>`;
 }
+const quotaLeft=used=>Number(roundPercent(100-used,1));
 function readings(data){
   const html=[],hidden=key=>data.hide?.includes(key==="grok-xai"?"grok":key);
   if(!data.limits["grok-xai"]&&!hidden("grok"))html.push('<article class="card quota" data-tone="old"><div class="row"><h3>'+esc(say(data.accounts["grok-xai"]))+'</h3></div><div class="row"><b>—</b></div><small>'+tr`No reading yet`+"</small><small>"+GROK+"</small>"+GROK_BUTTON+"</article>");
@@ -61,7 +62,7 @@ function readings(data){
       const name=say(data.accounts[key]||key);
       const estimated=Object.entries(w.estimated||{}).sort((a,b)=>b[1]-a[1]);
       const approx=estimated.length?"<details><summary>"+tr`Estimated quota used by project`+"</summary><small>"+tr`Since ${when(w.baseAt)} the account has used ${(w.used-w.baseUsed).toFixed(2)} more percentage points. They are shared out by the tokens of each project in that time. Differences between models, other devices and a change of account are not counted.`+"</small>"+estimated.map(([k,v])=>"<p>"+tr`${esc(k)} about ${v>0&&v<.01?tr`under 0.01`:v.toFixed(2)} percentage ${many(v>0&&v<.01?tr`under 0.01`:v.toFixed(2),"point","points")}`+"</p>").join("")+"</details>":"";
-      html.push('<article class="card quota" data-tone="'+tone+'" '+holds(w)+'><div class="row"><h3>'+esc(name)+'</h3><span class="meta">'+esc(say(w.label))+'</span></div><div class="row"><b>'+Number(roundPercent(100-w.used,1))+"%</b><span>"+tr`left`+old()+'</span><span class="push">'+tr`${w.used}% used`+'</span></div><progress aria-label="'+tr`Quota left`+'" max="100" value="'+(100-w.used)+'"></progress><small>'+(w.reset?"<span class=\"current\">"+tr`resets in ${span(w.reset-data.now)}`+" · "+when(w.reset)+"</span><span class=\"stale\">"+tr`resets ${when(w.reset)}`+"</span>":tr`reset time unknown`)+"</small>"+pace(w,data.now,account)+(account.manual?("<small>"+tr`Entered by hand. The program cannot read it`+"</small>"):"")+source(w.observedAt??account.at)+(key==="grok-xai"?'<small>'+GROK+'</small>'+(account.manual||stale?GROK_BUTTON:""):"")+approx+"</article>");
+      html.push('<article class="card quota" data-tone="'+tone+'" '+holds(w)+'><div class="row"><h3>'+esc(name)+'</h3><span class="meta">'+esc(say(w.label))+'</span></div><div class="row"><b>'+quotaLeft(w.used)+"%</b><span>"+tr`left`+old()+'</span><span class="push">'+tr`${w.used}% used`+'</span></div><progress aria-label="'+tr`Quota left`+'" max="100" value="'+(100-w.used)+'"></progress><small>'+(w.reset?"<span class=\"current\">"+tr`resets in ${span(w.reset-data.now)}`+" · "+when(w.reset)+"</span><span class=\"stale\">"+tr`resets ${when(w.reset)}`+"</span>":tr`reset time unknown`)+"</small>"+pace(w,data.now,account)+(account.manual?("<small>"+tr`Entered by hand. The program cannot read it`+"</small>"):"")+source(w.observedAt??account.at)+(key==="grok-xai"?'<small>'+GROK+'</small>'+(account.manual||stale?GROK_BUTTON:""):"")+approx+"</article>");
     }
   }
   const b=data.balance;
@@ -82,7 +83,9 @@ function grokForm(refresh){
   dialog.onclose=()=>dialog.remove();
   form.querySelector("button").onclick=()=>dialog.close();
   const {left}=form.elements;
-  left.oninput=()=>{form.querySelector("output").textContent=left.value&&left.validity.valid?tr`After saving, the top bar shows Grok ${roundPercent(Number(left.value))}%`:"";};
+  // The saved reading has two decimals of use, then the card and bar round in turn.
+  const preview=()=>roundPercent(quotaLeft(Number(roundPercent(100-Number(left.value),2))));
+  left.oninput=()=>{form.querySelector("output").textContent=left.value&&left.validity.valid?tr`After saving, the top bar shows Grok ${preview()}%`:"";};
   form.onsubmit=async e=>{
     e.preventDefault();
     const button=form.querySelector(".primary");
@@ -308,7 +311,7 @@ function origin(data){
 export function usagePage(data,refresh){
   const root=document.createElement("div");
   root.className="usage-page";
-  const context='<section><div class="section-head"><h2>'+tr`How much the server’s controller can read at once`+'</h2><a href="#rules/context">'+tr`See details ↗`+'</a></div><div class="usage-context" data-context="host">'+tr`Waiting for an update`+"</div><small>"+tr`In tokens. This is how much was read last time. How much quota is left stands at the top.`+"</small></section>";
+  const context='<section><div class="section-head"><h2>'+tr`How much the host controller can read at once`+'</h2><a href="#rules/context">'+tr`See details ↗`+'</a></div><div class="usage-context" data-context="host">'+tr`Waiting for an update`+"</div><small>"+tr`In tokens. This is how much was read last time. How much quota is left stands at the top.`+"</small></section>";
   requestAnimationFrame(paintSessions);
   if(!data.at){
     root.innerHTML=context+empty(tr`Taking the first usage reading. This updates by itself soon.`);

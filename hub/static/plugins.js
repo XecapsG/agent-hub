@@ -24,7 +24,7 @@ export function pluginsPanel(settle,again){
   const row=(part,on,name,about)=>`<label><input type="checkbox" data-part="${part}" ${on?"checked":""}>${name}<small>${about}</small></label>`;
   function draw({plugins}){
     list.innerHTML=plugins.map(p=>`<div class="pg-one" data-plugin="${esc(p.id)}">${row("all",p.parts.prompts||p.parts.shown,`<b>${esc(say(p.name))}</b>`,esc(say(p.about)))}
-      <div class="pg-parts">${row("prompts",p.parts.prompts,tr`I speak Chinese, the AIs get English`,tr`What you say or type in Chinese is put into English before it goes out, and your own words stay with the message. A switch beside each field turns it off in this browser.`)}
+      <div class="pg-parts">${row("prompts",p.parts.prompts,tr`I speak Chinese, the AIs get English`,tr`What you type in Chinese is put into English before it goes out, and your own words stay with the message. A switch beside each field turns it off in this browser.`)}
       ${row("shown",p.parts.shown,tr`The AIs write English, I read Chinese`,tr`Answers, questions, tasks and reports are shown in Chinese. One click shows the original.`)}</div>
       <ul>${facts(p).map(line=>`<li>${line}</li>`).join("")}</ul></div>`).join("");
     for(const p of plugins){

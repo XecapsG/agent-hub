@@ -19,11 +19,6 @@ import ground
 TOOL = str(Path(__file__).resolve().parents[1]/"bin/heavy")
 
 
-def threads_of(part):
-    """This part of the threads: 4 is a quarter, 2 is half."""
-    return int(subprocess.run(["nproc"], capture_output=True, text=True).stdout)//part
-
-
 @unittest.skipIf(machine.WINDOWS, ground.LINUX_ONLY)
 class HeavyTests(unittest.TestCase):
     def setUp(self):
@@ -165,7 +160,11 @@ class HeavyTests(unittest.TestCase):
 
     def machine(self, busy=0, low=0, disk=0, free=90):
         """An invented computer: so many cores at normal work, at low priority and waiting for the disk, and GB of free memory."""
-        proc, threads = self.memory/"proc", threads_of(1)
+        proc, threads = self.memory/"proc", 8
+        # Keep quarters exact even when the test runs on one CPU.
+        nproc = self.memory/"nproc"
+        nproc.write_text(f"#!/bin/sh\necho {threads}\n")
+        nproc.chmod(0o700)
         proc.mkdir(exist_ok=True)
         (proc/"meminfo").write_text(f"MemTotal: 1 kB\nMemAvailable: {free*2**20} kB\n")
         shares, ticks, stop = [busy, low, 0, threads-busy-low-disk, disk, 0, 0, 0, 0, 0], [1000]*10, threading.Event()
@@ -183,7 +182,8 @@ class HeavyTests(unittest.TestCase):
         self.addCleanup(stop.set)
         while not (proc/"stat").exists():
             time.sleep(.005)
-        return {**self.env, "HEAVY_PROC": str(proc), "HEAVY_BUSY": str(threads*3//4), "HEAVY_SPARE": "24"}, threads
+        return {**self.env, "PATH": str(self.memory)+os.pathsep+self.env["PATH"],
+                "HEAVY_PROC": str(proc), "HEAVY_BUSY": str(threads*3//4), "HEAVY_SPARE": "24"}, threads
 
     def most(self, env, want):
         """How many of six jobs run at once."""
@@ -206,13 +206,13 @@ class HeavyTests(unittest.TestCase):
         return int(re.search(r"jobs running: (\d+)", said)[1]), said
 
     def test_a_busy_disk_does_not_count_as_a_busy_machine(self):
-        env, threads = self.machine(busy=threads_of(4), disk=threads_of(2))
+        env, threads = self.machine(busy=2, disk=4)
         found, said = self.most(env, 4)
         self.assertEqual(found, 4)
-        self.assertIn(f"busy cores: {threads_of(4)}.0, free memory: 90 GB, threads: {threads}", said)
+        self.assertIn(f"busy cores: 2.0, free memory: 90 GB, threads: {threads}", said)
 
     def test_work_at_low_priority_counts(self):
-        env, _ = self.machine(busy=threads_of(4), low=threads_of(2))
+        env, _ = self.machine(busy=2, low=4)
         self.assertEqual(self.most(env, 2)[0], 2)
 
     def test_no_extra_job_without_enough_memory(self):
@@ -272,7 +272,8 @@ class HeavyTests(unittest.TestCase):
 
     def test_jobs_above_the_fixed_number_start_one_by_one(self):
         env, log = {**self.env, "HEAVY_BUSY": "100000", "HEAVY_PAUSE": "700"}, Path(self.env["HEAVY_DIR"]+".log")
-        jobs = [subprocess.Popen([TOOL, "sh", "-c", f"date +%s%N >> {log}; sleep 3"], env=env, stderr=subprocess.DEVNULL)
+        # Nobody ends before all have begun, else two free slots would let the last two start together.
+        jobs = [subprocess.Popen([TOOL, "sh", "-c", f"date +%s%N >> {log}; while [ $(wc -l < {log}) -lt 4 ]; do sleep .05; done"], env=env, stderr=subprocess.DEVNULL)
                 for _ in range(4)]
         self.assertEqual([j.wait(30) for j in jobs], [0]*4)
         times = sorted(int(t)/1e9 for t in log.read_text().split())
@@ -334,11 +335,16 @@ class HeavyTests(unittest.TestCase):
     def test_leftovers_go_but_a_folder_in_use_stays(self):
         (self.memory/"heavy.aaaaaa").mkdir()
         (self.memory/"heavy.aaaaaa/file").write_text("x")
-        job = subprocess.Popen([TOOL, "sleep", "2"], env=self.env)
+        gate, (job,) = self.hold(self.env, 1)
         self.running(1, self.env)
+        end = time.monotonic()+20
+        while (self.memory/"heavy.aaaaaa").exists() and time.monotonic() < end:
+            time.sleep(.02)
+        self.assertFalse((self.memory/"heavy.aaaaaa").exists())
         mine, = self.folders(1)
         subprocess.run([TOOL, "true"], env=self.env, check=True)
         self.assertTrue(mine.is_dir())
+        gate.touch()
         self.assertEqual(job.wait(20), 0)
         self.folders(0)
 

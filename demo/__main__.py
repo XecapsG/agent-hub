@@ -25,8 +25,7 @@ def arguments(argv):
     parser.add_argument("--freeze", action="store_true", help="The clock on the page stands still. Answers still arrive")
     parser.add_argument("--speed", type=float, default=1, help="2: answers and events come twice as fast")
     parser.add_argument("--lang", choices=("zh", "en"), default="en", help="Language of the story and of the page. zh: Chinese")
-    parser.add_argument("--export", metavar="FOLDER", help="Do not start a server. Write the demo in both languages as plain files that any place for web pages can "
-                        "hand out, and end")
+    parser.add_argument("--export", metavar="FOLDER", help="Write both languages as static files in a new or empty folder. No server starts")
     parser.add_argument("--figures", action="store_true", help="With --export: take the characters of this server along. Never for a public place, see "
                         "LICENSE-PICTURES.md")
     args = parser.parse_args(argv)

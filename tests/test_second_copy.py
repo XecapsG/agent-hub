@@ -116,6 +116,13 @@ class Disk(unittest.TestCase):
         with patch.object(Path, "is_mount", return_value=True), patch.object(self.copy, "drives", side_effect=parts):
             self.assertFalse(self.copy.mounted(self.root, self.disk))
 
+    def test_copy_needs_a_mount_other_than_root(self):
+        for mounted in (True, False):
+            with (self.subTest(mounted=mounted),
+                  patch.object(self.copy, "drives", side_effect=[{"backup"}, {"home"}, {"home"}]),
+                  patch.object(Path, "is_mount", autospec=True, side_effect=lambda p: p == Path("/") or mounted and p == self.disk)):
+                self.assertEqual(self.copy.mounted(self.root, self.disk), mounted)
+
     def test_shared_parent(self):
         mount = self.disk/"shared"
         mount.mkdir()
@@ -124,6 +131,12 @@ class Disk(unittest.TestCase):
         folder.mkdir(mode=0o700)
         with self.assertRaisesRegex(self.copy.Stop, "private"):
             self.copy.destination(self.root, folder, lambda *_: True)
+
+    def test_old_install_reads_the_destination_from_the_copy_command(self):
+        unit = self.root/"config/systemd/studio-copy.service"
+        unit.parent.mkdir()
+        unit.write_text("[Service]\nExecStart=/usr/bin/python3 -m ops.second_copy /srv/copy\n")
+        self.assertEqual(self.copy.configured(self.root, {"slug": "studio"}), "/srv/copy")
 
     def test_off_despite_old_status(self):
         from hub import config
@@ -167,9 +180,21 @@ class Disk(unittest.TestCase):
             self.assertFalse(folder.exists())
             path.write_text('{"slug":"studio"}')
             ask.return_value = True
+            # The settings fit, but the first unit does not. A rerun must still work.
+            sync = os.fsync
+            def full(fd):
+                if Path(f"/proc/self/fd/{fd}").resolve().parent == self.units:
+                    raise OSError("disk full")
+                sync(fd)
+            with patch.object(os, "fsync", full), self.assertRaises(OSError):
+                setup.copy_setup()
+            self.assertFalse((self.units/"studio-copy.service").exists())
+            run.assert_not_called()
             setup.copy_setup()
             self.assertEqual(setup.given()["copy_folder"], str(folder))
             self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
+            with self.assertRaises(FileExistsError):
+                setup.write(self.units/"studio-copy.service", "another setup", exclusive=True)
             self.assertIn(str(folder), (self.units/"studio-copy.service").read_text())
             self.assertIn("Persistent=true", (self.units/"studio-copy.timer").read_text())
             run.assert_any_call("enable", "--now", "studio-copy.timer")
@@ -177,6 +202,10 @@ class Disk(unittest.TestCase):
             with patch("time.time", return_value=int((self.disk/self.today.isoformat()/"manifest.json").stat().st_mtime)+7200):
                 setup.copy_check(setup.given())
             self.assertIn("2 h", str(say.call_args_list))
+            self.assertNotIn("Check the disk", say.call_args.args[0])
+            with patch.object(health, "copy_status", return_value={"error": "disk"}):
+                setup.copy_check(setup.given())
+                self.assertIn("Check the disk", say.call_args.args[0])
             with patch.object(setup.config, "spoken", "zh"):
                 setup.copy_check(setup.given())
                 self.assertTrue(any(ord(c) > 127 for c in say.call_args.args[0]))
@@ -514,6 +543,10 @@ class Disk(unittest.TestCase):
         self.assertEqual(speech["Restart"], "on-failure")
         self.assertEqual(command, [speech["WorkingDirectory"]+"/.work/speech/venv/bin/python", "-I", "-B", "controller/speech_engine.py"])
         self.assertTrue((ROOT/command[-1]).is_file())
+        # The recognizer must bind the same installation socket as its client.
+        engine = (ROOT/command[-1]).read_text()
+        self.assertIn("from controller.speech import PROMPT, SOCKET", engine)
+        self.assertNotRegex(engine, r"(?m)^SOCKET *=")
 
     def test_damaged_previous_file(self):
         prior = self.run_day()/"data/uploads/file"

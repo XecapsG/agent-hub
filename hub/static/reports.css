@@ -93,6 +93,7 @@
 
 /* Decisions: hub/static/asks.js */
 .reports-page .dc-native {display:flex;width:100%;justify-content:flex-start;margin:6px 0;min-height:42px;color:var(--gold)}
+.dc-refresh:not(:empty) {margin:6px 4px;font-size:var(--t-2);color:var(--soft)}
 .dc-open>.empty {font-size:var(--t-4);margin:26px 4px}
 :is(.dc-card>p,.dc-runs)>.ta-how {margin-left:0}
 .reports-page .dc-card>p {margin-top:8px}

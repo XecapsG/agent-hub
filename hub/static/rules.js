@@ -1,6 +1,6 @@
 import {serverNow} from "./clock.js";
 import {formats,many,number,roundPercent,say,tr} from "./lang.js";
-import {age,api,esc,opt,when,notice} from "./ui.js";
+import {searchFor,age,api,esc,opt,when,notice} from "./ui.js";
 import * as drafts from "./drafts.js";
 import {providers,targets} from "./targets.js";
 import {alsoCalled,other,toRead} from "./shown.js";
@@ -17,7 +17,7 @@ export function controllerStatus(id){
   if(!snapshot)return {state:"unknown"};
   const {checked,state,turnStartedAt}=snapshot;
   const age=serverNow()-checked;
-  return {state:age>=-30000 && age<600000?state:"unknown",started:seconds(turnStartedAt)};
+  return {state:age>=-30000 && age<600000?state:"unknown",started:seconds(turnStartedAt),answerId:snapshot.answerId};
 }
 // The server names the controller's provider. Until it answers, use the configured seat.
 const makers=Object.fromEntries(providers.map(p=>[p.maker,p.name]));
@@ -34,14 +34,14 @@ export function linkFor(id){
   const word={idle:tr`Idle`,busy:tr`Busy`,offline:tr`Offline`,unknown:tr`Status unknown`}[link];
   return {link,word,there:["idle","busy"].includes(link),text:word+(at===null?"":" · "+age(at)+(link==="offline"?tr` still there`:""))};
 }
-const STATUS=["state","agent","link","turnStartedAt","newSince","binding"];
+const STATUS=["answerId","state","agent","link","turnStartedAt","newSince","binding"];
 export function observeSession(id,data){
   const prev=sessions.get(id),prevLink=linkFor(id)?.link,now=serverNow();
   const fresh=prev && now-prev.checked>=-30000 && now-prev.checked<600000;
   let snapshot={...prev};
   if(data.binding && snapshot.binding && data.binding!==snapshot.binding)snapshot={};
   if(data.state==="offline")delete snapshot.contextStats;
-  for(const key of ["agent","binding","createdAt","turnStartedAt","state","contextStats","link","linkAt","newSince","duty"]){
+  for(const key of ["answerId","agent","binding","createdAt","turnStartedAt","state","contextStats","link","linkAt","newSince","duty"]){
     if(Object.hasOwn(data,key))snapshot[key]=data[key];
   }
   if(data.state==="idle" || data.state==="offline")snapshot.turnStartedAt=null;
@@ -201,7 +201,7 @@ function formProfile(form,item,profiles){
     return {...profile,model:script?"":model.value.trim(),stop:stop.value.trim()};
   }};
 }
-function studioReference(root,data,reload){
+function studioReference(root,data,edit){
   const area=root.querySelector(".routing");
   if(!data.profiles){area.hidden=true;return;}
   area.innerHTML=`<div class="section-head"><h2>${tr`Assignment settings`}</h2><a href="#accounts">${tr`See AI accounts ↗`}</a></div>
@@ -212,7 +212,7 @@ function studioReference(root,data,reload){
     const btn=document.createElement("button");
     btn.textContent=title+" · "+(mode==="Checked by script"?tr`script`:efforts[effort]||say(effort));
     btn.onclick=()=>edit({title,body,category:tr`Assignment`,status:"On trial",source:tr`Server Hub`+" · "+tr`assignment template`,
-      profile:{scope:"All projects",mode,effort,context,provider:"Controller’s choice"}},reload,data.profiles);
+      profile:{scope:"All projects",mode,effort,context,provider:"Controller’s choice"}});
     area.querySelector(".toolbar").append(btn);
   }
   for(const studio of data.studios||[]){
@@ -226,14 +226,14 @@ function studioReference(root,data,reload){
       details.open=rule.id==="tiers";
       details.innerHTML=("<summary>"+toRead(rule.title,studio.key)+"</summary><small>"+esc(say(rule.scope))+" · "+esc(say(rule.status))+" · "+esc(rule.date)+"</small><p>"+toRead(rule.body,studio.key)+'</p><button type="button">'+tr`Start a rule from this`+"</button>");
       details.querySelector("button").onclick=()=>edit({category:tr`Assignment`,title:rule.title,body:rule.body,status:"To be confirmed",
-        source:studio.name+" · "+rule.id+" · "+rule.date,profile:{scope:studio.name}},reload,data.profiles);
+        source:studio.name+" · "+rule.id+" · "+rule.date,profile:{scope:studio.name}});
       card.append(details);
     }
     area.querySelector(".studio-rules").append(card);
   }
 }
 
-function edit(item,reload,profiles){
+function editor(item,reload,profiles,toast,root){
   const dialog=document.createElement("dialog");
   dialog.className="rule-editor";
   dialog.innerHTML=`<form class="stack">
@@ -263,7 +263,15 @@ function edit(item,reload,profiles){
   if(kept.found)form.querySelector("[role=status]").textContent=version&&Number(version.value)!==item.version?
     tr`What you had not saved is back. The rule has a newer version since then, so compare before you save. “Cancel” throws your words away.`:tr`What you had not saved is back. “Cancel” throws it away.`;
   dialog.onclose=()=>dialog.remove();
-  form.querySelector("button").onclick=()=>{kept.sent();dialog.close();};
+  form.querySelector("button").onclick=()=>{
+    const before=drafts.read(place);
+    kept.sent();dialog.close();
+    if(before)toast?.(tr`Discarded.`,()=>{
+      if(drafts.read(place))return;
+      drafts.write(place,before);
+      if(root.isConnected)editor(item,reload,profiles,toast,root);
+    });
+  };
   form.onsubmit=async e=>{
     e.preventDefault();
     const submit=form.querySelector(".primary");
@@ -288,7 +296,8 @@ function edit(item,reload,profiles){
 }
 
 const sourceLabel=source=>source;
-export function rulesPage(data,reload){
+export function rulesPage(data,reload,toast){
+  const edit=item=>editor(item,reload,data.profiles,toast,root);
   const root=document.createElement("div");
   root.className="rules-page";
   root.innerHTML=`<section><div class="section-head"><p>${tr`Working agreements shared by all projects. Exceptions and special requirements stay in the workbench of each project.`}</p><button class="primary">${tr`+ New rule`}</button></div>
@@ -308,14 +317,14 @@ export function rulesPage(data,reload){
     <p class="meta">${tr`When a chat gets too long, the AI compacts older content into a summary. This only shows what was seen while the Hub was connected, up to 128 in the last 32 days. Some may be missing.`}</p>
   </section>`;
   const search=root.querySelector('input[type=search]'),filter=root.querySelector('select');
-  studioReference(root,data,reload);
+  studioReference(root,data,edit);
   const list=root.querySelector(".rule-list");
   function draw(){
     list.replaceChildren();
-    const query=search.value.toLowerCase().trim();
+    const matches=searchFor(search.value);
     for(const item of data.items){
       if(filter.selectedIndex?item.status!==filter.value:item.status==="Archived")continue;
-      if(![item.title,item.category,item.source,sourceLabel(item.source),item.body,alsoCalled(item.title,"host"),alsoCalled(item.body,"host"),...Object.values(item.profile||{}),efforts[item.profile?.effort]].join(" ").toLowerCase().includes(query))continue;
+      if(!matches([item.title,item.category,item.source,sourceLabel(item.source),item.body,alsoCalled(item.title,"host"),alsoCalled(item.body,"host"),...Object.values(item.profile||{}),efforts[item.profile?.effort]]))continue;
       const card=document.createElement("article");
       card.className="card rule-entry";
       const own={item:"rule/"+item.id},title=toRead(item.title,"host",own),body=toRead(item.body,"host",own);
@@ -326,7 +335,7 @@ export function rulesPage(data,reload){
         <div><button>${tr`Earlier versions`}</button> <button>${tr`Edit`}</button></div></div>
         <div class="rule-history" hidden></div>`;
       const [history,revise]=card.querySelectorAll("button:not(.other)");
-      revise.onclick=()=>edit(item,reload,data.profiles);
+      revise.onclick=()=>edit(item);
       history.onclick=async()=>{
         const block=card.querySelector(".rule-history");
         if(!block.hidden){block.hidden=true;history.textContent=tr`Earlier versions`;return;}
@@ -343,7 +352,7 @@ export function rulesPage(data,reload){
   }
   search.oninput=draw;
   filter.onchange=draw;
-  root.querySelector(".primary").onclick=()=>edit(null,reload,data.profiles);
+  root.querySelector(".primary").onclick=()=>edit(null);
   draw();
   requestAnimationFrame(paintSessions);
   return root;

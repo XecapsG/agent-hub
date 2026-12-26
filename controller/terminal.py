@@ -17,7 +17,7 @@ import time
 from hub import contexts, machine, shifts
 from hub.names import BRAND, SEAT
 from hub.targets import TARGETS
-from . import accounts, handover, hook, media, seat
+from . import accounts, hook, media, seat
 from .desk import CLAUDE, DENIED, Desk
 from .hook import EVENTS, HELPERS, MARK, MARKS, NOTE
 
@@ -167,7 +167,7 @@ class Terminal(Desk):
         path = seat.INBOX/f"{self.target}-shift-{number}.md"
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         path.touch(mode=0o600)
-        path.write_text(handover.returning(self.store, self.target, self.owed), errors="replace")
+        path.write_text(self.return_note(self.owed), errors="replace")
         self.noted = number, None, False, None
         self.settle()
         if not self.write(f"you are on duty in this chat again. Read {path} first, all of it."

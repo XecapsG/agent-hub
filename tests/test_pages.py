@@ -849,6 +849,21 @@ const {observeSession,controllerStatus,linkFor,agentFor}=await import("./rules.j
 const now=env.now()/1000;
 ''' + script)
 
+    def test_rule_search_by_model_and_title(self):
+        out = self.sessions("""
+const {rulesPage}=await import("./rules.js");
+const item={id:7,title:"Release check",body:"Tests",category:"Review",source:"Owner",
+  profile:{model:"Model-2",effort:"high"},updated:now};
+const root=rulesPage({items:[item],studios:[]},()=>{});
+const search=root.querySelector("input");
+console.log(JSON.stringify(["model-2","\uff2d\uff2f\uff24\uff25\uff2c-2 release","release absent"].map(q=>{
+  search.value=q;
+  search.oninput();
+  return root.querySelectorAll(".rule-entry").length;
+})));
+""")
+        self.assertEqual(out, [1,1,0])
+
     def test_agent_link_tolerates_only_small_clock_skew(self):
         self.assertEqual(self.sessions('''
 console.log(JSON.stringify([-601,-600,30,31].map(offset=>{
@@ -1604,6 +1619,18 @@ env.setFetch(async (url,opts)=>{
 edit("First");
 ''' + script)
 
+    def test_plan_search_across_title_and_tag(self):
+        out = self.plan("""
+const match={...p,status:(await import("./ui.js")).statuses[0],tags:["Blue-green"]};
+data.plans.push(match,{...match,id:8,title:"Two"},{...match,id:9,title:"One more",tags:[]});
+const search=$("#plan-search");
+search.value="green \uff2f\uff2e\uff25";
+search.oninput({target:search});
+const results=$("#plan-results");
+console.log(JSON.stringify([results.textContent.includes("One"),[...results.querySelectorAll("[data-plan]")].map(el=>el.dataset.plan)]));
+""", create=True)
+        self.assertEqual(out, [True, ["7"]])
+
     def test_plan_create_clears_restored_copy_after_return(self):
         out = self.plan('''
 const sent=submit();
@@ -1749,6 +1776,15 @@ const $=s=>root.querySelector(s), open=id=>root.onclick({target:$(`[data-id="${i
 const pane=$(".fl-view");
 ''' + script)
 
+    def test_broken_settings_lead_to_host(self):
+        out = self.files('''
+env.setFetch(async()=>env.json({key:"beta",state:"broken",files:[]}));
+await root.onclick({target:$("[data-again]")});
+await env.flush();
+console.log(JSON.stringify([$(".fl-list [data-go]")?.dataset.go,!!$(".fl-file")]));
+''')
+        self.assertEqual(out, ["chat/host", False])
+
     def test_files_route_selects_requested_project(self):
         self.assertEqual(self.files('env.runTimers();await env.flush();console.log(JSON.stringify(calls));'), ["/api/files", "/api/files/beta"])
 
@@ -1786,11 +1822,72 @@ console.log(JSON.stringify(pane.querySelector(".empty")?.textContent ?? null));
     def test_files_search_requires_every_word(self):
         out = self.files('''
 const search=$("input");
-search.value="TXT a";
-search.oninput();
-console.log(JSON.stringify($(".fl-list").textContent));
+const results=["TXT a","\uff34\uff38\uff34 \uff41"].map(q=>{search.value=q;search.oninput();return $(".fl-list").textContent;});
+console.log(JSON.stringify(results));
 ''')
-        self.assertEqual(out, "a.txt")
+        self.assertEqual(out, ["a.txt","a.txt"])
+
+    def test_copy_list_code(self):
+        out = self.run_js(("media.js", "uploads.js", "lang.js"), {}, r"""
+import {setup} from "./dom.js";
+setup();
+document.createDocumentFragment=()=>document.createElement("div");
+const {richText}=await import("./media.js");
+richText(document.body,"1. Run\n  ```python\n  if ok:\n      print('**yes**')\n  ```\n2. Check",[]);
+console.log(JSON.stringify(["code","li"].map(tag=>document.querySelectorAll(tag).map(n=>n.textContent))));
+""")
+        self.assertEqual(out, [["if ok:\n    print('**yes**')"], ["Run", "Check"]])
+
+    def test_list_item_starts_with_code(self):
+        out = self.run_js(("media.js", "uploads.js", "lang.js"), {}, r"""
+import {setup} from "./dom.js";
+setup();
+document.createDocumentFragment=()=>document.createElement("div");
+const {richText}=await import("./media.js");
+richText(document.body,"1. Run\n2. ```python\n   print('**yes**')\n   ```\n3. Check",[]);
+console.log(JSON.stringify(["code","li"].map(tag=>document.querySelectorAll(tag).map(n=>n.textContent))));
+""")
+        self.assertEqual(out, [["print('**yes**')"], ["Run", "print('**yes**')", "Check"]])
+
+    def test_copy_formula(self):
+        out = self.run_js(("media.js", "uploads.js", "lang.js"), {}, r"""
+import {setup} from "./dom.js";
+setup();
+document.createDocumentFragment=()=>document.createElement("div");
+const {richText}=await import("./media.js");
+richText(document.body,"**Distance** = (x**2 + y**2)**0.5, x**-2 + y**-2",[]);
+console.log(JSON.stringify([document.body.textContent,document.querySelector("strong").textContent]));
+""")
+        self.assertEqual(out, ["Distance = (x**2 + y**2)**0.5, x**-2 + y**-2", "Distance"])
+
+    def test_copy_linked_names(self):
+        out = self.run_js(("thumbs.js", "lang.js"), {}, r"""
+import {setup} from "./dom.js";
+setup();
+const {thumbs}=await import("./thumbs.js"),view=thumbs(document.body);
+const names=["CON.mp4","cut|2.mp4","final mix.mp4"];
+console.log(JSON.stringify(names.map((name,id)=>view.player({id,name,play:"video",src:"/plays/host/1/"+id},"").querySelector("a").download)));
+""")
+        self.assertEqual(out, ["_CON.mp4", "cut_2.mp4", "final mix.mp4"])
+
+    def test_copy_unplayable(self):
+        out = self.run_js(("thumbs.js", "lang.js"), {}, r"""
+import {setup} from "./dom.js";
+setup();
+const {thumbs}=await import("./thumbs.js"),view=thumbs(document.body);
+const saves=[];
+for(const status of [206,404]){
+  globalThis.fetch=async()=>({ok:status===206,status,json:async()=>({})});
+  const file={id:String(status),play:"video",src:"/plays/host/1/0/"+status,name:"clip.mp4"};
+  document.body.replaceChildren(view.player(file,""));
+  const video=document.querySelector("video");
+  for(let i=0;i<3&&video.isConnected;i++)await video.onerror();
+  const link=view.player(file,"").querySelector("a");
+  saves.push(link?[link.download,link.href]:null);
+}
+console.log(JSON.stringify(saves));
+""")
+        self.assertEqual(out, [["clip.mp4", "/plays/host/1/0/206"], None])
 
     def test_chat_keeps_extra_cells_and_code_around_fences(self):
         out = self.run_js(("media.js", "uploads.js", "lang.js"), {}, r"""

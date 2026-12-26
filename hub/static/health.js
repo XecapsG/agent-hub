@@ -4,7 +4,7 @@
 // list of its own and never asks for a handover.
 import {serverNow} from "./clock.js";
 import {english,formats,large,many,roundPercent,say,tr} from "./lang.js";
-import {ago,api,esc,when} from "./ui.js";
+import {ago,api,contextPercent,esc,hours,when} from "./ui.js";
 import {face} from "./faces.js";
 import {sayThis} from "./floating.js";
 import {who} from "./overview.js";
@@ -13,8 +13,6 @@ import {toRead} from "./shown.js";
 const levels={fresh:tr`Handover due`,watch:tr`Watch`,fine:tr`Fine`},roles={controller:tr`Controller`,agent:"Agent",worker:tr`Worker`,reviewer:tr`Review`};
 const states={busy:tr`In progress`,idle:tr`Idle`,gone:tr`Ended`},PERIOD=20000;
 const tokens=n=>n>=(english?1e3:1e4)?large(n,Math.round):String(n);
-const hours=s=>s<5400?tr`${Math.round(s/60)} min`:s<36000?tr`${(s/3600).toFixed(1)} h`:tr`${Math.round(s/3600)} h`;
-const share=s=>s.used!=null&&s.size?s.used/s.size:null;
 const unknown='<i class="hs-none">'+tr`unknown`+"</i>";
 // Counting began after the session did, so its earlier part is missing.
 const least=(s,text)=>(s.since?(tr`at least`+" "):"")+text;
@@ -28,7 +26,7 @@ const orders={
   need:[tr`Due for handover first`,s=>s.level==="fresh"?0:s.level==="watch"?1:2],
   worked:[tr`Time worked`,s=>s.worked==null?1:-s.worked],
   compactions:[tr`Compactions`,s=>s.compactions==null?1:-s.compactions],
-  used:[tr`Context`,s=>share(s)==null?1:-share(s)],
+  used:[tr`Context`,s=>contextPercent(s)==null?1:-contextPercent(s)],
   sign:[tr`Last active`,s=>s.sign==null?1:-s.sign]
 };
 const chosen={order:"need",level:""};
@@ -41,7 +39,7 @@ function reason(s,limits,unit){
   const words={
     worked:()=>tr`Worked ${least(s,hours(s.worked))}${from(limit.worked&&hours(limit.worked))}`,
     compactions:()=>tr`Compacted ${(s.since||english?"":" ")+least(s,tr`${s.compactions} ${many(s.compactions,"time","times")}`)}${from(limit.compactions&&tr`${limit.compactions} ${many(limit.compactions,"time","times")}`)}`,
-    used:()=>tr`Context is at ${unit==="tokens"?tokens(s.used):roundPercent(100*share(s))+"%"}${from(limit.used&&(unit==="tokens"?tokens(limit.used):roundPercent(100*limit.used)+"%"))}`};
+    used:()=>tr`Context is at ${unit==="tokens"?tokens(s.used):roundPercent(contextPercent(s))+"%"}${from(limit.used&&(unit==="tokens"?tokens(limit.used):roundPercent(100*limit.used)+"%"))}`};
   return (s.reasons||[]).filter(r=>words[r]).map(r=>words[r]()).join(tr`; `);
 }
 // The sentence goes into the controller's draft. Only the owner sends it.
@@ -53,7 +51,7 @@ export async function healthPage({projects,agents}){
   root.className="workspace hs-page";
   root.innerHTML=`<p class="hs-guide">${tr`Each time the context is compacted, rules that were only said in the chat can get lost, so put important ones into the brief or a task. Sessions that reach the limit are marked here. Whether to switch is up to you.`}</p>
     <p class="hs-warning" hidden></p>
-    <p class="hs-warning hs-cloud" hidden>${tr`No confirmed cloud copy in three days, or sign-in needed. Check Settings.`}</p>
+    <p class="hs-warning hs-cloud" hidden><button type="button" class="soft" data-go="settings/cloud">${tr`No confirmed cloud copy in three days, or sign-in needed. Check Settings.`}</button></p>
     <p class="hs-warning hs-copy" hidden>${tr`No verified second copy in the past two days. Check the backup disk.`}</p>
     <div class="hs-tools"><div class="hs-pick" role="group" aria-label="${tr`Show only`}"></div><div class="hs-pick" role="group" aria-label="${tr`Sort by`}">${Object.entries(orders).map(([key,[name]])=>`<button type="button" data-order="${key}">${name}</button>`).join("")}</div></div>
     <section class="hs-part"><h2>${tr`Controllers and permanent agents`}&nbsp;<i></i></h2><p>${tr`You talk with them, and they go on. After many compactions they can hand over to a new session.`}</p><div class="hs-list"></div></section>
@@ -68,14 +66,14 @@ export async function healthPage({projects,agents}){
   const where=s=>s.chat&&agents.has(s.chat)?projects[agents.get(s.chat).parent]:projects[s.space]||(s.space?tr`${esc(s.space)} (closed)`:tr`another folder`);
   const task=s=>`<button type="button" class="hs-task" data-go="task/${esc(s.space)}/${esc(s.task)}">${esc(s.task)}</button>`;
   function row(s){
-    const part=share(s),why=reason(s,data.limits,data.limits?.unit),level=levels[levelOf(s)];
+    const part=contextPercent(s),why=reason(s,data.limits,data.limits?.unit),level=levels[levelOf(s)];
     return `<article class="hs-row panel" data-space="${esc(s.space)}" data-role="${esc(s.role)}" data-level="${esc(levelOf(s)||"unknown")}">
       ${face(s.model||s.provider||"",s.task?`task/${s.space}/${s.task}`:s.chat||s.role==="controller"?"chat/"+(s.chat||s.space):"")}
       <div class="hs-who"><b>${s.task===s.name?task(s):!stays(s)&&s.name?.includes(":")?esc(who(s.name)):toRead(say(s.name),s.space)}<i class="hs-role">${esc(roles[s.role]||"")}</i></b><small>${[where(s)!==s.name&&where(s),nice(s),states[s.state]||tr`Status unknown`].filter(Boolean).join(" · ")}${s.task&&s.task!==s.name?" · "+task(s):""}</small></div>
       <dl><div><dt>${tr`Running since`}</dt><dd>${s.started==null?unknown:`<time title="${esc(when(s.started))}">${esc(formats.day.format(s.started*1000))}</time>`}</dd></div>
         <div><dt>${tr`Worked`}</dt><dd>${s.worked==null?unknown:least(s,hours(s.worked))}</dd></div>
         <div title="${(s.compacted||[]).map(at=>esc(when(at))).join("\n")}"><dt>${tr`Compacted`}</dt><dd>${s.compactions==null?unknown:least(s,tr`${s.compactions} ${many(s.compactions,"time","times")}`)}</dd></div>
-        <div><dt>${tr`Context`}</dt><dd>${part==null?s.used==null?unknown:tokens(s.used):`<meter min="0" max="1" value="${Math.min(1,part)}"></meter>${roundPercent(100*part)}%`}</dd></div>
+        <div><dt>${tr`Context`}</dt><dd>${part==null?s.used==null?unknown:tokens(s.used):`<meter min="0" max="1" value="${Math.min(1,part/100)}"></meter>${roundPercent(part)}%`}</dd></div>
         <div><dt>${tr`Last active`}</dt><dd>${s.sign==null?unknown:ago(s.sign)}</dd></div></dl>
       <div class="hs-end"><i class="hs-level" title="${level?"":tr`Not enough records, which does not mean all is well`}">${level||tr`Not known yet`}</i>${stays(s)&&s.state!=="gone"&&["fresh","watch"].includes(s.level)&&projects[s.space]?relieve(s):""}</div>
       ${why?`<p>${esc(why)}</p>`:""}</article>`;

@@ -348,6 +348,7 @@ class PageTests(unittest.TestCase):
         self.assertIn('class="hs-pick"', en["rootHtml"])
         self.assertNotIn("ov-filter", en["rootHtml"])
         for out in (en, zh):
+            self.assertIn('data-go="settings/cloud"', out["rootHtml"])
             self.assertIn("Claude · scenes", out["workers"])
             self.assertIn("Codex · calendar", out["workers"])
             self.assertNotIn("claude:scenes", out["workers"])

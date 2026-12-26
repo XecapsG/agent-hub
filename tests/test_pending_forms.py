@@ -10,6 +10,278 @@ from hub.server import STATIC
 class PendingForms(unittest.TestCase):
     run_js = test_pages.PageBehaviourTests.run_js
 
+    def test_cancel_rule_can_restore_words_without_overwriting_a_new_draft(self):
+        out = self.run_js(("rules.js", "shown.js", "lang.js", "ui.js", "drafts.js", "prompts.js"),
+                          {"targets.js": "export const targets=[],providers=[];"}, r'''
+import {setup} from "./dom.js";
+setup({lang:"en",hub:"hub"});
+const {rulesPage}=await import("./rules.js"),{ready,read}=await import("./drafts.js");
+await ready;
+let back;
+const root=rulesPage({items:[],studios:[]},()=>{},(_,undo)=>{back=undo;});
+document.body.append(root);
+const open=()=>root.querySelector(".primary").onclick();
+const form=()=>document.querySelector("dialog form");
+function type(words){
+  const field=form().elements.body;
+  field.value=words;field.dispatchEvent(new Event("input",{bubbles:true}));
+}
+open();type("Keep this");
+form().querySelector("button").onclick();
+const cleared=read("rule/new");
+back?.();
+const restored=form()?.elements.body.value;
+form()?.querySelector("button").onclick();
+open();type("Later");
+back?.();
+console.log(JSON.stringify([cleared,restored,read("rule/new")?.body]));
+''')
+        self.assertEqual(out, [None, "Keep this", "Later"])
+
+    def test_replaced_device_link_disappears(self):
+        out = self.run_js(("devices.js", "lang.js", "ui.js"),
+                          {"targets.js": "export const targets=[],providers=[];"}, r'''
+import {setup} from "./dom.js";
+const env=setup({signIn:"device"});
+let issued=1;
+env.setFetch(async(url,opts)=>env.json(opts?.body?
+  {issued,code:"ABCD",link:"https://hub.example.com/login#ABCD",minutes:10}:
+  {devices:[],waiting:true,issued}));
+const {devicesRow}=await import("./devices.js");
+const [box]=devicesRow();document.body.append(box);await env.flush();
+await box.querySelector("[data-do=add]").onclick();
+const shown=[];
+for(issued of [1,2]){
+  env.runTimers(t=>t.ms===3000);await env.flush();
+  shown.push(!!box.querySelector(".dv-new strong"));
+}
+console.log(JSON.stringify(shown));
+''')
+        self.assertEqual(out, [True, False])
+
+    def cloud(self, script):
+        return self.run_js(("cloud.js", "lang.js", "ui.js"), {"targets.js":"export const targets=[];"}, r'''
+import {setup} from "./dom.js";
+const env=setup(), calls=[], gate=env.defer();
+document.documentElement.dataset.cloud="1";
+document.getElementById=()=>document.body;
+const {cloudRow,cameBack}=await import("./cloud.js");
+const [box]=cloudRow();document.body.append(box);
+const panel=box.querySelector("div");
+const toggle=async open=>{box.open=open;box.ontoggle();await env.flush();};
+env.setFetch(async(url,opts)=>{
+  const {action,file}=JSON.parse(opts.body);
+  calls.push(file??action);
+  if(action==="return")throw Error("offline");
+  return env.json(action==="app"?{fault:"file"}:{connected:calls.includes("return")});
+});
+''' + script)
+
+    def test_cloud_file_can_be_chosen_again_after_error(self):
+        self.assertEqual(self.cloud('''
+await toggle(true);
+const target=panel.querySelector("input[name=app]");
+target.files=[{size:3,text:async()=>"bad"}];
+for(let n=0;n<2;n++){
+  if(target.value==="bad.json")break;
+  target.value="bad.json";await panel.onchange({target});await env.flush();
+}
+console.log(JSON.stringify([calls,target.value]));
+'''), [["status", "bad", "bad"], ""])
+
+    def test_cloud_close_during_file_read(self):
+        self.assertEqual(self.cloud('''
+await toggle(true);
+const target=panel.querySelector("input[name=app]");
+target.files=[{size:3,text:()=>gate.promise}];
+const read=panel.onchange({target});
+await toggle(false);await toggle(true);
+gate.resolve("old");await read;await env.flush();
+console.log(JSON.stringify(calls));
+'''), ["status", "status"])
+
+    def test_lost_cloud_return_only_reads_status(self):
+        self.assertEqual(self.cloud('''
+cameBack({state:"one",code:"once"});
+await toggle(true);
+env.runTimers(t=>t.ms===2000);await env.flush();
+console.log(JSON.stringify([calls,!!panel.querySelector('[data-cloud-action="pause"]')]));
+'''), [["return", "status"], True])
+
+    def test_cloud_return_and_first_status_lost(self):
+        self.assertEqual(self.cloud('''
+cameBack({state:"one",code:"once"});
+env.setFetch(async(url,opts)=>{
+  calls.push(JSON.parse(opts.body).action);
+  if(calls.length<=2)throw Error("offline");
+  return env.json({connected:true});
+});
+await toggle(true);
+for(let i=0;i<2;i++){env.runTimers(t=>t.ms===2000);await env.flush();}
+console.log(JSON.stringify([calls,!!panel.querySelector('[data-cloud-action="pause"]')]));
+'''), [["return", "status", "status"], True])
+
+    def test_cloud_another_tab_showed_the_key(self):
+        self.assertEqual(self.cloud('''
+let asked=0;
+window.confirm=()=>{asked++;return false;};
+env.setFetch(async(url,opts)=>{
+  const {action}=JSON.parse(opts.body);
+  calls.push(action);
+  return env.json(action==="show"?{fault:"key"}:{shown:calls.length>1});
+});
+await toggle(true);
+for(let i=0;i<2;i++){
+  await panel.onclick({target:panel.querySelector('[data-cloud-action="show"]')});
+  await env.flush();env.runTimers(t=>t.ms===0);await env.flush();
+}
+console.log(JSON.stringify([calls,asked]));
+'''), [["status", "show", "status"], 1])
+
+    def test_cloud_new_file_wins_slow_read(self):
+        self.assertEqual(self.cloud('''
+await toggle(true);
+const target=panel.querySelector("input[name=app]");
+target.files=[{size:3,text:()=>gate.promise}];
+const read=panel.onchange({target});
+target.files=[{size:3,text:async()=>"new"}];
+await panel.onchange({target});await env.flush();
+gate.resolve("old");await read;await env.flush();
+console.log(JSON.stringify(calls));
+'''), ["status", "new"])
+
+    def test_cloud_google_wait_does_not_hide_key(self):
+        self.assertEqual(self.cloud('''
+location.assign=()=>{};
+env.setFetch(async(url,opts)=>{
+  const {action}=JSON.parse(opts.body);
+  calls.push(action);
+  return env.json(action==="connect"?{go:"https://accounts.google.com/"}:
+    action==="show"?{key:"example"}:{client:true,web:true});
+});
+await toggle(true);
+for(const op of ["connect","show"]){
+  await panel.onclick({target:panel.querySelector('[data-cloud-action="'+op+'"]')});await env.flush();
+}
+env.runTimers(t=>t.ms===2000);await env.flush();
+console.log(JSON.stringify([calls,panel.querySelector("code")?.textContent]));
+'''), [["status", "connect", "show"], "example"])
+
+    def test_cloud_reopen_follows_sign_in_in_another_window(self):
+        self.assertEqual(self.cloud('''
+env.setFetch(async(url,opts)=>{
+  calls.push(JSON.parse(opts.body).action);
+  return env.json(calls.length<3?{client:true,web:true,away:true}:{connected:true});
+});
+await toggle(true);await toggle(false);await toggle(true);
+const retry=!!panel.querySelector('[data-cloud-action="connect"]');
+env.runTimers(t=>t.ms===2000);await env.flush();
+console.log(JSON.stringify([calls,retry,!!panel.querySelector('[data-cloud-action="pause"]')]));
+'''), [["status"]*3, True, True])
+
+    def test_cloud_old_return_keeps_expiry_message_during_another_sign_in(self):
+        self.assertEqual(self.cloud('''
+cameBack({state:"old",code:"once"});
+env.setFetch(async(url,opts)=>{
+  calls.push(JSON.parse(opts.body).action);
+  return env.json(calls.length===1?{fault:"expired"}:{client:true,web:true,away:true});
+});
+await toggle(true);
+env.runTimers(t=>t.ms===0);await env.flush();
+const note=box.querySelector("[role=status]"),first=note.textContent;
+env.runTimers(t=>t.ms===2000);await env.flush();
+console.log(JSON.stringify([!!first,first===note.textContent,calls.filter(a=>a==="return").length]));
+'''), [True, True, 1])
+
+    def test_account_start_after_sign_in(self):
+        out = self.run_js(("accounts.js", "lang.js", "ui.js"), {}, r'''
+import {setup} from "./dom.js";
+const env=setup();
+let login="out";
+env.setFetch(async()=>env.json({alone:login==="out",start:["start chat"],
+  providers:[{role:"controller",installed:true,phase:login,login,portal:["Site","https://example.com"]}]}));
+const {accountsPage}=await import("./accounts.js");
+const root=await accountsPage();
+await env.flush();
+const shown=()=>!root.querySelector(".starts").closest("[hidden]")&&!!root.querySelector(".starts code");
+const before=shown(),install=root.querySelector(".welcome li").hidden;
+login="ready";
+await root.querySelector(".verify").onclick();
+const existing=await accountsPage();await env.flush();
+await existing.querySelector(".verify").onclick();
+console.log(JSON.stringify([before,shown(),root.querySelector(".welcome").hidden,install,
+  !!existing.querySelector(".starts").closest("[hidden]")]));
+''')
+        self.assertEqual(out, [False, True, True, True, True])
+
+    def cloud_setup(self, script):
+        return self.run_js(("cloud.js", "lang.js", "ui.js"), {"targets.js":"export const targets=[];"}, r'''
+import {setup} from "./dom.js";
+const env=setup(), calls=[];
+document.documentElement.dataset.cloud="1";
+document.getElementById=()=>document.body;
+env.setFetch(async(url,opts)=>{
+  calls.push(JSON.parse(opts.body).action);
+  return env.json({client:true,web:true,back:"https://hub.example.com/ultra"});
+});
+const {cloudRow}=await import("./cloud.js");
+const [box]=cloudRow();document.body.append(box);
+box.open=true;box.ontoggle();await env.flush();
+const panel=box.querySelector("div");
+''' + script)
+
+    def test_cloud_key_done(self):
+        out = self.cloud_setup(r'''
+env.setFetch(async()=>env.json({confirmed:true,shown:true}));
+box.ontoggle();await env.flush();
+console.log(JSON.stringify(panel.querySelector("li").textContent));
+''')
+        self.assertIn("confirmed", out.lower())
+
+    def test_cloud_partial_client(self):
+        out = self.cloud_setup(r'''
+panel.querySelector('input[name="client_secret"]').value="sample";
+await panel.onclick({target:panel.querySelector('[data-cloud-action="typed"]')});
+await env.flush();
+console.log(JSON.stringify([calls,!!box.querySelector("[role=status]").textContent]));
+''')
+        self.assertEqual(out, [["status"], True])
+
+    def test_cloud_closed_file(self):
+        out = self.cloud_setup(r'''
+const gate=env.defer(),target=panel.querySelector('input[name="app"]');
+target.files=[{size:10,text:()=>gate.promise}];
+const read=panel.onchange({target});
+box.open=false;box.ontoggle();
+box.open=true;box.ontoggle();await env.flush();
+gate.resolve("{}");await read;await env.flush();
+console.log(JSON.stringify(calls));
+''')
+        self.assertEqual(out, ["status", "status"])
+
+    def test_cloud_wait_survives_a_lost_page_poll(self):
+        out = self.run_js(("cloud.js", "lang.js", "ui.js"), {"targets.js":"export const targets=[];"}, r'''
+import {setup} from "./dom.js";
+const env=setup(), calls=[];
+document.documentElement.dataset.cloud="1";
+document.getElementById=()=>document.body;
+env.setFetch(async(url,opts)=>{
+  calls.push(JSON.parse(opts.body).action);
+  if(calls.length===2)throw Error("offline");
+  return env.json(calls.length===1?{code:"AB",id:"one"}:{connected:true});
+});
+const {cloudRow}=await import("./cloud.js");
+const [box]=cloudRow();document.body.append(box);
+box.open=true;box.ontoggle();await env.flush();
+for(let i=0;i<2;i++){env.runTimers(t=>t.ms===2000);await env.flush();}
+const connected=!!box.querySelector('[data-cloud-action="pause"]')&&!box.querySelector("strong");
+env.setFetch(async(url,opts)=>env.json({code:"CD",id:"two"},JSON.parse(opts.body).action==="poll"?403:200));
+box.ontoggle();await env.flush();
+env.runTimers(t=>t.ms===2000);await env.flush();
+console.log(JSON.stringify([calls,connected,env.pendingTimers(t=>t.ms===2000).length]));
+''')
+        self.assertEqual(out, [["status", "poll", "status"], True, 0])
+
     def test_everywhere_warns_before_replacing_chat_pictures(self):
         source = (STATIC/"backgrounds.js").read_text()
         header = source[source.index('root.innerHTML=`<div class="art-scope"'):source.index('<div class="row art-actions"')]
@@ -205,7 +477,9 @@ async function fill(name){
   form.oninput();
   return form;
 }
-const first=await fill("one"), pending=first.onsubmit({preventDefault(){}});
+const first=await fill("one");
+if(first.querySelector(".fresh").hidden||!first.elements.name.required)throw Error("new folder needs a name");
+const pending=first.onsubmit({preventDefault(){}});
 await env.flush();sheet.close();
 await fill("two");
 save.resolve(env.json({online:true,items:[]}));

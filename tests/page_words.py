@@ -9,6 +9,12 @@ if(globalThis.document){document.createTreeWalker??=()=>({nextNode:()=>null});do
 """
 
 
+def search_helper():
+    source = (STATIC/"ui.js").read_text()
+    start = source.index("export function searchFor(")
+    return source[start:source.index("\n}", start)+2]+"\n"
+
+
 def page_words(folder):
     """Supply the other language and the browser methods that lang.js reads at startup."""
     folder = Path(folder)

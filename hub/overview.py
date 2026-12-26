@@ -19,7 +19,7 @@ from .readonly import file_state
 from .signs import workers
 from .names import room
 from .store import Problem
-from .system import timestamp
+from .system import project_time
 from .targets import shown, workspaces
 from .work import plain
 
@@ -42,7 +42,7 @@ def digest(data, space):
     for event in data.get("events", ()):
         if not isinstance(event, dict) or not isinstance(event.get("taskId"), str) or not isinstance(event.get("by"), str):
             continue
-        uid, at = event["taskId"], timestamp(event.get("at"))
+        uid, at = event["taskId"], project_time(event.get("at"))
         if at:
             signs[uid, event["by"]] = max(signs.get((uid, event["by"]), 0), at)
             if event.get("kind") == "done":
@@ -59,7 +59,7 @@ def digest(data, space):
     notes = []
     for task in data["tasks"]:
         if isinstance(task, dict) and (task.get("role") == "management" or task.get("id") == extra(space).manager):
-            note = {"at": timestamp(task.get("updatedAt")), "text": plain(task.get("summary"), 320), "next": plain(task.get("next"), 320)}
+            note = {"at": project_time(task.get("updatedAt")), "text": plain(task.get("summary"), 320), "next": plain(task.get("next"), 320)}
             if note["at"] and (note["text"] or note["next"]):
                 notes.append(note)
     return rows, sorted(notes, key=lambda n: -n["at"])
@@ -100,34 +100,48 @@ def running(row, load, seen):
     return ""
 
 
-def signs(space):
+def signs(space, batch=None):
     """Windows and services of a project (signs.py), and the tickets on which a thread of the Codex app server works (crew.py)."""
-    return part_time(space, {**workers.current().get(space, {}), "thread": threads(space)})
+    batch = crew.workers.current() if batch is None else batch
+    return part_time(space, {**workers.current().get(space, {}), "thread": threads(space, batch)}, batch)
 
 
-def threads(space):
-    return {p["task"] for p in crew.workers.current() if p.get("thread") and p["space"] == space and p["task"]}
+def threads(space, batch=None):
+    return {p["task"] for p in (crew.workers.current() if batch is None else batch) if p.get("thread") and p["space"] == space and p["task"]}
 
 
-def part_time(space, found):
+def part_time(space, found, batch=None):
     """The same with the tickets that a run of Gemini or DeepSeek works on. A first reading is no work on the ticket."""
-    busy = {p["task"] for p in crew.workers.current() if p.get("job") and p["space"] == space and p["task"] and not p.get("review")}
+    busy = {p["task"] for p in (crew.workers.current() if batch is None else batch) if p.get("job") and p["space"] == space and p["task"] and not p.get("review")}
     return {**found, "service": {*found.get("service", ()), *busy}} if busy else found
 
 
-def signals(store, space, help, now):
+def signals(store, space, help, now, batch=None):
     """The signs of running workers for one workspace."""
+    batch = crew.workers.current() if batch is None else batch
     if space != "host":
-        return signs(space)
-    seat, lead = contexts.live(store, "host", now), next((p for p in crew.workers.current() if p["chat"] == "host" and p["busy"]), {})
-    return part_time(space, {"agent": {h["title"] for h in help["rows"] if crew.helping(h, now) and h["title"]},
-                             "thread": threads(space), "seat": {"host"} if seat and seat["fresh"] and seat["busy"] else (), "turn": lead.get("turn")})
+        return signs(space, batch)
+    seat, lead = contexts.live(store, "host", now), next((p for p in batch if p["chat"] == "host" and p["busy"]), {})
+    names = Counter(h["title"] for h in help["rows"] if h["ended"] is None)
+    return part_time(space, {"agent": {h["title"] for h in help["rows"] if h["title"] and names[h["title"]] == 1 and crew.helping(h, now)},
+                             "thread": threads(space, batch), "seat": {"host"} if seat and seat["fresh"] and seat["busy"] else (), "turn": lead.get("turn")}, batch)
 
 
 def helped(store, cfg, space, seen, help, now, board=None):
     """The signs, and the tasks on which helpers of a project's controller work. Its board does not name them, see crew.match()."""
     if space == "host":
-        return seen  # Its own list names them.
+        # A task may have changed hands since the helper list was read.
+        if board is not None:
+            live = [h for h in help if h["ended"] is None and h.get("seat") == space]
+            names = Counter(h["title"] for h in live)
+            given = {}
+            for t in board:
+                owner = t["owner"]
+                if t["state"] == "active" and owner not in ("", "host") and names[owner] == 1:
+                    given.setdefault(owner, []).append({"id": t["id"], "title": t["title"]})
+            for h in live:
+                h["tasks"] = given.get(h["title"], [])
+        return seen
     if board is None:
         board = read(store, cfg, space)[0]
     ids = {r["id"] for r in board}
@@ -221,7 +235,7 @@ def tasks(store, cfg, space, now, seen, *, board=None, asked=None):
     return found, next((n for n in notes if n["at"] <= now+AHEAD), None)
 
 
-def hub(store, cfg, now, latest=False):
+def hub(store, now, latest=False):
     """Next to the list of the host: reports, and the owner's messages whose work the controller named in words of its own."""
     low, high = now-RECENT, now+AHEAD
     with todos.snapshot(store) as db:
@@ -250,7 +264,7 @@ def hub(store, cfg, now, latest=False):
             if nums:
                 for p in db.execute(f"SELECT id,fields,updated FROM plans WHERE archived=0 AND id IN ({','.join('?'*len(nums))})", nums):
                     fields = json.loads(p["fields"])
-                    at = timestamp(p["updated"])
+                    at = project_time(p["updated"])
                     if collaboration.HOST_STATES.get(fields.get("status")) in collaboration.STATES and at and at <= high:
                         titles[str(p["id"])] = plain(fields.get("title"), room(110)) or str(p["id"])
             for m in msgs:
@@ -278,9 +292,11 @@ def team(store, space, now):
     return {t.id: helpers.view(store, t.id, now) for t in shown() if space in (t.id, t.parent)}
 
 
-def card(store, cfg, space, now, seen, help=None, *, asked=None, running=0):
-    more = {"items": hub(store, cfg, now, latest=True)} if space == "host" else {}
-    workers = crew.workers.current() if help is not None else ()
+def card(store, cfg, space, now, seen, help=None, *, batch=None, asked=None, running=0, for_report=False):
+    more = {"items": hub(store, now, latest=True)} if space == "host" else {}
+    workers = () if help is None else batch
+    if workers is None:
+        workers = crew.workers.current()
     board = read(store, cfg, space, now, workers)
     near = help if help is not None else [h for view in team(store, space, now).values() for h in view["rows"]]
     seen = helped(store, cfg, space, seen, near, now, board[0])
@@ -290,7 +306,9 @@ def card(store, cfg, space, now, seen, help=None, *, asked=None, running=0):
     if asked is not None and space != "host":
         more["board_questions"] = board_questions(board[0], now)
     counts = {kind: sum(t["group"] == kind for t in rows) for kind in GROUPS}
-    today = [t for t in rows if t["group"] == "done" and now-t["at"] < DAY]
+    # The morning report applies its own time range and line limit at publication.
+    today = [t for t in rows if t["group"] == "done" and (for_report or now-t["at"] < DAY)]
+    limit = None if for_report else LINES
     yours = sorted((t for t in rows if "ask" in t), key=lambda t: -t["at"])
     stuck = sorted((t for t in rows if t["group"] == "blocked"), key=lambda t: (WAITS.index(t["waits"]), -t["at"]))
     dropped = counts.pop("dropped")
@@ -299,7 +317,7 @@ def card(store, cfg, space, now, seen, help=None, *, asked=None, running=0):
     # Somebody is there, but has several tasks. That is more than silence and less than a task in work.
     more["unsure"] = sum(t["group"] == "quiet" and "open" in t for t in rows)
     return {**more, "now": present(store, space, note, now), "counts": counts, "total": len(rows)-dropped, "working": rows[:min(FEW, counts["working"])],
-            "yours": len(yours), "calls": yours[:LINES], "today": len(today), "finished": today[:LINES], "stuck": len(stuck), "stops": stuck[:LINES]}
+            "yours": len(yours), "calls": yours[:LINES], "today": len(today), "finished": today[:limit], "stuck": len(stuck), "stops": stuck[:limit]}
 
 
 def guarded(call, *args, **kwargs):
@@ -327,18 +345,19 @@ def summary(store, cfg, now=None, stamp=None, *, for_report=False):
         handled = {r["board"] for r in db.execute("SELECT board FROM asks WHERE board IS NOT NULL AND cleared IS NULL")}
         named = asks.naming(db, later=later)
     help = {t.id: helpers.view(store, t.id, now) for t in shown()}
+    batch = crew.workers.current()
     for chat, view in help.items():
-        crew.level(chat, crew.workers.current(), view["rows"])
+        crew.level(chat, batch, view["rows"])
     spaces = []
     for space in order:
         if space not in help:  # Closed between the two lists.
             continue
         views = [help[t.id] for t in shown() if (t.parent or t.id) == space and t.id in help]
         near = [h for view in views for h in view["rows"]]
-        found = guarded(card, store, cfg, space, now, signals(store, space, help[space], now), near,
-                        asked=(handled, later, named.get(space, {})))
+        found = guarded(card, store, cfg, space, now, signals(store, space, help[space], now, batch), near, batch=batch,
+                        asked=(handled, later, named.get(space, {})), for_report=for_report)
         if "problem" in found:  # Without its board the workers are still known.
-            found["crew"] = crew.join(space, crew.workers.current(), (), (), near, now)
+            found["crew"] = crew.join(space, batch, (), (), near, now)
         found["crew"]["omitted"] = sum(view["running"] for view in views)-sum(h["ended"] is None for h in near)
         questions = found.get("board_questions", {}) if for_report else found.pop("board_questions", {})
         total = waiting[space]+len(questions.keys()-handled-later)
@@ -356,7 +375,7 @@ def listed(store, cfg, space, stamp=None, now=None):
         help = team(store, space, now)
         board = read(store, cfg, space, now)
         seen = helped(store, cfg, space, signals(store, space, help[space], now), [h for view in help.values() for h in view["rows"]], now, board[0])
-        return {"tasks": tasks(store, cfg, space, now, seen, board=board)[0], **({"items": hub(store, cfg, now)} if space == "host" else {})}
+        return {"tasks": tasks(store, cfg, space, now, seen, board=board)[0], **({"items": hub(store, now)} if space == "host" else {})}
     result = {"space": space, **guarded(rows)}
     mark = deliveries.fingerprint(result)
     # An open page asks again and again. An unchanged list is not sent again.

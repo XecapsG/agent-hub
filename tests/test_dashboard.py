@@ -444,6 +444,8 @@ class DashboardTests(unittest.TestCase):
     def test_service_alerts_follow_unit_lifecycle(self):
         units = {
             "session-migration": ("oneshot","success","inactive","dead"),
+            "loop": ("simple","exit-code","activating","auto-restart"),
+            "scheduled": ("simple","success","activating","auto-restart"),
             "waiting": ("simple","success","activating","start"),
             "finishing": ("notify","success","deactivating","stop"),
             "worker": ("exec","success","inactive","dead"),
@@ -466,7 +468,7 @@ class DashboardTests(unittest.TestCase):
         data = dashboard(self.store,self.cfg,self.now)
         self.assertEqual(len(data["services"]),len(units))
         self.assertEqual({i["key"] for i in data["issues"] if i["key"].startswith("service/")},
-                         {"service/user/"+name+".service" for name in ("worker","crashed","failed-job")})
+                         {"service/user/"+name+".service" for name in ("worker","crashed","failed-job","loop")})
 
     def test_missing_instance_list_or_status_is_incomplete(self):
         for list_, status in ((None, ""), ("a@one.service loaded active running", None)):

@@ -162,12 +162,14 @@ class HubRepairTests(unittest.TestCase):
 
     def test_help_matches_project_root_and_context_limits(self):
         from hub import contexts
-        for command, expected in (("project", ["project_root"]),
-                                  ("context", [f"{name} {low//1000}k to {high//1000}k"
-                                               for name, (low, high) in contexts.LIMITS.items()])):
+        for args, expected in (([], ["context [WORKSPACE", "engine WORKSPACE"]),
+                               (["project"], ["project_root"]),
+                               (["engine"], ["WORKSPACE"]),
+                               (["context"], [f"{name} {low//1000}k to {high//1000}k"
+                                            for name, (low, high) in contexts.LIMITS.items()])):
             out = io.StringIO()
             with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as stopped:
-                main([command, "--help"], root=self.root)
+                main([*args, "--help"], root=self.root)
             self.assertEqual(stopped.exception.code, 0)
             for text in expected:
                 with self.subTest(text=text):

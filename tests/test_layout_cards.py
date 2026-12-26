@@ -342,17 +342,18 @@ class LayoutBehaviorTests(unittest.TestCase):
         source = (STATIC/"ultra.js").read_text()
         match = re.search(r"function rail\(\)\{.*?\n\}(?=\nfunction settings\(\))", source, re.S)
         self.assertIsNotNone(match)
-        out = run_node({"lang.js": None}, f"""
+        out = run_node({"lang.js": None,"ui.js": None}, rf"""
         const box=()=>({{innerHTML:"",scrollTop:0,hidden:false,contains:()=>false,querySelectorAll:()=>[],querySelector:()=>null}});
         const nodes={{"#find":{{value:""}},"#hosted":box(),"#list":box(),"#shelves":box(),"#doneList":{{scrollTop:0}},"#archiveList":{{scrollTop:0}},"#strip":box()}};
         const $=sel=>nodes[sel]||null,pushing=false,current="chat/pixel",english=true,HUB="hub",offline={{}},temps=new Map(),agents=new Map(),unfolded=new Set(["tasks"]);
         const projects={{host:"Agent Hub",pixel:"Pixel Game",weather:"Weather Site"}},scopes=["host","pixel","weather"],pages={{host:{{}},pixel:{{}},weather:{{}}}},tools={{host:{{}},pixel:{{}},weather:{{}}}};
-        const hubText=()=>"Claude · Connected",esc=s=>String(s??""),toRead=t=>String(t??""),icon=()=>"",face=()=>"",ago=()=>"",when=()=>"",alsoCalled=()=>"";
+        const fill=(el,html)=>{{el.innerHTML=html;}},hubText=()=>"Claude · Connected",esc=s=>String(s??""),toRead=t=>String(t??""),icon=()=>"",face=()=>"",ago=()=>"",when=()=>"",alsoCalled=t=>t==="Blue-green Müller"?"\u6d77\u6d0b":"";
         const chatPath=s=>"chat/"+s,taskPath=t=>"task/"+t.space+"/"+t.id,toolPath=()=>"",jump=()=>"",label=t=>t.state,titleOf=a=>a.title;
         const agentFor=()=>"Claude",newSession=()=>"",statusText=()=>"Connected",liveMark=()=>"",crewLine=()=>"",helpersBox=()=>"",agentsOf=()=>[],agentFace=()=>"",agentText=()=>"",chatFace=()=>"",helping=()=>0,onDesk=()=>false,onShelf=()=>true,pagesOf=()=>[];
-        const all=()=>[],seat=()=>{{}},settings=()=>{{}},keep=()=>{{}},search=()=>{{}},showHelpers=()=>{{}},switcher={{show(){{}}}};
+        const all=()=>scopes.flatMap(s=>store[s]?.rows||[]),seat=()=>{{}},settings=()=>{{}},keep=()=>{{}},search=()=>{{}},showHelpers=()=>{{}},switcher={{show(){{}}}};
         globalThis.document={{activeElement:null,body:{{dataset:{{}}}},documentElement:{{lang:"en"}}}};
         const {{tr}}=await import("./lang.js");
+        const {{searchFor}}=await import("./ui.js");
         const store={{
           pixel:{{prefs:{{pins:[],hidden:{{}},tools:[]}},rows:[
             {{id:"P6",space:"pixel",state:"active",startedAt:1700000000,held:false,title:"Level 2",owner:"claude:scenes",at:1700000000}},
@@ -372,8 +373,18 @@ class LayoutBehaviorTests(unittest.TestCase):
         space="weather";
         rail();
         const weather={{list:nodes["#list"].innerHTML,strip:nodes["#strip"].innerHTML}};
-        console.log(JSON.stringify({{pixel,weather}}));
+        const find=q=>{{nodes["#find"].value=q;rail();return nodes["#list"].innerHTML;}};
+        const loading=find("T207");
+        store.host={{rows:[]}};
+        for(const [s,id,day] of [["pixel","T207",8],["weather","T208",29]])store[s].rows.push({{
+          id,space:s,state:"done",title:"Blue-green Müller",summary:"build_v3 #196",at:1700000000+day*86400
+        }});
+        const order=[...find("blue").matchAll(/data-go="task[/][a-z]+[/](T[0-9]+)"/g)].map(m=>m[1]);
+        const queries=["T207","\uff03\uff11\uff19\uff16","\u6d77\u6d0b","\u6d77\u6d0b GREEN","MU\u0308LL blue-","v3 pixel","blue missing"];
+        console.log(JSON.stringify({{pixel,weather,loading,order,hits:queries.map(q=>find(q).includes("task/pixel/T207"))}}));
         """)
+        self.assertEqual([out["hits"],out["order"],"Loading" in out["loading"]],
+                         [[True]*6+[False],["T208","T207"],True])
         self.assertIn('<span class="push">1 in progress</span>', out["pixel"]["list"])
         self.assertIn("task/pixel/P6", out["pixel"]["list"])
         self.assertIn("task/pixel/P5", out["pixel"]["list"])

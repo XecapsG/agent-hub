@@ -59,7 +59,7 @@ PROVIDERS = (
              "https://code.claude.com/docs/en/authentication", ("Claude", "https://claude.ai/"), CONTROLLER,
              "Can be a controller, and today it is the only one. It answers in the chat of every workspace and can give work to helpers.",
              "Start the official sign-in in a terminal on the server and open the browser when asked. Being signed in does not depend on whether the "
-             "Claude controller of the server is on duty.",
+             "Claude host controller is on duty.",
              status=("auth", "status"), reading="claude"),
     Provider("neon", "gemini", "Google", "Antigravity · Gemini Neon", "Gemini", ("agy",), "Google account",
              "https://antigravity.google/docs/getting-started", "login --no-browser",

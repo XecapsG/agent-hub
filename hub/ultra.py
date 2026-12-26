@@ -7,7 +7,7 @@ from . import collaboration as tasks, deliveries, pictures
 from .extras import extra
 from .names import room
 from .store import Problem, dump, require
-from .system import timestamp
+from .system import project_time
 from .targets import workspaces
 from .work import PRIVATE, handle, plain
 
@@ -93,7 +93,7 @@ def receipt_states(data, now):
     for event in data.get("events", ()):
         if not isinstance(event, dict):
             continue
-        at = timestamp(event.get("at"))
+        at = project_time(event.get("at"))
         uid = handle(event.get("taskId"))
         if not uid or not at or at > now+30:
             continue
@@ -131,7 +131,7 @@ def index(store, cfg, actor, space, offset=0, stamp=None, action=None, now=None,
         if not isinstance(row, dict):
             continue
         if row.get("role") == "management" or row.get("id") == extra(space).manager:
-            management.append({"id": handle(row.get("id")), "at": timestamp(row.get("updatedAt")),
+            management.append({"id": handle(row.get("id")), "at": project_time(row.get("updatedAt")),
                                **{k: plain(row.get(k), 320) for k in ("title", "summary", "next")}})
     prefs = profile(store, actor, space, cards, now, action)
     # Over everything that the page shows of them, because it keeps its rows while this stays the same.
@@ -156,7 +156,7 @@ def public_history(data, uid, space, now, cursor=None):
         for row in records:
             if not isinstance(row, dict) or row.get("taskId") != uid or row.get("visibility") != "public":
                 continue
-            at, body = timestamp(row.get("at")), row.get("text")
+            at, body = project_time(row.get("at")), row.get("text")
             if (not at or at > now+30 or not isinstance(body, str) or not 0 < len(body) <= 4000
                     or PRIVATE.search(body.replace("\n", " "))):
                 continue

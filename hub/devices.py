@@ -72,16 +72,26 @@ def fresh(code):
 
 
 def make_code(store, by=None):
+    return issue(store, by)[0]
+
+
+def issue(store, by):
     letters = "".join(secrets.choice(LETTERS) for _ in range(12))
     with writing(store, by) as db:
-        db.execute("INSERT OR REPLACE INTO device_code VALUES(1,?,?,?,?,0)", (letters[:NAME], digest(letters), time.time(), up()))
-    return "-".join((letters[:4], letters[4:8], letters[8:]))
+        made = time.time()
+        db.execute("INSERT OR REPLACE INTO device_code VALUES(1,?,?,?,?,0)", (letters[:NAME], digest(letters), made, up()))
+    return "-".join((letters[:4], letters[4:8], letters[8:])), made
 
 
 def waiting(store):
     """Whether a code waits to be used."""
+    return pending_since(store) is not None
+
+
+def pending_since(store):
     with store.db() as db:
-        return fresh(db.execute("SELECT * FROM device_code").fetchone())
+        code = db.execute("SELECT * FROM device_code").fetchone()
+        return code["made"] if fresh(code) else None
 
 
 def redeem(store, code, agent, old=()):

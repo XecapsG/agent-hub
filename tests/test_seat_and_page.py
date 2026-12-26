@@ -24,6 +24,14 @@ class SeatIndexTests(unittest.TestCase):
         self.store = Store(self.root/"hub.sqlite3")
         self.enterContext(targets.TARGETS.attached(self.store, self.root))
 
+    def test_future_message_does_not_keep_an_idle_seat_busy(self):
+        log = seat.Log(self.store, "host")
+        with self.store.db(True) as db:
+            db.execute("INSERT INTO seat_messages(seat,role,text,at,final,delivered) VALUES('host','owner','Hi',4000,1,4001)")
+        for now, state in [(3969, "idle"), (3970, "active")]:
+            with patch("time.time", return_value=now):
+                self.assertEqual(log.state()["state"], state)
+
     def test_seat_message_queries_use_indexes_not_table_scans(self):
         now = 1_800_000_000.0
         with self.store.db(True) as db:
@@ -253,7 +261,8 @@ class BackupTests(unittest.TestCase):
         from datetime import date
         folder = self.root/"backups"
         folder.mkdir(mode=0o700, exist_ok=True)
-        part = folder/f"hub-{date.today().isoformat()}.part"
+        day = date(2026, 12, 25)
+        part = folder/f"hub-{day.isoformat()}.part"
         # Simulate a crashed backup leaving a valid WAL file from stale data beside .part.
         with self.store.db() as db, contextlib.closing(sqlite3.connect(part)) as seed:
             db.backup(seed)
@@ -266,7 +275,9 @@ class BackupTests(unittest.TestCase):
             stale_wal = part.with_name(part.name+"-wal").read_bytes()
         part.with_name(part.name+"-wal").write_bytes(stale_wal)
         self.store.cache_put("keep", 99.0, {"fresh": True})
-        copy = self.store.backup()
+        with patch("hub.store.date") as clock:
+            clock.today.return_value = day
+            copy = self.store.backup()
         self.assertEqual([p.name for p in folder.iterdir()], [copy.name])
         with contextlib.closing(sqlite3.connect(copy)) as check:
             self.assertEqual(check.execute("PRAGMA quick_check").fetchone()[0], "ok")
@@ -400,7 +411,7 @@ globalThis.addEventListener = () => {};
 globalThis.document = {
   documentElement: {lang: "en", dataset: {hub: "agents"}},
   body,
-  addEventListener() {},
+  addEventListener(name,fn) { if(name==="workstatus")this.update=fn; },
   createElement(tag) {
     const el = makeEl(tag, {
       get offsetHeight() { touchRead(); return 50; },
@@ -466,7 +477,19 @@ dirty = false; reflows = 0;
 globalThis.__helperOpts.resized();
 const openFit = {hidden: boxRef.hidden, reflows, dirtyAfterWrite: dirty};
 
-console.log(JSON.stringify({ignoredRaf, ignoredKept, afterElement, openFit}));
+fl.page("tasks", "host");
+const dots=[];
+for(const [state,answerId] of [["idle",4],["active",4],["idle",4],["idle",6]]){
+  globalThis.statusRow={state,answerId};
+  document.update();
+  dots.push(fl.fresh("host"));
+  if(dots.length===3){fl.page("chat/host","host");fl.page("tasks","host");}
+}
+fl.page("chat/host","host");
+fl.page("tasks","host");
+document.update();
+dots.push(fl.fresh("host"));
+console.log(JSON.stringify({ignoredRaf, ignoredKept, afterElement, openFit, dots}));
 """
 
 CHAT_CHECK = r"""
@@ -680,7 +703,7 @@ class FloatingAndChatTests(unittest.TestCase):
         stubs = {
             "lang.js": "export const tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??'')+b);export const phrases={named:/^$/};",
             "targets.js": 'export const targets=[{id:"host",name:"Host",kind:"controller"},{id:"other",name:"Other",kind:"controller"}];',
-            "rules.js": 'export const controllerStatus=()=>({state:"idle"});export const linkFor=()=>null;',
+            "rules.js": 'export const controllerStatus=id=>id==="host"&&globalThis.statusRow||{state:"idle"};export const linkFor=()=>null;',
             "ui.js": 'export const esc=s=>String(s),opt=(v,t)=>`<option value="${v}">${t}</option>`;',
             "phone.js": "export const high=()=>globalThis.innerHeight;",
             "shown.js": "export const called=t=>t.name;",
@@ -695,6 +718,7 @@ class FloatingAndChatTests(unittest.TestCase):
         for name, content in stubs.items():
             (folder/name).write_text(content)
         out = self.run_node(folder, FLOATING_CHECK)
+        self.assertEqual(out["dots"], [False, False, False, True, False])
         self.assertEqual((out["ignoredRaf"], out["ignoredKept"]), (0, 0), out)
         self.assertEqual(out["afterElement"], {"realRaf": 1, "disconnectCalls": 0, "reobserved": 0, "resizeQueued": False, "keptCalls": 1}, out)
         self.assertEqual(out["openFit"], {"hidden": False, "reflows": 0, "dirtyAfterWrite": True}, out)

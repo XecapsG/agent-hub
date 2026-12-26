@@ -76,7 +76,7 @@ class ProjectsTests(unittest.TestCase):
         (evil/"keep.txt").write_text("KEPT")
         before = (evil/".git/index").read_bytes()
 
-        info = projects.git_info(str(evil), NOW, system.command)
+        info = projects.git_info(str(evil), NOW)
         self.assertEqual(info, {"state": "Has commits", "branch": "main", "commit": NOW, "subject": "init", "dirty": 1, "at": NOW})
         self.assertFalse(mark.exists())
         self.assertEqual((evil/".git/index").read_bytes(), before)
@@ -86,32 +86,32 @@ class ProjectsTests(unittest.TestCase):
         for n in range(3):
             (other/f"{n}.txt").write_text("x")
         git(evil, "config", "core.worktree", str(other))
-        self.assertEqual(projects.git_info(str(evil), NOW, system.command)["dirty"], 1)
+        self.assertEqual(projects.git_info(str(evil), NOW)["dirty"], 1)
         self.assertFalse(mark.exists())
 
         theirs = self.make("theirs", commit="words of theirs")
         linked = self.home/"linked"
         linked.mkdir()
         (linked/".git").symlink_to(theirs/".git")
-        self.assertEqual(projects.git_info(str(linked), NOW, system.command), {"state": "Not a repository", "at": NOW})
+        self.assertEqual(projects.git_info(str(linked), NOW), {"state": "Not a repository", "at": NOW})
 
         foreign = self.home/"foreign"
         foreign.mkdir()
         (foreign/".git").write_text("gitdir: ../theirs/.git\n")
-        self.assertEqual(projects.git_info(str(foreign), NOW, system.command),
+        self.assertEqual(projects.git_info(str(foreign), NOW),
                          {"state": "Unknown", "branch": None, "commit": None, "subject": None, "dirty": None, "at": NOW})
 
         plain = self.home/"plain"
         plain.mkdir()
-        self.assertEqual(projects.git_info(str(plain), NOW, system.command), {"state": "Not a repository", "at": NOW})
+        self.assertEqual(projects.git_info(str(plain), NOW), {"state": "Not a repository", "at": NOW})
 
         empty = self.make("empty", commit=None, files={})
-        self.assertEqual(projects.git_info(str(empty), NOW, system.command),
+        self.assertEqual(projects.git_info(str(empty), NOW),
                          {"state": "No commits yet", "branch": "main", "commit": None, "subject": None, "dirty": 0, "at": NOW})
 
         detached = self.make("detached", commit="pinned")
         git(detached, "checkout", "-q", "--detach")
-        self.assertEqual(projects.git_info(str(detached), NOW, system.command),
+        self.assertEqual(projects.git_info(str(detached), NOW),
                          {"state": "Has commits", "branch": "Detached HEAD", "commit": NOW, "subject": "pinned", "dirty": 0, "at": NOW})
 
         discovered = system.discover(self.cfg)
@@ -140,8 +140,8 @@ class ProjectsTests(unittest.TestCase):
             self.store.cache_put("overview", NOW, self.snapshot(rows))
             repos.Watch(self.store, self.cfg).look(now=NOW)
             note = dashboard.brief(self.store, self.cfg, "reader")
-            pub_vcs = briefs.vcs(self.store, self.cfg, "pub")
-            diary_vcs = briefs.vcs(self.store, self.cfg, "diary")
+            pub_vcs = briefs.vcs(self.store, "pub")
+            diary_vcs = briefs.vcs(self.store, "diary")
 
         by_name = {p["name"]: p["git"] for p in rows}
         self.assertEqual((by_name["public"]["branch"], by_name["public"]["subject"]), ("\u2022\u2022\u2022", "use \u2022\u2022\u2022 now"))
@@ -177,7 +177,7 @@ class ProjectsTests(unittest.TestCase):
               mock.patch.object(files.kept, "get", return_value=(NOW, {"state": "open", "files": {"id": "draft"}}, False))):
             page = repos.view(self.store)["rows"][0]
             overview = dashboard.dashboard(self.store, self.cfg, NOW)["projects"][0]["git"]
-            vcs = briefs.vcs(self.store, self.cfg, "diary")
+            vcs = briefs.vcs(self.store, "diary")
             listing = files.view(self.store, self.cfg, "key")
             for result in (page, overview, vcs, listing):
                 with self.subTest(keys=list(result)):
@@ -291,7 +291,7 @@ class ProjectsTests(unittest.TestCase):
                 mock.patch.object(repos, "read", side_effect=AssertionError("overview must reuse cached git")), \
                 mock.patch("hub.dashboard.time.time", return_value=NOW + 30):
             dashboard.Sampler(self.store, cfg).sample()
-            vcs = briefs.vcs(self.store, cfg, "app")
+            vcs = briefs.vcs(self.store, "app")
         _, snap = self.store.cache("overview")
         by_name = {p["name"]: p["git"] for p in snap["projects"]}
         self.assertEqual(by_name["app"], {"state": "Has commits", "branch": "main", "commit": NOW, "subject": "hello", "dirty": 0, "at": NOW})

@@ -49,9 +49,9 @@ def growth(rows, now):
     return None, None
 
 
-def history(db, key):
-    return db.execute("SELECT at,bytes,folders FROM sizes WHERE project=? ORDER BY at DESC LIMIT 8",
-                      (key,)).fetchall()[::-1]
+def history(db, key, until=float("inf")):
+    return db.execute("SELECT at,bytes,folders FROM sizes WHERE project=? AND at<=? ORDER BY at DESC LIMIT 8",
+                      (key, until)).fetchall()[::-1]
 
 
 def visible(folders):
@@ -70,12 +70,12 @@ def measure(db, data, now):
         key = Path(disk).as_posix().rstrip("/")+"/"
         db.execute("INSERT OR IGNORE INTO sizes VALUES(?,?,?,?,?)",
                    (key, datetime.fromtimestamp(now, timezone.utc).date().isoformat(), now, d["used"], "[]"))
-        readings = history(db, key)
+        readings = history(db, key, now+30)
         daily, measured = growth(readings, now)
         known = []
         parts = d["parts"] = []
         for name in names:
-            rows = history(db, name if disk == "/" else key+name)
+            rows = history(db, name if disk == "/" else key+name, now+30)
             if not rows:
                 continue
             last = rows[-1]
@@ -89,7 +89,7 @@ def measure(db, data, now):
             # A disk that has just come into the records: its projects have been measured for longer.
             daily = sum(change for change, _ in known)
             measured = min(at for _, at in known)
-        d["rate_at"] = readings[-1]["at"] if measured is None else measured
+        d["rate_at"] = measured if measured is not None else (readings[-1]["at"] if readings else now)
         d["daily"] = daily
         d["days"] = d["free"]/daily if daily and daily > 0 else None
         fastest = max((p for p in parts if (p["daily"] or 0) > 0),

@@ -17,7 +17,7 @@ function putAside(){
     for(const key of Object.keys(sessionStorage))if(MINE.test(key))items[key]=sessionStorage.getItem(key);
     localStorage.setItem(PLACE,JSON.stringify({at:Date.now(),hash:desk?location.hash:"",items}));
     return true;
-  }catch{return false;}
+  }catch{/* A failed save blocks the restart. */}
 }
 
 // settle(word) keeps everything a refresh would lose, or says why not. waits() is the reason alone, keep() stores the drafts.

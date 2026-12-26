@@ -6,7 +6,7 @@ brings no AI and sells none: it uses your own accounts, under the terms and at t
 ## Browser
 
 Use HTTPS and a current browser. The page targets Chrome or Android System WebView 100+, Safari 15.4+ (iOS 15.4+) or Firefox 105+.
-The Android app needs Android 8 or later. Check WebView separately in Google Play. On iPhone, update iOS.
+On Android, check WebView separately in Google Play. On iPhone, update iOS.
 Older versions may show a blank page or fail to open a chat. If the device cannot update, use another device.
 
 ## With the assistant
@@ -39,13 +39,18 @@ You still do by hand:
 2. **The settings.** `cp config/example.json config/hub.json`. Put your own name into `owners`, as the only one. Each row of `workspaces` is one project: an `id`, a `title` and its `folder`,
    written from your home folder, such as `code/first-project`. Make the folder if it is not there. If your projects live in a subfolder like `code`, set `project_root` to its full path
    (it ends with `/code` then): Files, Git, MCP tools, Load, Storage and Usage all look directly under `project_root` (empty means your home folder).
-3. **The services.** `config/units` holds two templates. Change `%h/agent-hub` in both if the Hub lies elsewhere.
+3. **The services.** Use `hub.service` and `seat@.service` in `config/units` for the page and chats. Change `%h/agent-hub` in both if the Hub lies elsewhere.
+   For a second Hub, choose a free port in `address` and a different `slug` in `config/hub.json`. Replace `agents` below with that slug.
+   Run the whole block together. It stops if a service file already exists.
 
-       mkdir -p ~/.config/systemd/user
-       cp config/units/hub.service ~/.config/systemd/user/agents-hub.service
-       cp config/units/seat@.service ~/.config/systemd/user/agents-seat@.service
-       systemctl --user daemon-reload
-       systemctl --user enable --now agents-hub agents-seat@host agents-seat@first
+       (
+         set -eC
+         mkdir -p ~/.config/systemd/user
+         cat config/units/hub.service > ~/.config/systemd/user/agents-hub.service
+         cat config/units/seat@.service > ~/.config/systemd/user/agents-seat@.service
+         systemctl --user daemon-reload
+         systemctl --user enable --now agents-hub agents-seat@host agents-seat@first
+       )
 
    `host` is the chat of the Hub itself, which sets up the projects that you ask for on the page. `first` is the `id` from the settings. A chat that you start like this
    writes first and uses quota for it. To let them wait for you, do this before their first start: `mkdir -p .work/seats/host .work/seats/first && touch .work/seats/host/quiet .work/seats/first/quiet`.
@@ -85,19 +90,20 @@ Each project keeps its tasks in `agents/board.json` in its own folder. (`agents`
 
 Signing in to the Hub lets a browser in, see [security.md](security.md). Signing in to an AI lets this server use your account. The second happens only between you and the
 provider's own program. The Hub asks that program for its exit code and never sees a password, code or token. One key is different: DeepSeek has no program to sign
-in with, so `bin/hub setup deepseek` keeps the key in `~/.config/agents-hub/deepseek.key`, which only you can read. The server never opens that file. A short process of its own reads it to
-ask DeepSeek for the balance. OpenCode can use the same file: `"apiKey": "{file:~/.config/agents-hub/deepseek.key}"`.
+in with, so `bin/hub setup deepseek` keeps the key in `~/.config/SLUG-hub/deepseek.key`, which only you can read. Replace `SLUG` with your `slug` (default `agents`). The server never opens that file. Separate processes read it for balance checks and, if enabled, [translation](language.md). OpenCode can use the same file. For the default slug use `"apiKey": "{file:~/.config/agents-hub/deepseek.key}"`.
 
 ## Update or remove the Hub
 
 Use your own account in the Hub folder. Wait for work to finish in every chat. Keep a private backup of your settings, data and project folders.
-For a consistent file copy, stop the page and all chats first. Keep the whole data folder together.
+For a consistent file copy, stop the page and all chats first.
+If you enabled daily copies, stop the timer before updating and wait for any running copy to finish.
+Use `systemctl --user stop agents-copy.timer` and, after updating, `systemctl --user start agents-copy.timer`. Keep the whole data folder together.
 
 **Find your services.** These examples use the default name `agents`. If you changed `slug`, use that name instead.
 Check both lists for the page and every chat, including the Hub chat, project chats and any stopped services set to start at login.
 
-    systemctl --user list-units --all 'agents-hub.service' 'agents-seat@*.service'
-    systemctl --user list-unit-files 'agents-hub.service' 'agents-seat@*.service'
+    systemctl --user list-units --all 'agents-hub.service' 'agents-seat@*.service' 'agents-copy.timer' 'agents-copy.service'
+    systemctl --user list-unit-files 'agents-hub.service' 'agents-seat@*.service' 'agents-copy.timer' 'agents-copy.service'
 
 Use the actual names from those lists in place of the examples below. Include only this installation.
 Without systemd, press Ctrl+C in each chat terminal and the page terminal. Keep the start commands printed by setup.
@@ -109,10 +115,17 @@ Then restart the page and each chat you were running, or repeat the terminal com
 
     systemctl --user restart agents-hub.service agents-seat@host.service agents-seat@first.service
 
-**Remove from use.** Stop any forwarding you set up for this Hub. For services, stop and disable each instance before moving the two unit files.
+**Remove from use.** Stop any forwarding you set up for this Hub. For services, stop and disable each instance before moving the unit files.
+If you enabled daily copies, stop the timer first. Wait for any running copy to finish.
+
+    systemctl --user disable --now agents-copy.timer
+    systemctl --user is-active agents-copy.service
+
+For the page and chats, use your own list.
 
     systemctl --user disable --now agents-seat@host.service agents-seat@first.service agents-hub.service
 
 Run both lists again. Check for running or enabled instances. Once none remain, move this Hub's `agents-hub.service` and `agents-seat@.service`
+and, if installed, `agents-copy.timer` and `agents-copy.service`
 from `~/.config/systemd/user/` (or your own systemd user folder) into your private backup. Run `systemctl --user daemon-reload` and check both lists again.
 Keep the Hub folder, including `.work/`, private. Project boards, AI sign-ins and any separate DeepSeek key stay in place.

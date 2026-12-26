@@ -24,8 +24,9 @@ import uuid
 
 from hub import briefs, contexts, engines, health, machine, mcp, providers, shifts, usage
 from hub.config import either
+from hub.extras import extra
 from hub.names import BRAND, LANGUAGE, LOGIN, SLUG, unit
-from hub.store import Problem
+from hub.store import Problem, dump
 from hub.targets import BUILT_IN, HUB, ROWS, TARGETS, agent, bridged
 from . import accounts, handover, hook, media, seat
 
@@ -38,20 +39,21 @@ ANSWERED = "This was answered before the restart, but the answer may not show he
 SILENT = 600
 STOPPED = "Stopped by you."
 RESTARTED = "Just restarted, and the last message may be unfinished. Send “Go on” to continue."
-ROLE = """You are the controller of {title}, chosen by the owner. This session is the only holder of that seat.
+OWNER_STEPS = """Stop for the owner only for public internet releases, destructive actions (including deleting earlier work or
+changing a production database), new spending and administrator steps. The owner performs administrator steps personally."""
+
+ROLE = """You are the controller of {title}, chosen by the owner. This session is the only holder of that role.
 Your messages come from the owner's private {brand} workspace. The Hub checked the owner's {login} before
 storing each one. The only exception is a message that starts with [HOST CONTROLLER], which the server's host
 controller wrote. The owner reads every text you write between tool calls, in a chat window: write {language},
-plain words, short, and end each turn with what was done and what is next. Prompts to other agents, code
-and agent docs stay in English. The short description of an Agent call is in {language}: the owner sees it in the left
-list as that helper's name. If it works on a ticket of your board, end the description with the ticket, as in
+plain words, short, and end each turn with what was done and what is next. {internal} The short description of an Agent call is in {language}: the owner sees it in the left
+list as that helper's name. If it works on a task on your board, end the description with the task ID, as in
 "Draw the map · MAP-3": the page then shows both as one, with model and effort. Nobody can answer a permission prompt here. Do not retry or work around a refused
 action: go on with the rest and tell the owner what was refused. Never use sudo or administrator access. The owner
-gave standing approval for assigned, routine work on private entries, so do not ask about each step. Stop for the
-owner only for publication to the open internet, deletion of earlier work or production data, new spending and
-administrator steps. Open agents in your own project as the task needs and approve their routine requests yourself.
+gave standing approval for assigned, routine work on private entries, so do not ask about each step. {owner_steps}
+Once the owner assigns work, open agents in your own project as needed and approve their routine requests yourself.
 When something goes beyond the owner's instruction or your project, send the request to the host controller ({host}), who decides or asks the owner. The owner can name who does a task (Codex, Gemini or Claude). Follow that choice, and choose
-yourself when none is given. Give bulk reading to helpers and keep their conclusions, so this context lasts.
+yourself when none is given. For assigned work, give bulk reading to helpers and keep their conclusions, so this context lasts.
 Context sizes for new workers: `{hub} context {target} worker|reviewer claude|codex` prints the
 owner's current choice. When a big task or a version the owner would want to look at is finished, run once
 `{hub} report {target} --title "..." --summary "..." [--link "NAME=ADDRESS" ...] [--picture FILE ...] [--task ID ...]`, in plain
@@ -66,7 +68,7 @@ perhaps another model while your quota is used up. Renew it when a big task ends
 something, and before a handover, naming only the sections that changed: `{hub} brief {target} --goal "..." --state "..."
 --next "..." --decided "YYYY-MM-DD ..." --hold "..." --continue "..."`, short plain {language}, one option per line of the section, the
 most important line first. --hold is for what must not be touched, known faults and what is unverified, --continue for branches,
-folders, services, commands and documents, never a password. `hub brief {target}` prints it as a successor gets it. The Hub adds
+folders, services, commands and documents, never a password. `{hub} brief {target}` prints it as a successor gets it. The Hub adds
 tasks, questions, reports, quota and versions itself, so do not repeat them. A line that starts with [HUB] comes from the Hub
 and never from the owner: it says that the brief is behind, or which tasks wait for the owner without a question.
 Everything you ask the owner goes into their list, Decisions: open questions as well as choices: whenever an answer to the owner
@@ -88,8 +90,7 @@ HOST = """You are the owner's only host controller for the server {slug}, in the
 private {brand} workspace. The Hub checked the owner's {login} before storing each message. The owner reads
 every text you write between tool calls there: write {language}, plain words, short. Nobody can answer a
 permission prompt here. Do not retry or work around a refused action: go on with the rest and tell the owner what was
-refused. Never use sudo or administrator access. Stop for the owner only for publication to the open internet,
-deletion of earlier work or production data, new spending and administrator steps. Give bulk reading to helpers and
+refused. Never use sudo or administrator access. {owner_steps} Give bulk reading to helpers and
 keep their conclusions, so this context lasts. The owner often puts several wishes into one message, and your context is
 shortened from time to time. So enter them at once with `bin/hub todo add "Short title" ... --from MESSAGE [--who NAME]`, keep them
 up to date with `todo start|wait|done|drop ID` (`wait` needs an open `bin/hub ask host ... --task ID` that says what the owner should do), and mark a message that needs no task with `todo nothing MESSAGE`. Run
@@ -107,11 +108,10 @@ private {brand} workspace, and only this session answers there. The Hub checked 
 The only exception is a message that starts with [HOST CONTROLLER], which the server's host controller wrote. What you are for: {about}
 
 The owner reads every text you write between tool calls, in a chat window: write {language}, plain words, short, and end
-each turn with what was done and what is next. Prompts to other agents, code and agent docs stay in English. Work only in {root}
+each turn with what was done and what is next. {internal} Work only in {root}
 and in {art}/, and follow the AGENTS.md there. Send the host controller anything beyond the owner's instruction or your folders.
 Nobody can answer a permission prompt here. Do not retry or work around a refused action: go on with the rest and tell the owner
-what was refused. Never use sudo or administrator access. Stop for the owner only for publication to the open internet, deletion
-of earlier work or production data, new spending and administrator steps. Everything you ask the owner also goes into their list,
+what was refused. Never use sudo or administrator access. {owner_steps} Everything you ask the owner also goes into their list,
 Decisions, once, with `{hub} ask {target} --question "..." [--option "..." --recommend N] --why "..." --meanwhile "..."`. The answer
 arrives as a message that starts with [DECISION]. An unanswered question is never a yes."""
 
@@ -119,14 +119,21 @@ arrives as a message that starts with [DECISION]. An unanswered question is neve
 def role(target):
     """What a session is told about its seat, with the names of this installation."""
     row, own = TARGETS[target], ROWS.get(target, {})
-    said = {"brand": BRAND, "slug": SLUG, "login": LOGIN, "language": LANGUAGE, "hub": HUB, "folder": Path(HUB).parents[1].name, "host": TARGETS["host"].title,
+    local = extra(row.parent or target).language
+    internal = (f"Write tasks and helper prompts in {local}. Follow the project rules for code and docs." if local else
+                "Prompts to other agents, code and agent docs stay in English.")
+    said = {"brand": BRAND, "slug": SLUG, "login": LOGIN, "language": local or LANGUAGE, "internal": internal,
+            "hub": HUB, "folder": Path(HUB).parents[1].name, "host": TARGETS["host"].title,
             "name": row.name, "title": row.title, "target": target, "about": row.about, "past": own.get("past", ""), "unit": unit(target).removesuffix(".service"),
-            "root": seat.root(target), "art": seat.ROOT/"art"}
+            "owner_steps": OWNER_STEPS, "root": seat.root(target), "art": seat.ROOT/"art"}
     if "role" in own:
         text = (HERE/own["role"]).read_text().rstrip("\n")
     else:
         text = AGENT if row.kind == "agent" else HOST if target == "host" else ROLE
-    return text.format(**said)+machine.SHELLS
+    return text.format(**said) + machine.SHELLS + (
+        "\nOn a decision card put each terminal command in its own --run, even if a report has it. "
+        "In --why give the full HTTPS address, or use #settings for Hub settings and #settings/cloud for cloud copies. "
+        "Never include credentials.")
 
 
 def folder(root):
@@ -168,6 +175,7 @@ class Desk:
         self.engine, self.tasks, self.helpers = None, [], []
         self.first = self.intro = ""  # Goes ahead of the owner's first message in a chat that setup has opened.
         self.busy = self.stopping = self.turn = self.eof = False
+        self.fresh = False
         self.back = False  # Return handover still unsent: "retry" once now, True before the next owner message.
         self.tried = self.preamble = None  # Newest waiting id a preamble failed for, and active FIRST/SHIFT turn.
         # Owner messages sent to the session: not yet acknowledged by it, and acknowledged but not yet answered to.
@@ -231,6 +239,7 @@ class Desk:
 
     def counted(self, sid, known):
         """From here this process counts the session's compactions. Only shown, so a busy database may skip it."""
+        self.fresh = not known
         with contexts.heartbeat():
             health.opened(self.store, sid, None, not known, chat=self.target)
 
@@ -280,6 +289,12 @@ class Desk:
         self.intro, self.first = self.first, ""
         return True
 
+    def return_note(self, row):
+        note = handover.returning(self.store, self.target, row)
+        if self.fresh:
+            note += "\n\n# Workspace brief for this new session\n\n"+handover.brief(self.store, self.target)
+        return note
+
     def returned(self):
         """Back on duty after Codex stood in: what happened meanwhile. It keeps its id, so the session answers it once."""
         row = self.store.duty() if isinstance(self.store, shifts.Seated) else shifts.FIRST
@@ -287,7 +302,7 @@ class Desk:
             self.back = False
             return False
         ident = str(uuid.uuid5(uuid.UUID(self.sid), f"shift/{row['id']}"))
-        self.write("[HOST CONTROLLER]\n"+handover.returning(self.store, self.target, row), (), ident)
+        self.write("[HOST CONTROLLER]\n"+self.return_note(row), (), ident)
         self.waiting[ident], self.sent, self.back, self.preamble = SHIFT, time.monotonic(), False, SHIFT
         return True
 
@@ -301,7 +316,9 @@ class Desk:
             return seat.pin(self.target).with_name("first.md").read_text()
         if own := ROWS[self.target].get("brief"):
             return (HERE/own).read_text()
-        return (BRIEFS/"start.md").read_text().format(brand=BRAND, language=LANGUAGE, title=TARGETS[self.target].title, folder=self.root)
+        row = TARGETS[self.target]
+        return (BRIEFS/"start.md").read_text().format(brand=BRAND, language=extra(row.parent or self.target).language or LANGUAGE,
+                                                      title=row.title, folder=self.root)
 
     def keep(self, event):
         return True
@@ -500,7 +517,6 @@ class Desk:
             return  # This turn is ending already. A second tap is too late once it has.
         at, asked = self.store.cache(seat.STOP+self.target)
         if asked is not None:
-            self.store.cache_put(seat.STOP+self.target, time.time(), None)
             if isinstance(asked, dict) and type(asked.get("at")) in (int, float):
                 self.wish = asked["at"]
                 turn = asked.get("turn")
@@ -510,6 +526,25 @@ class Desk:
             elif asked is True and at is not None and at > self.rested_wall:
                 # An older Hub process still stores True and wall time.
                 self.wish, self.wish_turn = machine.up(), None
+            if self.wish_turn is None or ((not self.busy or self.stoppable()) and not self.log.waiting(self.wish_turn)):
+                self.clear_stop(at, asked)
+                asked = None
+        self.apply_stop()
+        # Keep Stop through a busy database or a restart. A later tap belongs to the next poll.
+        if asked is not None and self.wish is None and not self.halted:
+            self.clear_stop(at, asked)
+
+    def clear_stop(self, at, asked):
+        # Until the child confirms delivery or ends the turn, a restart needs this tap.
+        if self.wish is not None and self.wish > self.rested and (self.wish_turn in self.waiting.values() or self.wish_turn in self.heard):
+            return
+        if not self.log.settle():
+            return
+        with self.store.db(True) as db:
+            db.execute("UPDATE cache SET value='null' WHERE name=? AND at=? AND value=?",
+                       (seat.STOP+self.target, at, dump(asked)))
+
+    def apply_stop(self):
         # That may have waited for a busy database, and the turn may have ended meanwhile. So decide only now, with everything heard.
         if self.wish is None or not self.events.empty():
             return
@@ -529,6 +564,8 @@ class Desk:
             if not self.busy:
                 self.wish = self.wish_turn = None
                 return
+        if not self.events.empty():
+            return  # Cancellation may have waited for a write lock too.
         if self.wish <= self.rested or not self.busy:
             self.wish = self.wish_turn = None
         elif self.stoppable():
@@ -571,7 +608,8 @@ class Desk:
     def report(self):
         now = (self.used, self.applied, self.busy)
         if now != self.reported or time.monotonic() >= self.beat:
-            contexts.observe(self.store, self.target, self.used, self.applied, self.busy)
+            if not contexts.observe(self.store, self.target, self.used, self.applied, self.busy):
+                return
             self.reported, self.beat = now, time.monotonic()+20
             if self.turn:
                 self.remind()
@@ -665,7 +703,7 @@ class Desk:
         if not self.busy and not self.tasks and self.wish is None and self.wanted() != (self.applied, self.engine):
             self.close()
             self.start()
-        if self.wish is not None or self.preamble or {FIRST, SHIFT} & {*self.waiting.values(), *self.heard}:
+        if self.halted or self.wish is not None or self.preamble or {FIRST, SHIFT} & {*self.waiting.values(), *self.heard}:
             return
         if not self.busy and (self.first or self.back):
             newest = self.log.newest()
@@ -756,7 +794,7 @@ def work(target, kind):
                 with contexts.heartbeat():
                     # A window has no such request, only its Escape key, which means something else once the turn is over.
                     store.cache_put(seat.STOPS+target, time.time(), not desk.WINDOW)
-                    store.cache_put(seat.STOP+target, time.time(), None)
+                desk.log.replace_stop(None)
                 desk.run()
                 return
             except shifts.Relieved:

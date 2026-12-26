@@ -11,6 +11,8 @@ function recall(){
   try{on=(localStorage.getItem(KEY)||offered)==="en";touched=Number(localStorage.getItem(AT))||0;}catch{/* Private window: the setting of the server. */}
 }
 recall();
+// Keep a choice until the next switch, even if the device clock moves back.
+export const afterSwitch=()=>touched+1;
 // Chinese always, and English that was spoken once it is a sentence. The server looks again.
 const wanted=(text,spoken=false)=>!!offered&&on&&(HAN.test(text)||spoken&&text.trim().split(/\s+/).length>=5);
 export const state=()=>!offered?"none":on?"on":"off";
@@ -35,7 +37,7 @@ export function promptSwitch(about){
   button.className="tongue";
   button.onclick=()=>{
     on=!on;
-    touched=Date.now();
+    touched=Math.max(Date.now(),afterSwitch());
     try{localStorage.setItem(AT,touched);localStorage.setItem(KEY,on?"en":"as-said");}catch{/* It holds until the page is loaded again. */}
     paintAll();
   };
@@ -156,7 +158,7 @@ export function tongue({text,swap,kept,changed=()=>{},hint=()=>{},...way}){
     if(text.readOnly)return;
     const own=back(text.value),translated=own!==text.value;
     try{put(translated?own:forth(text.value));}catch(err){return hint(err.message);}
-    data.own=translated&&!chineseView?Date.now():0;  // Taken back on purpose, so it stays as it is until it is sent or the switch is used.
+    data.own=translated&&!chineseView?afterSwitch():0;  // Taken back on purpose, so it stays as it is until it is sent or the switch is used.
     changed();
     text.focus();
   };
@@ -207,9 +209,9 @@ export function tongue({text,swap,kept,changed=()=>{},hint=()=>{},...way}){
       }catch(err){
         hint("");
         if(err.away)throw err;  // Without a network nothing goes out, neither like this nor like that.
-        data.failed=own;data.failedAt=Date.now();  // The next click sends it as it is.
+        data.failed=own;data.failedAt=afterSwitch();  // The next click sends it as it is.
         changed();
-        throw new Error(tr`${err.message} Click send again to send it as it is.`);
+        throw new Error(tr`${err.message} Sending again uses your own words.`);
       }finally{text.readOnly=locked;}
     },
     restore(json){

@@ -2,9 +2,13 @@
 
 [中文](README.zh.md) · [What is new](CHANGELOG.md)
 
-One page for all the AI agents that work on your own server.
+Agent Hub gives one person a single page for AI chats, tasks and decisions across projects.
+Run it on Linux with Git and Python 3.12 or newer, with no account needed for the demo.
+Real chats require Claude Code, which sends messages to Claude on your account while the Hub saves chats and attachments locally under `data/`.
 
 ![A chat with the controller of a project. On the left are its helpers and how long they have been busy, at the top the accounts and all projects](docs/pictures/chat.webp)
+
+These screenshots show the English demo. This edition has no speech recognition, so the microphone buttons shown here are hidden.
 
 Each project has one AI you talk to, its **controller**. It hands work to helpers, keeps the task board, and asks you when something is yours
 to decide. So with several projects running at once you can see:
@@ -17,8 +21,7 @@ to decide. So with several projects running at once you can see:
 
 ## Try it in one minute
 
-You need Linux with Git and Python 3.12 or newer. Ubuntu 24.04, Debian 13, Fedora 40 and newer ones bring that Python: `/usr/bin/python3 --version`
-shows it. [On Windows](#on-windows) it is being tried. The Hub itself needs no packages, and no account is asked for.
+On Windows try [the native beta or WSL 2](#on-windows). macOS is not supported as a host. Ubuntu 24.04, Debian 13, Fedora 40 and later versions include a suitable Python. Check with `/usr/bin/python3 --version`. The demo needs no extra packages.
 
 ```
 git clone https://github.com/XecapsG/agent-hub.git
@@ -36,8 +39,8 @@ Its projects, chats and numbers are invented. It connects to no AI, account or n
 Now open that address in your browser. `--port 8191` takes another port. If the demo runs on a remote server, run
 `ssh -L 8190:127.0.0.1:8190 you@server` on your own computer first and open the same address there.
 
-It is the whole Hub, but the projects, the chats, the numbers, the devices and even the clock are invented, and the answers come from a script. All
-pictures on this page show the demo. Its content has the language it was started with: `bin/hub demo --lang zh` tells the story in Chinese. The
+The projects, chats, numbers, devices and even the clock are invented. Answers come from a script.
+The demo skips wallpaper uploads, AI translation and device sign-in. Its content has the language it was started with: `bin/hub demo --lang zh` tells the story in Chinese. The
 language switch in the settings changes only the page around it.
 
 **The first five minutes:**
@@ -49,8 +52,8 @@ language switch in the settings changes only the page around it.
 3. **Open Tasks** at the top to see who is working on what. Click a task for its history.
 4. **Open the settings** at the bottom left, on a phone behind the menu button: language, wallpapers, AI accounts.
 
-`bin/hub demo --export FOLDER` writes the same demo as plain files, in both languages. Any place for web pages can hand them out, such as GitHub
-Pages, and no server is needed.
+`bin/hub demo --export FOLDER` writes plain files in both languages with simple figures. Choose a new or empty folder for `index.html` and its files. Any place for web pages can hand them out, such as GitHub
+Pages. Open the site over HTTPS or localhost. This static demo needs no running Hub and does not accept file uploads.
 
 ## On Windows
 
@@ -145,12 +148,16 @@ at the hour you choose: `"morning": {"at": "08:00", "zone": "Europe/Berlin"}` in
 
 ### Speak your language, while the AIs read English
 
-A plugin for people who read and speak Chinese, off until you switch it on in Settings → Plugins of the Hub's own chat, or with
+A plugin for people who read and write Chinese, off until you switch it on in Settings → Plugins of the Hub's own chat, or with
 `bin/hub plugin language on`. What you type in Chinese goes out as an English prompt, and your own words stay with the message. The page shows the English
 answers, questions and tasks in Chinese, with a button for the original. Each half has a switch of its own.
+Setup offers the plugin if you choose Chinese. When you turn on Chinese display for replies, chats switch to English at their next start.
+Use `bin/hub plugin language off` to turn off both parts. Reload open pages after either command.
+If setup set `language` to English, set it to `"Simplified Chinese"` in `config/hub.json` and restart the Hub and chats for replies in Chinese.
 
 DeepSeek's API translates if you gave its key, or else Claude, which counts in its quota. So the texts go to that provider. When DeepSeek does not
-answer, Claude gets what you wrote. Code that is marked as code goes to neither. Projects that you list in
+answer, Claude gets what you wrote. Code that is marked as code goes to neither. For Chinese versions of AI replies, the Hub pauses new DeepSeek batches when its 24-hour estimate reaches $3.
+Work already started can take it over $3. This check excludes your outgoing prompts. Projects that you list in
 `claude_only` go to Claude alone. The lines `"prompts": "en"` and `"shown": "zh"` in `config/hub.json` do the same until somebody uses the switch:
 [docs/language.md](docs/language.md).
 
@@ -172,7 +179,7 @@ itself, such as open tasks and versions, and says when the brief is out of date.
 
 ### What is left of each account
 
-Limits and reset times per account, and whether you are using it faster than the week passes. Below that, tokens by project for the last hour,
+The page shows limits and reset times when available. Compare weekly use with time left. DeepSeek shows a balance instead of a reset time. Below that, tokens by project for the last hour,
 day or week. The numbers come from what the AI programs record on this computer. The Hub takes only counts, times, model names and folders from
 those records, never the text. For Grok you enter the reading yourself.
 
@@ -187,7 +194,7 @@ tests into a queue, so ten agents do not start ten builds at once.
 
 ### New projects from the page
 
-Write down what you want to build and choose a folder. The controller of the server then sets up the workspace and gives it a controller of
+Write down what you want to build and choose a folder. The host controller then sets up the workspace and gives it a controller of
 its own. "New agent" asks a controller for another worker.
 
 ### Your own look
@@ -204,7 +211,9 @@ which does not allow commercial use. The page is in English, and one click in th
 First set up [private access](docs/security.md#ways-to-reach-the-hub). On a phone, `127.0.0.1` means the phone itself.
 Run `bin/hub login` on the server and use the link, QR code or short code in your phone browser. Each browser signs in separately.
 After 400 days without a visit, or if you clear the browser data, sign in again.
-Without a network the page says so, and a message goes out by itself once the network is back. The menu has a switch for reading in bright light.
+If you lose a device, open Settings → Devices on another signed-in browser. Press Remove, then Click again within four seconds.
+Check that the device disappears and follow [the lost computer guide](docs/security.md#a-computer-is-lost).
+If you lose the network, keep the chat open and leave the message unchanged. It can retry up to 3 times. Check the chat before sending again. The menu has a switch for reading in bright light.
 
 <p align="center">
   <img src="docs/pictures/phone-chat.webp" width="300" alt="A chat on the phone, with a before and after picture and a table">
@@ -243,8 +252,8 @@ sees a password, a code or a token of these programs. Only the DeepSeek key is t
   refused.
 - It uses the quota of your Claude account, by default with Opus 5.6 at effort `xhigh`. You can change both on the page. A chat that setup has opened
   waits for your first message and uses nothing before that.
-- Codex is needed only if you want it to stand in. A Codex session that the Hub's own tools open for a configured project has full access to
-  your files, not just to the project's folder. For the stand-in, write `config/stand-in.json`. It names the files that Codex must not see, project
+- Codex is optional. For projects with a custom `code` module, `bin/codex-window` with `--standby` can give Codex full access to your files.
+  For a restricted worker or reviewer use `--workspace-only` with `--folder`. To allow a stand-in, write `config/stand-in.json`. It names the files that Codex must not see, project
   by project. The demo has an example in `demo/config/stand-in.json`. A project that is not in it gets no stand-in.
 
 `language` in `config/hub.json` is the language in which the AIs write to you. It is separate from the language of the page.
@@ -271,7 +280,7 @@ The page shows the temperatures and fans that Linux reports. To choose which, an
 ```
 
 - The server uses only the Python standard library. One SQLite file, `data/hub.sqlite3`, holds chats, plans and reports.
-  Back up the whole data folder for attachments, wallpapers and daily database copies. Keep settings and project folders too.
+  Back up the whole `data/` folder for attachments, wallpapers and daily database copies (`data/backups`). Keep `config/hub.json` and project folders too.
 - The page is plain HTML, CSS and JavaScript. There is no build step, and nothing is loaded from other sites.
 - The page and the chats are separate processes. You can restart the page while the AIs go on working.
 - Each project keeps its own task board, `agents/board.json` in its folder (`agents` is `slug` in the settings). The page reads it and never writes to it.
@@ -287,7 +296,6 @@ Read [docs/security.md](docs/security.md) before you do that. It also says what 
 
 ## What is missing
 
-- **Voice input.** The page can record and has the button, but the speech recognition that belongs to it is not part of this version.
 - **An iPhone.** The phone page was checked in Chrome and in Safari's engine at the size of a phone, not on a real iPhone.
 - **More people.** It is made for one person per server.
 - **Moving characters.** The small figure of each AI is a few still pictures for now, one for each state.
@@ -307,10 +315,14 @@ The code: [MIT](LICENSE). The wallpapers, faces and small figures: [CC BY-NC-SA 
 
 Mount a trusted Linux disk before running `bin/hub setup` in your Git clone.
 Use ext4 or XFS and a writable mount point with no spaces. You must arrange the mount and access yourself.
-With user services and enough space, setup asks once. Say yes only if you can keep the disk safe.
+Setup needs user services, `ionice` and enough space. Leave the folder `agents-copy` (or `SLUG-copy`) for setup to create.
+Setup asks once when it finds a suitable disk. Say yes only if you can keep the disk safe.
 It stores plain files, including signing keys. Write down the folder shown as `copy_folder` in
 `config/hub.json`. Choosing no saves `false`. Remove that entry to ask again. Run `bin/hub setup --check`
 to see the age of the last good copy. The timer runs at 11:30 UTC and catches up after downtime.
+
+The job keeps the latest 14 days with copies and the last copy in each of the latest 8 weeks and 12 months with copies.
+It removes older copies outside that set. Keep a separate copy of any day you need longer.
 
 Each day holds the latest finished daily database, uploads, wallpapers, films, installers,
 settings, private rules, holds, handover, signing keys, user units and committed Git history.
@@ -356,7 +368,10 @@ install -m 600 "$1" data/hub.sqlite3
 )
 ```
 
-Keep `~/hub-rescue`. Check the saved units there, restore projects to their old paths and check
-`~/agent-hub/config/hub.json`, sign-in and holds. Keep timers off until the disk is ready.
+Expect `Checked.` and one database in `~/agent-hub/data/backups`. Keep `~/hub-rescue`.
+Review saved units, holds and sign-in. Restore projects at their old paths.
+In `~/agent-hub/config/hub.json`, update `address` if the private URL changed.
+Setup can start the copy timer before asking about workers. To keep it off, note the old path
+and set `"copy_folder": false` in the restored settings. Put the path back and rerun setup only when the disk is ready.
 After reviewing unfinished work and pending sends, run `cd ~/agent-hub` then `bin/hub setup`
 to sign in again and set up services. Check your last chat and attachments. Never resend on a guess.

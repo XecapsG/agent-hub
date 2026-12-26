@@ -34,7 +34,7 @@ def duty():
     if not machine.SYSTEMD:
         raise Unavailable("The Codex host seat needs Linux and systemd.")
     if OPUS_SEAT.exists():
-        raise Unavailable("The controller of this server is Claude now. Use the page or Claude Code.")
+        raise Unavailable("The host controller is Claude now. Use the page or Claude Code.")
     services = subprocess.run(
         ["/usr/bin/systemctl", "--user", "is-active", CODEX, CLAUDE],
         env={"XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}"}, capture_output=True, timeout=3)

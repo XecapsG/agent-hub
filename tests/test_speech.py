@@ -214,6 +214,11 @@ class SpeechTests(unittest.TestCase):
         good = {"outcome": "silent", "device": "Mic\nx", "seconds": 4, "peak": 0.0, "frames": 9, "pieces": 0, "inputs": 2,
                 "muted": True, "switched": False, "known": True, "held": 0, "english": "off"}
         line = speech.report(good)
+        self.assertEqual(json.loads(line)["reason"], 0)
+        self.assertEqual(json.loads(speech.report({**good, "reason": 1}))["reason"], 1)
+        for reason in (-1, 99, True, "private"):
+            with self.assertRaises(Problem):
+                speech.report({**good, "reason": reason})
         self.assertNotIn("\n", line)
         self.assertEqual(json.loads(line)["peak"], 0.0)
         self.assertEqual(json.loads(speech.report({k: v for k, v in good.items() if k != "english"}))["english"], "unknown")
@@ -309,7 +314,7 @@ function session(initial="",{english=false,translate=s=>"EN:"+s}={}){
   const mic={querySelector:()=>span,setAttribute(){},style:{setProperty(){},removeProperty(){}}};
   const swap={hidden:true,textContent:"",onclick:null};
   const post=(_action,body,signal)=>{
-    if(body.report)return ok({});
+    if(body.report){result.report=body.report;return ok({});}
     if("text" in body){translated.push(body.text);return ok({text:translate(body.text)});}
     if(signal?.aborted)return Promise.reject(new DOMException("aborted","AbortError"));
     let resolve,reject;
@@ -322,12 +327,230 @@ function session(initial="",{english=false,translate=s=>"EN:"+s}={}){
   const way={post,ticket:()=>"t1",renew:async()=>{},about:"host"};
   const own=english?prompts.tongue({text,swap,...way}):null;
   const voice=dictation({text,mic,hint:m=>hints.push(m),controls(){},...way,...(own?{turned:own.turned,wanted:own.wanted}:{})});
-  return {text,voice,audio,translated,hints};
+  const result={text,voice,audio,translated,hints};
+  return result;
 }
 const start=async s=>{await s.voice.start();if(!s.voice.listening())throw new Error("not listening: "+s.hints.join("; "));return nodes.at(-1);};
 const kind=process.argv[2];
 let out;
-if(kind==="as_said"){
+if(kind==="mixed_review"){
+  const s=session(),node=await start(s);
+  await speak(node,s,"go ".repeat(16));
+  feed(node,6,.2);await flush();
+  s.audio.at(-1).resolve("read the report and stop there");await flush();
+  const done=s.voice.stop();await advance(250);
+  s.audio.at(-1).resolve("read");await flush();
+  out=[await done,s.report.reason,s.hints.at(-1)];
+}else if(kind==="trim_overflow"){
+  const s=session(),node=await start(s);
+  s.text.maxLength=5;
+  feed(node,6,.2);await flush();
+  s.audio[0].resolve("start after lunch");await flush();
+  s.text.setRangeText("Start",0,5,"end");
+  s.text.dispatchEvent(new Event("input"));
+  const done=s.voice.stop();await advance(250);
+  out=[await done,s.text.value,s.hints.at(-1)];
+}else if(kind==="form"){
+  const s=session(),node=await start(s);
+  feed(node,3,.2);
+  out=s.hints.at(-1);
+  await s.voice.stop(true);
+}else if(kind==="edit_split"){
+  const s=session(),node=await start(s);
+  feed(node,150,.2);await flush();
+  s.audio[0].resolve("Read");await flush();
+  feed(node,7,.2);await flush();
+  s.audio[1].resolve("Read the report and stop there.");await flush();
+  s.text.setRangeText("edit",0,4,"end");
+  s.text.dispatchEvent(new Event("input"));
+  const done=s.voice.stop();await advance(250);
+  for(let i=2;i<s.audio.length;i++){
+    s.audio[i].resolve("Now.");await flush();
+  }
+  out=[await done,s.text.value,s.audio.at(-1).blocks];
+}else if(kind==="split_preview"){
+  const s=session(),node=await start(s);
+  const whole="Read the report and stop there.";
+  feed(node,150,.2);await flush();
+  s.audio[0].resolve("Read");await flush();
+  feed(node,7,.2);await flush();
+  s.audio[1].resolve(whole);await flush();
+  s.audio[2].resolve("Read the report");await flush();
+  const done=s.voice.stop();await advance(250);
+  for(let i=3;i<s.audio.length;i++){
+    const part=s.audio[i];
+    part.resolve(part.blocks>150?whole:"and stop there.");await flush();
+  }
+  out=[await done,s.text.value];
+}else if(kind==="half"||kind==="capital"||kind==="period"||kind==="fits"){
+  const s=session(),node=await start(s);
+  if(kind==="fits")s.text.maxLength=5;
+  feed(node,6,.2);await flush();
+  s.audio[0].resolve(kind==="fits"?"continue":"read the report and stop there");await flush();
+  const done=s.voice.stop();await advance(250);
+  s.audio.at(-1).resolve(kind==="fits"?"stop":kind==="capital"?"Read the report.":kind==="period"?"read the report.":"read the report");await flush();
+  out=[await done,s.text.value,s.hints.at(-1)];
+}else if(kind==="half_stretch"){
+  const s=session(),node=await start(s);
+  const first="Read the whole report and check the numbers carefully.";
+  for(const words of [first,"Wait and do nothing."]){
+    feed(node,115,.2);feed(node,7,0);await flush();
+    s.audio.at(-1).resolve(words);await flush();
+    s.audio.at(-1).resolve(words);await flush();
+  }
+  const done=s.voice.stop();await advance(250);
+  s.audio.at(-1).resolve(first);await flush();
+  s.audio.at(-1).resolve("Wait");
+  out=[await done,s.text.value];
+}else if(kind==="tap"||kind==="phone"){
+  navigator.userAgent="iPhone";
+  const s=session("keep");
+  const v=(await import("./dictation.js?phone")).dictation({text:s.text,mic:{querySelector:()=>({}),setAttribute(){},style:{removeProperty(){},setProperty(){}}},
+    hint:m=>s.hints.push(m),controls(){},post:()=>ok({}),ticket:()=>"t"});
+  await v.start();
+  if(kind==="phone"){feed(nodes.at(-1),7,0);await advance(800);}
+  const done=v.stop();await advance(250);
+  out=[await done,s.text.value,s.hints];
+}else if(kind==="polish"){
+  const s=session("",{english:true,translate:()=>undefined}),node=await start(s);
+  feed(node,3,.2);
+  const done=s.voice.stop();await advance(250);
+  s.audio[0].resolve("Please read the whole report.");
+  out=[await done,s.text.value,s.hints.at(-1)];
+}else if(kind==="orders"){
+  out=[];
+  for(const word of ["stop","yes","continue","GPU","\u505c\u6b62 GPU"]){
+    const s=session(),node=await start(s);
+    feed(node,2,.2);
+    const at=now,done=s.voice.stop();await advance(250);await advance(90);
+    s.audio[0].resolve(word);s.audio[0].resolve(word);
+    out.push([await done,s.text.value,s.hints.at(-1),now-at]);
+  }
+}else if(kind==="idle"){
+  const s=session(),node=await start(s);
+  await speak(node,s,"yes");
+  for(let i=0;i<46;i++){feed(node,8,0);await advance(1024);}
+  out=[s.voice.current(),s.text.value,s.hints.at(-1),s.report.outcome];
+}else if(kind==="quiet_split"){
+
+  const s=session(),node=await start(s);
+  // The 20-second cut lands in a pause, leaving only quiet blocks.
+  feed(node,153,.2);feed(node,4,0);await flush();
+  const done=s.voice.stop();await advance(250);
+  for(const part of s.audio){
+    part.resolve(part.blocks<5?"":"Read the report.");
+    await flush();
+  }
+  out=[await done,s.text.value,s.audio.map(a=>a.blocks)];
+}else if(kind==="blank_first"){
+  const s=session(),node=await start(s);
+  await speak(node,s,"");
+  await speak(node,s,"go");
+  const done=s.voice.stop();
+  await advance(250);
+  s.audio.at(-1).resolve("go");
+  out=[await done,s.text.value,s.report.reason,s.hints.at(-1)];
+}else if(kind==="partial_reread"){
+  const s=session(),node=await start(s);
+  const first="Read the whole report and check the numbers carefully.";
+  for(const words of [first,"Wait."]){
+    feed(node,115,.2);feed(node,7,0);await flush();
+    s.audio.at(-1).resolve(words);await flush();
+    s.audio.at(-1).resolve(words);await flush();
+  }
+  const done=s.voice.stop();
+  await advance(250);
+  s.audio.at(-1).resolve(first);await flush();
+  s.audio.at(-1).resolve("");
+  out=[await done,s.text.value];
+}else if(kind==="loop"){
+  const s=session(),node=await start(s);
+  await speak(node,s,"go ".repeat(100).trim());
+  const done=s.voice.stop();await advance(250);
+  out=[await done,s.text.value.split(" ").length];
+}else if(kind==="stalled_module"||kind==="no_frames"){
+  const s=session(),input=stream();
+  navigator.mediaDevices.getUserMedia=async()=>input;
+  if(kind==="stalled_module")globalThis.AudioContext=class extends AudioContext{
+    constructor(){super();this.audioWorklet.addModule=()=>new Promise(()=>{});}
+  };
+  s.voice.start();await flush();await advance(46000);
+  out=[s.voice.current(),input.getTracks()[0].readyState];
+}else if(kind==="cancel_render"){
+  const s=session(),node=await start(s);
+  let resume;
+  OfflineAudioContext.prototype.startRendering=function(){
+    return new Promise(resolve=>{resume=()=>resolve({getChannelData:()=>this.data});});
+  };
+  feed(node,6,.2);await flush();
+  await s.voice.stop(true);
+  resume();await flush();
+  out=[s.audio.length,s.voice.current()];
+}else if(kind==="change_input"){
+  const s=session(),node=await start(s);
+  navigator.mediaDevices.enumerateDevices=async()=>[{kind:"audioinput",deviceId:"new",groupId:"g2",label:"Headset"}];
+  await advance(800);
+  const headset=nodes.at(-1);
+  feed(node,6,.01);await flush();
+  feed(headset,4,.2);
+  s.audio[0].resolve("Old input");await flush();
+  const before=s.text.value;
+  if(node.port.onmessage)feed(node,2,.01);  // Messages posted before the old node was disconnected.
+  const done=s.voice.stop();await advance(250);
+  s.audio.at(-1).resolve("New input");await flush();
+  s.audio.at(-1).resolve("New input");await flush();
+  out=[before,s.audio.at(-1).blocks,s.text.value,await done];
+}else if(kind==="late_caret"){
+  const s=session("keep",{english:true,translate:()=>"Save"}),node=await start(s);
+  feed(node,4,.2);
+  const done=s.voice.stop();await advance(250);
+  s.text.selectionStart=0;s.text.selectionEnd=2;
+  s.audio.at(-1).resolve("\u4fdd\u5b58");await done;
+  out=[s.text.value,s.text.selectionStart,s.text.selectionEnd];
+}else if(kind==="ten_minutes"){
+  const s=session(),node=await start(s);
+  for(let i=0;i<391;i++)await speak(node,s,"word");
+  const done=s.voice.stop();await advance(250);
+  out=[await done,s.text.value.split(" ").length,s.audio.length];
+}else if(kind==="denied"){
+  navigator.mediaDevices.getUserMedia=async()=>{throw new DOMException("","NotAllowedError");};
+  const s=session("keep");
+  await s.voice.start();
+  out=[s.voice.current(),s.text.value,!!s.hints.at(-1)];
+}else if(kind==="late_reply"){
+  const s=session(),node=await start(s);
+  feed(node,6,.2);await flush();
+  await s.voice.stop(true);
+  const next=await start(s);
+  feed(next,6,.2);await flush();
+  s.audio[1].resolve("new");s.audio[0].resolve("old");await flush();
+  out=s.text.value;
+}else if(kind==="track_taken"||kind==="call"){
+  const s=session(),input=stream(),track=input.getTracks()[0];
+  let ended,interrupt;
+  track.addEventListener=(_,fn)=>{ended=fn;};
+  navigator.mediaDevices.getUserMedia=async()=>input;
+  AudioContext.prototype.addEventListener=function(_,fn){
+    interrupt=()=>{this.state="interrupted";fn();};
+  };
+  const node=await start(s);
+  feed(node,4,.2);
+  if(kind==="call")interrupt();
+  else{track.readyState="ended";ended();}
+  const done=s.voice.stop();await advance(250);
+  s.audio.at(-1).resolve("Start");await flush();
+  out=[await done,s.text.value,track.readyState];
+}else if(kind==="restart"){
+  const s=session(),node=await start(s);
+  feed(node,4,.2);
+  const done=s.voice.stop();await advance(250);
+  for(const status of [503,409]){
+    s.audio.at(-1).reply({ok:false,status,json:async()=>({})});
+    await flush();await advance(700);
+  }
+  s.audio.at(-1).resolve("back");
+  out=[await done,s.text.value,s.audio.map(a=>a.blocks)];
+}else if(kind==="as_said"){
   document.createElement=()=>({setAttribute(){}});
   const [button]=prompts.promptSwitch("host"),original="\u4fdd\u5b58",late=()=>{button.onclick();return "Save";};
   const text=new Box(original),field=prompts.tongue({text,swap:{},ticket:()=>"t",post:()=>ok({text:late()})});
@@ -390,6 +613,56 @@ if(kind==="as_said"){
   list([input("loopback"),input("duplicate","g1"),input("headset")]);
   await flush();
   out=opened;
+}else if(kind==="last_input"||kind==="switched"){
+  navigator.mediaDevices.enumerateDevices=async()=>[{kind:"audioinput",deviceId:"headset",groupId:"g2",label:"Headset"}];
+  const s=session(),first=await start(s);
+  await advance(800);
+  const spare=nodes[1];
+  feed(first,2,.01);
+  feed(spare,3,.2);
+  if(kind==="switched")feed(spare,1,.2);
+  const done=s.voice.stop();
+  feed(spare,1,.2);
+  // A block already in transit from the first microphone.
+  first.port.onmessage?.({data:new Float32Array(2048).fill(.01)});
+  await advance(250);
+  s.audio[0].resolve("Hi");
+  await done;
+  out=[s.audio[0].blocks,s.report.switched,s.report.held];
+}else if(kind==="silence"){
+  const s=session("keep these five words intact",{english:true});
+  s.text.selectionStart=0;
+  const node=await start(s);
+  document.hasFocus=()=>false;
+  feed(node,157,0);
+  await advance(250);
+  out=[s.voice.current(),s.audio.length,s.translated,s.text.value];
+}else if(kind==="selection"){
+  const s=session("keep"),node=await start(s);
+  s.text.selectionStart=0;
+  feed(node,6,.2);await flush();
+  s.audio[0].resolve("more");await flush();
+  out=[s.text.selectionStart,s.text.selectionEnd];
+}else if(kind==="wake"){
+  const {getEventListeners}=await import("node:events");
+  let cancel;
+  globalThis.AbortController=class extends AbortController{
+    constructor(){super();cancel??=this.signal;}
+  };
+  AudioContext.prototype.resume=function(){
+    this.state="suspended";
+    return new Promise(resolve=>setTimeout(()=>{this.state="running";resolve();},50));
+  };
+  const s=session(),ready=start(s);
+  await flush();await advance(50);await ready;
+  out=getEventListeners(cancel,"abort").length;
+  await s.voice.stop(true);
+}else if(kind==="bad_reply"){
+  out=[];
+  for(const response of [ok({}),Promise.resolve({ok:false,status:400,json:async()=>({text:"wrong"})})]){
+    try{out.push(await prompts.english("hello",{ticket:()=>"t",post:()=>response}));}
+    catch{out.push("failed");}
+  }
 }else if(kind==="broken_body"){
   const s=session(),node=await start(s);
   feed(node,6,.2);await flush();
@@ -417,6 +690,7 @@ if(kind==="as_said"){
   await advance(250);
   s.audio.at(-1).resolve("");await flush();
   out=[await done,s.text.value];
+  if(kind==="erase_preview")out.push(s.hints.at(-1));
 }else if(kind==="blank_tail"){
   const s=session(),node=await start(s);
   await speak(node,s,"Wait.");
@@ -425,6 +699,16 @@ if(kind==="as_said"){
   await advance(250);
   s.audio.at(-1).resolve("");await flush();
   s.audio.at(-1).resolve("Wait.");await flush();
+  out=[await done,s.text.value];
+}else if(kind==="tap_at_the_end"){
+  const s=session("",{english:true,translate:()=>"Save it."}),node=await start(s);
+  await speak(node,s,"\u4fdd\u5b58");
+  feed(node,2,.004);feed(node,1,.3);feed(node,1,.004);  // The room and the finger on the button.
+  const done=s.voice.stop();
+  await advance(250);
+  s.audio.at(-1).resolve("");await flush();
+  if(s.audio.length>3)s.audio.at(-1).resolve("\u4fdd\u5b58");
+  await flush();
   out=[await done,s.text.value];
 }else if(kind==="short_tail"){
   const s=session(),node=await start(s);
@@ -533,6 +817,134 @@ class DictationTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         return json.loads(run.stdout)
 
+    def test_partial_hint_and_loop_report_keep_their_own_priority(self):
+        sent, reason, hint = self.run_case("mixed_review")
+        self.assertEqual([sent, reason], [False, 4])
+        self.assertIn("Only part", hint)
+
+    def test_editing_a_clipped_preview_still_needs_review(self):
+        sent, text, hint = self.run_case("trim_overflow")
+        self.assertEqual([sent, text], [False, "Start"])
+        self.assertIn("full", hint)
+
+    def test_form_has_no_send_arrow(self):
+        self.assertEqual(self.run_case("form"), "Listening")
+
+    def test_short_orders_once(self):
+        self.assertEqual(self.run_case("orders"), [[True, word, "Turned into text. The microphone is off.", 340]
+                         for word in ("stop", "yes", "continue", "GPU", "\u505c\u6b62 GPU")])
+
+    def test_idle_after_yes(self):
+        current, value, hint, outcome = self.run_case("idle")
+        self.assertEqual([current, value, outcome], [False, "yes", "text"])
+        self.assertIn("quiet", hint)
+
+    def test_half_final_keeps_preview_for_review(self):
+        sent, value, hint = self.run_case("half")
+        self.assertEqual([sent, value], [False, "read the report and stop there"])
+        self.assertIn("Review", hint)
+
+    def test_edit_across_timed_cut_only_reads_new_audio(self):
+        self.assertEqual(self.run_case("edit_split"), [True, "edit the report and stop there. Now.", 7])
+
+    def test_split_preview_includes_audio_from_the_next_piece(self):
+        self.assertEqual(self.run_case("split_preview"), [True, "Read the report and stop there."])
+
+    def test_capital_and_period_do_not_confirm_missing_words(self):
+        sent, value, hint = self.run_case("capital")
+        self.assertEqual([sent, value], [False, "read the report and stop there"])
+        self.assertIn("Review", hint)
+
+    def test_period_does_not_confirm_missing_words(self):
+        sent, value, hint = self.run_case("period")
+        self.assertEqual([sent, value], [False, "read the report and stop there"])
+        self.assertIn("Review", hint)
+
+    def test_fitting_final_replaces_long_preview(self):
+        self.assertEqual(self.run_case("fits"), [True, "stop", "Turned into text. The microphone is off."])
+
+    def test_shortened_second_stretch(self):
+        self.assertEqual(self.run_case("half_stretch"), [True, "Read the whole report and check the numbers carefully. Wait and do nothing."])
+
+    def test_stop_before_first_frame(self):
+        sent, value, hints = self.run_case("tap")
+        self.assertEqual([sent, value, hints[-1]], [False, "keep", "Recording ended."])
+
+    def test_phone_does_not_claim_to_search(self):
+        sent, value, hints = self.run_case("phone")
+        self.assertEqual([sent, value], [False, "keep"])
+        self.assertNotIn("Checking other microphones", " ".join(hints))
+
+    def test_polish_failure_keeps_english(self):
+        sent, value, hint = self.run_case("polish")
+        self.assertEqual([sent, value], [True, "Please read the whole report."])
+        self.assertNotIn("Chinese", hint)
+
+    def test_stop_keeps_the_last_syllable_on_the_selected_input(self):
+        self.assertEqual(self.run_case("last_input"), [3, False, 0])
+
+    def test_old_microphone_cannot_add_frames_after_switch(self):
+        self.assertEqual(self.run_case("switched"), [5, True, 0])
+
+    def test_silence_away_releases_mic_without_translation(self):
+        self.assertEqual(self.run_case("silence"), [False, 0, [], "keep these five words intact"])
+
+    def test_preview_preserves_selection_ending_at_insertion(self):
+        self.assertEqual(self.run_case("selection"), [0, 4])
+
+    def test_wake_releases_cancel_listener(self):
+        self.assertEqual(self.run_case("wake"), 0)
+
+    def test_translation_needs_success_and_text(self):
+        self.assertEqual(self.run_case("bad_reply"), ["failed", "failed"])
+
+    def test_quiet_split_needs_no_confirmation(self):
+        self.assertEqual(self.run_case("quiet_split"), [True, "Read the report.", [6, 154]])
+
+    def test_missing_first_piece_blocks_send(self):
+        sent, value, reason, hint = self.run_case("blank_first")
+        self.assertEqual([sent, value, reason], [False, "go", 1])
+        self.assertNotIn("final", hint)
+        self.assertIn("Review", hint)
+
+    def test_partial_second_read_keeps_complete_first_read(self):
+        self.assertEqual(self.run_case("partial_reread"), [True, "Read the whole report and check the numbers carefully. Wait."])
+
+    def test_loop_needs_review(self):
+        self.assertEqual(self.run_case("loop"), [False, 100])
+
+    def test_stalled_module_releases_input(self):
+        self.assertEqual(self.run_case("stalled_module"), [False, "ended"])
+
+    def test_missing_frames_release_input(self):
+        self.assertEqual(self.run_case("no_frames"), [False, "ended"])
+
+    def test_cancel_while_rendering(self):
+        self.assertEqual(self.run_case("cancel_render"), [0, False])
+
+    def test_new_input_excludes_old_preview_and_frames(self):
+        self.assertEqual(self.run_case("change_input"), ["", 4, "New input", False])
+
+    def test_english_keeps_selection_elsewhere(self):
+        self.assertEqual(self.run_case("late_caret"), ["keep Save", 0, 2])
+
+    def test_ten_minutes_of_short_pieces(self):
+        self.assertEqual(self.run_case("ten_minutes"), [True, 391, 782])
+
+    def test_permission_refused(self):
+        self.assertEqual(self.run_case("denied"), [False, "keep", True])
+
+    def test_old_reply_after_restart(self):
+        self.assertEqual(self.run_case("late_reply"), "new")
+
+    def test_lost_microphone_needs_review(self):
+        for case in ("track_taken", "call"):
+            with self.subTest(case=case):
+                self.assertEqual(self.run_case(case), [False, "Start", "ended"])
+
+    def test_restart_then_expired_ticket(self):
+        self.assertEqual(self.run_case("restart"), [True, "back", [4, 4, 4]])
+
     def test_as_said_wins_while_english_is_on_the_way(self):
         original = "\u4fdd\u5b58"
         self.assertEqual(self.run_case("as_said"), [original, [original], original])
@@ -559,10 +971,13 @@ class DictationTests(unittest.TestCase):
         self.assertEqual(self.run_case("empty_final"), [False, "draft wait"])
 
     def test_erased_preview_cannot_send_an_older_draft(self):
-        self.assertEqual(self.run_case("erase_preview"), [False, "draft"])
+        self.assertEqual(self.run_case("erase_preview"), [False, "draft", "Recording ended."])
 
     def test_unheard_last_word_without_preview_blocks_direct_send(self):
         self.assertEqual(self.run_case("blank_tail"), [False, "Wait."])
+
+    def test_the_tap_that_stops_is_no_lost_word(self):
+        self.assertEqual(self.run_case("tap_at_the_end"), [True, "Save it."])
 
     def test_edit_does_not_drop_a_short_last_word(self):
         self.assertEqual(self.run_case("short_tail"), ["set go", 9])
@@ -613,6 +1028,21 @@ class DictationTests(unittest.TestCase):
 
         partial = self.run_case("delete_partial_across_start")
         self.assertEqual(partial, {"okDone": True, "translated": [zh], "text": "Keep: Put the temperature in the top bar."})
+
+
+@unittest.skipUnless((Path(__file__).resolve().parents[1]/"controller/speech_engine.py").is_file(), "separate local service")
+class Warmup(unittest.TestCase):
+    def test_one_second_of_silence_before_listening(self):
+        import runpy
+        import sys
+        from unittest.mock import Mock
+
+        audio = Mock()
+        audio.frombuffer.side_effect = StopIteration
+        with patch.dict(sys.modules, numpy=audio, torch=Mock(), transformers=Mock()), patch.object(sys, "path", sys.path.copy()), \
+                patch.object(socket, "socket", side_effect=AssertionError), self.assertRaises(StopIteration):
+            runpy.run_module("controller.speech_engine", run_name="__main__")
+        audio.frombuffer.assert_called_once_with(bytes(16000*2), "<i2")
 
 
 if __name__ == "__main__":

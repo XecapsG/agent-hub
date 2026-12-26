@@ -3,6 +3,7 @@
 `english` turns Chinese into English, `polish` smooths English that was dictated, `shown` puts what the AIs wrote into Chinese for the page. Speech becomes text on this server, by its own graphics card, so
 that costs no tokens. A row holds the time, the kind, who answered and how many tokens. Never a word, and not in which chat it was.
 """
+from functools import lru_cache
 import time
 
 from . import machine
@@ -14,10 +15,16 @@ PRICE = {"deepseek-pro": (.044, 1.32, 3.96), "deepseek": (.006, .3, 1.2)}
 DAY = 86400
 
 
+@lru_cache(maxsize=48)
+def multiplier(hour):
+    """All calls in one UTC hour share the same price window."""
+    now = time.gmtime(hour*3600)
+    return 1 if now.tm_wday < 5 and (1 <= now.tm_hour < 4 or 6 <= now.tm_hour < 10) else .5
+
+
 def dollars(at, cached, fresh, written, ai="deepseek"):
-    now = time.gmtime(at)
-    dear = now.tm_wday < 5 and (1 <= now.tm_hour < 4 or 6 <= now.tm_hour < 10)
-    return (1 if dear else .5)*sum(n*price for n, price in zip((cached, fresh, written), PRICE[ai]))/1e6
+    read, new, write = PRICE[ai]
+    return multiplier(at//3600)*sum((cached*read, fresh*new, written*write))/1e6
 
 
 def add(store, kind, who, cached, fresh, written, now=None):
@@ -68,17 +75,17 @@ def view(store, now=None):
     cut_day, cut_week, first = now-DAY, now-7*DAY, None
     boxes = {"day": empty(), "week": empty(), "all": empty()}
     with store.db() as db:
-        for r in db.execute("SELECT at,kind,ai,cached,fresh,written FROM prompt_calls WHERE at<=?", (now+30,)):
-            at = r["at"]
+        for at, kind, ai, cached, fresh, written in db.execute(
+                "SELECT at,kind,ai,cached,fresh,written FROM prompt_calls WHERE at<=?", (now+30,)):
             if first is None or at < first:
                 first = at
             if at <= 0:
                 continue
-            tokens = r["cached"]+r["fresh"]+r["written"]
-            cost = dollars(at, r["cached"], r["fresh"], r["written"], r["ai"]) if r["ai"] in PRICE else None
-            tally(boxes["all"], r["kind"], tokens, cost)
+            tokens = cached+fresh+written
+            cost = dollars(at, cached, fresh, written, ai) if ai in PRICE else None
+            tally(boxes["all"], kind, tokens, cost)
             if at > cut_week:
-                tally(boxes["week"], r["kind"], tokens, cost)
+                tally(boxes["week"], kind, tokens, cost)
             if at > cut_day:
-                tally(boxes["day"], r["kind"], tokens, cost)
+                tally(boxes["day"], kind, tokens, cost)
     return first and {"since": first, "speech": "speech" not in machine.LACKS, **{k: finish(v) for k, v in boxes.items()}}

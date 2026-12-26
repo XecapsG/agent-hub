@@ -1,6 +1,6 @@
 import {serverNow,syncClock} from "./clock.js";
 import {english,language,large,lower,many,roundPercent,say,seatName,starter,tr} from "./lang.js";
-import {ago,ahead,answer,api,esc,age,isOld,patience,reach,when,source,tick,opt,empty} from "./ui.js";
+import {searchFor,ago,ahead,answer,api,esc,age,isOld,patience,reach,when,source,tick,opt,empty} from "./ui.js";
 import {agentFor,controllerStatus,linkFor,newSession,sessionNote,standingIn} from "./rules.js";
 import {providers,targets} from "./targets.js";
 import {richText} from "./media.js";
@@ -21,7 +21,7 @@ import {healthPage} from "./health.js";
 import {backTo,placeOf,reportsPage,tabName} from "./reports.js";
 import {sayThis,startFloating} from "./floating.js";
 import {desktopRow,startDesktop} from "./desktop.js";
-import {cloudRow} from "./cloud.js";
+import {cameBack,cloudRow} from "./cloud.js";
 import {devicesRow} from "./devices.js";
 import {pluginsPanel} from "./plugins.js";
 import {startSwitcher} from "./switcher.js";
@@ -135,6 +135,7 @@ function toast(text,undo,label=tr`Undo`,stay=9000){
   if(sheet.open&&!undo)$("#problem").textContent=text;
   if(pic&&!undo)pic.textContent=text;
   $("#toast").hidden=false;
+  toast.hide=hide;
   toastId=setTimeout(hide,undo?stay:5500);
 }
 // A field takes only what fits and drops the end of a long text without a word.
@@ -176,11 +177,11 @@ function guarded(action,fallback){
   };
 }
 async function post(target,fields,route="task",signal=fields.op==="ask"?undefined:patience()){  // Only an AI may think for longer.
-  const response=await reach(fetch("/controller/"+route,{method:"POST",mode:"same-origin",redirect:"error",cache:"no-store",signal,
+  const started=Date.now(),response=await reach(fetch("/controller/"+route,{method:"POST",mode:"same-origin",redirect:"error",cache:"no-store",signal,
     headers:{"Content-Type":"application/json","X-Hub":"1"},body:JSON.stringify({...fields,target})}));
   if(response.ok&&response.headers.get("Content-Type")?.startsWith("image/"))return response.blob();
   if(response.ok&&fields.action==="model")return response.arrayBuffer();
-  return answer(Promise.resolve(response),tr`Not confirmed as sent`);
+  return answer(Promise.resolve(response),tr`Not confirmed as sent`,started);
 }
 const requests=new Map();
 async function submit(s,fields){
@@ -234,13 +235,13 @@ function providerState(key){
 }
 let providerCheck=0;
 async function checkProviders(){
-  const turn=++providerCheck;
+  const turn=++providerCheck,started=Date.now();
   let result=null;
   try{
     const res=await fetch("/controller/accounts",{method:"POST",headers:{"X-Hub":"1","Content-Type":"application/json"},
       mode:"same-origin",cache:"no-store",redirect:"error",signal:patience(15000),body:JSON.stringify({verify:true})});
     if(!res.ok)throw Error();
-    syncClock(res);
+    syncClock(res,started);
     result=await res.json();
   }catch{/* No current reading. */}
   if(turn!==providerCheck)return;
@@ -263,7 +264,7 @@ const money=q=>{
 };
 // What the translations of the last day took. The usage page has the parts.
 const few=n=>n<(english?1e3:1e4)?String(n):large(n,v=>String(Number(v.toFixed(v>=100?0:1))));
-const prompted=(q,speech=true)=>q?`<span class="signal prompts" title="${esc(tr`Translation in the last 24 hours (calls / tokens). Chinese to English ${q.english.calls} / ${few(q.english.tokens)}. English polishing ${q.polish.calls} / ${few(q.polish.tokens)}. Page into Chinese ${q.shown.calls} / ${few(q.shown.tokens)}. About $${q.dollars.toFixed(5)}`+(speech?tr`. Speech becomes text on this server and uses no tokens`:""))}">${tr`Translation`}<b>${few(q.tokens)}</b></span>`:"";
+const prompted=(q,speech=true)=>q?`<span class="signal prompts" title="${esc(tr`Translation in the last 24 hours (calls / tokens). Chinese to English ${q.english.calls} / ${few(q.english.tokens)}. English polishing ${q.polish.calls} / ${few(q.polish.tokens)}. Page into Chinese ${q.shown.calls} / ${few(q.shown.tokens)}. About $${q.dollars.toFixed(5)}`)}">${tr`Translation`}<b>${few(q.tokens)}</b></span>`:"";
 // The title of the browser's tab: the number of the Decisions button goes first, so that it is seen while another tab is open.
 let heading=document.title,undecided=0;
 const tabTitle=()=>{const text=(undecided?`(${undecided}) `:"")+heading;if(document.title!==text)document.title=text;};
@@ -271,6 +272,10 @@ const permits=()=>Object.values(decisionCounts()).reduce((a,b)=>a+b,0);
 // Every chat reports several times a minute, and most reports change nothing up here. Writing the same again draws the bar and its glass anew.
 const drawn=new WeakMap(),fill=(el,html)=>{if(drawn.get(el)!==html){drawn.set(el,html);el.innerHTML=html;}},words=(el,text)=>{if(el.textContent!==String(text))el.textContent=text;};
 const namedAs=(el,text)=>{if(el.getAttribute("aria-label")!==text)el.setAttribute("aria-label",text);};
+function labelButton(el,text){
+  if(el.title!==text)el.title=text;
+  namedAs(el,text);
+}
 function diskNotice(){
   const box=$("#notice"),lines=(dashboard?.issues||[]).filter(i=>i.storage).map(i=>say(i.title));
   let link=box.querySelector("a[href='#storage']");
@@ -294,9 +299,11 @@ function status(){
     vram=value(memory>0&&Number.isFinite(sample?.gpu_mem_mib)?(memory-sample.gpu_mem_mib)/1024:null," G");
   const free=tr`<i>Free</i> VRAM`;
   const metric=(name,shown,tone="")=>`<span data-tone="${fresh?tone:""}">${name}<b>${shown}</b></span>`;
-  fill($("#hardware"),metric("CPU",cpu,heat(sample?.cpu_temp_c))+metric("GPU",gpu,heat(sample?.gpu_temp_c))+metric(free,vram));
-  namedAs($("#hardware"),`${tr`Hardware and services`} · CPU ${cpu} · GPU ${gpu} · ${free.replace(/<[^>]*>/g,"")} ${vram}`);
-  const hwTitle=tr`Hardware read ${when(sample?.at)}. Click for hardware and services`;
+  const hasGpu=hardware?.gpus?.length||Object.keys(sample||{}).some(k=>k.startsWith("gpu_")&&Number.isFinite(sample[k]));
+  const label=tr`Hardware and services`;
+  fill($("#hardware"),sample?metric("CPU",cpu,heat(sample.cpu_temp_c))+(hasGpu?metric("GPU",gpu,heat(sample.gpu_temp_c))+metric(free,vram):""):label);
+  namedAs($("#hardware"),label+(sample?" · CPU "+cpu:"")+(sample&&hasGpu?` · GPU ${gpu} · ${free.replace(/<[^>]*>/g,"")} ${vram}`:""));
+  const hwTitle=tr`Hardware read ${when(sample?.at)}. Click for Hardware and services`;
   if($("#hardware").title!==hwTitle)$("#hardware").title=hwTitle;
   const quota=dashboard?.quota||{},readings=[],hints=[],conn=$("#connections"),previous=drawn.get(conn);
   fill(conn,Object.entries(accounts).map(([key,name])=>{
@@ -319,14 +326,12 @@ function status(){
   const n=(dashboard?.asks||0)+permits();
   $("#pendingButton").classList.toggle("active",!!n);
   words($("#decisionCount"),n||"");
-  $("#pendingButton").title=n?tr`Decisions`+" · "+tr`${n} to decide`:tr`Decisions`;
-  namedAs($("#pendingButton"),$("#pendingButton").title);
+  labelButton($("#pendingButton"),n?tr`Decisions`+" · "+tr`${n} to decide`:tr`Decisions`);
   undecided=n;tabTitle();
   const news=dashboard?.reports||0;
-  $("#reportCount").hidden=!news;
+  if($("#reportCount").hidden!==!news)$("#reportCount").hidden=!news;
   words($("#reportCount"),news>99?"99+":news);
-  $("#briefs").title=news?tr`Reports`+" · "+tr`${news} unread`:tr`Reports`;
-  $("#briefs").setAttribute("aria-label",$("#briefs").title);
+  labelButton($("#briefs"),news?tr`Reports`+" · "+tr`${news} unread`:tr`Reports`);
   const put=(line,id,text)=>{words(line,text);line.closest(".room").title=newSession(id)&&tr`${newSession(id)}. It knows the brief, not the messages before.`;line.dataset.live=liveMark(id);};
   if($("#hubRoom small"))put($("#hubRoom small"),space,hubText(space));
   for(const row of document.querySelectorAll("#hosted [data-agent-chat]"))put(row.querySelector("small"),row.dataset.agentChat,agentText(row.dataset.agentChat));
@@ -368,8 +373,8 @@ async function load(s,action,tries=0){
     if(action)throw err;
     if(loads[s]===seq)offline[s]=err.message;
   }
+  if(s===space||$("#find").value.trim())rail();
   if(s===space){
-    rail();
     const latest=store[s]?.rows.find(t=>t.id===card?.id);
     if(card&&latest&&latest.revision!==card.revision){
       $("#notice").textContent=tr`The project has changed. Refresh to see the new version. Your draft is kept.`;
@@ -412,9 +417,9 @@ async function readDashboard(){
   wrongClock=Math.abs(ahead)>180?wrongClock+1:0;
   if(wrongClock===2)toast(ahead>0?tr`The clock of this device is ${Math.round(ahead/60)} min fast. Please set the clock.`:
     tr`The clock of this device is ${Math.round(-ahead/60)} min slow. Please set the clock.`,()=>{},tr`Got it`,60000);
-  if(data.same){if(dashboard)await follow(dashboard);return;}
+  if(data.same){if(dashboard){await follow(dashboard);await opened(dashboard.opening);}return;}
   if(before!==counted&&dashboard){Object.assign(data,{reports:dashboard.reports,asks:dashboard.asks,spaces:dashboard.spaces});delete data.stamp;}
-  dashboard=data;status();diskNotice();await follow(data);await opened(data.opening);
+  dashboard=data;status();diskNotice();await follow(data);if(data===dashboard)await opened(data.opening);
 }
 // The owner has just read or answered something: the new total, and the number of each workspace.
 function recount(what,total,by){
@@ -508,7 +513,7 @@ function rail(){
   const data=store[space], pins=data?.prefs.pins||[], hidden=data?.prefs.hidden||{};
   const query=$("#find").value.trim().toLowerCase();
   if(!query)alsoCalled("","","");
-  const filtered=values=>!query||values.join(" ").toLowerCase().includes(query);
+  const filtered=searchFor(query);
   const room=(route,title,description,owner,at,pin=false,hub=false,live="",about="")=>`<button class="room" ${hub?'id="hubRoom"':""} aria-current="${route===current||route.startsWith("task/")&&current.startsWith(route+"/")}" data-go="${esc(route)}">
     ${face(owner,route)}<span class="fill"><span class="row">${pin?icon("pin"):""}<b class="fade fill">${about?toRead(title,about):esc(title)}</b>${at?ago(at):""}</span><small class="fade" data-live="${live}">${esc(description)}</small></span></button>`;
   const hosted=$("#hosted"),list=$("#list"),shelves=$("#shelves"),strip=$("#strip");
@@ -536,12 +541,12 @@ function rail(){
   // An update keeps the place in a long list of helpers, and the focus.
   for(const [name,top] of down){const box=hosted.querySelector(`[data-aides="${name}"]`);if(box)box.scrollTop=top;}
   // The host's cards are plan pages, not running work. They stay in the plan tool and in search.
-  const rows=query?all().filter(t=>filtered([t.id,t.owner,t.title,t.delivery?.version,t.delivery?.batch,t.delivery?.path,t.summary,alsoCalled(t.title,t.space,query)])):space==="host"?[]:data?.rows||[];
+  const rows=query?all().filter(t=>filtered([t.id,projects[t.space],t.owner,t.title,t.delivery?.version,t.delivery?.batch,t.delivery?.path,t.summary,alsoCalled(t.summary,t.space),alsoCalled(t.title,t.space,query)])):space==="host"?[]:data?.rows||[];
   const folder=(t)=>Object.hasOwn(hidden,t.id)?"archives":t.state==="done"&&!pins.includes(t.id)?"finished":"";
   const item=t=>room(taskPath(t),t.title,(query?projects[t.space]+" · ":"")+t.id+" · "+label(t),t.owner,t.at,t.space===space&&pins.includes(t.id),false,t.state==="active"&&label(t)===tr`Running`?"working":"",t.space);
   const waiting=t=>query||pins.includes(t.id)||t.decision?"":t.held||t.state==="paused"?"paused":["review","queued"].includes(t.state)?t.state:t.state==="active"&&!t.startedAt?"registered":"";
   const open=rows.filter(t=>query||!folder(t));
-  const recent=open.filter(t=>!waiting(t)).sort((a,b)=>Number(pins.includes(b.id))-Number(pins.includes(a.id)));
+  const recent=open.filter(t=>!waiting(t)).sort((a,b)=>query?b.at-a.at:Number(pins.includes(b.id))-Number(pins.includes(a.id)));
   const active=open.filter(t=>t.state==="active"&&!t.held&&t.startedAt).length;
   const before=list.scrollTop;
   const shortcuts=(query?scopes:[space]).map(s=>Object.entries(tools[s]).filter(([k,name])=>query?filtered([name,projects[s]]):data?.prefs.tools.includes(k))
@@ -561,11 +566,13 @@ function rail(){
   const talk=(id,title,more="")=>filtered([title,agentFor(id),more])?room(chatPath(id),title,agents.has(id)?agentText(id):hubText(id),agentFor(id)):"";
   const talks=query?[...scopes.map(s=>talk(s,tr`${projects[s]} controller`)),...[...agents.values()].map(a=>talk(a.id,projects[a.parent]+" · "+titleOf(a),a.title+" "+a.about))].filter(Boolean):[];
   const hits=talks.length+shortcuts.split("data-go=").length-1+recent.length+local.length;
-  list.innerHTML=(query?'<div class="cap">'+(hits?tr`Search results`+" · "+hits:tr`Nothing found`)+"</div>"+talks.join("")+shortcuts+consults+recent.map(item).join(""):
+  const missing=query&&scopes.some(s=>!store[s]&&!offline[s]);
+  const none=missing?tr`Loading`:scopes.some(s=>offline[s])?tr`Task board disconnected`:tr`Nothing found`;
+  fill(list,(query?'<div class="cap">'+(hits?tr`Search results`+" · "+hits:none)+"</div>"+talks.join("")+shortcuts+consults+recent.map(item).join(""):
     shortcuts+consults+(space==="host"&&!others&&!local.length?"":line("tasks",tr`Tasks`,data||offline[space]?(active?tr`${active} in progress`:tr`None in progress`):tr`Loading`,shown,"task-box")+
       (shown?notes+recent.map(item).join("")+(others?line("more",tr`Other tasks`,others,deep):"")+
         (deep?folders.map(([key,name,group])=>line(key,name,group.length,unfolded.has(space+key),"deep")+(unfolded.has(space+key)?group.map(item).join(""):"")).join("")+'<button class="side-action" id="organize">'+icon("settings")+tr`Tidy-up settings`+"</button>":""):""))+
-    (query?"":[["files",tr`Files`,"page"],["mcp",tr`MCP tools`,"layers"]].filter(([k])=>space!=="host"||!data?.prefs.tools.includes(k)).map(([k,name,sign])=>jump(space==="host"?k:k+"/"+space,icon(sign)+name,"side-action")).join("")));
+    (query?"":[["files",tr`Files`,"page"],["mcp",tr`MCP tools`,"layers"]].filter(([k])=>space!=="host"||!data?.prefs.tools.includes(k)).map(([k,name,sign])=>jump(space==="host"?k:k+"/"+space,icon(sign)+name,"side-action")).join(""))));
   for(const b of list.querySelectorAll("[data-fold]"))b.onclick=()=>{
     const key=["tasks","more"].includes(b.dataset.fold)?b.dataset.fold:space+b.dataset.fold;
     unfolded.has(key)?unfolded.delete(key):unfolded.add(key);
@@ -582,19 +589,19 @@ function rail(){
      <div id="${listId}" ${old?"":"hidden"}>${old?archived.map(t=>room("consult/"+space+"/"+t.id,t.title,t.model+" · "+t.status,t.model,t.updated)).join("")+group.map(item).join(""):""}</div>`;
   };
   const scroll=[$("#doneList")?.scrollTop||0,$("#archiveList")?.scrollTop||0];
-  shelves.innerHTML=shelf("finished","doneList",tr`Recently finished`)+shelf("archives","archiveList",tr`Archived`);
+  fill(shelves,shelf("finished","doneList",tr`Recently finished`)+shelf("archives","archiveList",tr`Archived`));
   $("#doneList").scrollTop=scroll[0];$("#archiveList").scrollTop=scroll[1];
   for(const b of shelves.querySelectorAll(".folder"))b.onclick=()=>{b.setAttribute("aria-expanded",b.getAttribute("aria-expanded")!=="true");rail();};
   if($("#organize"))$("#organize").onclick=settings;
   const latest=space==="host"?scopes.slice(1).find(onDesk):onShelf(space)&&(store[space]?.pictures||pages[space].gallery)&&space;
   const tab=(act,name,body,on)=>`<button type="button" ${act} aria-label="${name}" title="${name}"${on?' aria-current="true"':""}>${body}</button>`;
-  strip.innerHTML=tab(`data-go="${chatPath(space)}"`,tr`${projects[space]} controller`,chatFace(space),current===chatPath(space))+
+  fill(strip,tab(`data-go="${chatPath(space)}"`,tr`${projects[space]} controller`,chatFace(space),current===chatPath(space))+
     agentsOf(space).map(a=>tab(`data-go="${chatPath(a.id)}"`,esc(titleOf(a)),agentFace(a),current===chatPath(a.id))).join("")+
     (helping(space)?tab('data-strip="helpers"',tr`Agents helping now`+" · "+helping(space),icon("agent")+`<small>${helping(space)}</small>`):"")+
     (latest?tab(`data-go="pictures/${latest}"`,tr`Picture review`,icon("image")+(store[latest]?.pictures?.fresh?'<i class="dot"></i>':""),current.startsWith("pictures/")):"")+
     pagesOf(space).map(l=>`<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer" aria-label="${esc(l.name)}" title="${esc(l.name)}">${icon("layers")}</a>`).join("")+
     (space==="host"?"":tab('data-strip="tasks"',tr`Tasks`+" · "+(active?tr`${active} in progress`:tr`None in progress`),icon("list")+`<small>${active||""}</small>`))+
-    tab('data-strip="search"',tr`Search`+" · Ctrl K",icon("search"))+tab('data-strip="settings"',tr`Settings`,icon("settings"));
+    tab('data-strip="search"',tr`Search`+" · Ctrl K",icon("search"))+tab('data-strip="settings"',tr`Settings`,icon("settings")));
   for(const b of strip.querySelectorAll("[data-strip]"))b.onclick=()=>{
     if(b.dataset.strip==="settings"){settings();return;}
     keep(false);
@@ -777,7 +784,7 @@ function taskMenu(t){
   const hidden=p&&Object.hasOwn(p.hidden,t.id);
   const root=menu(tr`This task`+" · "+t.id,`<button class="option" id="pinTask">${p?.pins.includes(t.id)?tr`Unpin`:tr`Pin task`}</button>
     ${t.state==="done"?`<button class="option" id="move">${hidden?tr`Back to recently finished`:tr`Move to archive`}</button>`:""}
-    ${t.space==="host"?jump("plan/"+t.id,tr`Open the original plan`,"option"):""}
+    ${t.space==="host"&&/^[1-9][0-9]{0,17}$/.test(t.id)?jump("plan/"+t.id,tr`Open the original plan`,"option"):""}
     <small>${tr`This only moves the task in the list. To archive it formally, the project has to check the current version and the independent sign-off.`}</small>`);
   root.querySelector("#pinTask").onclick=guarded(async()=>{await prefs(t.space,"pin",t.id);if(root.isConnected)sheet.close();});
   const move=root.querySelector("#move");
@@ -1063,7 +1070,17 @@ function normalize(){
   if(old&&Object.hasOwn(tools[old],key)&&location.pathname.startsWith("/studio"))return toolPath(old,key);
   return location.hash.slice(1);
 }
-function go(path){
+// Only a marker goes in browser history. The last query stays in this tab.
+let lastSearch;
+function go(path,fromList=false){
+  if(lastSearch&&history.state?.find===lastSearch.key&&!$("#find").value)lastSearch=undefined;
+  if(fromList&&$("#find").value.trim()){
+    if(location.hash!=="#"+path){
+      lastSearch={key:uid(),query:$("#find").value,top:$("#list").scrollTop};
+      history.replaceState({...history.state,find:lastSearch.key},"");
+    }
+    search(false);
+  }
   if(sheet.open)sheet.close();
   if($("#decisions").open)$("#decisions").close();
   sidebar(false);
@@ -1216,29 +1233,58 @@ async function grow(){
 }
 // Tells once how the setting up of a new project ended, also when the owner was away or loaded the page again in between.
 const WAITING=HUB+"-opening",LONG=120000;
-async function opened(rows=[]){
-  let had={};
-  try{had=JSON.parse(localStorage.getItem(WAITING))||{};}catch{/* Private window: nothing is remembered. */}
-  for(const p of rows)if(p.state==="failed"&&had[p.id]!=="failed")
-    toast(tr`The new project “${p.title}” could not be set up: ${say(p.note)||tr`no reason was given`}`,()=>document.querySelector("[data-new-project]").onclick(),tr`Look`,LONG);
-  for(const id of Object.keys(had).filter(id=>!rows.some(p=>p.id===id))){
-    if(!projects[id])await grow();
-    if(projects[id])toast(tr`The new project “${projects[id]}” is ready.`,()=>go(chatPath(id)),tr`Open`,LONG);
+let localOpening,failedNotice;
+async function opened(rows=[],checked=false){
+  let had=localOpening;
+  if(!had)try{had=JSON.parse(localStorage.getItem(WAITING));}catch{/* Storage is off. */}
+  had||={};
+  const next=Object.fromEntries(rows.map(p=>[p.id,p.state]));
+  if(failedNotice&&next[failedNotice.id]!=="failed"){
+    if(failedNotice.hide===toast.hide)toast.hide?.();
+    failedNotice=null;
   }
-  try{localStorage.setItem(WAITING,JSON.stringify(Object.fromEntries(rows.map(p=>[p.id,p.state]))));}catch{/* As above. */}
+  // A single toast has room for one result. Keep the rest for the next visible poll.
+  let free=!document.hidden&&!document.querySelector("dialog[open]")&&document.querySelector("#toast")?.hidden!==false;
+  for(const p of rows)if(p.state==="failed"&&had[p.id]!=="failed"){
+    if(!free){delete next[p.id];continue;}
+    free=false;
+    toast(tr`The new project “${p.title}” could not be set up: ${say(p.note)||tr`no reason was given`}`,()=>document.querySelector("[data-new-project]").onclick(),tr`Look`,LONG);
+    failedNotice={id:p.id,hide:toast.hide};
+  }
+  for(const id of Object.keys(had).filter(id=>!rows.some(p=>p.id===id))){
+    if(!free){next[id]=had[id];continue;}
+    if(!projects[id]&&!checked){
+      await grow();
+      // Another tab may have told the owner while the new names were on the way.
+      if(rows===dashboard?.opening)return opened(rows,true);
+      return;
+    }
+    if(projects[id]){
+      free=false;
+      toast(tr`The new project “${projects[id]}” is ready.`,()=>go(chatPath(id)),tr`Open`,LONG);
+    }
+  }
+  if(JSON.stringify(next)===JSON.stringify(had))return;
+  try{localStorage.setItem(WAITING,JSON.stringify(next));localOpening=null;}
+  catch{localOpening=next;}
 }
 // The settings lie over a page and have no page of their own.
-async function settingsHere(){
-  history.replaceState({space,previous},"","#"+(current||chatPath(space)));
-  if(!current)await route();
+async function settingsHere(part){
+  const target=part?chatPath("host"):current||chatPath(space);
+  history.replaceState({space,previous},"","#"+target);
+  if(part||!current)await route();
   const here=epoch;
   await initial;
-  if(here===epoch)settings();
+  if(here!==epoch||current!==target)return;
+  settings();
+  const box=part&&document.getElementById(part);  // A link in a chat leads straight to its part, unfolded.
+  if(box){box.open=true;box.scrollIntoView();}
 }
 async function route(stay){
+  const returning=stay?.type==="hashchange";
   stay=stay===true;
   await gathered;  // A field that is drawn earlier would miss the draft of a closed window, and write over it.
-  if(location.hash==="#settings")return settingsHere();
+  if(/^#settings(\/cloud)?$/.test(location.hash))return settingsHere(location.hash.slice(10));
   const n=++epoch,asked=/^#(?:chat|task|brief|pictures|tool)\/([a-z0-9-]+)/.exec(location.hash)?.[1];
   // A workspace that was opened after this page.
   if(asked&&!targets.some(t=>t.id===asked)){
@@ -1284,7 +1330,11 @@ async function route(stay){
   dispose(view);view.replaceChildren();
   setTimeout(()=>{if(n===epoch&&!view.childElementCount)view.innerHTML=`<div class="workspace">${empty(tr`Loading…`)}</div>`;},700);
   floating.page(next,s);
+  const found=returning&&lastSearch&&history.state?.find===lastSearch.key;
+  if(found)$("#find").value=lastSearch.query;
+  else if(returning&&lastSearch&&!$(".find").hidden){search(false);sidebar(false);}
   rail();
+  if(found){sidebar(true);search(true);$("#list").scrollTop=lastSearch.top;}
   const rerender=()=>{if(current===next)return route(true);};
   const title=tools[s][b]||tools.host[key]||projects[s];
   const data=store[s];
@@ -1312,8 +1362,8 @@ async function route(stay){
       topic(tabName(a),a==="decide"?tr`Questions and choices`:tr`All workspaces`,summary,"");
       $("#topic .topic-name").insertAdjacentHTML("afterbegin",jump(previous,tr`← Back`,"back"));
       const root=await reportsPage({tab:a,only:b,entry:c,projects,states,toast,issues:dashboard?.issues||[],
-        unread:(n,by)=>recount("reports",n,by),
-        decide:{post,say:(s,words,pairs)=>quote(s,words)&&(tellOwn(s,pairs),go(chatPath(s)),true),native:permits,openNative:()=>$("#decisions").showModal(),waiting:(n,by)=>recount("asks",n,by),
+        unread:(total,by)=>n===epoch&&recount("reports",total,by),
+        decide:{post,say:(s,words,pairs)=>quote(s,words)&&(tellOwn(s,pairs),go(chatPath(s)),true),native:permits,openNative:()=>$("#decisions").showModal(),waiting:(total,by)=>n===epoch&&recount("asks",total,by),
           agent:seat=>agents.has(seat)?" · "+titleOf(agents.get(seat)):""}});
       if(n!==epoch)return;
       view.replaceChildren(root);
@@ -1427,7 +1477,7 @@ document.addEventListener("click",e=>{
     go("task/"+s+"/"+id+"/"+pin);return;
   }
   const el=e.target.closest("[data-go]");
-  if(el)go(el.dataset.go);
+  if(el)go(el.dataset.go,$("#list").contains(el));
 });
 pushable($("#hosted"),{row:".putaway",busy:on=>{pushing=on;},done:(s,id)=>putAway(s,true,id)});
 $("#menu").onclick=()=>narrow.matches?sidebar(true):keep(!main.classList.contains("noList"));
@@ -1456,7 +1506,7 @@ $("#find").onkeydown=e=>{
   if(!first||e.key==="Enter"&&!$("#find").value.trim())return;
   e.preventDefault();
   if(e.key==="ArrowDown")first.focus();
-  else{const path=first.dataset.go;search(false);go(path);}
+  else go(first.dataset.go,true);
 };
 $("#list").addEventListener("keydown",e=>{
   const step={ArrowDown:1,ArrowUp:-1}[e.key];
@@ -1505,6 +1555,14 @@ if(location.pathname.startsWith("/studio")){
   history.replaceState(null,"","/ultra"+(route?"#"+toolPath(old,route):hash));
 }else if(former("/tasks")&&location.pathname==="/tasks"&&/^#[A-Za-z0-9_-]{1,30}$/.test(location.hash)){
   history.replaceState(null,"","/ultra#task/"+former("/tasks")+"/"+location.hash.slice(1));
+}
+{
+  // Back from the sign-in at Google. The answer is good for one use and must not stay in the address.
+  const found=Object.fromEntries(new URLSearchParams(location.search));
+  if(found.state&&(found.code||found.error)){
+    cameBack({state:found.state,code:found.code});
+    history.replaceState(null,"",location.pathname+"#settings/cloud");
+  }
 }
 if(normalize().startsWith("chat/"))route();
 else initial.then(()=>{if(!current)route();});

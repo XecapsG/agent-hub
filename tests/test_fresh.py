@@ -65,6 +65,13 @@ class Package(unittest.TestCase):
                 if ":" not in link:
                     self.assertTrue((ROOT/link).is_file(), link)
 
+    def test_no_voice_controls_without_recognition(self):
+        self.assertIn("#mic,.dc-mic,.project-mic {display:none!important}", (STATIC/"ultra.css").read_text())
+        for page in ("chat", "asks", "plugins", "usage", "ultra"):
+            text = (STATIC/(page+".js")).read_text().lower()
+            for promise in ("type or speak", "write or say", "typing or speaking", "say or type", "speech becomes text", "speech to text"):
+                self.assertNotIn(promise, text, page)
+
     def test_page_files(self):
         from controller.door import OPEN, MARK
         from hub.server import ASSETS
@@ -110,6 +117,144 @@ class Package(unittest.TestCase):
                 self.assertTrue(path.is_file(), path.name)
 
 
+class PublicGuides(unittest.TestCase):
+    public = ROOT/"docs/public" if (ROOT/"docs/public").is_dir() else ROOT
+
+    def pair(self, name):
+        return [(self.public/(name+suffix)).read_text() for suffix in (".md", ".zh.md")]
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_public_language_module_parses(self):
+        folder = ROOT/"tools/public/files/hub/static" if self.public != ROOT else STATIC
+        check = subprocess.run(["node", "--input-type=module", "--check"], input=(folder/"lang.js").read_bytes(),
+                               capture_output=True)
+        self.assertEqual(check.returncode, 0, check.stderr.decode())
+
+    def test_first_screen_and_demo(self):
+        english, chinese = self.pair("README")
+        for text in (english, chinese):
+            intro = text.split("![", 1)[0]
+            for word in ("Linux", "Git", "Python 3.12", "Claude Code", "data/"):
+                self.assertIn(word, intro)
+            self.assertIn("localhost", text.split("--export")[1].split("##")[0])
+        self.assertIn("microphone", english.split("##")[0])
+        self.assertIn("file uploads", english.split("--export")[1].split("##")[0])
+        demo = english.split("--port 8191")[1].split("--export")[0]
+        for limit in ("wallpaper uploads", "translation", "device sign-in"):
+            self.assertIn(limit, demo)
+
+    def test_codex_access(self):
+        for text in self.pair("README"):
+            for option in ("bin/codex-window", "--workspace-only", "--folder"):
+                self.assertIn(option, text.split("config/stand-in.json")[0])
+
+    def test_offline_retries(self):
+        limit = re.search(r"const TRIES=(\d+)", (STATIC/"chat.js").read_text())[1]
+        for text in self.pair("README"):
+            phone = text.split("#a-computer-is-lost")[1].split("<p align")[0]
+            self.assertIn(limit, phone)
+
+    def test_balance_and_language(self):
+        for text in self.pair("README"):
+            self.assertIn("DeepSeek", text.split("stand-in.webp")[1].split("![")[0])
+            self.assertIn("bin/hub plugin language off", text)
+            self.assertIn("Simplified Chinese", text)
+
+    def test_manual_settings(self):
+        guide = (ROOT/"docs/setup.md").read_text()
+        self.assertNotIn("The Android app needs", guide)
+        self.assertNotIn("holds two templates", guide)
+        self.assertIn("SLUG-hub/deepseek.key", guide)
+        guide = ROOT/"tools/public/files/docs/language.md" if self.public != ROOT else ROOT/"docs/language.md"
+        self.assertNotIn("say or type", guide.read_text())
+        self.assertIn("unittest discover -s tests -p test_chinese.py -k has_its_chinese", guide.read_text())
+
+    def test_translation_spending(self):
+        guide = ROOT/"tools/public/files/docs/language.md" if self.public != ROOT else ROOT/"docs/language.md"
+        english, chinese = self.pair("README")
+        for text in (english, guide.read_text()):
+            self.assertIn("$3", text)
+            self.assertIn("already", text.split("$3", 1)[1][:180])
+        self.assertIn("$3", chinese)
+
+    def test_export_destination(self):
+        for text in self.pair("README"):
+            self.assertIn("index.html", text.split("--export")[1][:200])
+        result = subprocess.run([sys.executable, "-B", "-m", "demo", "--help"], cwd=ROOT,
+                                capture_output=True, text=True, check=True)
+        self.assertIn("new or empty folder", " ".join(result.stdout.split()))
+
+    def test_backup_scope(self):
+        for text in self.pair("README"):
+            storage = text.split("`data/hub.sqlite3`")[1].split("agents/board.json")[0]
+            for path in ("`data/`", "`data/backups`", "`config/hub.json`"):
+                self.assertIn(path, storage)
+
+    def test_recovery_settings(self):
+        for text in self.pair("README"):
+            after = text.split("<!-- disk restore -->")[1].split("```")[-1]
+            self.assertIn("`address`", after)
+            self.assertIn('"copy_folder": false', after)
+
+    def test_copy_lifetime(self):
+        for text in self.pair("README"):
+            instructions = text.split("11:30")[1].split("20 GB")[0]
+            self.assertRegex(instructions, r"14\D+8\D+12")
+            self.assertIn("ionice", text.split("11:30")[0])
+
+    def test_remove_copy_timer(self):
+        text = (ROOT/"docs/setup.md").read_text()
+        for unit in (ROOT/"config/units").glob("copy.*"):
+            name = "agents-"+unit.name
+            self.assertIn(name, text.split("**Update.**")[0])
+            self.assertIn(name, text.split("**Remove from use.**")[1])
+        self.assertIn("disable --now agents-copy.timer", text)
+        self.assertIn("start agents-copy.timer", text)
+        self.assertIn("[translation](language.md)", text)
+
+    def test_helper_task_id(self):
+        from controller import desk
+        self.assertIn("end the description with the task ID", desk.ROLE)
+        self.assertIn("Put the task ID", self.pair("CHANGELOG")[0])
+
+    def test_device_instructions(self):
+        from hub import qr
+        text = (ROOT/"docs/security.md").read_text()
+        self.assertIn(f"{max(n for n, _ in qr.ROOM.values())-2} bytes", text)
+        self.assertIn("four seconds", text)
+        self.assertIn("Settings → Devices → Add a device", text)
+        self.assertIn("Settings → Devices → Remove", text)
+        self.assertIn("Click again", text)
+        for readme in self.pair("README"):
+            self.assertIn("docs/security.md#a-computer-is-lost", readme)
+
+    def test_grok_commands(self):
+        from hub.providers import BY_ID
+        for text in ((ROOT/"docs/providers.md").read_text(), self.pair("README")[1]):
+            for program in BY_ID["grok"].programs:
+                self.assertIn(program+" "+BY_ID["grok"].login, text)
+
+    def test_session_guide(self):
+        from controller import bridge
+        text = (ROOT/"docs/session-bridge.md").read_text()
+        self.assertEqual(bridge.link({"state":"offline", "sign":1}, bridge.SILENT+2)["link"], "offline")
+        self.assertIn("stays offline", text)
+        self.assertNotIn("with files, dictation", text)
+        self.assertIn("100 characters", text)
+
+    def test_session_example_preserves_replies(self):
+        script = (ROOT/"docs/session-bridge.md").read_text().split("```sh")[1].split("```")[0]
+        self.assertIn("set -C", script)
+        self.assertIn(".again == false", script)
+        self.assertRegex(script, r'session say .*--key "answer-[$]id" [|][|] exit 1')
+        subprocess.run(["/bin/sh", "-n"], input=script, text=True, check=True)
+
+    def test_update_commands(self):
+        for text in self.pair("CHANGELOG"):
+            self.assertIn("git pull --ff-only", text)
+            self.assertIn("docs/setup.md", text)
+
+
 class FreshTests(unittest.TestCase):
     def setUp(self):
         base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -130,6 +275,20 @@ class FreshTests(unittest.TestCase):
     def run_hub(self, *args):
         return subprocess.run([*ground.PYTHON, "-s", "-B", *args], cwd=self.hub, capture_output=True, text=True, timeout=60,
                               env=ground.surroundings(self.home, LANG=self.speaks))
+
+    def test_session_help(self):
+        for args, words in (((), "Offline stays offline"), (("say",), "100 characters")):
+            result = self.run_hub("-m", "hub", "session", *args, "--help")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(words, " ".join(result.stdout.split()))
+
+    def test_todo_help_distinguishes_changes(self):
+        for verb in ("add", "note", "start"):
+            result = self.run_hub("-m", "hub", "todo", verb, "--help")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            text = " ".join(result.stdout.split())
+            self.assertEqual("0 for a task" in text, verb == "add")
+            self.assertEqual("keep the current worker" in text, verb != "add")
 
     def test_everything_starts_and_works_with_an_ordinary_workspace(self):
         done = self.run_hub("-c", ASK)
@@ -212,6 +371,30 @@ class ReleaseChecks(unittest.TestCase):
                 patch.object(tests, "group", return_value=([], [], "")) as run:
             self.assertFalse(tests.main(["first", "second"]))
         self.assertEqual(sorted(c.args[1] for c in run.call_args_list), [["first"], ["second"]])
+
+    def test_slow_jobs_start_early_until_measured(self):
+        from tools import tests
+        case = "test_delivery_window.WindowSeat.test_several_waiting_messages_survive_a_kill"
+        names = ["sample", case, "test_workspaces", "test_second_copy"]
+        with patch.object(sys, "path", sys.path.copy()), patch.object(tests, "TIMES", self.root/"times"), \
+                patch.object(tests, "GROUPS", 1), patch.object(tests, "group", return_value=([], [], "")) as run:
+            self.assertFalse(tests.main(names))
+            self.assertEqual(run.call_args.args[1], [*names[2:], case, "sample"])
+            tests.TIMES.write_text('{"sample":60}')
+            self.assertFalse(tests.main(names))
+            self.assertEqual(run.call_args.args[1], ["sample", *names[2:], case])
+
+    def test_one_case_keeps_the_time_of_the_whole_file(self):
+        from tools import tests
+        times = self.root/"times"
+        times.write_text('{"sample":20}')
+        case = "sample.Check.test_one"
+        with patch.object(sys, "path", sys.path.copy()), patch.object(tests, "TIMES", times), \
+                patch.object(tests, "group", return_value=([], [(0.1, case)], "")):
+            self.assertFalse(tests.main([case]))
+            self.assertEqual(json.loads(times.read_text())["sample"], 20)
+            self.assertFalse(tests.main(["sample"]))
+            self.assertEqual(json.loads(times.read_text())["sample"], 0.1)
 
     def test_group_reports_skipped_checks(self):
         self.assertFalse(self.group(0, "Ran 3 tests in 0.001s\n\nOK (skipped=2)"))
@@ -322,6 +505,16 @@ class ReleaseChecks(unittest.TestCase):
     def test_empty_rollback(self):
         self.assertTrue(self.rehearsal(dict(wrong=[], address="example.com")))
 
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_public_language_module_parses(self):
+        source = ROOT/"tools/public/files/hub/static/lang.js"
+        subprocess.run(["node", "--input-type=module", "--check"], input=source.read_bytes(), check=True)
+
+    def test_public_search_examples_pass_the_language_check(self):
+        from tools.public_copy import chinese
+        name = "tests/test_pages.py"
+        self.assertEqual(list(chinese(name, ROOT/"tools/public/files"/name)), [])
+
     def test_empty_public_suite(self):
         from tools import public_copy
         good, summary, _ = public_copy.run_tests(self.root)
@@ -351,6 +544,13 @@ class ReleaseChecks(unittest.TestCase):
                 return list(public_copy.look(name, public_copy.HOME.encode(), re.compile("sample_person")))
             self.assertEqual(issues("README.md")+issues("README.zh.md"), [])
             self.assertEqual(issues("sample.js"), ["sample.js:1: name"])
+
+    def test_public_faces_keep_their_pixels(self):
+        from tools.public_copy import FIGURES, figure
+        from zlib import crc32
+        # Original RGBA pixels, independent of the image encoder.
+        self.assertEqual([crc32(figure(FIGURES["claude"], state=state, plain=state == "idle"))
+                          for state in ("idle", "sleep", "error")], [2061821952, 2445280262, 663400106])
 
     def test_picture_notes(self):
         from tools import public_copy

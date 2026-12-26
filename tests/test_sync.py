@@ -151,8 +151,8 @@ class ModelTests(unittest.TestCase):
             console,URL,Response,ReadableStream,TextEncoder,TextDecoder,DOMException,AbortSignal,atob,Uint8Array,Date,setTimeout,Intl,WeakMap,
             setInterval(){},history:{pushState(){},replaceState(){}},localStorage:store(),sessionStorage:store(),name:"",
             HTMLImageElement:class extends Thing{},Element:class extends Thing{},HTMLFormElement:class{},
-            CanvasRenderingContext2D:class{getImageData(){}},location:{reload(){}},
-            document:{documentElement:{lang:"en"},addEventListener(){}},
+            CanvasRenderingContext2D:class{getImageData(){}},location:{pathname:"/a/index.html",reload(){}},
+            document:{documentElement:{lang:"en",dataset:{hub:"demo-hub"}},addEventListener(){}},
             fetch:async()=>new Response(JSON.stringify(data))
           };
           world.globalThis=world.self=world;
@@ -188,8 +188,8 @@ class ModelTests(unittest.TestCase):
             console,URL,Response,ReadableStream,TextEncoder,TextDecoder,DOMException,AbortSignal,atob,Uint8Array,Date,setTimeout,Intl,WeakMap,
             setInterval(){},history:{pushState(){},replaceState(){}},localStorage:store(),sessionStorage:store(),name:"",
             HTMLImageElement:class extends Thing{},Element:class extends Thing{},HTMLFormElement:class{},
-            CanvasRenderingContext2D:class{getImageData(){}},location:{reload(){}},
-            document:{documentElement:{lang:"en"},addEventListener(){}},
+            CanvasRenderingContext2D:class{getImageData(){}},location:{pathname:"/a/index.html",reload(){}},
+            document:{documentElement:{lang:"en",dataset:{hub:"demo-hub"}},addEventListener(){}},
             fetch:async url=>new Response(JSON.stringify(String(url).includes("-more")?{actions:{}}:data))
           };
           world.globalThis=world.self=world;

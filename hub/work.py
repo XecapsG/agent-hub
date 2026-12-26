@@ -4,7 +4,7 @@ from pathlib import Path
 
 from .extras import coded
 from .readonly import read_json
-from .system import timestamp
+from .system import project_time
 
 # Gemini and DeepSeek can work in closed boxes that hide the project from them, so neither folder nor window tells whose they are.
 # Each run is a service of its own: prefix, name, AI, and where NAME/ABOUT says "T12 | what it does" (the newest one counts).
@@ -53,7 +53,7 @@ def project_work(board, manager, now):
         if not isinstance(row, dict) or not handle(row.get("id")):
             skipped += 1
             continue
-        at = timestamp(row.get("updatedAt"))
+        at = project_time(row.get("updatedAt"))
         if not at or at > now+30:
             skipped += 1
             continue

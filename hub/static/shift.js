@@ -19,14 +19,16 @@ function why(s){
   return tr`Claude has only ${s.left}% of its quota left (${say(s.window)}${until(s.reset)})`;
 }
 // What is shown, and what one tap does, for each step of a change.
-function words({holder,state,suggest}){
+function words({holder,state,suggest,since}){
+  const start=since?" · "+tr`since ${clock.format(since*1000)}`:"";
   if(holder==="codex"){
     if(state==="asked")return [tr`Handing over to Codex…`,tr`Stay with Claude`,"claude"];
-    if(state==="ending")return [tr`Codex is writing its handover note…`,tr`Switch now, do not wait`,"claude"];
-    return [tr`Codex is standing in`+" · "+tr`only prepares changes, never merges or deploys`,tr`Bring Claude back`,"claude"];
+    if(state==="ending")return [tr`Codex is writing its handover note…`+start,tr`Switch now, do not wait`,"claude"];
+    return [tr`Codex is standing in`+start+" · "+tr`only prepares changes, never merges or deploys`,tr`Bring Claude back`,"claude"];
   }
   // With little left Claude still works, so that is only said. Being turned away is what stands out.
-  const now=suggest?.kind==="low"?`${tr`Claude is on duty`} · ${tr`${suggest.left}% of quota left. Codex can stand in when it runs out`}`:suggest?tr`${why(suggest)}. Codex can stand in`:tr`Claude is on duty`;
+  const claude=tr`Claude is on duty`+start;
+  const now=suggest?.kind==="low"?`${claude} · ${tr`${suggest.left}% of quota left. Codex can stand in when it runs out`}`:suggest?tr`${why(suggest)}. Codex can stand in`:claude;
   return [state==="asked"?tr`Handing back to Claude…`:now,tr`Ask Codex to stand in`,"codex"];
 }
 

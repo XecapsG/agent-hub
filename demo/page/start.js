@@ -13,7 +13,7 @@
   const note=make("div","alone-note",make("p","",told("note")),again,close);
   note.setAttribute("role","note");
   close.type=again.type="button";
-  const NOTED="demo-hub-noted",show=on=>{note.hidden=!on;try{sessionStorage.setItem(NOTED,on?"":"1");}catch{/* It shows again after a reload. */}};
+  const NOTED=document.documentElement.dataset.hub+"-noted",show=on=>{note.hidden=!on;try{sessionStorage.setItem(NOTED,on?"":"1");}catch{/* It shows again after a reload. */}};
   close.onclick=()=>show(false);
   again.onclick=()=>ALONE.again();
   try{note.hidden=sessionStorage.getItem(NOTED)==="1";}catch{/* It shows. */}

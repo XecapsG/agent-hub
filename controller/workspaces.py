@@ -94,6 +94,11 @@ def check_new_folder(folder):
     require(allowed(folder), refused(folder))
 
 
+def check_title(title):
+    require(title_name(title), "Write the name in one line, at most 16 characters, without quotation marks or symbols like < > &.")
+    require(title.casefold() not in {t.title.casefold() for t in TARGETS.values()}, "There is already a workspace with this name. Please choose another.")
+
+
 def submit(store, cfg, actor, body, asked=None):
     """Keep the owner's request and put one message about it into the host controller's queue. `asked`: they asked
     for it in the chat already, so no message is written in their name."""
@@ -101,8 +106,7 @@ def submit(store, cfg, actor, body, asked=None):
     said = string(body.get("said", ""), 4000)  # The purpose before the page put it into English.
     title, purpose = string(body["title"], 200, True).strip(), string(body["purpose"], 4000, True).replace("\r\n", "\n").strip()
     folder, fresh = string(body["folder"], 200, True), body["fresh"]
-    require(title_name(title), "Write the name in one line, at most 16 characters, without quotation marks or symbols like < > &.")
-    require(title.casefold() not in {t.title.casefold() for t in TARGETS.values()}, "There is already a workspace with this name. Please choose another.")
+    check_title(title)
     require(all(c.isprintable() or c in "\n\t" for c in purpose), "The description contains characters that cannot be saved.")
     require(isinstance(body["model"], str) and body["model"] in engines.MODELS and body["effort"] in engines.EFFORTS,
             "Please choose the model and reasoning effort again.")

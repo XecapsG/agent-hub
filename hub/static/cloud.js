@@ -2,14 +2,21 @@ import {tr} from "./lang.js";
 import {bytes,esc,when} from "./ui.js";
 
 const errors={
+  kind:tr`This app has the wrong type. Create it again and choose Web application.`,file:tr`This is not the file of a Google app. Choose the JSON file you just downloaded.`,address:tr`This app does not have the address above. Create it again and put the address into the redirect URIs.`,
+  api:tr`The Google Drive API is not enabled for this app yet. Press Enable, and the cloud copy resumes automatically.`,
   login:tr`Connect Google again.`,denied:tr`Sign-in was denied.`,expired:tr`The code expired. Connect again.`,
-  google:tr`Google could not complete the request. Check your connection and client details.`,free:tr`Less than 20 GB is free in Google Drive.`,
-  daily:tr`Upload stopped by the 5 GB daily limit.`,large:tr`The backup is over 25 GB. Check the list.`,
+  google:tr`Google could not complete the request. Check your connection and client details.`,free:tr`Free up space in Google Drive so 20 GB stays free after the copy.`,
+  daily:tr`Upload stopped by the 5 GB daily limit.`,large:tr`The cloud copy is over 25 GB. Check the list.`,
+  large_history:tr`Old and new files exceed 25 GB. Press “Pause copy” and review retained copies with the host controller.`,
   source:tr`Check that the second copy and other files are complete and readable.`,disk:tr`Check the backup disk and local files.`,
   restic:tr`Encrypted backup failed locally. Check restic and the recovery key.`,verify:tr`Cloud and local files differ. Check the backup folder.`,
   delete:tr`Cleanup stopped because it would remove over a third of the files.`,settings:tr`Check cloud copy settings.`,
+  restore_key:tr`Restore the local key file from your saved key. Keep it private.`,
   key:tr`Save the recovery key and check the last group.`,paused:tr`Cloud copy is paused.`
 };
+// Google sends the owner back to the page with an answer in the address. ultra.js takes it out of there at once.
+let answer=null;
+export const cameBack=found=>{answer=found;};
 const button=(action,text)=>`<button type="button" class="soft" data-cloud-action="${action}">${text}</button>`;
 
 export function cloudRow(){
@@ -28,27 +35,55 @@ export function cloudRow(){
   }
   box.ontoggle=()=>{
     clear();
-    if(box.open)run("status");
+    const found=answer;
+    if(!box.open)return;
+    answer=null;
+    if(found)run("return",found);else run("status");
   };
   document.getElementById("sheet").addEventListener("close",clear,{once:true});
 
-  async function run(action,extra={}){
+  async function run(action,extra={},following=false,said=""){
     if(busy)return;
-    const current=generation;
+    clearTimeout(timer);
+    const current=++generation;
+    const later=(op,data)=>{timer=setTimeout(()=>{
+      if(current===generation&&box.isConnected&&box.open)run(op,data,true);
+    },2000);};
+    const picker=panel.querySelector('input[name="app"]');
+    if(picker)picker.disabled=true;
     busy=true;
     note.textContent=tr`Checking cloud copy…`;
     try{
       const response=await fetch("/api/cloud",{method:"POST",headers:{"X-Hub":"1","Content-Type":"application/json"},
         body:JSON.stringify({action,...extra})});
-      if(!response.ok)throw Error();
+      if(!response.ok)throw response;
       const s=await response.json();
       if(current!==generation||!box.isConnected)return;
       note.textContent="";
-      if(s.fault){note.textContent=errors[s.fault];return;}
+      if(s.fault){
+        note.textContent=errors[s.fault];
+        if(following&&s.fault==="google")later("status");
+        // Another tab may have shown the key first. Refresh the button and require a fresh click.
+        if(action==="show"&&!extra.again&&s.fault==="key")setTimeout(()=>{if(current===generation)run("status");});
+        if(action==="return")setTimeout(()=>{if(current===generation)run("status",{},false,errors[s.fault]);});
+        return;
+      }
+      if(s.go){
+        // In a program the page of Google opens in the browser, and this one stays. So keep looking.
+        note.textContent=tr`Press Allow on Google's page. It then brings you back here.`;
+        if(s.go.startsWith("https://accounts.google.com/"))location.assign(s.go);
+        later("status");
+        return;
+      }
+      if(s.away&&!said){
+        // A reopened panel can still start over while another browser finishes sign-in.
+        later("status");
+        if(following&&panel.firstChild){note.textContent=tr`Press Allow on Google's page. It then brings you back here.`;return;}
+      }
       if(s.code||s.wait){
         if(s.code)panel.innerHTML=`<strong>${esc(s.code)}</strong><div>${button("copy",tr`Copy code`)}
           <a href="https://www.google.com/device" target="_blank" rel="noreferrer">${tr`Enter the code at Google`}</a></div>${button("disconnect",tr`Disconnect`)}`;
-        timer=setTimeout(()=>{if(box.isConnected&&box.open)run("poll",{id:s.id||extra.id});},2000);
+        later("poll",{id:s.id||extra.id});
         return;
       }
       if(s.key){
@@ -61,20 +96,34 @@ export function cloudRow(){
       const link=(where,text)=>`<a href="https://console.cloud.google.com/${where}" target="_blank" rel="noreferrer">${text}</a>`;
       const key=button("show",s.shown?tr`Show recovery key again`:tr`Show recovery key`)+(s.confirmed?"":"<small>"+errors.key+"</small>");
       const facts=[[tr`Last good copy`,s.good?when(s.good)+" · "+bytes(s.size):"—"],[tr`Drive used`,s.limit?bytes(s.usage)+" / "+bytes(s.limit):"—"],
-        [tr`Next copy`,s.paused?errors.paused:s.next?when(s.next):"—"],...s.skipped?[[tr`Files left out`,tr`${s.skipped}, since ${when(s.skipped_since)}`]]:[],...errors[s.error]?[[tr`Last error`,errors[s.error]]]:[]];
+        [tr`Next copy`,s.paused?errors.paused:s.next?when(s.next):"—"],...s.skipped?[[tr`Files left out`,tr`${s.skipped}, since ${when(s.skipped_since)}`]]:[],...errors[s.error]?[[tr`Last error`,errors[s.error]+(s.error==="api"?" "+link("apis/library/drive.googleapis.com?project="+encodeURIComponent(s.project),tr`Enable the Google Drive API`):"")]]:[]];
+      const fields=`<label>${tr`Client ID`}<input name="client_id" autocomplete="off" spellcheck="false"></label>
+        <label>${tr`Client secret`}<input name="client_secret" type="password" autocomplete="new-password"></label>`;
+      // Google's Personal mode: only the owner can use such an app, so nothing has to be published or checked.
+      const own=`<li>${link("auth/overview/personal",tr`Open Google's page for personal apps`)}${tr`. Create a new project and choose the type Web application.`}</li>
+        <li>${tr`Put this address into Authorized redirect URIs, press Continue, then Download JSON.`}<code>${esc(s.back)}</code>${button("copy",tr`Copy the address`)}</li>
+        <li><label>${tr`Choose the file you just downloaded`}<input name="app" type="file"></label></li>`;
       panel.innerHTML=s.connected?`<small>${tr`Google connected`}</small><dl>${facts.map(([name,value])=>`<dt>${name}</dt><dd>${value}</dd>`).join("")}</dl>${key}
-        <div>${s.paused?button("resume",tr`Resume backup`):button("pause",tr`Pause backup`)}${button("disconnect",tr`Disconnect`)}</div>`
-      :`<small>${tr`An encrypted copy goes to your own Google Drive every day. You set it up once, in about ten minutes.`}</small>${errors[s.error]?`<small>${errors[s.error]}</small>`:""}<ol>
-        <li>${tr`Save the recovery key.`} ${key}</li>
-        <li>${link("apis/library/drive.googleapis.com",tr`Enable the Google Drive API`)}${tr`. Without a project, make one first. Any name will do.`}</li>
-        <li>${link("auth/audience",tr`Open the Audience page`)}${tr`. Choose External, then press Publish app. In Testing the sign-in ends after seven days.`}</li>
-        <li>${link("auth/clients",tr`Create a client`)}${tr`. Choose the type TVs and Limited Input devices.`}</li>
-        <li>${tr`Fill in both values here, then connect.`}<label>${tr`Client ID`}<input name="client_id" autocomplete="off" spellcheck="false"></label>
-        <label>${tr`Client secret`}<input name="client_secret" type="password" autocomplete="new-password"></label>${button("connect",tr`Connect`)}</li></ol>`;
+        <div>${s.paused?button("resume",tr`Resume copy`):button("pause",tr`Pause copy`)}${button("disconnect",tr`Disconnect`)}</div>`
+      :`<small>${tr`Every day your key files go to your own Google Drive, encrypted. You set it up once.`}</small>${errors[s.error]?`<small>${errors[s.error]}</small>`:""}<ol>
+        <li>${s.confirmed?tr`Recovery key confirmed.`:tr`Save the recovery key.`} ${key}</li>${s.client?s.web?`
+        <li>${link("apis/library/drive.googleapis.com?project="+encodeURIComponent(s.project),tr`Enable the Google Drive API`)}${tr`: press Enable. Nothing to do if it is already on.`}</li>
+        <li>${button("connect",tr`Connect`)}</li>`:`
+        <li>${tr`Your Google app is saved. If Google says access blocked, press Publish app first.`} ${link("auth/audience",tr`Open the Audience page`)}</li>
+        <li>${button("connect",tr`Connect`)}</li>`:own}</ol>
+        <details><summary>${s.client?tr`Use another Google app`:tr`Connect with a client ID and secret`}</summary>${s.client?`<ol>${own}</ol>`:""}${fields}${button("typed",tr`Connect`)}</details>`;
+      note.textContent=said;
       panel.dataset.shown=String(s.shown);
-    }catch{
-      if(current===generation)note.textContent=tr`That did not work. Please try again.`;
-    }finally{if(current===generation)busy=false;}
+    }catch(error){
+      if(current!==generation)return;
+      note.textContent=tr`That did not work. Please try again.`;
+      // Read back the outcome after a dropped poll. Never repeat a change.
+      if(error?.status>=400&&error.status<500)return;
+      if(action==="return"||following)later("status");
+    }finally{
+      if(current===generation)busy=false;
+      if(picker)picker.disabled=false;
+    }
   }
   panel.onclick=async event=>{
     const op=event.target.dataset.cloudAction;
@@ -94,13 +143,30 @@ export function cloudRow(){
     }else if(op==="show"){
       const again=panel.dataset.shown==="true";
       if(!again||window.confirm(tr`Show the recovery key again now?`))run(op,{again});
-    }else if(op==="connect"){
-      run(op,{client_id:value("client_id"),client_secret:value("client_secret")});
+    }else if(op==="connect")run(op);
+    else if(op==="typed"){
+      for(const name of ["client_id","client_secret"]){
+        if(!value(name)){
+          note.textContent=(name==="client_id"?tr`Client ID`:tr`Client secret`)+" · "+tr`Please fill this in.`;
+          panel.querySelector('input[name="'+name+'"]').focus();
+          return;
+        }
+      }
+      run("connect",{client_id:value("client_id"),client_secret:value("client_secret")});
       panel.querySelector("input[type=password]").value="";
     }else if(op==="confirm")run(op,{last:value("last")});
     else if(op!=="disconnect"||window.confirm(tr`Forget the sign-in? All files will stay in Drive.`)){
       clearTimeout(timer);run(op);
     }
+  };
+  panel.onchange=async event=>{
+    const file=event.target.name==="app"&&event.target.files[0];
+    if(!file)return;
+    event.target.value="";
+    if(busy)return;
+    const current=++generation;
+    const content=file.size<20000?await file.text().catch(()=>""):"";
+    if(current===generation&&box.isConnected&&box.open)run("app",{file:content});
   };
   return [box];
 }

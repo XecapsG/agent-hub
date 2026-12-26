@@ -32,12 +32,27 @@ from .extras import extra
 from .names import room
 from .readonly import file_state
 from .store import Problem, dump, require, string
-from .system import timestamp
+from .system import project_time
 from .targets import HUB, TARGETS, shown, workspaces
 
 HOLD, OPEN, BATCH, RECENT, NOTES = 20, 20, 10, 30, 20
-QUESTION, OPTION, WHY, LINE, WORDS = room(120), room(40), room(300), room(200), 16000  # An answer may be a whole report. The page has the same number.
+
+
+def limits(language):
+    return room(120, language), room(40, language), room(300, language), room(200, language)
+
+
+WHY = room(300)
+WORDS = 16000  # An answer may be a whole report. The page has the same number.
 RUN, RUNS = 1000, 5  # Commands that the owner copies into a terminal. The Hub only shows them.
+COMMAND_WORD = r"\b(?:commands|command(?! +(?:key|palette)\b| *\+ *(?:(?:shift|option|control) *\+ *)*[a-z0-9]\b))\b"
+COMMAND = re.compile(COMMAND_WORD + r"|\bsudo\b|\bin (?:a|the|your) terminal\b|\u547d\u4ee4|\u7ec8\u7aef", re.I)
+# A reason can describe past commands. Catch direct instructions to the owner.
+INSTRUCTION = re.compile(r"(?:^|[\u3002\uff01\uff1f\uff1a]\s*)\u8bf7(?:\u4f60)?(?:\u5728\u7ec8\u7aef(?:\u4e2d)?)?"
+                         r"(?:\u6267\u884c|\u8fd0\u884c)(?:\u4ee5\u4e0b|\u4e0b\u9762|\u8fd9)?\u7684?"
+                         r"(?:[1-5\u4e00\u4e8c\u4e09\u56db\u4e94][\u6761\u884c\u4e2a])?\u547d\u4ee4|"
+                         r"\bsudo\b|(?:^|[.!?]\s+)(?:please\s+)?run (?:the |these )?"
+                         r"(?:(?:[1-5]|one|two|three|four|five) )?" + COMMAND_WORD, re.I | re.M)
 WAITING = "decided IS NULL AND withdrawn IS NULL"
 DROPPED = 0  # The choice Never mind of a board decision. Options count from 1.
 CHAT = "chat"  # In place of the owner's login: the controller noted an answer from the chat.
@@ -90,10 +105,10 @@ def deadline(value, now):
     try:
         local = datetime.strptime(value, "%Y-%m-%d %H:%M")
         at = local.timestamp()
-        if datetime.fromtimestamp(at) != local:  # A skipped hour in server time.
+        if local.replace(fold=1).timestamp() != at:  # A skipped or repeated hour in server time.
             raise ValueError
     except (ValueError, OSError, OverflowError):
-        raise Problem(400, "Write the deadline like 2026-12-24 18:00, in server time.") from None
+        raise Problem(400, "Write the deadline like 2026-12-24 18:00, in server time. Avoid skipped or repeated hours.") from None
     require(now < at <= now+90*86400, "The deadline has to lie ahead, by at most 90 days.")
     return at
 
@@ -109,17 +124,23 @@ def add(store, cfg, actor, seat, question, options=(), recommend=None, why="", t
         waits="", costs="", public=False, runs=()):
     require(seat in TARGETS)
     now = time.time()
-    question, why = line(question, QUESTION, "the question", True), line(why, WHY, "the reason", breaks=True)
-    meanwhile, waits = line(meanwhile, LINE, "what happens without an answer"), line(waits, LINE, "what it holds up")
-    costs = line(costs, OPTION, "the cost")
-    options = [line(option, OPTION, "the option", True) for option in options]
+    space = workspace(seat)
+    heading, option_size, reason, detail = limits(extra(space).language)
+    question, why = line(question, heading, "the question", True), line(why, reason, "the reason", breaks=True)
+    meanwhile, waits = line(meanwhile, detail, "what happens without an answer"), line(waits, detail, "what it holds up")
+    costs = line(costs, option_size, "the cost")
+    options = [line(option, option_size, "the option", True) for option in options]
     require(not options or 2 <= len(options) <= 5 and len(set(options)) == len(options), "Give 2 to 5 different options, or none.")
     require(recommend is None or type(recommend) is int and 1 <= recommend <= len(options), "--recommend is the number of an option, counted from 1.")
     require(len(runs) <= RUNS, f"Give at most {RUNS} commands.")
     runs = [line(run, RUN, "the command", True) for run in runs]
+    # The owner had to look for a command that a card only spoke of.
+    require(runs or not COMMAND.search("\n".join((question, *options))) and not INSTRUCTION.search(why),
+            "This question speaks of a command. Put each one on the card with --run 'WHOLE LINE', so that the owner can copy it there. "
+            "If nobody has to type anything, say it without that word.")
     until = deadline(until, now)
-    named = alignment.named(store, cfg, workspace(seat), tasks)
-    files = reports.gather(cfg, workspace(seat), pictures)
+    named = alignment.named(store, cfg, space, tasks)
+    files = reports.gather(cfg, space, pictures)
     with store.db(True) as db:
         waiting = db.execute(f"SELECT id,question FROM asks WHERE seat=? AND board IS NULL AND {WAITING}", (seat,)).fetchall()
         same = next((row["id"] for row in waiting if row["question"] == question), None)
@@ -185,9 +206,9 @@ def answered(store, seat, number, words):
     return {"answered": number}
 
 
-def chosen(row):
+def chosen(row, *, terminal=False):
     if row["choice"] == DROPPED:
-        return "Never mind"
+        return english("Never mind") if terminal else "Never mind"
     return json.loads(row["options"])[row["choice"]-1] if row["choice"] else ""
 
 
@@ -209,7 +230,7 @@ ANSWERED = """SELECT a.*,CASE WHEN m.delivered IS NULL THEN m.stopped END AS sto
 
 def listing(store, seat):
     """For the asking controller. Answers also arrive in its chat."""
-    now, clock = time.time(), lambda at: at and time.strftime("%Y-%m-%d %H:%M", time.localtime(at))
+    now, clock = time.time(), lambda at: at and time.strftime("%Y-%m-%d %H:%M%z", time.localtime(at))
     with store.db() as db:
         waiting = db.execute(f"SELECT * FROM asks WHERE seat=? AND board IS NULL AND {WAITING} ORDER BY id", (seat,)).fetchall()
         later, notes = asides(db, waiting)
@@ -218,7 +239,7 @@ def listing(store, seat):
                          "overdue": bool(r["until"] and r["until"] < now), "later": str(r["id"]) in later,
                          "notes": [{"owner": note["owner"], "text": note["text"], "at": clock(note["at"])} for note in notes.get(str(r["id"]), ())]} for r in waiting],
             # An answer the owner can still take back is not an answer yet.
-            "answered": [{"id": r["id"], "question": r["question"], "choice": english(chosen(r)), "words": r["words"], "at": clock(r["decided"])}
+            "answered": [{"id": r["id"], "question": r["question"], "choice": chosen(r, terminal=True), "words": r["words"], "at": clock(r["decided"])}
                          for r in settled]}
 
 
@@ -268,7 +289,7 @@ def pending(store, cfg, space):
         for task, card in cards(board(store, cfg, space), space, math.inf):
             if question := deliveries.decision(task):
                 raw = task.get("pending_decision_json", task.get("pendingDecision"))
-                asked = timestamp(raw.get("at", raw.get("askedAt"))) if isinstance(raw, dict) else None
+                asked = project_time(raw.get("at", raw.get("askedAt"))) if isinstance(raw, dict) else None
                 rows.append({"key": deliveries.fingerprint([space, card["id"], raw]), "space": space, "seat": space, "question": question,
                              "asked": asked, "changed": card["at"], "tasks": [{"id": card["id"], "title": card["title"]}]})
         seen = known[path] = state, rows
@@ -436,6 +457,9 @@ def decide(store, cfg, actor, body):
                 db.execute("UPDATE asks SET choice=?,words=?,said=?,decided=?,decider=? WHERE id=?", (*given, number))
             db.execute("DELETE FROM ask_later WHERE entry=?", (item.get("key", str(number)),))
             saved.append(number)
+        awake = time.monotonic()
+        db.executemany("INSERT OR REPLACE INTO cache VALUES(?,?,?)",
+                       [(f"ask-hold/{number}", now, awake) for number in saved])
     return {"saved": saved, "refused": refused}
 
 
@@ -499,10 +523,12 @@ def ask_back(store, cfg, actor, name, text, said="", now=None):
 def undo(store, actor, number, expected=0):
     require(question_number(number))
     with store.db(True) as db:
-        row = db.execute("SELECT board,decider,seat,question,words FROM asks WHERE id=?", (number,)).fetchone()
+        row = db.execute("SELECT board,cleared,decider,seat,question,words FROM asks WHERE id=?", (number,)).fetchone()
         entry = (row and row["board"]) or number
-        current = revision(db, entry)
-        if current != expected:
+        # Each board answer has its own permanent id. Clearing it already advanced
+        # the question revision, which now belongs to a possible new entry.
+        cleared = row and row["board"] and row["cleared"] is not None
+        if not cleared and revision(db, entry) != expected:
             raise Problem(409, CHANGED)
         held = f"id=? AND ({HELD} OR decider='{CHAT}')"
         if row and row["decider"] == CHAT:
@@ -516,7 +542,8 @@ def undo(store, actor, number, expected=0):
         now = time.time()
         if entry == number:
             mark_chat(db, number, now)
-        advance_revision(db, entry, now)
+        if not cleared:
+            advance_revision(db, entry, now)
     return {"undone": number}
 
 
@@ -567,6 +594,7 @@ def release(store, now=None):
 
     A question back goes out at once, as a message of its own."""
     from controller import bridge
+    live = now is None
     now = now or time.time()
     # A time that lies ahead comes from a clock that was set back since. The answer does not wait until the clock is there again.
     due, back = f"{HELD} AND (decided<=? OR decided>?)", "owner=1 AND message IS NULL"
@@ -588,6 +616,14 @@ def release(store, now=None):
                 number = db.execute(put, (target, question(row), now, row["said"] or None)).lastrowid
                 db.execute("UPDATE ask_notes SET message=? WHERE id=?", (number, row["id"]))
             rows = db.execute(f"SELECT * FROM asks WHERE {due} AND seat=? ORDER BY decided,id LIMIT ?", (*edges, target, BATCH)).fetchall()
+            # An explicit time simulates elapsed time. On a live poll, also require
+            # HOLD awake seconds across clock changes and service restarts.
+            if live and rows:
+                awake = time.monotonic()
+                def ready(row):
+                    start = store.cache(f"ask-hold/{row['id']}")[1]
+                    return start is None or awake-(start if start <= awake else 0) >= HOLD
+                rows = [r for r in rows if ready(r)]
             rows = together(rows)
             if rows:
                 number = db.execute(put, (target, message(rows), now, before(rows))).lastrowid

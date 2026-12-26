@@ -14,6 +14,10 @@ from hub.store import Problem, Store
 
 
 class QuotaTests(unittest.TestCase):
+    def test_remaining_matches_the_usage_card_at_exact_ties(self):
+        self.assertEqual(usage.remaining(87.75), 12.3)
+        self.assertEqual(usage.remaining(99.75), 0.3)
+
     def test_stale_warning_does_not_hide_a_current_window(self):
         now = 1800000000
         usage.observe_claude(self.store, {"seven_day": (95, now+86400)}, now)
@@ -35,6 +39,13 @@ class QuotaTests(unittest.TestCase):
                 self.assertEqual((week["left"], week["at"]), (98, at+30))
                 self.assertNotIn("claude", usage.spent(self.store, at+90))
                 self.assertIsNone(shifts.suggestion(self.store, at+90))
+
+    def test_a_limit_raised_in_the_middle_of_the_week_lifts_the_stop(self):
+        """An idle session can lift it wrongly like this, and the next refusal sets it again. The other way round Claude would stand still for days."""
+        now = 1800000000
+        usage.observe_claude(self.store, {"seven_day": (100, now+86400)}, now)
+        usage.observe_claude(self.store, {"seven_day": (50, now+86400)}, now+1801)
+        self.assertNotIn("claude", usage.spent(self.store, now+1801))
 
     def test_missing_reset_after_half_an_hour_keeps_the_stop(self):
         now = 1800000000
@@ -275,6 +286,8 @@ class QuotaTests(unittest.TestCase):
         usage.observe_claude(self.store, {"seven_day": (77, now+604800)}, now)
         usage.observe_claude(self.store, {"seven_day": (78, now+604799)}, now+400)  # The same week, one second off.
         self.assertEqual(left(now+400), 22)
+        # A partial reading after half an hour must not erase the week used for comparison.
+        usage.observe_claude(self.store, {"five_hour": (5, now+9000)}, now+2400)
         for later, share in ((21000, 22), (22400, 90)):
             usage.observe_claude(self.store, {"seven_day": (10, now+300000)}, now+later)
             self.assertEqual(left(now+later), share)

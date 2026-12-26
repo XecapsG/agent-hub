@@ -157,6 +157,17 @@ def savable(name):
     return "_"+name if name.partition(".")[0].rstrip(" ").upper() in DEVICES else name
 
 
+def link_target(path):
+    """Read one hop. Windows returns absolute links with a device prefix."""
+    target = path.readlink()
+    if WINDOWS:
+        name = target.as_posix()
+        if name.startswith("//?/UNC/"):
+            return "//"+name[8:]
+        return name.removeprefix("//?/")
+    return target
+
+
 def process_folder(link):
     """Windows readlink gives a device path. Resolve the directory link for comparison with project folders."""
     return str(Path(link).resolve(strict=True)) if WINDOWS else os.readlink(link)
@@ -199,14 +210,19 @@ def reserved(name):
             or getattr(os.path, "isreserved", lambda _: False)(name))
 
 
-def beneath(root, path):
+def tree(info):
+    return f"{info.st_dev}/{info.st_ino}"
+
+
+def beneath(root, path, *, expected=None):
     """Open one file below a folder for reading, without following a link at any step. Returns its number."""
     if WINDOWS:
         # The true name of the file has to be the name that was asked for. That refuses links and junctions, and also the other ways to
         # write a name there, which a check of the name would not have seen: SECRET~1.TXT, "name.txt." and name.txt:stream.
         whole = os.path.join(os.path.realpath(root), *path.parts)
         def straight():
-            return (not led_away(Path(root)) and not any(map(reserved, path.parts))
+            return ((expected is None or tree(os.lstat(root)) == expected)
+                    and not led_away(Path(root)) and not any(map(reserved, path.parts))
                     and os.path.normcase(os.path.realpath(whole)) == os.path.normcase(whole))
         if not straight():
             raise OSError(errno.ELOOP, "not a plain name")
@@ -221,6 +237,8 @@ def beneath(root, path):
     flags = os.O_RDONLY | os.O_NOFOLLOW
     fd = os.open(root, flags | os.O_DIRECTORY)
     try:
+        if expected is not None and tree(os.fstat(fd)) != expected:
+            raise ValueError("project moved")
         for part in path.parts[:-1]:
             inner = os.open(part, flags | os.O_DIRECTORY, dir_fd=fd)
             os.close(fd)

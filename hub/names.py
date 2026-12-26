@@ -52,9 +52,9 @@ def translated():
 LANGUAGE = "English" if translated() else SETTINGS["language"]
 
 
-def room(size):
+def room(size, language=None):
     """A limit counted in Chinese characters. The same said in letters needs more of them."""
-    return size if "Chinese" in LANGUAGE else size*8//5
+    return size if "Chinese" in (language or LANGUAGE) else size*8//5
 
 
 WAY = SETTINGS["sign_in"]

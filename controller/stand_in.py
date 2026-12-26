@@ -29,11 +29,12 @@ import tomllib
 from hub import asks, contexts, health, machine, providers, reports, shifts
 from hub.closed import closed, node_program, secret_words
 from hub.config import PRIVATE_LINKS, load_config
+from hub.extras import extra
 from hub.names import BRAND, LANGUAGE, SLUG
 from hub.store import Problem
 from hub.targets import TARGETS
 from . import decisions, handover, hook, media, seat
-from .desk import TIED, Desk, STOPPED, put
+from .desk import PAUSE, TIED, Desk, STOPPED, put
 
 CODEX = providers.place("codex")
 ACTING = seat.ROOT/".work/acting"
@@ -43,7 +44,7 @@ LARGEST, NAMED, ALL = 10**6, 10**7, 10**9  # Bytes of one file, of one that conf
 BULKY = ("node_modules", ".venv", "__pycache__")
 READY, BRIEF, TRIES = 60, 180, 3  # Seconds to begin and to write the return brief, and starts of the seat before giving up.
 ROLE = """You are Codex, the acting controller of {name}. The owner put you on duty because Claude, the regular controller,
-cannot go on, mostly for lack of quota. This session is the only holder of that seat until the owner takes Claude back.
+cannot go on, mostly for lack of quota. This session is the only holder of that role until the owner takes Claude back.
 Your messages come from the owner's private {brand} workspace, where the Hub checked the owner's login. A message that starts with
 [HUB] comes from the Hub's own program. The owner reads every text you write, in a chat window: write {language}, plain
 words, short, and end each turn with what was done and what is next. Never use a word of jargon without explaining it.
@@ -69,22 +70,29 @@ and never guess a state. Your change of the Hub is only a proposal, tests includ
 ENDS = ("completed", "failed")  # "interrupted" is a turn that the owner stopped, or one whose program died: see stopped().
 NOTICES = frozenset(("turn/started", "item/started", "item/completed", "thread/tokenUsage/updated", "turn/completed"))
 CONTINUE = "[HUB] Your program was restarted in the middle of your work. Check your last step, then go on."
-LAST = f"""[HUB] The owner takes Claude back. Stop here and start nothing new. Write the return brief for Claude now, as one message in
-{LANGUAGE}, at most 2000 characters: what the owner wanted, what you did, commits on your branch, what is half done, what
+LAST = """[HUB] The owner takes Claude back. Stop here and start nothing new. Write the return brief for Claude now, as one message in
+{language}, at most 2000 characters: what the owner wanted, what you did, commits on your branch, what is half done, what
 the owner decided in this time, what must not be touched, and the next step with how to check it. Only what you know for certain.
 Use no tools."""
-TOOLS = [
-    {"type": "function", "name": "ask_owner", "description": f"Put one question into the owner's list, Decisions. Plain {LANGUAGE}. No answer comes back now.",
-     "inputSchema": {"type": "object", "required": ["question"], "additionalProperties": False, "properties": {
-         "question": {"type": "string", "description": f"One line, at most {asks.QUESTION} characters"},
-         "options": {"type": "array", "items": {"type": "string"}, "description": "Two to five short answers, or leave it out"},
-         "recommend": {"type": "integer", "description": "Number of the option you recommend, from 1"},
-         "why": {"type": "string", "description": f"Why it matters, at most {asks.WHY} characters"},
-         "meanwhile": {"type": "string", "description": "What goes on without an answer"}}}},
-    {"type": "function", "name": "report_to_owner", "description": "Tell the owner about one finished big piece of work, never about small steps.",
-     "inputSchema": {"type": "object", "required": ["title", "summary"], "additionalProperties": False, "properties": {
-         "title": {"type": "string", "description": f"One line in {LANGUAGE}, at most {reports.TITLE} characters"},
-         "summary": {"type": "string", "description": f"Plain {LANGUAGE}, at most {reports.SUMMARY} characters"}}}}]
+
+
+def tools(language):
+    question, _, why, _ = asks.limits(language)
+    title, summary = reports.limits(language)
+    return [
+        {"type": "function", "name": "ask_owner", "description": f"Put one question into the owner's list, Decisions. Plain {language}. No answer comes back now.",
+         "inputSchema": {"type": "object", "required": ["question"], "additionalProperties": False, "properties": {
+             "question": {"type": "string", "description": f"One line, at most {question} characters"},
+             "options": {"type": "array", "items": {"type": "string"}, "description": "Two to five short answers, or leave it out"},
+             "recommend": {"type": "integer", "description": "Number of the option you recommend, from 1"},
+             "why": {"type": "string", "description": f"Why it matters, at most {why} characters"},
+             "meanwhile": {"type": "string", "description": "What goes on without an answer"}}}},
+        {"type": "function", "name": "report_to_owner", "description": "Tell the owner about one finished big piece of work, never about small steps.",
+         "inputSchema": {"type": "object", "required": ["title", "summary"], "additionalProperties": False, "properties": {
+             "title": {"type": "string", "description": f"One line in {language}, at most {title} characters"},
+             "summary": {"type": "string", "description": f"Plain {language}, at most {summary} characters"}}}}]
+
+
 WRONG = {"usageLimitExceeded": "Codex has used up its quota too", "rateLimitExceeded": "Codex has used up its quota too", "unauthorized": "Codex sign-in expired",
          "serverOverloaded": "the Codex servers are too busy", "modelNotFound": "the model set for Codex cannot be used"}
 BEGUN = "Codex is standing in and Claude has stopped. Codex only prepares changes on its own branch. It does not merge, deploy, delete, publish or spend money."
@@ -128,12 +136,22 @@ def prepare(target, number):
     """A repository of its own with one commit: the project's files as they are now, without what is closed (hub/closed.py) and
     without large ones. No history comes along, because it may hold what was closed or removed later. The project is only read."""
     # A seat can restart with a copy made before the project became Claude-only.
-    if shifts.kept(TARGETS[target]):
+    if not (project := TARGETS.get(target)) or shifts.kept(project):
         raise Refused("Codex cannot stand in for this chat yet.")
+    rule = listed(target)
     place = workplace(target, number)
-    home, folder, repo, done = place["home"], TARGETS[target].folder.resolve(), place["repo"], place["home"]/"ready"
+    home, folder, repo, done = place["home"], project.folder, place["repo"], place["home"]/"ready"
     if not done.exists():
-        rule = listed(target)
+        def identity():
+            try:
+                info = folder.lstat()
+                if stat.S_ISDIR(info.st_mode):
+                    return info.st_dev, info.st_ino
+            except OSError:
+                pass
+            raise Refused("no copy of the project could be made for Codex")
+
+        original = identity()
         if home.exists():
             shutil.rmtree(home)  # Cut off half way. Nobody has worked in it yet.
         home.mkdir(mode=0o700, parents=True)
@@ -143,6 +161,8 @@ def prepare(target, number):
                 "GIT_DIR": str(repo), "GIT_WORK_TREE": str(folder)}
 
         def step(*args, **more):
+            if identity() != original:
+                raise Refused("no copy of the project could be made for Codex")
             done = git("-C", folder, *args, **{**ours, **more})
             if done.returncode:
                 print("copy for Codex: git", args[0], "ended with", done.returncode, file=sys.stderr)
@@ -153,6 +173,8 @@ def prepare(target, number):
         for name, value in (("user.name", "Codex (acting)"), ("user.email", "codex-acting@localhost")):
             step("config", name, value)
         source, names = lying(folder, repo)
+        if identity() != original:
+            raise Refused("no copy of the project could be made for Codex")
         words = private_words() if rule.names else []
         taken, large, size = [], [], 0
         for name in sorted({*names, *rule.more(folder)}):
@@ -598,12 +620,13 @@ class StandIn(Desk):
 
     def open(self, place):
         """The conversation of this shift, with its limits confirmed by Codex itself. Returns the turns it already holds."""
+        language = extra(self.target).language or LANGUAGE
         rules = {"cwd": str(place["files"]), "permissions": PROFILE, "approvalPolicy": "never",
-                 "developerInstructions": ROLE.format(name=TARGETS[self.target].title, brand=BRAND, language=LANGUAGE)+(HOST if self.target == "host" else "")}
+                 "developerInstructions": ROLE.format(name=TARGETS[self.target].title, brand=BRAND, language=language)+(HOST if self.target == "host" else "")}
         if self.row["thread"]:
             info = self.call("thread/resume", 40, threadId=self.row["thread"], **rules)
         else:
-            info = self.call("thread/start", 40, **rules, dynamicTools=TOOLS, serviceName=SLUG)
+            info = self.call("thread/start", 40, **rules, dynamicTools=tools(language), serviceName=SLUG)
         box = info.get("sandbox") or {}
         if ((info.get("activePermissionProfile") or {}).get("id") != PROFILE or
                 info.get("approvalPolicy") != "never" or box.get("type") != "workspaceWrite" or box.get("networkAccess") is not False or
@@ -616,18 +639,31 @@ class StandIn(Desk):
             return []
         return self.call("thread/read", 40, threadId=self.thread, includeTurns=True)["thread"].get("turns") or []
 
-    def stopped(self, turns):
+    def stopped_at(self, turns):
         """A crash also says interrupted. Only a later Hub Stop note confirms the owner's choice."""
         if not turns or not isinstance(turns[-1], dict) or turns[-1].get("status") != "interrupted":
-            return False
+            return None
         newest = newest_message(item for turn in turns for item in turn_items(turn))
-        return bool(self.log.rows("m.role='agent' AND m.author='hub' AND m.text=? AND m.at>=? AND m.id>?",
-                                  (STOPPED, self.row["at"], newest), "DESC", 1))
+        rows = self.log.rows("m.role='agent' AND m.author='hub' AND m.text=? AND m.at>=? AND m.id>?",
+                             (STOPPED, self.row["at"], newest), "DESC", 1)
+        return rows[0]["at"] if rows else None
 
-    def recover(self, turns, stopped=False):
+    def recover(self, turns, stopped=None):
         """Put on the page what Codex said while no seat was there to hear it. By text: the ids of a stored turn are not those
         of the live one. Return the receipts still to check against earlier turns."""
-        rows = self.log.rows("m.role='agent' AND m.author='codex' AND m.at>=?", (self.row["at"],), "DESC", 500)
+        rows = self.log.rows("m.role='agent' AND m.author='codex' AND m.at>=? AND coalesce(m.ref,'') NOT LIKE 'shift/%'",
+                             (self.row["at"],), "DESC", 500)
+        handed = {f"message-{n}": n for n in self.log.handed()}
+
+        def confirm(items, at):
+            # A late receipt must not reopen work closed by this answer or Stop.
+            for item in items:
+                cid = item.get("clientId")
+                if item.get("type") == "userMessage" and isinstance(cid, str) and cid in handed:
+                    self.log.mark(handed.pop(cid), "delivered=?", at)
+
+        if stopped is not None:
+            confirm(turn_items(turns[-1]), stopped)
         missing = []
         for turn in reversed(turns):
             if not isinstance(turn, dict):
@@ -640,25 +676,30 @@ class StandIn(Desk):
             # An equal text from before this turn's own messages is another answer.
             asked = newest_message(items)
             after = [row["text"] for row in rows if row["id"] > asked]
-            # The desk may have shown the final answer just before losing turn/completed.
-            if (asked and turn.get("status") == "completed" and said and after and after[0] == said[-1]
-                    and not rows[0]["final"] and rows[0]["ref"]
-                    and replies[-1].get("phase") == "final_answer"):
-                self.put({"ref": rows[0]["ref"], "final": True})
-            if any(text == said[-1] or text.startswith(said[-1]+"\n\n"+hook.BROKEN) if said else
-                   turn.get("status") == "failed" and text.startswith(hook.BROKEN) for text in after):
+            # A failure may have arrived after its progress was already on the page.
+            if turn.get("status") == "failed":
+                if any(hook.BROKEN in text for text in after):
+                    break
+            elif said and said[-1] in after:
+                answer = rows[after.index(said[-1])]  # after is the newest part of rows.
+                if asked and turn.get("status") == "completed":
+                    # The desk may have shown the answer just before losing turn/completed.
+                    promote = answer is rows[0] and answer["ref"] and replies[-1].get("phase") == "final_answer"
+                    if promote and not answer["final"]:
+                        self.put({"ref": answer["ref"], "final": True})
+                    if answer["final"] or promote:
+                        confirm(items, answer["at"])
                 break
             commentary = bool(replies and replies[-1].get("phase") == "commentary")
             missing.append((turn, items, [text for text in said if text not in after], commentary))
         # Replay each receipt just before its own answer. A later turn can still be open.
-        handed = {f"message-{n}": n for n in self.log.handed()}
         for turn, items, said, commentary in reversed(missing):
             for item in items:
                 if item.get("type") == "userMessage" and isinstance(cid := item.get("clientId"), str) and cid in handed:
                     self.log.arrived(handed.pop(cid))
             for text in said:
                 self.heed(text)
-            if (turn.get("status") in ENDS or stopped and turn is turns[-1]) and not (self.limit is not None and turn.get("status") == "failed"):
+            if (turn.get("status") in ENDS or stopped is not None and turn is turns[-1]) and not (self.limit is not None and turn.get("status") == "failed"):
                 self.commentary = commentary
                 self.completed(turn)
             elif self.pending:
@@ -670,12 +711,16 @@ class StandIn(Desk):
         opening = f"shift-{self.row['id']}"
         arrived = {cid for turn in turns for item in turn_items(turn)
                    if item.get("type") == "userMessage" and isinstance(cid := item.get("clientId"), str)}
-        stopped = self.stopped(turns)
-        cut = bool(turns) and isinstance(turns[-1], dict) and turns[-1].get("status") not in ENDS and not stopped
+        stopped = self.stopped_at(turns)
+        cut = bool(turns) and isinstance(turns[-1], dict) and turns[-1].get("status") not in ENDS and stopped is None
         for cid, number in self.recover(turns, stopped).items():
             if cid in arrived:
                 self.log.arrived(number)
-        if self.row["state"] != "ending":
+        if self.row["state"] == "ending":
+            saved = self.log.rows("m.ref=?", (f"shift/{self.row['id']}/brief",), "DESC", 1)
+            if saved:
+                self.final = saved[0]["text"]
+        else:
             if opening not in arrived:
                 self.say_to(handover.opening(self.store, self.target, self.row, place), opening)
             elif cut or self.row["state"] == "asked":
@@ -738,8 +783,8 @@ class StandIn(Desk):
         return self.applied, self.engine
 
     def claimable(self):
-        # Not while taking over (Claude must still get the message on failure) or waiting for a halted or finished turn to settle.
-        return self.limit is None and not self.halted and not self.later and self.events.empty()
+        # Not while taking over (Claude must still get the message on failure) or waiting for a finished turn to settle.
+        return self.limit is None and not self.later and self.events.empty()
 
     def remind(self):
         """Never here. Codex cannot edit the brief or run hub commands, and its stdin speaks JSON-RPC."""
@@ -813,7 +858,10 @@ class StandIn(Desk):
         # A handover can interrupt a tool call after its progress note has already reached the page.
         partial = self.commentary and turn.get("status") == "interrupted"
         self.commentary = False
-        if text:
+        if text and self.final is not None:
+            # A return brief answers nobody, even if we die before give_back().
+            self.put({"ref": f"shift/{self.row['id']}/brief", "text": text, "final": True, "author": self.AUTHOR})
+        elif text:
             self.say(text, not partial)
         elif self.shown and not partial:
             self.put({"ref": self.shown, "final": True})
@@ -939,7 +987,7 @@ class StandIn(Desk):
                     if self.stopping:
                         return
                     if not self.active:
-                        self.say_to(LAST, f"shift-{self.row['id']}-brief-{time.time_ns()}")
+                        self.say_to(LAST.format(language=extra(self.target).language or LANGUAGE), f"shift-{self.row['id']}-brief-{time.time_ns()}")
                         self.final = ""
                 if self.final is not None:
                     self.listen(BRIEF, lambda: not self.active)
@@ -950,6 +998,9 @@ class StandIn(Desk):
             if not self.stopping:
                 self.briefed = True
         if not self.stopping:
+            if not self.log.settle():
+                time.sleep(PAUSE)  # Keep receipts until the database takes them.
+                return
             self.give_back(brief=self.final or None)
 
     def listen(self, patience, done):

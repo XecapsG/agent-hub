@@ -20,7 +20,7 @@ PNG_URL = "data:image/png;base64," + base64.b64encode(PNG).decode()
 JPEG_URL = "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8\xff\xe0\x00\x10JFIF").decode()
 
 STUBS = {
-    "lang.js": 'export const english=true,called=s=>s,many=(n,a,b)=>n===1?a:b,say=s=>s,tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b),formats={day:{format:()=>""},exact:{format:()=>""}};',
+    "lang.js": 'export const english=true,called=s=>s,downloadName=s=>s,many=(n,a,b)=>n===1?a:b,say=s=>s,tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b),formats={day:{format:()=>""},exact:{format:()=>""}};',
     "ui.js": 'export const api=async()=>({}),ago=()=>"",answer=async p=>(await p).json(),esc=s=>s,reading=()=>"";',
     "targets.js": "export const targets=globalThis.__targets;",
     "rules.js": 'export const agentFor=id=>globalThis.__agent[id]||"Claude",linkFor=()=>({there:true,link:"idle",text:""}),'
@@ -427,6 +427,26 @@ await form.onsubmit();
 await env.flush();
 if(!panel.querySelector(".chat-back").hidden)throw Error("Stale queue blocks reload");
 """), [[], "first"])
+
+    def test_reconnect_leaves_unsubmitted_draft_alone(self):
+        self.assertEqual(self.send_case("""
+env.fireWin("online");
+"""), [[], "first"])
+
+    def test_stop_needs_ticket_and_sent_hint_lasts_five_seconds(self):
+        with patch.dict(STUBS, {"stop.js": "export const stopButton=()=>(_,enabled)=>globalThis.canStop=enabled;"}):
+            self.assertEqual(self.send_case("""
+if(!globalThis.canStop)throw Error("connected");
+await form.onsubmit();
+await env.flush();
+const info=panel.querySelector(".chat-info");
+env.fireTimer(2500);
+if(!info.textContent)throw Error("hint vanished");
+env.fireTimer(5000);
+if(info.textContent)throw Error("hint stayed");
+env.fireWin("offline");
+if(globalThis.canStop)throw Error("offline");
+"""), [["first"], ""])
 
     def test_reconnect_still_sends_when_idle(self):
         self.assertEqual(self.send_case("""

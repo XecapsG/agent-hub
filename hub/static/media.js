@@ -1,4 +1,4 @@
-import {called,formats,many,say,tr} from "./lang.js";
+import {called,downloadName,formats,many,say,tr} from "./lang.js";
 import {readable,uploads} from "./uploads.js";
 
 // Build nodes from a narrow link grammar. Never evaluate chat HTML or load a remote image.
@@ -54,7 +54,7 @@ function gallery(found,ctx){
 }
 
 // Inline marks: code, links, bold and bare addresses. Bold may touch Chinese text on either side.
-const INLINE=/(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)|!?\[([^\]\n]{0,512})\]\(([^\s()]+(?:\([^\s()]*\)[^\s()]*)*)\)|\*\*(?=\S)([\s\S]*?\S)\*\*|https?:\/\/[^\s<>"'`*|\u3000-\u303f\uff00-\uff65]+/gi;
+const INLINE=/(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)|!?\[([^\]\n]{0,512})\]\(([^\s()]+(?:\([^\s()]*\)[^\s()]*)*)\)|([\w)]\*\*(?=[+-]?\.?\d))|\*\*(?=\S)([\s\S]*?\S)\*\*|https?:\/\/[^\s<>"'`*|\u3000-\u303f\uff00-\uff65]+/gi;
 const element=(tag,...children)=>{const el=document.createElement(tag);el.append(...children);return el;};
 // Words that lie on the wallpaper. The style gives each of their lines a soft ground of its own.
 export const words=(...children)=>{const el=element("span",...children);el.className="words";return el;};
@@ -62,9 +62,10 @@ function inline(text,ctx){
   const result=document.createDocumentFragment();
   let start=0;
   for(const match of text.matchAll(INLINE)){
-    const [whole,ticks,code,label,dest,bold]=match;
+    const [whole,ticks,code,label,dest,power,bold]=match;
     let node,size=whole.length;
     if(ticks)node=element("code",code.startsWith(" ") && code.endsWith(" ") && code.trim()?code.slice(1,-1):code);
+    else if(power)continue; // Numeric powers such as x**2 + y**2.
     else if(bold!==undefined)node=element("strong",inline(bold,ctx));
     else{
       let raw=dest||whole.replace(/[.,;:!?\]]+$/,"");
@@ -87,6 +88,7 @@ function inline(text,ctx){
   result.append(text.slice(start));
   return result;
 }
+const FENCE=/^(\s*)(`{3,}(?=[^`]*$)|~{3,})/;
 const ITEM=/^(\s*)([-*+•]|\d{1,3}[.)\u3001])\s+(.*)$/;
 const RULE=/^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?$/;
 function cellsOf(line){
@@ -102,7 +104,7 @@ function cellsOf(line){
 }
 function list(lines,ctx){
   const root=document.createDocumentFragment(),stack=[];
-  for(const line of lines){
+  for(const [line,block] of lines){
     const match=line.match(ITEM);
     if(!match){
       stack.at(-1)?.said.append(element("br"),inline(line.trim(),ctx));
@@ -117,7 +119,8 @@ function list(lines,ctx){
       (level?level.item:root).append(el);
       stack.push(level={depth,el});
     }
-    level.item=element("li",level.said=words(inline(match[3],ctx)));
+    level.item=element("li",block||words(inline(match[3],ctx)));
+    level.said=block?level.item:level.item.firstElementChild;
     level.el.append(level.item);
   }
   return root;
@@ -135,8 +138,18 @@ export function richText(body,text,files,open,format=true,thumbs=null){
       result.append(element("p",words(...plain.flatMap((line,i)=>[...(i?[element("br")]:[]),inline(line,ctx)]))));
       plain=[];
     };
-    for(let i=0;i<lines.length;i++){
-      const line=lines[i],pictures=alone(line),fence=line.match(/^\s*(`{3,}(?=[^`]*$)|~{3,})/),head=line.match(/^\s{0,3}(#{1,6})\s+(.*)$/s);
+    let i;
+    function readCode(fence,indent){
+      const code=[];
+      while(++i<lines.length){
+        const end=lines[i].trim();
+        if(end.startsWith(fence[2]) && /^(`+|~+)$/.test(end))break;
+        code.push(lines[i].startsWith(indent)?lines[i].slice(indent.length):lines[i]);
+      }
+      return element("pre",element("code",code.join("\n")));
+    }
+    for(i=0;i<lines.length;i++){
+      const line=lines[i],pictures=alone(line),fence=line.match(FENCE),head=line.match(/^\s{0,3}(#{1,6})\s+(.*)$/s);
       if(pictures){
         flush();
         // Lines of pictures that follow each other, with or without blank lines, make one row.
@@ -148,13 +161,7 @@ export function richText(body,text,files,open,format=true,thumbs=null){
         result.append(gallery(pictures,ctx));
       }else if(fence){
         flush();
-        const code=[];
-        while(++i<lines.length){
-          const end=lines[i].trim();
-          if(end.startsWith(fence[1]) && /^(`+|~+)$/.test(end))break;
-          code.push(lines[i]);
-        }
-        result.append(element("pre",element("code",code.join("\n"))));
+        result.append(readCode(fence,fence[1]));
       }else if(head){
         flush();
         result.append(element(head[1].length<3?"h3":"h4",words(inline(head[2].trimEnd().replace(/(\S)\s+#+$/,"$1"),ctx))));
@@ -172,10 +179,14 @@ export function richText(body,text,files,open,format=true,thumbs=null){
         result.append(box);
       }else if(ITEM.test(line)){
         flush();
-        const items=[line];
+        const take=item=>{
+          const body=item.match(ITEM)?.[3],start=body?.match(FENCE);
+          return [item,start&&readCode(start," ".repeat(item.length-body.length))];
+        };
+        const items=[take(line)];
         // An indented line continues its item. A blank line only separates items.
-        while(i+1<lines.length && (ITEM.test(lines[i+1]) || /^\s{2,}\S/.test(lines[i+1]) || !lines[i+1].trim() && ITEM.test(lines[i+2]||""))){
-          if(lines[++i].trim())items.push(lines[i]);
+        while(i+1<lines.length && (ITEM.test(lines[i+1]) || /^\s{2,}\S/.test(lines[i+1]) && !FENCE.test(lines[i+1]) || !lines[i+1].trim() && ITEM.test(lines[i+2]||""))){
+          if(lines[++i].trim())items.push(take(lines[i]));
         }
         result.append(list(items,ctx));
       }else if(/^\s*>/.test(line)){
@@ -224,7 +235,7 @@ export async function preview(file,request){
     url=URL.createObjectURL(data);
     const save=document.createElement("a");
     save.href=url;
-    save.download=file.name+(file.link||file.upload?"":"."+mime.split("/")[1]);
+    save.download=downloadName(file.name)+(file.link||file.upload?"":"."+mime.split("/")[1]);
     save.textContent=tr`Download`;
     head.insertBefore(save,close);
     if(mime==="application/octet-stream")content.textContent=tr`This format has no preview here. You can download it instead.`;
@@ -304,7 +315,7 @@ export function picker(form,zone,hint,controls,transfer,whom=tr`Controller`){
   const receipts=new Map();
   let items=[],loading=false,enabled=false,locked=true;
   const restored=new WeakSet();
-  const others=uploads(transfer,()=>render());
+  const others=uploads(transfer,()=>render(),form.querySelector(".upload-errors"));
   let edge=512,raw=false;
   // `coming`: files that are being prepared. `later`: what came while nothing could be added. `gone`: names of what this browser did not
   // keep or cannot read. `awaited`: names of a stored draft whose files are still being read. A message waits for all of them, see settled().
