@@ -1126,9 +1126,10 @@ body[data-view=usage] header.hero .source {max-width:none}
 }
 
 .decision-notices {border-left:3px solid var(--gold);padding-left:.8rem}
+.decision-item {position:relative}
 .decision-item summary {color:var(--mint)}
 .decision-item summary[hidden]+* {margin-top:0}
-.decision-item [role=status]:empty {display:none}
+.decision-item [role=status]:empty {position:absolute;width:1px;height:1px;margin:0;padding:0;overflow:hidden;clip-path:inset(50%);pointer-events:none}
 
 /* Server overview. The live conversation and administration pages keep their own layouts. */
 .brand-orbit,#home-menu,nav>a>.glyph {display:none}

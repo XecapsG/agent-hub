@@ -2,6 +2,7 @@
 import csv
 import json
 import math
+import os
 import re
 import subprocess
 from datetime import datetime, timezone
@@ -156,16 +157,15 @@ def sensors(cfg, now, board, root=Path("/sys/class/hwmon")):
     `chip`. Without it the page shows what the computer offers by itself."""
     found = list(chips(root))
     if cfg.get("sensors") is None:
-        return [{"label": f"{chip} · {label}", "unit": unit, "value": value, "at": now} for chip, label, unit, value in found if value][:24]
+        return [{"label": f"{chip} · {label}", "unit": unit, "source": "hwmon", "value": value, "at": now} for chip, label, unit, value in found if value][:24]
     values, rows = {(chip, label): value for chip, label, _, value in found}, []
     for row in cfg["sensors"]:
         shown = {"label": row["label"], "unit": row.get("unit", "°C")}
         if "column" in row:
-            rows.append({**shown, "value": (board or {}).get(row["column"]), "at": board and board["at"], **({"chart": row["column"]} if row.get("chart") else {})})
-        elif (value := values.get((row["chip"], row["sensor"]))) is not None:
-            rows.append({**shown, "value": value, "at": now})
+            rows.append({**shown, "source": "monitor", "value": (board or {}).get(row["column"]), "at": board and board["at"], **({"chart": row["column"]} if row.get("chart") else {})})
         else:
-            continue
+            value = values.get((row["chip"], row["sensor"]))
+            rows.append({**shown, "source": "hwmon", "value": value, "at": None if value is None else now})
         rows[-1].update({key: row[key] for key in ("warn", "crit", "min", "says") if key in row})
     return rows
 
@@ -211,9 +211,16 @@ def sensitive(name):
 
 def discover(cfg):
     base = Path(cfg["project_root"])
+
+    def usable(path):
+        try:
+            path.name.encode("utf-8")  # A database key must name the real folder without replacing any bytes.
+            return not machine.led_away(path) and path.is_dir() and not machine.aside(path)
+        except (OSError, UnicodeError):
+            return False
+
     try:
-        dirs = sorted(p for p in base.iterdir() if not p.name.startswith(".") and p.name not in cfg["exclude"]
-                      and not p.is_symlink() and p.is_dir() and not machine.aside(p))
+        dirs = sorted(p for p in base.iterdir() if not p.name.startswith(".") and p.name not in cfg["exclude"] and usable(p))
     except OSError:
         dirs = []
     return [{"name": p.name, "path": str(p), "title": p.name, "group": "Projects", "note": "", "hub_url": "",
@@ -250,18 +257,46 @@ def size_project(path, run=command):
     return (total, sorted(folders, key=lambda f: -f["bytes"])[:10]) if total is not None else None
 
 
-def services(cfg, now, run=command):
+def services(cfg, now, run=command, user_units=None):
+    if not machine.SYSTEMD and run is command:
+        return [], {}, False
     listed = run(["systemctl", "--user", "list-unit-files", "--state=enabled", "--type=service",
                   "--no-legend", "--no-pager"])
-    enabled = [s.split()[0] for s in (listed or "").splitlines() if s.split() and s.split()[0].endswith(".service")]
+    enabled, linked = [], set()
+    if listed is not None:
+        enabled.extend(u for s in listed.splitlines()
+                       if (parts := s.split()) and (u := parts[0]).endswith(".service") and not u.endswith("@.service"))
+        xdg = os.environ.get("XDG_CONFIG_HOME", "")
+        base = Path(user_units) if user_units is not None else (Path(xdg) if xdg and Path(xdg).is_absolute() else Path.home()/".config")/"systemd/user"
+        for kind in ("*.wants", "*.requires"):
+            try:
+                links = sorted(base.glob(f"{kind}/*@*.service"))
+            except OSError:
+                links = ()
+            for path in links:
+                if path.is_symlink() and not path.name.startswith("@") and not path.name.endswith("@.service"):
+                    enabled.append(path.name)
+                    linked.add(path.name)
+        # list-unit-files never prints instantiated @instance units; --plain omits the leading marker on failed rows.
+        active = run(["systemctl", "--user", "list-units", "--all", "--plain", "--type=service",
+                      "--no-legend", "--no-pager"])
+        enabled.extend(u for s in (active or "").splitlines()
+                       if len(parts := s.split()) > 1 and parts[1] == "loaded" and "@" in (u := parts[0])
+                       and not u.startswith("@") and u.endswith(".service") and not u.endswith("@.service"))
+    complete = listed is not None and active is not None
     rows = []
     associations = {}
     for scope, names in (("system", cfg["services"]), ("user", enabled)):
         for unit in dict.fromkeys(names):
             args = ["systemctl"] + (["--user"] if scope == "user" else [])
             out = run(args + ["show", "--no-pager", "-p",
-                              "Type,Result,ActiveState,SubState,LoadState,MainPID,WorkingDirectory,ExecStart", "--", unit])
+                              "Type,Result,ActiveState,SubState,LoadState,UnitFileState,MainPID,WorkingDirectory,ExecStart", "--", unit])
             props = dict(line.split("=", 1) for line in (out or "").splitlines() if "=" in line)
+            if scope == "user" and "@" in unit and not (out is None and unit in linked):
+                if not props.get("UnitFileState"):
+                    complete = False
+                if props.get("UnitFileState") not in ("enabled", "enabled-runtime") or props.get("LoadState") in ("masked", "not-found"):
+                    continue
             rows.append({"unit": unit, "scope": scope, "state": props.get("ActiveState") or "unknown",
                          "type": props.get("Type", ""), "result": props.get("Result", ""),
                          "substate": props.get("SubState", ""), "load": props.get("LoadState", ""), "at": now})
@@ -269,7 +304,7 @@ def services(cfg, now, run=command):
                 pid = props.get("MainPID", "")
                 associations[unit] = (props.get("WorkingDirectory", ""), props.get("ExecStart", ""),
                                       int(pid) if pid.isdigit() else None)
-    return rows, associations, listed is not None
+    return rows, associations, complete
 
 
 class NoRedirect(HTTPRedirectHandler):

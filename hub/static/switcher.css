@@ -63,21 +63,25 @@ header .workspaces nav {justify-content:flex-start;gap:12px}
 @media(min-width:731px) {
   :lang(en) #switch {gap:8px;font-size:17px}
 }
+@media(max-width:1420px) {
+  #switch::after {right:4px;top:3px}
+}
 @media(min-width:731px) and (max-width:1420px) {
   header .workspaces nav {gap:5px}
   #recent {gap:0}
   .sw-face {width:36px}
   #switch {--face:27px;height:40px;width:196px;gap:8px;padding:0 10px 0 6px;font-size:18px}
+  :lang(en) #switch {font-size:15px;gap:6px}
 }
-@media(min-width:731px) and (max-width:930px) {
+@media(min-width:731px) and (max-width:980px) {
   #switch {width:150px}
+  :lang(en) #switch {gap:6px;padding:0 8px 0 6px;font-size:15px}
   #switch .full {display:none}
   #switch .short {display:inline}
 }
 @media(max-width:730px) {
   header .workspaces nav {gap:3px}
   #switch {--face:25px;height:40px;flex:1;width:auto;max-width:clamp(112px,31vw,158px);gap:6px;padding:0 8px 0 6px;font-size:var(--t-3)}
-  #switch::after {right:4px;top:3px}
   #recent {flex:none}
   #switch .full,.sw-row kbd {display:none}
   #switch .short {display:inline}

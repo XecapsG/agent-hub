@@ -13,35 +13,45 @@ const remember=()=>{try{sessionStorage.setItem(WINDOW,me);}catch{/* As above. */
 remember();
 // An open window holds a lock with its name. The browser frees it when the window is gone, however that ended.
 const hold=name=>new Promise(done=>{
-  navigator.locks.request(ROOT+name,{ifAvailable:true},lock=>{done(!!lock);return lock&&new Promise(()=>{});}).catch(()=>done(false));
+  navigator.locks.request(ROOT+name,{ifAvailable:true},lock=>{const ok=!!lock&&name===me;done(ok);return ok&&new Promise(()=>{});}).catch(()=>done(false));
 });
 // The names of the windows that are open at this moment.
 const windows=async()=>new Set((await navigator.locks.query()).held.map(lock=>lock.name.slice(ROOT.length)));
 // Resolves once the drafts of closed windows are here too. Nothing waits for it at the top of the file: older versions of Safari would start the other files too early.
-let late=false;
+let late=false,owned=false,timer;
 const counted=(async()=>{
   if(!navigator.locks)return;
   // After a reload the page before may need a moment to go. A copied tab has the same name, and the first one keeps it.
   for(let n=0;!await hold(me);n++){
-    if(known&&n<3){await wait(100);continue;}
+    if(late)return;
+    if(known&&n<3){await wait(100);if(late)return;continue;}
     if(n>5)return;
     me=crypto.randomUUID();
     remember();
   }
-  const open=await windows();
-  if(!late)inherit(open);
-})().catch(()=>{/* Only its own then. */});
+  owned=true;
+  return await windows();
+})().catch(()=>{/* Only its own then. */}).finally(()=>clearTimeout(timer));
 // The page waits for this, but not for ever.
-export const ready=Promise.race([counted,wait(2000).then(()=>{late=true;})]);
+export const ready=Promise.race([counted,new Promise(done=>{timer=setTimeout(()=>{
+  late=true;
+  if(known&&!owned){me=crypto.randomUUID();remember();if(navigator.locks)hold(me).catch(()=>{});}
+  done();
+},2000);})]).then(open=>{
+  try{migrate();}catch{/* No session storage. */}
+  if(open)try{inherit(open);}catch{/* Only its own then. */}
+});
 
-const full=new Set();  // Places whose words this browser did not take.
-export const kept=()=>!full.size;
+const full=new Map(),saved=new Map();  // Places whose words this browser did not take, and the last line it took.
+export function kept(){for(const [place,value] of [...full])write(place,value);return !full.size;}
 export function write(place,value){
   try{
     if(value==null)localStorage.removeItem(ROOT+me+"/"+place);
     else localStorage.setItem(ROOT+me+"/"+place,JSON.stringify({at:Date.now(),value}));
     full.delete(place);
-  }catch{if(value!=null)full.add(place);}
+    saved.set(place,value==null?"null":JSON.stringify(value));
+    try{prior.get(place)?.();prior.delete(place);}catch{/* The old copy stays. */}
+  }catch{if(value!=null||full.has(place)||saved.get(place)&&saved.get(place)!=='null')full.set(place,value);}
 }
 // Every stored draft as [key, window, place].
 const stored=()=>Object.keys(localStorage).filter(key=>key.startsWith(ROOT)).map(key=>{const rest=key.slice(ROOT.length),cut=rest.indexOf("/");return [key,rest.slice(0,cut),rest.slice(cut+1)];});
@@ -50,7 +60,7 @@ const stored=()=>Object.keys(localStorage).filter(key=>key.startsWith(ROOT)).map
 function inherit(open){
   const found=new Map(),own=new Set(stored().filter(([,owner])=>owner===me).map(([,,place])=>place));
   for(const [key,owner,place] of stored()){
-    if(owner===me||open.has(owner)||own.has(place))continue;
+    if(owner===me||open.has(owner)||own.has(place)||full.has(place))continue;
     const entry=parsed(localStorage.getItem(key));
     if(entry?.value!=null&&!(found.get(place)?.at>=entry.at))found.set(place,{...entry,key});
   }
@@ -69,56 +79,116 @@ export function forget(place){
 }
 // Everything of this window below one name, as [place, value].
 export function all(start){
-  try{return stored().filter(([,owner,place])=>owner===me&&place.startsWith(start)).map(([key,,place])=>[place,parsed(localStorage.getItem(key))?.value]).filter(([,value])=>value!=null);}
-  catch{return [];}  // Private window: nothing was kept.
+  const here=new Map();
+  try{
+    for(const [key,owner,place] of stored())if(owner===me&&place.startsWith(start))here.set(place,parsed(localStorage.getItem(key))?.value);
+  }catch{/* There may still be unsaved words below. */}
+  for(const [place,value] of full)if(place.startsWith(start))here.set(place,value);
+  return [...here].filter(([,value])=>value!=null);
 }
 export const read=place=>all(place).find(([name])=>name===place)?.[1]??null;
 
-// The page before this one kept its drafts in the memory of the tab. The reload that brings this version must find them.
-try{
-  const old=name=>{const value=sessionStorage.getItem(HUB+name);sessionStorage.removeItem(HUB+name);return value;};
+// Move old drafts only after this tab has its own name. Keep each original until write() succeeds, even after a quota error.
+const prior=new Map();
+function migrate(){
+  const old=key=>sessionStorage.getItem(key),drop=key=>sessionStorage.removeItem(key);
+  function move(place,value,done){
+    if(read(place)!=null)return;
+    prior.set(place,done);
+    write(place,value);
+  }
   for(const key of Object.keys(sessionStorage)){
     const chat=key.startsWith(HUB+"-draft-")&&!key.endsWith("-own")&&key.slice(HUB.length+7);
-    if(chat)write("chat/"+chat,{own:parsed(old("-draft-"+chat+"-own")),text:old("-draft-"+chat),files:[]});
+    if(chat)move("chat/"+chat,{own:parsed(old(key+"-own")),text:old(key),files:[]},()=>{drop(key);drop(key+"-own");});
   }
-  for(const [key,draft] of parsed(old("-decide"))||[])write("decide/"+key,draft);
-  const project=parsed(old("-new-project"));
-  if(project)write("new-project",project);
-}catch{/* Private window: nothing was kept. */}
-
-// Attachments are too large for that memory. The browser's own database takes them, up to a limit. Of the others only the names stay.
-const ROOM=64*1024*1024;
-let shelf;
-const base=()=>shelf??=new Promise((done,fail)=>{
-  const ask=indexedDB.open(HUB+"-unsent",1);
-  ask.onupgradeneeded=()=>ask.result.createObjectStore("files");
-  ask.onsuccess=()=>done(ask.result);
-  ask.onerror=()=>fail(ask.error);
-});
-async function box(way,run){
-  const db=await base();
-  return new Promise((done,fail)=>{
-    const work=db.transaction("files",way),ask=run(work.objectStore("files"));
-    work.oncomplete=()=>done(ask.result);
-    work.onerror=work.onabort=()=>fail(work.error);
+  const project=HUB+"-new-project",draft=parsed(old(project));
+  if(draft)move("new-project",draft,()=>drop(project));
+  const key=HUB+"-decide",rows=parsed(old(key));
+  if(!Array.isArray(rows)||!rows.every(row=>Array.isArray(row)&&row.length===2))return;
+  const left=new Map(rows);
+  for(const [id,value] of rows)move("decide/"+id,value,()=>{
+    left.delete(id);
+    if(left.size)sessionStorage.setItem(key,JSON.stringify([...left]));
+    else drop(key);
   });
 }
+
+// Attachments are too large for that memory. The browser's own database takes them, up to a limit. Of the others only the names stay.
+const ROOM=64*1024*1024,OPEN=30000;
+let shelf;
+function base(){
+  if(shelf)return shelf;
+  const open=new Promise((done,fail)=>{
+    let ended=false;
+    const drop=()=>{if(shelf===open)shelf=null;};
+    const stop=err=>{if(ended)return;ended=true;clearTimeout(clock);drop();fail(err);};
+    const ask=indexedDB.open(HUB+"-unsent",1),clock=setTimeout(()=>stop(new DOMException("open timed out","AbortError")),OPEN);
+    ask.onupgradeneeded=()=>ask.result.createObjectStore("files");
+    ask.onsuccess=()=>{
+      const db=ask.result;
+      if(ended){try{db.close();}catch{}return;}
+      ended=true;clearTimeout(clock);
+      db.onclose=drop;db.onversionchange=()=>{drop();db.close();};done(db);
+    };
+    ask.onerror=()=>stop(ask.error);
+    ask.onblocked=()=>stop(new DOMException("open blocked","AbortError"));
+  });
+  open.catch(()=>{if(shelf===open)shelf=null;});
+  return shelf=open;
+}
+async function box(way,run,again=true){
+  const open=base(),db=await open;
+  try{
+    return await new Promise((done,fail)=>{
+      const work=db.transaction("files",way),ask=run(work.objectStore("files"));
+      const clock=setTimeout(()=>{
+        fail(new DOMException("transaction timed out","AbortError"));
+        try{work.abort();}catch{}
+      },OPEN);
+      work.oncomplete=()=>{clearTimeout(clock);done(ask.result);};
+      work.onabort=()=>{clearTimeout(clock);fail(work.error||ask.error||new DOMException("aborted","AbortError"));};
+    });
+  }catch(err){
+    // WebKit drops the IndexedDB connection after sleep without always firing onclose first.
+    if(err?.name==="QuotaExceededError")throw err;
+    if(shelf===open)shelf=null;
+    try{db.close();}catch{}
+    if(!again)throw err;
+    return box(way,run,false);
+  }
+}
 const same=(a,b)=>a.name===b.name&&a.size===b.size;
+// The picker keeps the File objects. Two different files can have the same name, size and date.
+const sameFiles=(files,other)=>files.length===other?.length&&files.every((f,i)=>f===other[i]);
 
 // The draft of one chat: its words, the owner's own words behind them, the number of a message that may have arrived already, and the attachments.
 export function chatDraft(place,text,{number,images}){
-  let id=crypto.randomUUID(),last="null",listed="[]",coming=null,turn=Promise.resolve();  // `coming`: a draft whose files are still being read.
+  let id=crypto.randomUUID(),listed=[],storedFiles=null,coming=null,settled=false,turn=Promise.resolve(),failed=null,retryAt=0;  // `coming`: a draft whose files are still being read.
   function store(files){
     let room=ROOM;
-    const take=files.filter(f=>f instanceof File&&f.size<=room&&(room-=f.size,true)),name=id;
-    turn=turn.then(()=>box("readwrite",all=>take.length?all.put(take,name):all.delete(name))).catch(()=>{/* Then their names are what stays. */});
+    const take=files.filter(f=>f.size<=room&&(room-=f.size,true)),name=id;
+    listed=files;
+    storedFiles=null;
+    turn=turn.then(()=>box("readwrite",all=>take.length?all.put(take,name):all.delete(name))).then(
+      ()=>{if(listed===files){storedFiles=take;failed=null;}},
+      ()=>{if(listed===files){listed=null;failed=files;retryAt=Date.now()+5000;}}
+    );
   }
-  function save(){
+  function save(force=false){
+    if(!settled)return;
     const files=images.list(),names=coming?coming.files:files.map(({name,size})=>({name,size})),own=prompts.tongueOf?.(text)?.kept;
     const line=JSON.stringify(text.value||names.length?{text:text.value,number:number.get(),files:names,
-      ...names.length?{box:id,look:coming?coming.look:images.look()}:{},...own?{own}:{}}:null),list=JSON.stringify(names);
-    if(line!==last)write(place,JSON.parse(last=line));
-    if(!coming&&list!==listed){listed=list;store(files);}
+      ...names.length?{box:id,look:coming?coming.look:images.look()}:{},...own?{own}:{}}:null),list=files.filter(f=>f instanceof File);
+    if(force===true||line!==saved.get(place)||full.has(place))write(place,JSON.parse(line));
+    if(!coming&&!sameFiles(list,listed)&&(!sameFiles(list,failed)||force===true||Date.now()>=retryAt))store(list);
+  }
+  // A reload needs the whole tray in a completed transaction and its draft in this window.
+  function filesKept(){
+    if(!settled||coming)return false;
+    save();
+    if(full.has(place)||!sameFiles(images.list(),storedFiles))return false;
+    try{return sessionStorage.getItem(WINDOW)===me&&JSON.stringify(read(place))===saved.get(place);}
+    catch{return false;}
   }
   function fill(before){
     if(!before)return;
@@ -128,10 +198,11 @@ export function chatDraft(place,text,{number,images}){
       id=before.box;
       images.expect(before.files,before.look);
       // A browser that never answers must not hold back the message for ever: then the page says that the files are gone.
-      Promise.race([box("readonly",all=>all.get(id)),wait(30000)]).catch(()=>null).then(found=>{
-        const files=[...found||[]];
+      Promise.race([box("readonly",all=>all.get(id)),wait(OPEN)]).catch(()=>null).then(found=>{
+        // A failed write can leave an older set of attachments under this key.
+        const files=(found||[]).filter(f=>before.files.some(one=>same(f,one)));
         coming=null;
-        listed="";
+        listed=storedFiles=files;
         images.restore(files,before.files.filter(one=>!files.some(f=>same(f,one))));
       });
     }
@@ -141,11 +212,10 @@ export function chatDraft(place,text,{number,images}){
       text.dispatchEvent(new Event("input"));
     }
   }
-  fill(read(place));
-  // What a closed window left comes only into an empty field.
-  ready.then(()=>{last="";if(!text.value&&!coming&&!images.list().length)fill(read(place));save();});
-  addEventListener("pagehide",save);
-  return {save,sent(){forget(place);last="";save();}};
+  // Wait until this window has its own name, so a copied tab does not read or overwrite the first one's draft.
+  ready.then(()=>{if(!text.value&&!coming&&!images.list().length)fill(read(place));settled=true;saved.delete(place);save();});
+  addEventListener("pagehide",()=>save(true));
+  return {save,filesKept,sent(){if(!settled)return;forget(place);saved.delete(place);save();}};
 }
 
 // A plain form: what stands in it comes back until it was sent.

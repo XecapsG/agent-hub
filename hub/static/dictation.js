@@ -36,7 +36,8 @@ async function pcm(blocks,rate){
 }
 // Nothing is played back here. Echo cancellation would put Windows into its call mode for every program.
 const voice={echoCancellation:false,noiseSuppression:true,autoGainControl:true};
-const blocked={NotAllowedError:tr`The browser has no permission to use the microphone. Click the icon to the left of the address, allow it, then try again.`,
+const tablet=/Android\/\d+\.\d+\.\d+$/.test(navigator.userAgent);
+const blocked={NotAllowedError:tablet?tr`Allow microphone access in Android app settings.`:tr`The browser has no permission to use the microphone. Click the icon to the left of the address, allow it, then try again.`,
   NotFoundError:tr`No microphone found on this device. Plug one in or turn it on in the system settings.`,NotReadableError:tr`The microphone cannot be opened. Another program may be using it.`};
 
 export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned=()=>{},wanted=()=>false}){
@@ -96,7 +97,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
     s.silent=s.seen=s.peak=0;
   }
   function hear(s,data){
-    if(active!==s)return;
+    if(active!==s || s.ended)return;
     let power=0;
     for(const v of data)power+=v*v;
     const level=Math.sqrt(power/data.length);
@@ -174,6 +175,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
     s.stream.getTracks().forEach(track=>track.stop());
     Object.assign(s,{stream:spare.stream,node:spare.node,switched:true,heard:true,blocks:spare.blocks,
       voiced:spare.blocks.length,silent:0,quiet:0,seen:0,peak:0,device:name(spare.stream)});
+    s.watchTrack?.(spare.stream);
     spare.node.port.onmessage=e=>hear(s,e.data);
     remembered=spare.id;
     try{localStorage.setItem(MIC,spare.id);}catch{/* Private window: choose again next time. */}
@@ -251,7 +253,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
         finish(s,err.message);
       }
     }
-    if(s.stopping && !s.queue.length && active===s){
+    if(s.ended && !s.queue.length && active===s){
       await again(s).catch(()=>{});
       await turn(s).catch(()=>{s.unturned=active===s;});
       s.running=false;
@@ -288,7 +290,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
     s.turned=prompts.chinese(said)?tr`Now in English. Check it, then send.`:tr`Your English is polished. Check it, then send.`;
     turned(said,s.spoken());
   }
-  function stop(immediate=false){
+  function stop(immediate=false,away=false){
     const s=active;
     if(!s)return Promise.resolve(false);
     if(immediate || !s.connected){finish(s,tr`Recording ended.`);return s.done;}
@@ -297,15 +299,18 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
       clearTimeout(s.timer);
       label(tr`Finishing…`);
       hint(tr`Finishing the last sentence…`);
-      // The last syllable is still on its way from the sound card.
-      setTimeout(()=>{
+      const end=()=>{
         if(active!==s)return;
         release(s);
         if(s.voiced)cut(s);
-        const limit=()=>{s.slept=document.hidden;s.limit=setTimeout(()=>s.lost||s.slept?limit():finish(s,tr`Recognition took too long. Please check the text so far.`),20000);};
+        s.ended=true;
+        const limit=()=>{s.slept=document.hidden;s.limit=setTimeout(()=>s.lost||s.slept||document.hidden?limit():finish(s,tr`Recognition took too long. Please check the text so far.`),20000);};
         limit();
         pump(s);
-      },250);
+      };
+      // The last syllable is still on its way from the sound card, unless the page is already hidden or the audio was cut off.
+      if(away || document.hidden || s.context.state==="interrupted" || s.stream?.getAudioTracks()[0]?.readyState==="ended")end();
+      else setTimeout(end,250);
     }
     return s.done;
   }
@@ -315,7 +320,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
       hint(tr`This browser cannot record. Please use a recent Chrome, Edge or Safari.`);
       return;
     }
-    // Create the context inside the click, before any wait, or the browser keeps it suspended.
+    // Create and wake the context inside the click, before any wait, or the browser keeps it suspended.
     const s=active={context:new AudioContext(),cancel:new AbortController(),blocks:[],queue:[],
       opened:[],heardAll:[],touched:false,lost:0,words:false,edits:0,quiet:0,device:tr`System default`,voiced:0,silent:0,seen:0,peak:0,top:0,recent:0,frames:0,pieces:0,inputs:0,spares:[]};
     s.done=new Promise(resolve=>{s.resolve=resolve;});
@@ -338,7 +343,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
       const oldEnd=last.length-tail,delta=now.length-last.length;
       last=now;
       if(oldEnd<=first)first+=delta;
-      else if(head<end)s.touched=true;
+      else{if(head<first)first=head;if(head<end)s.touched=true;}
       if(oldEnd<=from){from+=delta;end+=delta;return;}
       if(head>=end)return;
       // The words on screen were corrected by hand. Keep them and listen on from the sound that followed.
@@ -413,22 +418,65 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
       s.queue.push({line:e.detail});
       pump(s);
     });
+    // Backgrounding or a phone call stops audio delivery on mobile, so every caller finishes cleanly here.
+    // A tablet may have a mouse. The app also warns us before its page goes to sleep. On a computer one may look at another page while speaking.
+    const away=()=>{
+      if(active!==s)return;
+      if(s.stopping)release(s);  // Even during the 250 ms wait for the last syllable.
+      else stop(false,true);
+    };
+    document.addEventListener("visibilitychange",()=>{
+      if(!document.hidden)return;
+      s.slept=true;
+      if(tablet||matchMedia("(pointer:coarse)").matches)away();
+    },{signal:watch.signal});
+    if(tablet)document.addEventListener("hubpause",away,{signal:watch.signal});
+    addEventListener("pagehide",()=>stop(true),{signal:watch.signal});
+    s.context.addEventListener("statechange",()=>{if(s.context.state==="interrupted")stop();},{signal:watch.signal});
+    s.watchTrack=stream=>{
+      const track=stream?.getAudioTracks()[0];
+      if(track?.readyState==="ended")stop();
+      else track?.addEventListener("ended",()=>{if(active===s && s.stream?.getAudioTracks()[0]===track)stop();},{signal:watch.signal});
+    };
     s.done.then(()=>watch.abort());
     mic.setAttribute("aria-pressed","true");
     label(tr`Cancel`);
     controls();
     hint(tr`Turning on the microphone…`);
     try{
+      let waking=true;
+      const wake=s.context.resume().finally(()=>{waking=false;});
+      wake.catch(()=>{});
       let saved=remembered;
       try{saved=saved||localStorage.getItem(MIC);}catch{/* Use the default input. */}
-      if(saved)s.stream=await open(s,{...voice,deviceId:{exact:saved}}).catch(()=>null);
+      if(saved)s.stream=await open(s,{...voice,deviceId:{exact:saved}}).catch(error=>{
+        if(error.name==="NotAllowedError")throw error;
+        return null;
+      });
       s.known=!!s.stream;
+      if(active!==s)return;
       s.stream=s.stream||await open(s,voice);
       if(active!==s){release(s);return;}
       s.device=name(s.stream);
-      await s.context.audioWorklet.addModule("/recorder.js");
-      await s.context.resume();
+      s.watchTrack(s.stream);
       if(active!==s)return;
+      await s.context.audioWorklet.addModule("/recorder.js");
+      if(active!==s)return;
+      if(s.context.state==="interrupted"){stop();return;}
+      if(s.context.state!=="running"){
+        // WebKit can leave resume() unsettled after an interruption or expired click.
+        let timer,off;
+        try{
+          await Promise.race([waking?wake:s.context.resume(),new Promise((resolve,reject)=>{
+            off=resolve;
+            s.cancel.signal.addEventListener("abort",off,{once:true});
+            timer=setTimeout(()=>reject(new DOMException("resume timed out","TimeoutError")),4000);
+          })]);
+        }finally{clearTimeout(timer);s.cancel.signal.removeEventListener("abort",off);}
+      }
+      if(active!==s)return;
+      if(s.context.state==="interrupted"){stop();return;}
+      if(s.context.state!=="running")throw new DOMException("resume failed","InvalidStateError");
       s.node=listen(s,s.stream,data=>hear(s,data));
       s.connected=true;
       s.began=Date.now();

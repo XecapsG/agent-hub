@@ -13,6 +13,7 @@ from functools import cache
 import json
 import os
 from pathlib import Path
+import shlex
 import sqlite3
 import sys
 import threading
@@ -23,7 +24,7 @@ from hub import contexts, engines, health, machine, shifts
 from hub.names import BRAND, LANGUAGE, LOGIN, RUN, SLUG, starts
 from hub.store import Problem, Store, locked, string
 from hub.targets import BUILT_IN, TARGETS, bridged
-from . import media, uploads
+from . import media, setup, uploads
 from .targets import STUDIOS
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -89,8 +90,21 @@ def shelf(target):
     return root(TARGETS[target].parent or target)
 
 
+def manual(target):
+    """How the owner starts one chat in a terminal, without systemd."""
+    return f"cd {shlex.quote(str(ROOT))} && /usr/bin/python3 -B -m controller.desk {target}"
+
+
+def start_command(target, services=None):
+    if services is None:
+        services = setup.managed()
+    if services:
+        return starts(target)
+    return manual(target)
+
+
 def offline(target):
-    return TARGETS[target].called+OFFLINE+f"If that does not help, run {starts(target)} in a terminal on the server."
+    return TARGETS[target].called+OFFLINE+f"If that does not help, run {start_command(target)} in a terminal on the server."
 
 
 def identity(target="host"):
@@ -105,7 +119,7 @@ def exclusive(target="host", patience=5):
 
 @contextmanager
 def keeping(path, patience):
-    path.parent.mkdir(mode=0o711, parents=True, exist_ok=True)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT | machine.OURS, 0o600)
     try:
         deadline = time.monotonic()+patience
@@ -158,10 +172,14 @@ class Log:
         self.held, self.marks = set(), []
         self.apart = False  # Codex on duty: requests for a new project wait for Claude.
 
+    def check_session(self):
+        """A connected chat checks its opening time inside the write transaction."""
+
     def add(self, role, text, images=(), final=True, attached=(), ref=None, answers=None, said=None):
         """`answers`: the owner message that this text answers. In the same step it counts as arrived."""
         files, now = [image if isinstance(image, bytes) else media.inline(image) for image in images], time.time()
         with self.store.db(True) as db:
+            self.check_session()
             if ref and (old := db.execute("SELECT id FROM seat_messages WHERE seat=? AND ref=?", (self.target, ref)).fetchone()):
                 return old["id"]
             number = db.execute("INSERT INTO seat_messages(seat,role,text,at,final,ref,said) VALUES(?,?,?,?,?,?,?)",
@@ -177,16 +195,63 @@ class Log:
                            "AND delivered IS NULL", (now, now, answers, self.target))
         return number
 
-    def repeated(self, request, text):
+    def repeated(self, request, text, images=(), files=()):
         """The answer for a message that an earlier try with this number has stored, if any."""
         rows = self.rows("m.ref=?", ("send/"+request,), "ASC", 1)
         if not rows:
             return None
-        if self.view(rows[0])["messages"][0]["text"] != text.strip():
+        if (not isinstance(images, (list, tuple)) or len(images) > 4 or not all(isinstance(i, (bytes, str)) for i in images)
+                or not isinstance(files, (list, tuple)) or len(files) > uploads.COUNT or not all(isinstance(i, str) for i in files)):
+            raise ValueError("invalid attachments")
+        number = rows[0]["id"]
+        want = [image if isinstance(image, bytes) else media.inline(image) for image in images]
+        with self.store.db() as db:
+            kept_images = [r["data"] for r in db.execute("SELECT data FROM seat_files WHERE message=? ORDER BY position", (number,))]
+            kept_files = [(r["sha256"], r["name"]) for r in uploads.of(db, number)]
+            found = {r["id"]: (r["sha256"], r["name"]) for r in db.execute(
+                f"SELECT id,sha256,name FROM uploads WHERE seat=? AND (message IS NULL OR message=?) AND id IN ({','.join('?'*len(files))})",
+                (self.target, number, *files))} if files else {}
+            same_text = self.words(number, rows[0]["text"])[0] == text.strip()
+        if not same_text or kept_images != want or kept_files != [found.get(ident) for ident in files]:
             return {"error": "The first version had already been sent, and the changed one was not. Look at the chat, then press again to send the changed one.", "already": True}
-        return {"accepted": True, "turn": "m"+str(rows[0]["id"]), "steered": False}
+        return {"accepted": True, "turn": "m"+str(number), "steered": False}
 
-    def claim(self):
+    def _waiting(self, order="ASC", number=None):
+        return ("SELECT id,text,at,handed IS NOT NULL AS again FROM seat_messages WHERE seat=? AND role='owner' "
+                f"AND delivered IS NULL AND stopped IS NULL AND id NOT IN ({','.join('?'*len(self.held))}) "
+                +("AND coalesce(author,'')!='hub' "+"AND substr(text,1,length(?))!=? "*len(REQUESTS))*self.apart+("AND id=? " if number is not None else "")
+                +f"ORDER BY id {order} LIMIT 1",
+                (self.target, *self.held, *(word for word in REQUESTS for _ in range(2) if self.apart), *((number,) if number is not None else ())))
+
+    def waiting(self, number=None):
+        """The oldest owner message that can be claimed right now (or `number` if claimable), or None."""
+        with self.store.db() as db:
+            row = db.execute(*self._waiting(number=number)).fetchone()
+        return row["id"] if row else None
+
+    def newest(self):
+        """The newest owner message that can be claimed right now, or None."""
+        with self.store.db() as db:
+            row = db.execute(*self._waiting("DESC")).fetchone()
+        return row["id"] if row else None
+
+    def cancel(self, number):
+        """Mark one waiting owner message as stopped before it is sent. True: stopped, False: gone, None: busy database."""
+        if not self.settle():
+            return None
+        waiting = self._waiting(number=number)
+        try:
+            with self.store.db(True) as db:
+                if not db.execute(*waiting).fetchone():
+                    return False
+                db.execute("UPDATE seat_messages SET stopped=? WHERE id=?", (time.time(), number))
+            self.held.add(number)
+            return True
+        except sqlite3.OperationalError as exc:
+            print("stop waits:", exc.sqlite_errorname, file=sys.stderr, flush=True)
+            return None
+
+    def claim(self, *, check_stop=False):
         """Mark the next owner message as handed over and return it. `again`: an earlier process may have sent it.
 
         Seats ask every second, so the write lock is taken only when a message waits. A busy or full
@@ -194,19 +259,20 @@ class Log:
         """
         if not self.settle():
             return None
-        waiting = ("SELECT id,text,at,handed IS NOT NULL AS again FROM seat_messages WHERE seat=? AND role='owner' "
-                   f"AND delivered IS NULL AND id NOT IN ({','.join('?'*len(self.held))}) "
-                   +"AND substr(text,1,length(?))!=? "*len(REQUESTS)*self.apart+"ORDER BY id LIMIT 1",
-                   (self.target, *self.held, *(word for word in REQUESTS for _ in range(2) if self.apart)))
+        waiting = self._waiting()
         try:
             with self.store.db() as db:
                 if not db.execute(*waiting).fetchone():
                     return None
             with self.store.db(True) as db:
+                self.check_session()
+                # Stop can arrive between the desk's poll and this write lock. Let the desk handle it first.
+                if check_stop and db.execute("SELECT 1 FROM cache WHERE name=? AND value!='null'", (STOP+self.target,)).fetchone():
+                    return None
                 row = db.execute(*waiting).fetchone()
                 if not row:
                     return None
-                db.execute("UPDATE seat_messages SET handed=?,steered=NULL WHERE id=?", (time.time(), row["id"]))
+                db.execute("UPDATE seat_messages SET handed=?,handed_up=NULL,steered=NULL WHERE id=?", (time.time(), row["id"]))
                 files = db.execute("SELECT position,data FROM seat_files WHERE message=? ORDER BY position", (row["id"],))
                 item = {**dict(row), "files": [tuple(f) for f in files]}
             self.held.add(item["id"])
@@ -235,28 +301,38 @@ class Log:
     def arrived(self, number):
         self.mark(number, "delivered=?", time.time())
 
+    def stopped(self, number):
+        self.mark(number, "stopped=?", time.time())
+
     def release(self, item):
         """Nothing of this message was sent just now. It keeps the mark of an earlier process."""
         self.held.discard(item["id"])
         if not item["again"]:
-            self.mark(item["id"], "handed=NULL")
+            self.mark(item["id"], "handed=NULL,handed_up=NULL")
 
-    def submitted(self, number, at, steered):
+    def submitted(self, number, at, steered, up=None):
         """Typed into a window at this time, into a running turn or not. controller/hook.py sees it arrive, unless
         this is stored only after the session has begun to answer or has ended the turn. The time is the same as in arrived() there."""
-        self.mark(number, "handed=?,steered=?,delivered=CASE WHEN EXISTS(SELECT 1 FROM cache WHERE name=? AND NOT json_extract(value,'$.busy') "
+        if up is not None:
+            # Wall times from before a clock correction can look like replies to this message.
+            self.mark(number, "handed=?,handed_up=?,steered=?,delivered=CASE WHEN EXISTS(SELECT 1 FROM cache WHERE name=? AND "
+                              "(json_extract(value,'$.ended_up')>? OR (NOT json_extract(value,'$.busy') AND json_extract(value,'$.turned_up')>?) "
+                              "OR (NOT ? AND json_extract(value,'$.answered_up')>?))) THEN ? END",
+                      at, up, int(steered), "context/live/"+self.target, up, up, int(steered), up, time.time() if steered else at)
+            return
+        self.mark(number, "handed=?,handed_up=NULL,steered=?,delivered=CASE WHEN EXISTS(SELECT 1 FROM cache WHERE name=? AND NOT json_extract(value,'$.busy') "
                           "AND json_extract(value,'$.turned')>?) OR NOT ? AND (EXISTS(SELECT 1 FROM seat_parts WHERE substr(message,1,length(?))=? AND at>?) OR EXISTS("
                           "SELECT 1 FROM seat_messages s WHERE s.seat=? AND s.author='claude' AND s.at>?)) THEN ? END",
                   at, int(steered), "context/live/"+self.target, at, int(steered), *(self.target+"/",)*2, at, self.target, at, time.time() if steered else at)
 
     def handed(self):
         """Messages an earlier process has handed over without hearing that they arrived."""
-        return [r["id"] for r in self.rows("m.role='owner' AND m.handed IS NOT NULL AND m.delivered IS NULL", (), "ASC", 50)]
+        return [r["id"] for r in self.rows("m.role='owner' AND m.handed IS NOT NULL AND m.delivered IS NULL AND m.stopped IS NULL", (), "ASC", 50)]
 
     def open(self):
         """Whether a message has not arrived yet. It goes out by itself, so nobody has to ask for it."""
         with self.store.db() as db:
-            return db.execute("SELECT 1 FROM seat_messages WHERE seat=? AND role='owner' AND delivered IS NULL",
+            return db.execute("SELECT 1 FROM seat_messages WHERE seat=? AND role='owner' AND delivered IS NULL AND stopped IS NULL",
                               (self.target,)).fetchone() is not None
 
     def image(self, number, position):
@@ -329,18 +405,41 @@ class Log:
     def reached(self):
         """How far the latest messages got, by number. Read every second for an open page."""
         with self.store.db() as db:
-            rows = db.execute("SELECT id,role,final,handed,delivered,steered FROM seat_messages WHERE seat=? ORDER BY id DESC LIMIT 80",
+            rows = db.execute("SELECT id,role,final,handed,delivered,steered,stopped FROM seat_messages WHERE seat=? ORDER BY id DESC LIMIT 80",
                               (self.target,)).fetchall()
         return {row["id"]: progress(row) for row in rows}
 
+    def open_before(self, since):
+        """Mutable or recently re-delivered rows at or before `since`, or None if the span is too wide."""
+        with self.store.db() as db:
+            finals = db.execute("SELECT id,at FROM seat_messages WHERE seat=? AND role='agent' AND final=1 AND id<=? ORDER BY id DESC LIMIT 2",
+                                (self.target, since)).fetchall()
+            settled, settled_at = (finals[0]["id"], finals[0]["at"]) if finals else (0, 0)
+            prev = finals[1]["id"] if len(finals) > 1 else 0
+            if since-prev > 400 and db.execute("SELECT count(*) FROM (SELECT 1 FROM seat_messages WHERE seat=? AND id>? AND id<=? LIMIT 401)",
+                                               (self.target, prev, since)).fetchone()[0] > 400:
+                return None
+            waiting = [r[0] for r in db.execute("SELECT id FROM seat_messages WHERE seat=? AND role='owner' AND delivered IS NULL AND stopped IS NULL AND id<=? LIMIT 401",
+                                                (self.target, since))]
+            if len(waiting) > 400:
+                return None
+            moved = [r[0] for r in db.execute(
+                "SELECT id FROM seat_messages WHERE seat=? AND id>? AND id<=? AND "
+                "(role='owner' AND delivered>? OR role='agent' AND final=0 AND id>?)",
+                (self.target, prev, since, settled_at, settled))]
+        pending = set(waiting).union(moved)
+        return sorted(pending) if len(pending) <= 400 else None
+
     def state(self):
         """Busy means the owner still waits for a final answer, or the seat reports work."""
-        rows = self.rows("m.role='owner' OR m.final=1", (), "DESC", 1)
+        with self.store.db() as db:
+            row = db.execute("SELECT id,role,at,stopped FROM seat_messages WHERE seat=? AND (role='owner' OR final=1) ORDER BY id DESC LIMIT 1",
+                             (self.target,)).fetchone()
         working = contexts.live(self.store, self.target)
         if (working and working["fresh"] and working["busy"] or
-                rows and rows[0]["role"] == "owner" and time.time()-rows[0]["at"] < WAIT):
-            return {"state": "active", "activeTurn": "m"+str(rows[0]["id"]) if rows else None,
-                    "turnStartedAt": rows[0]["at"] if rows else None}
+                row and row["role"] == "owner" and row["stopped"] is None and time.time()-row["at"] < WAIT):
+            return {"state": "active", "activeTurn": "m"+str(row["id"]) if row else None,
+                    "turnStartedAt": row["at"] if row else None}
         return {"state": "idle", "activeTurn": None, "turnStartedAt": None}
 
 
@@ -356,7 +455,7 @@ class Log:
         now = self.state()
         if now["state"] != "active" or now["activeTurn"] != turn:
             return {"error": "That answer has ended or changed, so nothing was stopped. Please look at the chat.", "attempted": False}
-        self.store.cache_put(STOP+self.target, time.time(), True)
+        self.store.cache_put(STOP+self.target, time.time(), {"at": machine.up(), "turn": turn})
         return {"stopped": True}
 
     def holds(self, seat):
@@ -372,6 +471,8 @@ def progress(row):
     when the session could know it, and `during` that a turn was running then. That turn confirms it only at its end."""
     if row["role"] == "agent":
         return {"final": bool(row["final"])}
+    if row["stopped"] is not None and row["delivered"] is None:
+        return {"step": "stopped"}
     since = row["handed"] if row["steered"] else row["delivered"] or row["handed"]
     step = "seen" if row["delivered"] else "sent" if row["handed"] else "stored"
     return {"step": step, **({"since": int(since*1000)} if since else {}), **({"during": True} if row["steered"] else {})}
@@ -397,22 +498,73 @@ def choices(log, now):
 def gauge(log):
     """Context numbers for the chat header, in the shape the page already shows for Codex."""
     now = contexts.live(log.store, log.target)
-    if not now:
-        return {}
     with log.store.db() as db:
-        claude = shifts.current(db, log.target)["holder"] == "claude"
-    plan = contexts.size(log.store, log.target, "manager", "claude") if claude else now["size"]
-    return {"contextStats": {"reportedWindow": now["size"], "expectedWindow": plan, "targetWindow": plan,
-                             "compactTarget": plan, "lastInput": now["used"], "reportedAt": now["at"]}}
+        shift = shifts.current(db, log.target)
+        holder = shift["holder"]
+        ident = shift["thread"] or ""
+        if holder == "claude":
+            try:
+                ident = pin(log.target).read_text().strip()
+            except OSError:
+                ident = ""
+        ref = health.reference(holder, ident) if ident else None
+        if ref:
+            row = db.execute("SELECT ref,started,compactions FROM session_health WHERE provider=? AND ref=?", (holder, ref)).fetchone()
+        else:
+            row = db.execute("SELECT ref,started,compactions FROM session_health WHERE provider=? AND ended IS NULL AND chat=? "
+                             "ORDER BY started DESC LIMIT 1", (holder, log.target)).fetchone()
+        comp = {}
+        if row and row["compactions"] is not None:
+            comp["observed"] = row["compactions"]
+            if row["compactions"] > 0 and (last := db.execute("SELECT at,before,after FROM session_compactions WHERE ref=? ORDER BY at DESC LIMIT 1",
+                                                              (row["ref"],)).fetchone()):
+                comp.update(at=last["at"], before=last["before"], after=last["after"])
+    out = {"createdAt": row["started"] if row else None}
+    if not now:
+        return out
+    plan = contexts.size(log.store, log.target, "manager", "claude") if holder == "claude" else now["size"]
+    out["contextStats"] = {"reportedWindow": now["size"], "expectedWindow": plan, "targetWindow": plan,
+                           "compactTarget": plan, "lastInput": now["used"], "reportedAt": now["at"], **comp}
+    return out
 
 
-def follow(log, seat, poll=1, lifetime=600):
+def follow(log, seat, poll=1, lifetime=600, mode="", since=None):
     def look():
         return log.state(), shifts.mark(log.store, log.target)
-    known, first, state = log.reached(), log.page(), look()
-    seen = int(first["turns"][-1]["id"][1:]) if first["turns"] else 0
-    yield {**first, **state[0], "waitingForOwner": False, **log.more()}
-    deadline, beat, stamp = time.monotonic()+lifetime, time.monotonic()+10, None
+
+    def remember(turns):
+        # A row can arrive between reached() and page() or since(). Keep the earlier mark if we have one.
+        for turn in turns:
+            message = turn["messages"][0]
+            known.setdefault(int(turn["id"][1:]), {k: message[k] for k in ("final", "step", "since", "during") if k in message})
+        for number in sorted(known)[:-80]:
+            del known[number]
+
+    def settled(mark):
+        return mark.get("final") or mark.get("step") in ("seen", "stopped") and not mark.get("during")
+
+    stamp = log.store.stamp()
+    state = look()
+    if mode == "background":
+        known, seen = {}, 0
+        yield {"background": True, **state[0], "waitingForOwner": False, **log.more()}
+    else:
+        known = log.reached()
+        fresh = log.since(since) if since else None
+        open_ = log.open_before(since) if since and len(fresh) < 100 and since <= max(known, default=0) else None
+        if open_ is not None:
+            turns = [log.view(row) for row in log.rows(f"m.id IN ({','.join('?'*len(open_))})", open_, "ASC", len(open_))] if open_ else []
+            remember(turn for _, turn in fresh)
+            seen = fresh[-1][0] if fresh else since
+            yield {**state[0], "waitingForOwner": False, **log.more(), "syncedAt": int(time.time()*1000)}
+            for turn in turns+[turn for _, turn in fresh]:
+                yield {"turn": turn["id"], "message": turn["messages"][0]}
+        else:
+            first = log.page()
+            remember(first["turns"])
+            seen = int(first["turns"][-1]["id"][1:]) if first["turns"] else 0
+            yield {**first, **state[0], "waitingForOwner": False, **log.more()}
+    deadline, beat = time.monotonic()+lifetime, time.monotonic()+10
     while time.monotonic() < deadline:
         time.sleep(poll)
         if not log.holds(seat):
@@ -422,15 +574,23 @@ def follow(log, seat, poll=1, lifetime=600):
         before, stamp = stamp, log.store.stamp()
         if stamp == before and time.monotonic() < beat:
             continue
-        # Read the marks before the rows, so that a change between the two is still seen as one next time.
-        marks = log.reached()
-        moved, known = [n for n in marks if n <= seen and marks[n] != known.get(n)], marks
-        turns = [log.view(row) for row in log.rows(f"m.id IN ({','.join('?'*len(moved))})", moved, "ASC", len(moved))] if moved else []
-        fresh = log.since(seen)
-        if fresh:
-            seen = fresh[-1][0]
-        for turn in turns+[turn for _, turn in fresh]:
-            yield {"turn": turn["id"], "message": turn["messages"][0]}
+        if mode == "background":
+            turns, fresh = [], []
+        else:
+            # Read the marks before the rows, so that a change between the two is still seen as one next time.
+            moved = []
+            if not all(settled(mark) for mark in known.values()):
+                marks = log.reached()
+                moved, known = [n for n in marks if n <= seen and marks[n] != known.get(n)], marks
+            turns = [log.view(row) for row in log.rows(f"m.id IN ({','.join('?'*len(moved))})", moved, "ASC", len(moved))] if moved else []
+            fresh = log.since(seen)
+            if fresh:
+                seen = fresh[-1][0]
+                remember(turn for _, turn in fresh)
+                if len(fresh) == 100:
+                    stamp = None  # The next page may already be waiting.
+            for turn in turns+[turn for _, turn in fresh]:
+                yield {"turn": turn["id"], "message": turn["messages"][0]}
         latest = look()
         if turns or fresh or latest != state or time.monotonic() >= beat:
             state, beat = latest, time.monotonic()+10
@@ -486,7 +646,7 @@ def serve(log, seat, payload, about):
     if action == "history":
         yield log.page(int(payload["cursor"]) if payload["cursor"] else None)
     elif action == "watch":
-        yield from follow(log, seat)
+        yield from follow(log, seat, mode=payload.get("mode", ""), since=payload.get("since"))
     elif action == "asset":
         yield asset(log, payload["reference"])
     elif action == "stop":
@@ -497,7 +657,7 @@ def serve(log, seat, payload, about):
                          said=payload.get("said", "").strip() or None)
         yield {"accepted": True, "turn": "m"+str(number), "steered": bool(payload.get("expectedTurn"))}
     else:
-        yield {**log.state(), **log.more(), "createdAt": None, "thread": seat, **about}
+        yield {**log.state(), **log.more(), "thread": seat, **about}
 
 
 def failed(exc, payload):
@@ -557,7 +717,7 @@ class Channel:
                 self.inbox.mkdir(mode=0o700, parents=True, exist_ok=True)
                 path = self.inbox/f"{item['id']}-{position}.{media.mime(data).split('/')[1]}"
                 path.write_bytes(data)
-                path.chmod(0o600)
+                machine.owner_only(path)
                 paths.append(str(path))
             if paths:
                 meta["images"] = " ".join(paths)

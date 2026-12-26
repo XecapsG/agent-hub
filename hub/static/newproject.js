@@ -4,7 +4,7 @@ import {answer,esc,opt,when} from "./ui.js";
 import {dictation} from "./dictation.js";
 import {gate,promptSwitch,tongue} from "./prompts.js";
 import {targets} from "./targets.js";
-import {forget,read,write} from "./drafts.js";
+import {forget,read,ready,write} from "./drafts.js";
 
 const hub=targets.find(t=>t.id==="host").name;
 const states={submitted:tr`Submitted`,opening:tr`Being set up`,open:tr`Ready`,failed:tr`Failed`};
@@ -21,7 +21,7 @@ const project=body=>answer(fetch("/controller/project",{method:"POST",mode:"same
 export async function newProject({modal,sheet,panel,toast,guarded,filed}){
   modal(tr`New project`,"<small>"+tr`Reading the folders…`+"</small>");
   // Without an answer only the reason stays in the window, not the line that says it is still reading.
-  const info=await project({op:"form"}).catch(error=>{panel.replaceChildren();throw error;});
+  const [info]=await Promise.all([project({op:"form"}),ready]).catch(error=>{panel.replaceChildren();throw error;});
   if(!sheet.open)return;
   const kept=draft||read("new-project")||{title:"",folder:"",fresh:false,name:"",purpose:"",model:info.model,effort:info.effort};
   modal(tr`New project`,`<form id="projectForm" class="stack">
@@ -54,6 +54,7 @@ export async function newProject({modal,sheet,panel,toast,guarded,filed}){
     if(!target.validity.valid)target.setCustomValidity(target.validity.valueMissing?tr`Please fill this in.`:tr`Starts with a letter. Only letters, digits, - and _`);
   },true);
   function keep(){
+    if(!sheet.open||!form.isConnected||!fields.title)return;
     for(const field of fields)field.setCustomValidity?.("");
     draft={title:fields.title.value,folder:fields.folder.value,name:fields.name.value,purpose:fields.purpose.value,
       model:fields.model.value,effort:fields.effort.value,tongue:own.kept};
@@ -88,8 +89,10 @@ export async function newProject({modal,sheet,panel,toast,guarded,filed}){
   };
   form.onsubmit=guarded(async event=>{
     event.preventDefault();
-    if(voice.current())await voice.stop();
-    await own.ready();
+    if(voice.current()&&!await voice.stop())return;
+    if(!sheet.open||!form.isConnected)return;
+    try{await own.ready();}catch(err){if(!sheet.open||!form.isConnected){own.kept.failed="";return;}throw err;}
+    if(!sheet.open||!form.isConnected)return;
     keep();
     const fresh=!draft.folder;
     const result=await project({op:"submit",title:draft.title.trim(),folder:fresh?draft.name.trim():draft.folder,fresh,

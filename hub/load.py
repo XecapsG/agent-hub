@@ -49,19 +49,29 @@ class Watch:
         from . import health
         self.store, self.cfg, self.reader, self.home = store, cfg, reader or resources.Reader(), home or Path.home()
         self.sessions = sessions or (lambda: health.running(self.home))
-        self.jobs, self.active, self.passes, self.minute, self.began = {}, {}, 0, None, None
+        self.jobs, self.active, self.passes, self.minute, self.began, self.measured = {}, {}, 0, None, None, None
         self.past = store.cache("load/past")[1] or {}
         self.reader.recall(store.cache("load/hour")[1] or {}, time.time())
 
     def look(self, now=None):
         now = now or time.time()
         self.began = self.began or now
-        seats = {t.id: t.folder.name if t.kind == "controller" else TARGETS[t.parent].folder.name for t in TARGETS.values()}
-        found = self.reader.look(system.discover(self.cfg), now, seats)
+        targets = TARGETS.table()
+        seats = {t.id: t.folder.name if t.kind == "controller" else targets[t.parent].folder.name for t in targets.values()}
+        projects = system.discover(self.cfg)
+        seen = {p["name"] for p in projects}
+        for target in targets.values():
+            if target.kind == "controller" and target.folder.name not in seen:
+                projects.append({"name": target.folder.name, "path": str(target.folder)})
+                seen.add(target.folder.name)
+        found = self.reader.look(sorted(projects, key=lambda p: (-len(p["path"]), p["path"])), now, seats)
+        if self.measured is None and found["open"]["cpu"] is not None:
+            self.measured = now
         family = self.reader.family()
         found["queue"] = self.queue(now, family)
         if self.passes % CHECK == 0:
             self.stuck = self.search(now, family, found["queue"])
+        found["sessions_ok"] = self.sessions_ok
         found["stuck"], self.passes = self.stuck, self.passes+1
         self.store.cache_put("load", now, found)
         if self.minute != int(now//60):
@@ -130,12 +140,13 @@ class Watch:
         alive = set(self.reader.known)
         self.active = {k: v for k, v in self.active.items() if k[0] in alive}
         order = {"stuck": 0, "busy": 1}
-        return sorted(found, key=lambda r: (order[r["state"]], r["since"]))[:40]
+        return sorted(found, key=lambda r: (order[r["state"]], r["since"]))
 
     def search_sessions(self, now, family, add):
         """Sessions with an open turn that write nothing, and programs that hold much without a session that works."""
         from .health import reference
         listed, states = self.sessions(), {}
+        self.sessions_ok = listed is not None
         with self.store.db() as db:
             names = {r["ref"]: r["name"] for r in db.execute("SELECT ref,name FROM session_health WHERE ended IS NULL")}
         for item in listed or ():
@@ -161,7 +172,7 @@ class Watch:
             while above and not resources.edge(above.comm) and len(chain) < 64:
                 chain.append(above.pid)
                 above = self.reader.known.get(above.parent)
-            near = [pid for pid in chain if pid in rooms.get(self.reader.known[pid].unit, ())] or rooms.get(p.unit, [])
+            near = [pid for pid in chain if self.reader.known[pid].program in AIS] or rooms.get(p.unit, [])
             use = {"cores": p.cores, "memory": p.private, "video": p.video}
             told = [states[pid] for pid in near if pid in states]
             if told:
@@ -171,18 +182,20 @@ class Watch:
                 else:
                     add("stuck", "silent", p.project, p.program, sign, use)
             # Another AI's program is there but does not tell whether it works. A service and an open terminal belong there.
-            elif not near and not p.unit.endswith(".service") and above and not above.comm.startswith("tmux"):
+            elif not near and p.unit and not p.unit.endswith(".service") and above and not above.comm.startswith("tmux"):
                 add("stuck", "left", p.project, p.program, since, use)
 
     def held(self, p, now):
         """Since when a program holds cores or graphics memory. What was there before the first look counts from its start."""
         if not p.holds or now-p.holds[1] > QUIET:
             return None
-        if p.holds[0] > self.began:
+        if p.holds[0] not in (self.began, self.measured):
             return p.holds[0]
         age = self.age(p)
-        whole = p.video >= 400 or age and p.own/resources.TICK/age >= .5
-        return now-age if age and whole else p.holds[0]
+        # Uptime may lag or be unavailable. It can extend a measured hold, never shorten it.
+        if age and age > 0 and ((p.holds[0] == self.began and p.video >= 400) or p.own/resources.TICK/age >= .5):
+            return min(p.holds[0], now-age)
+        return p.holds[0]
 
     def age(self, p):
         try:
@@ -194,7 +207,7 @@ class Watch:
         from . import helpers
         nothing = {"cores": 0, "memory": 0, "video": 0}
         for seat in TARGETS:
-            for row in helpers.view(self.store, seat, now)["rows"]:
+            for row in helpers.view(self.store, seat, now, running=True)["rows"]:
                 # Without a sign to read nothing is known, and nothing is claimed.
                 if row["ended"] is None and row["sign"] and now-row["sign"] > SILENT:
                     add("stuck", "helper", None, row["title"], row["sign"], nothing, TARGETS[seat].parent or seat)
@@ -269,8 +282,10 @@ def view(store, now=None):
     for mine in (*rows, rest):
         mine["hour"] = {name: [None if str(m) not in hour else round(sum(hour[str(m)].get(f, (0, 0))[i] for f in mine["folders"])/scale, 1)
                                for m in minutes] for i, (name, scale) in enumerate((("cpu", threads), ("graphics", 1)))}
-        mine["share"] = {"cpu": None if busy is None else share(mine["cpu"], threads), "memory": share(mine["memory"], memory and memory["total"]),
-                         "graphics": round(mine["graphics"], 1) if readable else None, "video": share(mine["video"], video and video["total"])}
+        mine["share"] = {"cpu": None if busy is None else share(mine["cpu"], threads),
+                         "memory": share(mine["memory"], memory["total"]) if memory and memory["total"] else None,
+                         "graphics": round(mine["graphics"], 1) if readable else None,
+                         "video": share(mine["video"], video["total"]) if video and video["total"] else None}
         mine["programs"] = sorted(({"name": n, **v} for n, v in mine["programs"].items()),
                                   key=lambda p: resources.largest(p, (threads, video, memory)))[:4]
         for key in ("cpu", "graphics"):
@@ -285,4 +300,4 @@ def view(store, now=None):
         stuck.append({**{k: row[k] for k in ("state", "what", "name", "since", "cores", "memory", "video")}, "space": space,
                       "title": TARGETS[space].title if space else title or ""})
     return {"at": at, "every": resources.EVERY, "threads": threads, "measured": busy is not None, "memory": memory, "video": video,
-            "graphics": readable, "queue": data.get("queue") is not None, "projects": rows, "other": rest, "stuck": stuck}
+            "graphics": readable, "sessions_ok": data.get("sessions_ok"), "queue": data.get("queue") is not None, "projects": rows, "other": rest, "stuck": stuck}

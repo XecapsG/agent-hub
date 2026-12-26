@@ -44,33 +44,45 @@ def engine(place, ident):
         return {}
 
 
-def rows(store, seat, now):
+def rows(store, seat, now, running=False):
     with store.db() as db:
-        return db.execute("SELECT * FROM helpers WHERE seat=? AND (ended IS NULL OR ended>?) ORDER BY ended IS NOT NULL, "
-                          "coalesce(ended,started) DESC, ident", (seat, now-DAY)).fetchall()
+        live = db.execute("SELECT * FROM helpers WHERE seat=? AND ended IS NULL ORDER BY started DESC, ident LIMIT ?", (seat, -1 if running else MANY)).fetchall()
+        if running:
+            return live, len(live), len(live)
+        left = MANY-len(live)
+        past = db.execute("SELECT * FROM helpers WHERE seat=? AND ended>? ORDER BY ended DESC, ident LIMIT ?", (seat, now-DAY, left)).fetchall() if left else []
+        up = len(live) if len(live) < MANY else db.execute("SELECT count(*) FROM helpers WHERE seat=? AND ended IS NULL", (seat,)).fetchone()[0]
+        gone = len(past) if len(past) < left else db.execute("SELECT count(*) FROM helpers WHERE seat=? AND ended>?", (seat, now-DAY)).fetchone()[0]
+        return live+past, up, up+gone
 
 
 def readable(title, language):
     return bool(CHINESE.search(title)) if "Chinese" in language else bool(title.strip())
 
 
-def view(store, seat, now=None):
+def view(store, seat, now=None, running=False):
     """Who helps now, and who finished in the last day.
 
     An owner who reads Chinese is not shown a description in another language: `bin/hub todo name` gives a Chinese name.
     A task of the host's own list belongs to the helper whose name it carries, letter for letter."""
-    now, place, language, given = now or time.time(), folder(seat), spoken(store), {}
-    if seat == "host":
+    now = now or time.time()
+    listed, up, total = rows(store, seat, now, running)
+    if not listed:
+        return {"running": up, "total": total, "rows": []}
+    place, language, given = folder(seat), spoken(store), {}
+    if seat == "host" and not running:
         with store.db() as db:
             for r in db.execute("SELECT id,title,who FROM todos WHERE state='doing' AND who<>'' ORDER BY id"):
                 given.setdefault(r["who"], []).append({"id": f"T{r['id']}", "title": r["title"]})
     found = []
-    for row in rows(store, seat, now):
-        sign, title = touched(place, row["ident"]), row["name"] or plain(row["title"], room(60))
+    for row in listed:
+        live = row["ended"] is None
+        sign = touched(place, row["ident"]) if live else None
+        title = row["name"] or plain(row["title"], room(60), strip_id=seat == "host")
         title = title if readable(title, language) else ""
-        found.append({"title": title, "since": row["started"], "sign": min(sign, now) if sign else None, "ended": row["ended"],
-                      "tasks": given.get(title, []) if row["ended"] is None else [], **(engine(place, row["ident"]) if row["ended"] is None else {})})
-    return {"running": sum(h["ended"] is None for h in found), "total": len(found), "rows": found[:MANY]}
+        found.append({"title": title, "since": row["started"], "sign": sign, "ended": row["ended"],
+                      "tasks": given.get(title, []) if live else [], **(engine(place, row["ident"]) if live and not running else {})})
+    return {"running": up, "total": total, "rows": found}
 
 
 def name(store, start, text):

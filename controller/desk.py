@@ -17,6 +17,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -26,7 +27,7 @@ from hub.config import either
 from hub.names import BRAND, LANGUAGE, LOGIN, SLUG, unit
 from hub.store import Problem
 from hub.targets import BUILT_IN, HUB, ROWS, TARGETS, agent, bridged
-from . import handover, hook, media, seat
+from . import accounts, handover, hook, media, seat
 
 CLAUDE = providers.place("claude")
 HERE = Path(__file__).resolve().parents[1]
@@ -131,9 +132,24 @@ def folder(root):
     return Path.home()/".claude/projects"/re.sub(r"[^A-Za-z0-9]", "-", str(root))
 
 
+def put(path, text):
+    """A whole new file that only this user can read, in place of the old one."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, draft = tempfile.mkstemp(dir=path.parent, prefix=".new-")  # Made with 0600.
+    try:
+        with os.fdopen(fd, "w") as out:
+            out.write(text)
+            out.flush()
+            os.fsync(out.fileno())
+        machine.replace(draft, path)
+    except BaseException:
+        Path(draft).unlink(missing_ok=True)
+        raise
+
+
 # A program that ends with the seat process, however that ends. Two sessions must never answer in one chat.
 TIED = machine.TIED
-SHIFT = "shift"
+SHIFT, FIRST = "shift", "first"
 LEFT = 3  # Seconds after a stop.
 PAUSE = 1  # Seconds after a pass that the database refused.
 
@@ -148,36 +164,37 @@ class Desk:
         self.events = queue.Queue()
         self.child = self.pending = self.shown = self.used = self.applied = self.since = None
         self.engine, self.tasks, self.helpers = None, [], []
-        self.first = ""  # Goes ahead of the owner's first message in a chat that setup has opened.
-        self.busy = self.stopping = self.turn = False
+        self.first = self.intro = ""  # Goes ahead of the owner's first message in a chat that setup has opened.
+        self.busy = self.stopping = self.turn = self.eof = False
+        self.back = False  # Return handover still unsent: "retry" once now, True before the next owner message.
+        self.tried = self.preamble = None  # Newest waiting id a preamble failed for, and active FIRST/SHIFT turn.
         # Owner messages sent to the session: not yet acknowledged by it, and acknowledged but not yet answered to.
         self.waiting, self.heard = {}, []
         self.retried = set()  # Messages that a turn did not take and that went out a second time.
-        self.beat = self.sent = 0
+        self.beat, self.sent, self.reported = 0, 0, None
         # When the last turn ended, whether the owner has stopped the running one, and when to say who goes on after that.
-        self.rested, self.halted, self.left = time.time(), False, None
-        self.wish = None  # When the owner pressed Stop, from the moment the database has noted that it was heard.
+        self.rested, self.rested_wall, self.halted, self.left = machine.up(), time.time(), False, None
+        self.wish = self.wish_turn = self.halted_turn = None  # Stop time, target message id from page, and id of the halted turn.
 
     def session(self):
         """Return the pinned id and whether Claude Code already has that conversation."""
         pin = seat.pin(self.target)
         if not pin.exists():
-            pin.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            pin.touch(mode=0o600)
-            pin.write_text(str(uuid.uuid4()))
+            put(pin, str(uuid.uuid4()))
         sid = pin.read_text().strip()
         if str(uuid.UUID(sid)) != sid:
             raise ValueError("invalid pin")
         known = (folder(self.root)/(sid+".jsonl")).is_file()
         if known and self.quiet() and not self.spoken():
             # The program has made its file, but there is no conversation in it that could go on.
-            pin.write_text(str(uuid.uuid4()))
-            return pin.read_text(), False
+            sid = str(uuid.uuid4())
+            put(pin, sid)
+            return sid, False
         return sid, known
 
     def quiet(self):
         """`bin/hub setup` opened this chat. Nothing is sent to the AI, and nothing is spent, before the owner has written."""
-        return seat.pin(self.target).with_name("quiet").exists()
+        return seat.pin(self.target).with_name("quiet").exists() or (seat.ROOT/".work/seats"/self.target/"quiet").exists()
 
     def spoken(self):
         with self.store.db() as db:
@@ -201,7 +218,9 @@ class Desk:
     def prepare(self):
         """Take the owner's current choices for the session about to start."""
         self.applied, self.engine = self.wanted()
-        self.tasks, self.waiting, self.heard, self.turn = [], {}, [], False
+        self.tasks, self.waiting, self.heard, self.turn, self.back, self.tried = [], {}, [], False, False, None
+        self.first = self.intro = ""
+        self.preamble = self.halted_turn = None
         # Helpers lived in the ended session.
         self.help([])
         # What the ended session left open goes to the new one.
@@ -223,11 +242,13 @@ class Desk:
         self.record({"hook_event_name": "Helpers", "live": live})
 
     def start(self):
+        self.child, self.eof = None, False
         self.sid, known = self.session()
         self.counted(self.sid, known)
         self.prepare()
         self.child = self.spawn([*(TIED if shifts.offered(self.target) else ()), *self.command(self.sid, known)], cwd=self.root,
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", bufsize=1,
+                                env={**os.environ, **accounts.FILE_SIGN_IN})
         threading.Thread(target=self.read, args=(self.child,), daemon=True).start()
         if known:
             if not self.returned():
@@ -241,21 +262,31 @@ class Desk:
             self.first = "[HOST CONTROLLER]\n"+self.brief()
             if not self.quiet():
                 self.introduce()
-            self.returned()
+            if self.waiting:
+                row = self.store.duty() if isinstance(self.store, shifts.Seated) else shifts.FIRST
+                if not row["told"]:
+                    self.back = "retry"
+            else:
+                self.returned()
 
     def introduce(self):
-        if self.first:
-            self.write(self.first)
-            self.first = ""
+        if not self.first:
+            return False
+        ident = str(uuid.uuid5(uuid.UUID(self.sid), "first"))
+        self.write(self.first, (), ident)
+        self.waiting[ident], self.sent, self.preamble = FIRST, time.monotonic(), FIRST
+        self.intro, self.first = self.first, ""
+        return True
 
     def returned(self):
         """Back on duty after Codex stood in: what happened meanwhile. It keeps its id, so the session answers it once."""
         row = self.store.duty() if isinstance(self.store, shifts.Seated) else shifts.FIRST
         if row["told"]:
+            self.back = False
             return False
         ident = str(uuid.uuid5(uuid.UUID(self.sid), f"shift/{row['id']}"))
         self.write("[HOST CONTROLLER]\n"+handover.returning(self.store, self.target, row), (), ident)
-        self.waiting[ident], self.sent = SHIFT, time.monotonic()
+        self.waiting[ident], self.sent, self.back, self.preamble = SHIFT, time.monotonic(), False, SHIFT
         return True
 
     def interrupted(self):
@@ -270,15 +301,22 @@ class Desk:
             return (HERE/own).read_text()
         return (BRIEFS/"start.md").read_text().format(brand=BRAND, language=LANGUAGE, title=TARGETS[self.target].title, folder=self.root)
 
+    def keep(self, event):
+        return True
+
     def read(self, child):
-        for line in child.stdout:
-            try:
-                event = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(event, dict):
-                self.events.put((child, event))
-        self.events.put((child, None))
+        try:
+            for line in child.stdout:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(event, dict) and self.keep(event):
+                    self.events.put((child, event))
+        except (OSError, UnicodeError):
+            pass
+        finally:
+            self.events.put((child, None))
 
     def write(self, text, files=(), ident=None):
         content = [{"type": "image", "source": {"type": "base64", "media_type": media.mime(data),
@@ -317,7 +355,6 @@ class Desk:
     def send(self, item):
         """Hand over one owner message. The same message keeps its id, so a session that has answered it skips it."""
         ident = str(uuid.uuid5(uuid.UUID(self.sid), f"{item['id']}/{item['at']}"))
-        self.introduce()
         self.write(item["text"]+(seat.AGAIN if item["again"] else ""), item["files"], ident)
         self.waiting[ident], self.sent = item["id"], time.monotonic()
 
@@ -325,93 +362,142 @@ class Desk:
         """The session went on after it acknowledged these. The acknowledgement alone comes before it has stored them."""
         numbers, self.heard = self.heard, []
         for number in numbers:
+            if number == FIRST:
+                self.tried = None
+                continue
             if number != SHIFT:
                 self.log.arrived(number)
                 continue
             try:
                 self.store.note(told=time.time(), began=time.time(), state="on")
+                self.tried = None
             except sqlite3.OperationalError:
                 self.heard.append(number)  # A busy database: again with the next event.
 
     def handle(self, event):
-        kind = event.get("type")
-        if kind == "user" and event.get("isReplay") and event.get("uuid") in self.waiting:
-            self.heard.append(self.waiting.pop(event["uuid"]))
-            if not self.turn:
-                # No turn began: it had answered this one before the last process ended. That answer may be lost here.
-                if self.heard != [SHIFT]:
-                    self.tell(ANSWERED, author="hub")
+        try:
+            kind = event.get("type")
+            if kind == "user" and event.get("isReplay") and isinstance(uid := event.get("uuid"), str) and uid in self.waiting:
+                self.heard.append(self.waiting.pop(uid))
+                if not self.turn:
+                    # No turn began: it had answered this one before the last process ended. That answer may be lost here.
+                    if any(number not in (SHIFT, FIRST) for number in self.heard):
+                        self.tell(ANSWERED, author="hub")
+                    self.arrive()
+                    self.busy = bool(self.waiting)
+                    if not self.busy:
+                        self.preamble = None
+                        self.ended(False)
+            # A helper's own steps carry its parent tool id. Only the controller speaks in the chat.
+            if kind == "assistant" and not event.get("parent_tool_use_id"):
+                message = event.get("message") if isinstance(event.get("message"), dict) else {}
+                self.busy = self.turn = True
                 self.arrive()
-                self.busy = bool(self.waiting)
-        # A helper's own steps carry its parent tool id. Only the controller speaks in the chat.
-        if kind == "assistant" and not event.get("parent_tool_use_id"):
-            message = event["message"]
-            self.busy = self.turn = True
-            self.arrive()
-            spent = message.get("usage") or {}
-            used = sum(spent.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens",
-                                                   "cache_read_input_tokens", "output_tokens"))
-            self.used = used or self.used
-            text = "\n\n".join(c["text"] for c in message["content"] if c.get("type") == "text" and c["text"].strip())
-            if text:
-                self.heed(text)
-            if event.get("error"):
-                self.standing(event["error"])
-        elif kind == "rate_limit_event":
-            limit = event.get("rate_limit_info") or {}
-            rows = limit.get("unifiedWindows") or {}
-            if limit.get("status") == "rejected":
-                self.standing("rate_limit", limit.get("resetsAt"))
-            with contexts.heartbeat():
-                usage.observe_claude(self.store, {k: (w["utilization"]*100, w.get("resetsAt")) for k, w in rows.items()
-                                                  if isinstance(w, dict) and type(w.get("utilization")) in (int, float)})
-        elif kind == "system" and event.get("subtype") == "init":
-            self.busy = self.turn = True
-            with contexts.heartbeat():
-                mcp.heard(self.store, self.target, event, time.time())
-        elif kind == "system" and event.get("subtype") == "background_tasks_changed":
-            # Helpers and background commands live in the session's own process.
-            self.tasks = event.get("tasks") or []
-            live = [hook.helper(t["task_id"], t.get("subagent_type"), t.get("description")) for t in self.tasks if isinstance(t, dict)
-                    and t.get("task_type") == "local_agent" and not t.get("ambient") and hook.valid(t.get("task_id"))]
-            if live != self.helpers:
-                self.help(live)
-        elif kind == "system" and event.get("subtype") == "compact_boundary":
-            facts = event.get("compact_metadata") or {}
-            self.used = health.number(facts.get("post_tokens"))
-            self.compacted(facts)
-        elif kind == "result":
-            text = self.pending
-            # A turn that was already over when the request came has ended by itself.
-            halted = self.halted and str(event.get("terminal_reason") or "aborted").startswith("aborted")
-            if event.get("is_error") and not halted:
-                note = event.get("result")
-                note = note if isinstance(note, str) and note.strip() and note != text else ""
-                text = "\n\n".join(filter(None, (text, hook.BROKEN+note[:600])))
-            if text:
-                self.say(text, True)
-            elif self.shown:
-                self.put({"ref": self.shown, "final": True})
-            if event.get("message_undelivered"):
-                self.missed(halted)
-            self.arrive()
-            # A message that came too late for this turn starts the next one.
-            self.shown, self.turn, self.busy = None, False, bool(self.waiting)
-            self.ended(halted)
-            if not event.get("is_error") and not halted:
-                self.standing()
-        self.beat = 0
+                spent = message.get("usage") if isinstance(message.get("usage"), dict) else {}
+                used = sum(v for k in ("input_tokens", "cache_creation_input_tokens",
+                                       "cache_read_input_tokens", "output_tokens") if type(v := spent.get(k)) is int and v > 0)
+                self.used = used or self.used
+                content = message.get("content") if isinstance(message.get("content"), list) else ()
+                text = "\n\n".join(c["text"] for c in content if isinstance(c, dict) and c.get("type") == "text"
+                                   and isinstance(c.get("text"), str) and c["text"].strip())
+                if text:
+                    self.heed(text)
+                if isinstance(err := event.get("error"), str) and err:
+                    self.standing(err)
+            elif kind == "rate_limit_event":
+                limit = event.get("rate_limit_info") if isinstance(event.get("rate_limit_info"), dict) else {}
+                rows = limit.get("unifiedWindows") if isinstance(limit.get("unifiedWindows"), dict) else {}
+                if limit.get("status") == "rejected":
+                    self.standing("rate_limit", shifts.until(limit.get("resetsAt")))
+                with contexts.heartbeat():
+                    usage.observe_claude(self.store, {k: (w["utilization"]*100, w.get("resetsAt")) for k, w in rows.items()
+                                                      if isinstance(w, dict) and type(w.get("utilization")) in (int, float)})
+            elif kind == "system" and event.get("subtype") == "init":
+                self.busy = self.turn = True
+                with contexts.heartbeat():
+                    mcp.heard(self.store, self.target, event, time.time())
+            elif kind == "system" and event.get("subtype") == "background_tasks_changed":
+                # Helpers and background commands live in the session's own process.
+                self.tasks = event.get("tasks") if isinstance(event.get("tasks"), list) else []
+                live = [hook.helper(t["task_id"], t.get("subagent_type"), t.get("description")) for t in self.tasks if isinstance(t, dict)
+                        and t.get("task_type") == "local_agent" and not t.get("ambient") and hook.valid(t.get("task_id"))]
+                if live != self.helpers:
+                    self.help(live)
+            elif kind == "system" and event.get("subtype") == "compact_boundary":
+                facts = event.get("compact_metadata") if isinstance(event.get("compact_metadata"), dict) else {}
+                self.used = health.number(facts.get("post_tokens"))
+                self.compacted(facts)
+            elif kind == "result":
+                text = self.pending
+                # A turn that was already over when the request came has ended by itself.
+                halted = self.halted and str(event.get("terminal_reason") or "aborted").startswith("aborted")
+                if event.get("is_error") and not halted:
+                    note = event.get("result")
+                    note = note if isinstance(note, str) and note.strip() and note != text else ""
+                    text = "\n\n".join(filter(None, (text, hook.BROKEN+note[:600])))
+                if text:
+                    self.say(text, True)
+                elif self.shown:
+                    self.put({"ref": self.shown, "final": True})
+                if event.get("message_undelivered"):
+                    self.missed(halted)
+                elif self.preamble and self.waiting:
+                    # The brief ran alone. Its result can arrive without a replay event.
+                    self.heard.append(self.waiting.pop(next(iter(self.waiting))))
+                self.arrive()
+                if halted and self.preamble:
+                    target = self.halted_turn if self.halted_turn is not None else self.tried
+                    if target is not None and self.log.cancel(target) is None:
+                        self.log.held.add(target)
+                        self.log.mark(target, "stopped=CASE WHEN role='owner' AND delivered IS NULL THEN ? ELSE stopped END", time.time())
+                # A message that came too late for this turn starts the next one.
+                self.shown, self.turn, self.busy, self.preamble = None, False, bool(self.waiting), None
+                if self.waiting:
+                    self.sent = time.monotonic()
+                self.ended(halted)
+                if not event.get("is_error") and not halted:
+                    self.standing()
+        except (KeyError, TypeError, AttributeError) as exc:
+            print("ignored malformed event:", type(exc).__name__, file=sys.stderr, flush=True)
 
     def missed(self, halted):
         """A turn ended without its message, so that is not in the conversation. It goes out once more, and after that the next session gets it.
         What the owner has stopped does not begin again by itself."""
-        if halted:
-            self.heard.clear()
-        elif not self.heard and self.waiting:
+        if not self.heard and self.waiting:
             # Not even acknowledged. The oldest one began this turn.
             self.heard.append(self.waiting.pop(next(iter(self.waiting))))
+        if halted:
+            for number in self.heard:
+                if number == SHIFT:
+                    self.back = True
+                    with contexts.heartbeat():
+                        self.tried = self.log.newest()
+                elif number == FIRST:
+                    self.first = self.intro
+                    with contexts.heartbeat():
+                        self.tried = self.log.newest()
+                else:
+                    self.log.stopped(number)
+            self.heard.clear()
+            return
         for number in self.heard:
-            if number not in self.retried and number != SHIFT:
+            if number == SHIFT:
+                if SHIFT in self.retried:
+                    self.back = True
+                    with contexts.heartbeat():
+                        self.tried = self.log.newest()
+                else:
+                    self.back = "retry"
+                    self.retried.add(SHIFT)
+            elif number == FIRST:
+                self.first = self.intro
+                if FIRST in self.retried:
+                    with contexts.heartbeat():
+                        self.tried = self.log.newest()
+                else:
+                    self.retried.add(FIRST)
+                    self.tried = None
+            elif number not in self.retried:
                 self.retried.add(number)
                 self.log.held.discard(number)
         self.heard.clear()
@@ -423,16 +509,41 @@ class Desk:
         if self.halted:
             return  # This turn is ending already. A second tap is too late once it has.
         at, asked = self.store.cache(seat.STOP+self.target)
-        if asked:
+        if asked is not None:
             self.store.cache_put(seat.STOP+self.target, time.time(), None)
-            self.wish = at
+            if isinstance(asked, dict) and type(asked.get("at")) in (int, float):
+                self.wish = asked["at"]
+                turn = asked.get("turn")
+                self.wish_turn = int(turn[1:]) if isinstance(turn, str) and turn.startswith("m") and turn[1:].isdigit() else None
+            elif type(asked) in (int, float):
+                self.wish, self.wish_turn = asked, None
+            elif asked is True and at is not None and at > self.rested_wall:
+                # An older Hub process still stores True and wall time.
+                self.wish, self.wish_turn = machine.up(), None
         # That may have waited for a busy database, and the turn may have ended meanwhile. So decide only now, with everything heard.
-        if not self.wish or not self.events.empty():
+        if self.wish is None or not self.events.empty():
             return
+        if self.wish > machine.up():
+            self.wish = self.wish_turn = None
+            return
+        # A brief can finish in the same pass as Stop. Its result must not release the named, still waiting message.
+        target = self.wish_turn
+        if target is None and not self.busy and self.wish > self.rested and self.claimable():
+            target = self.log.waiting()  # An older Hub sent only a timestamp.
+        if (not self.busy or self.preamble) and target is not None and self.log.waiting(target):
+            done = self.log.cancel(target)
+            if done is None:
+                return
+            if done and not self.busy:
+                self.ended(True)
+            if not self.preamble:
+                self.wish = self.wish_turn = None
+                return
         if self.wish <= self.rested or not self.busy:
-            self.wish = None
+            self.wish = self.wish_turn = None
         elif self.stoppable():
-            self.wish, self.halted = None, True
+            self.wish, self.halted, self.halted_turn = None, True, self.wish_turn
+            self.wish_turn = None
             self.halt()
 
     def stoppable(self):
@@ -446,7 +557,7 @@ class Desk:
 
     def ended(self, halted):
         """A turn is over. The owner sees who has ended it."""
-        self.rested, self.halted = time.time(), False
+        self.rested, self.rested_wall, self.halted, self.halted_turn = machine.up(), time.time(), False, None
         if halted:
             self.tell(STOPPED, author="hub")
             self.left = time.monotonic()+LEFT
@@ -468,9 +579,10 @@ class Desk:
                 shifts.accepted(self.store)
 
     def report(self):
-        if time.monotonic() >= self.beat:
+        now = (self.used, self.applied, self.busy)
+        if now != self.reported or time.monotonic() >= self.beat:
             contexts.observe(self.store, self.target, self.used, self.applied, self.busy)
-            self.beat = time.monotonic()+20
+            self.reported, self.beat = now, time.monotonic()+20
             if self.turn:
                 self.remind()
 
@@ -488,7 +600,15 @@ class Desk:
                 self.child.stdin.close()
                 self.child.wait(15)
             except (OSError, subprocess.TimeoutExpired):
-                self.child.terminate()
+                for stop in (self.child.terminate, self.child.kill):
+                    stop()
+                    try:
+                        self.child.wait(5)
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
+                else:
+                    raise OSError("the session does not end")
 
     def end(self, patience=10):
         """Somebody else takes over: the program is gone when this returns, also when it no longer answers."""
@@ -510,46 +630,82 @@ class Desk:
 
     def drain(self):
         """Keep what the session said until it ended."""
-        try:
-            while (entry := self.events.get(timeout=2))[1] is not None:
-                if entry[0] is self.child:
-                    self.handle(entry[1])
-        except queue.Empty:
-            pass
+        if self.child and not self.eof:
+            try:
+                while True:
+                    child, event = self.events.get(timeout=2)
+                    if child is not self.child:
+                        continue
+                    if event is None:
+                        self.eof = True
+                        break
+                    self.handle(event)
+            except queue.Empty:
+                pass
         if self.pending:
             self.say(self.pending, False)
+
+    def claimable(self):
+        return True
 
     def step(self, wait=1):
         """One pass: take what the session said, then hand over at most one owner message."""
         hook.catch_up(self.store.path, self.target)
         try:
-            child, event = self.events.get(timeout=wait)
-            if child is self.child:
-                if event is None:
-                    raise ConnectionError("session ended")
-                self.handle(event)
+            entry = self.events.get(timeout=wait)
         except queue.Empty:
             # A note followed by a long tool call should not wait for the end of the turn.
             if self.pending:
                 self.say(self.pending, False)
+        else:
+            for i in range(200):
+                child, event = entry
+                if child is self.child:
+                    if event is None:
+                        self.eof = True
+                        raise ConnectionError("session ended")
+                    self.handle(event)
+                if i == 199:
+                    break
+                try:
+                    entry = self.events.get_nowait()
+                except queue.Empty:
+                    break
         if self.waiting and not self.turn and time.monotonic()-self.sent > SILENT:
             # Never acknowledged and no turn either. Count it as arrived, or every new process would send it again.
             print("no acknowledgement for", len(self.waiting), "messages", file=sys.stderr, flush=True)
             self.heard += self.waiting.values()
-            self.waiting, self.busy = {}, False
+            self.waiting, self.busy, self.preamble = {}, False, None
+            self.arrive()
+            self.ended(False)
+        if self.heard and not self.turn:
             self.arrive()
         self.asked_to_stop()
         self.going_on()
         self.report()
-        if not self.busy and not self.tasks and self.wanted() != (self.applied, self.engine):
+        if not self.busy and not self.tasks and self.wish is None and self.wanted() != (self.applied, self.engine):
             self.close()
             self.start()
-        item = self.log.claim()
+        if not self.busy and self.wish is None and not self.preamble and not ({FIRST, SHIFT} & {*self.waiting.values(), *self.heard}):
+            if self.back == "retry":
+                newest = self.log.newest()
+                self.returned()
+                self.tried = newest
+            elif (self.first or self.back) and (newest := self.log.newest()) is not None and newest != self.tried:
+                if self.first:
+                    self.introduce()
+                else:
+                    self.returned()
+                self.tried = newest
+        item = self.log.claim(check_stop=True) if (self.claimable() and self.wish is None and not self.preamble and not self.first and not self.back
+                                                  and not ({FIRST, SHIFT} & {*self.waiting.values(), *self.heard})) else None
         if item:
             try:
                 self.send(item)
-            except OSError:
-                self.log.release(item)
+            except OSError as exc:
+                # TimeoutError and bare ConnectionError happen after writing to Codex stdin; BrokenPipeError failed before sending.
+                if not isinstance(exc, TimeoutError) and type(exc) is not ConnectionError:
+                    self.log.release(item)
                 raise
 
     def serve(self):
@@ -584,7 +740,7 @@ class Desk:
     def leave(self):
         self.close()
         self.drain()
-        self.busy = False
+        self.busy = self.turn = False
         self.beat = 0
         self.report()
 
@@ -607,6 +763,8 @@ def work(target, kind):
             holder = store.take()["holder"]
             desk = kind(target, store)
             try:
+                if holder == "codex" and not machine.STANDS_IN:
+                    raise SystemExit("Codex cannot take over this chat on Windows.")
                 if holder == "codex":
                     # A window outlives a seat process that was killed.
                     desk.end()
@@ -617,6 +775,7 @@ def work(target, kind):
                 with contexts.heartbeat():
                     # A window has no such request, only its Escape key, which means something else once the turn is over.
                     store.cache_put(seat.STOPS+target, time.time(), not desk.WINDOW)
+                    store.cache_put(seat.STOP+target, time.time(), None)
                 desk.run()
                 return
             except shifts.Relieved:
@@ -642,6 +801,9 @@ def main():
             return 2
     kind = Desk
     if os.environ.get(SLUG.upper()+"_SEAT") == "app":
+        if machine.WINDOWS:
+            print("The terminal seat needs Linux and tmux. Use the default chat on Windows.", file=sys.stderr)
+            return 1
         from .terminal import Terminal as kind
     if lack := missing(target):
         print(lack, file=sys.stderr)
@@ -650,7 +812,7 @@ def main():
         machine.gather()
         work(target, kind)
         return 0
-    except (OSError, ValueError, KeyError, sqlite3.Error, subprocess.SubprocessError, Problem) as exc:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error, subprocess.SubprocessError, Problem) as exc:
         # Never log message text or session output.
         print("seat stopped:", type(exc).__name__, file=sys.stderr)
         return 1

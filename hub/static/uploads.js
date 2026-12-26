@@ -68,13 +68,25 @@ export function uploads(transfer,changed){
     ready:()=>items.every(i=>i.id),
     busy:()=>items.some(i=>!i.id&&!i.error),
     ids:()=>items.map(i=>i.id),
+    reupload(){
+      for(const item of items)if(item.id){item.id="";start(item);}
+      changed();
+    },
     list:()=>items.map(i=>i.file),
+    stop(){for(const item of items)if(!item.id&&!item.error)item.cancel.abort();},
     clear(){items=[];}
   };
 }
 
+const pause=(ms,signal)=>new Promise(resolve=>{
+  if(signal.aborted)return resolve();
+  const done=()=>{clearTimeout(timer);signal.removeEventListener("abort",done);resolve();};
+  const timer=setTimeout(done,ms);
+  signal.addEventListener("abort",done,{once:true});
+});
+
 // fetch cannot report upload progress.
-export function sender(target,ticket){
+export function sender(target,ticket,renew,stopped=()=>false){
   const once=(file,signal,progress)=>new Promise((resolve,reject)=>{
     // Taken away during a pause between two tries.
     if(signal.aborted)return reject(Error(tr`Cancelled`));
@@ -101,12 +113,21 @@ export function sender(target,ticket){
   return async(file,signal,progress)=>{
     for(let n=0;;n++){
       // Not connected just now. The page gets its ticket by itself.
-      while(!ticket() && !signal.aborted)await new Promise(resolve=>setTimeout(resolve,1000));
+      while(!ticket() && !signal.aborted && !stopped())await pause(1000,signal);
+      if(signal.aborted)throw Error(tr`Cancelled`);
+      if(stopped())throw Error(tr`Not uploaded. Please try again.`);
+      const used=ticket();
       try{return await once(file,signal,progress);}
       catch(err){
-        // The page renews its ticket by itself, and a phone finds its network again. Give them a moment.
-        if(err.status!==409&&!err.lost || n===3 || signal.aborted)throw err;
-        await new Promise(resolve=>setTimeout(resolve,err.lost?2000*(n+1):1000));
+        // Ask for a new ticket on 409 or a reset; a phone that lost its network gets a moment to come back.
+        if(err.status!==409&&!err.lost || n===3 || signal.aborted || stopped())throw err;
+        if(err.lost)await pause(2000*(n+1),signal);
+        if(signal.aborted)throw Error(tr`Cancelled`);
+        if(stopped())throw err;
+        if(ticket()===used)await renew?.();
+        if(signal.aborted)throw Error(tr`Cancelled`);
+        if(stopped())throw err;
+        if(err.status===409 && ticket()===used)await pause(1000,signal);
       }
     }
   };

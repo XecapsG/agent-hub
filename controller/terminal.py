@@ -17,7 +17,7 @@ import time
 from hub import contexts, shifts
 from hub.names import BRAND, SEAT
 from hub.targets import TARGETS
-from . import handover, hook, media, seat
+from . import accounts, handover, hook, media, seat
 from .desk import CLAUDE, DENIED, Desk
 from .hook import EVENTS, HELPERS, MARK, MARKS, NOTE
 
@@ -27,7 +27,7 @@ PROC = Path("/proc")
 # Resuming a long conversation would otherwise wait at a question about summarizing it.
 QUIET = {"CLAUDE_CODE_RESUME_THRESHOLD_MINUTES": "10000000", "CLAUDE_CODE_RESUME_TOKEN_THRESHOLD": "100000000"}
 RULE = re.compile(r"─{10}.*─$")
-DIM = re.compile(r"\x1b\[(?:[0-9;]*;)?2(?:;[0-9;]*)?m")
+SGR = re.compile(r"\x1b\[([0-9;:]*)m")
 PASTE = "[Pasted text"
 STUCK = "The message has not reached the controller yet, because something else is open in its window. It will be tried again. If it is urgent, write in the Claude app."
 
@@ -38,20 +38,49 @@ def title(target):
 
 
 def bare(text):
-    return re.sub(r"\x1b\[[0-9;]*m", "", text)
+    return SGR.sub("", text)
+
+
+def lit(line, skip=0):
+    cells, dim, rev = [], False, False
+    for index, part in enumerate(SGR.split(line)):
+        if index % 2 == 0:
+            if skip:
+                drop = min(skip, len(part))
+                part, skip = part[drop:], skip-drop
+            cells.extend((ch, dim, rev) for ch in part)
+        else:
+            codes, i = [c.lstrip("0") or "0" for c in part.split(";")], 0
+            while i < len(codes):
+                code = codes[i]
+                if code == "0":
+                    dim = rev = False
+                elif code == "2":
+                    dim = True
+                elif code == "22":
+                    dim = False
+                elif code == "7":
+                    rev = True
+                elif code == "27":
+                    rev = False
+                elif code in ("38", "48", "58") and i+1 < len(codes) and codes[i+1] in ("2", "5"):
+                    i += 4 if codes[i+1] == "2" else 2
+                i += 1
+    return "".join(ch for i, (ch, is_dim, is_rev) in enumerate(cells)
+                   if not is_dim and not (is_rev and (i == 0 or not cells[i-1][2]) and i+1 < len(cells) and cells[i+1][1]))
 
 
 def field(screen):
     """Text of the input box, or None when a dialog or another view covers it. Dim hints count as empty."""
-    plain = [bare(line).rstrip() for line in screen.splitlines()]
+    lines = screen.splitlines()
+    plain = [bare(line).rstrip() for line in lines]
     rules = [i for i, line in enumerate(plain) if RULE.match(line.strip())]
     if len(rules) < 2:
         return None
     top, bottom = rules[-2:]
     if bottom-top < 2 or not plain[top+1].startswith("❯"):
         return None
-    text = "\n".join(plain[top+1:bottom])[1:].strip()
-    return "" if text and DIM.search(screen.splitlines()[top+1]) else text
+    return "\n".join(lit(line, 1 if i == 0 else 0).rstrip() for i, line in enumerate(lines[top+1:bottom])).strip()
 
 
 class Terminal(Desk):
@@ -63,14 +92,16 @@ class Terminal(Desk):
         self.stuck = None
         self.told = False
         # The text this process left in the box, and when it last pressed Enter for one.
-        self.typed = self.entered = None
+        self.typed = self.entered = self.entered_up = None
         # The change of duty that the session still has to hear about, and its note after Enter until that is stored.
         self.owed = self.noted = None
+        # Pending initial context/live reset when start() met a busy database: None once stored, else (used,).
+        self.initial = self.reset = None
         self.again = False
 
     def tmux(self, *args, text=None, check=True):
         return self.run_tool([TMUX, "-L", self.label, *args], input=text, text=True, capture_output=True,
-                             timeout=20, check=check, env={**os.environ, **QUIET})
+                             timeout=20, check=check, env={**os.environ, **accounts.FILE_SIGN_IN, **QUIET})
 
     def hook(self):
         return shlex.join([f"{HERE}/hook.py", str(self.store.path), self.target])
@@ -105,11 +136,12 @@ class Terminal(Desk):
         sid, known = self.session()
         self.counted(sid, known)
         self.prepare()
-        back = known and self.returned()
+        back = self.returned()
         # What the page shows after a stand-in is the context of Codex.
         used = None if back else (contexts.live(self.store, self.target) or {}).get("used")
-        contexts.observe(self.store, self.target, used, self.applied, False)
         self.clear()
+        self.reset = contexts.reset_time()
+        self.initial = None if contexts.observe(self.store, self.target, used, self.applied, False, reset=self.reset) else (used,)
         if isinstance(self.store, shifts.Seated):
             # Closing the old window may have taken a while.
             self.store.duty()
@@ -136,13 +168,13 @@ class Terminal(Desk):
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         path.touch(mode=0o600)
         path.write_text(handover.returning(self.store, self.target, self.owed), errors="replace")
-        self.noted = number, None, False
+        self.noted = number, None, False, None
         self.settle()
         if not self.write(f"you are on duty in this chat again. Read {path} first, all of it."
                           +(" (The program was interrupted. If you have read it already, go on and do nothing twice.)" if self.again else ""),
                           mark=NOTE.format(number)):
             return False
-        self.owed, self.noted = None, (number, self.entered, bool(now["busy"]))
+        self.owed, self.noted = None, (number, self.entered, bool(now["busy"]), self.entered_up)
         self.settle()
         return True
 
@@ -157,7 +189,7 @@ class Terminal(Desk):
         """The Claude Code of this seat's window, also when its tmux server is gone. Only what this program itself has started: our
         user, this very program, and in its --settings the hooks with this database and this chat. The session alone says nothing, it
         may be open somewhere else, and a line that merely mentions all this belongs to somebody else."""
-        marks, found = [json.dumps(self.hook())[1:-1]+end for end in (" ", '"')], []
+        marks, names, found = [json.dumps(self.hook())[1:-1]+end for end in (" ", '"')], {str(CLAUDE), str(CLAUDE.resolve())}, []
         for folder in PROC.iterdir():
             if folder.name.isdigit():
                 try:
@@ -168,8 +200,9 @@ class Terminal(Desk):
                     continue
                 given = words[words.index("--settings")+1:][:1] if "--settings" in words else []
                 # The program itself, or a script behind its interpreter. The tmux server carries the whole line as well.
-                runs = words[:1] if not Path(words[0]).name.startswith("python") else words[1:3]
-                if str(CLAUDE) in runs and any(mark in text for text in given for mark in marks):
+                name = Path(words[0]).name
+                runs = words[1:3] if name.startswith(("python", "node", "bun")) or name in ("sh", "bash", "env") else words[:1]
+                if any(run in names for run in runs) and any(mark in text for text in given for mark in marks):
                     found.append(int(folder.name))
         return found
 
@@ -224,7 +257,7 @@ class Terminal(Desk):
                 return False
             time.sleep(0.2)
 
-    def write(self, text, files=(), mark=MARK):
+    def write(self, text, files=(), mark=MARK, ident=None):
         """Type one owner message. Return False, with nothing submitted, unless the box is free."""
         screen = self.screen()
         found = field(screen)
@@ -241,13 +274,13 @@ class Terminal(Desk):
             return False
         if not found:
             # The mark comes first, so a leading ! or / is text and never a shell or slash command.
-            paths = " ".join(self.keep(files))
+            paths = " ".join(self.keep(files, ident))
             self.tmux("load-buffer", "-b", "owner", "-", text=mark+text+("\nPictures: "+paths if paths else ""))
             self.tmux("paste-buffer", "-p", "-r", "-d", "-b", "owner", "-t", "=seat:")
             self.typed = text
         if not self.until(lambda box: bool(box) and box.startswith((mark.strip(), PASTE))):
             return False
-        self.entered = time.time()
+        self.entered, self.entered_up = time.time(), hook.uptime()
         self.enter()
         return True
 
@@ -258,10 +291,11 @@ class Terminal(Desk):
             raise ConnectionError("message not submitted")
         self.typed = None
 
-    def keep(self, files):
-        for number, (position, data) in enumerate(files):
+    def keep(self, files, ident=None):
+        for position, data in files:
             seat.INBOX.mkdir(mode=0o700, parents=True, exist_ok=True)
-            path = seat.INBOX/f"{self.target}-{int(time.time())}-{number}.{media.mime(data).split('/')[1]}"
+            tag = int(time.time()) if ident is None else ident
+            path = seat.INBOX/f"{self.target}-{tag}-{position}.{media.mime(data).split('/')[1]}"
             path.write_bytes(data)
             path.chmod(0o600)
             yield str(path)
@@ -279,12 +313,30 @@ class Terminal(Desk):
     def remind(self):
         """Never here. Everything typed into this window carries the owner's mark, and the Hub does not speak as the owner."""
 
+    def helping(self):
+        with self.store.db() as db:
+            return db.execute("SELECT 1 FROM helpers WHERE seat=? AND ended IS NULL LIMIT 1", (self.target,)).fetchone() is not None
+
+    def ready_live(self):
+        """Retry a skipped start before reading hooks or acting on an old row."""
+        now = contexts.live(self.store, self.target)
+        if self.initial is not None or now is None or (now.get("turned_up") or 0) > hook.uptime():
+            used = self.initial[0] if self.initial is not None else (now or {}).get("used")
+            if not contexts.observe(self.store, self.target, used, self.applied, False, reset=self.reset):
+                return False
+            self.initial = None
+        return True
+
     def step(self, wait=1):
         time.sleep(wait)
+        if not self.ready_live():
+            return
         hook.catch_up(self.store.path, self.target)
         self.report()
         now = contexts.live(self.store, self.target)
-        if not now["busy"] and not now.get("tasks") and self.wanted() != (self.applied, self.engine):
+        if not now:
+            return
+        if not now["busy"] and self.wanted() != (self.applied, self.engine) and not self.helping():
             self.close()
             self.start()
             return
@@ -296,15 +348,15 @@ class Terminal(Desk):
         item = self.log.claim()
         if not item:
             return
-        sent, self.entered = False, None
+        sent, self.entered, self.entered_up = False, None, None
         try:
-            sent = self.write(item["text"]+(seat.AGAIN if item["again"] else ""), item["files"])
+            sent = self.write(item["text"]+(seat.AGAIN if item["again"] else ""), item["files"], ident=item["id"])
         finally:
             # After Enter nobody knows. The message keeps its mark and the next session gets it with a note.
             if not self.entered:
                 self.log.release(item)
         if sent:
-            self.log.submitted(item["id"], self.entered, now["busy"])
+            self.log.submitted(item["id"], self.entered, now["busy"], self.entered_up)
         self.went(sent)
 
     def went(self, sent):

@@ -10,7 +10,7 @@ export const rect=(x,y,w,h)=>({l:x,t:y,r:x+w,b:y+h});
 // The free place nearest to the wanted one for her and the name above her head. Each wall has a weight: what it costs to
 // cover it.
 export function findRoom(want,{girl:{w,h},top},walls,area){
-  const low={x:area.l,y:area.t+top},high={x:Math.max(area.l,area.r-w),y:Math.max(area.t+top,area.b-h)};
+  const low={x:Math.ceil(area.l),y:Math.ceil(area.t+top)},high={x:Math.max(low.x,Math.floor(area.r-w)),y:Math.max(low.y,Math.floor(area.b-h))};
   const xs=[within(want.x,low.x,high.x)],ys=[within(want.y,low.y,high.y)];
   for(const wall of walls){
     xs.push(wall.l-APART-w,wall.r+APART);
@@ -22,14 +22,18 @@ export function findRoom(want,{girl:{w,h},top},walls,area){
   let best=null;
   for(const x of across){
     if(best&&(x-want.x)**2>=best.cost)break;
+    const hitX=walls.filter(wall=>wall.l<x+w&&wall.r>x);
     for(const y of down){
       let cost=(x-want.x)**2+(y-want.y)**2;
       if(best&&cost>=best.cost)break;
       const body=rect(x,y-top,w,h+top);
-      for(const wall of walls){
+      for(const wall of hitX){
         const hit=shared(body,wall);
         // Covering less of a long row frees nothing, so she does not shuffle about for it.
-        if(hit)cost+=wall.weight+(wall.weight<1e7?0:hit);
+        if(hit){
+          cost+=wall.weight+(wall.weight<1e7?0:hit);
+          if(best&&cost>=best.cost)break;
+        }
       }
       if(!best||cost<best.cost)best={x,y,cost};
     }

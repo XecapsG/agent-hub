@@ -1,14 +1,17 @@
 /* Tasks: hub/static/overview.js. Each card and tag takes --space from its own data-space. */
 :is(#decisionCount,#tasksCount):empty {display:none}
 /* A full bar: two numbers of two digits still fit beside the five accounts, and on the smallest phone. */
-@media(min-width:931px) and (max-width:1010px) {
+@media(min-width:981px) and (max-width:1010px) {
   header #hardware,header #connections {gap:4px}
-  header #connections .signal {padding-left:8px}
+  header:not([data-bar~=line]) #connections .signal {padding-left:8px}
 }
 
 .ov-page {font-size:var(--t-3);line-height:1.6}
 .ov-tools {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 18px;margin-bottom:14px}
-.workspace .ov-filter {flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+.workspace .ov-filter {flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;scroll-padding-inline:24px}
+.workspace .ov-filter[data-fade]:not([data-fade=""]) {mask-image:linear-gradient(90deg,var(--fade-l,#000),#000 22px calc(100% - 22px),var(--fade-r,#000))}
+.workspace .ov-filter:is([data-fade=left],[data-fade=both]) {--fade-l:transparent}
+.workspace .ov-filter:is([data-fade=right],[data-fade=both]) {--fade-r:transparent}
 .ov-filter [data-space=all] {--space:var(--ink)}
 .ov-find {display:flex;align-items:center;gap:8px;flex:0 1 300px;padding:0 14px;border-radius:99px;background:var(--card);box-shadow:var(--sunk);color:var(--muted)}
 .ov-find:focus-within {box-shadow:var(--sunk),0 0 0 1.5px var(--space)}
@@ -16,7 +19,7 @@
 
 .ov-body.cards {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(620px,100%),1fr));gap:16px;align-items:start}
 .ov-body.cards>.ov-group,.ov-card.host {grid-column:1/-1}
-.ov-page .ov-card {padding:18px 22px 20px;margin:0;min-width:0}
+.ov-page .ov-card {container-type:inline-size;padding:18px 22px 20px;margin:0;min-width:0}
 .ov-card[data-path] {cursor:pointer}
 .ov-page .ov-card.open {margin-bottom:12px}
 .ov-head {display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px}
@@ -63,6 +66,8 @@
 .ov-page h3 {margin:10px 0 2px;font-size:var(--t-3);color:var(--soft);font-weight:600}
 .ov-page :is(h2,h3)>i {font-style:normal;font-weight:500;color:var(--muted);margin-left:8px;font-variant-numeric:tabular-nums}
 .ov-page button.ov-task {display:flex;align-items:flex-start;gap:11px;width:100%;padding:7px 8px;border-radius:var(--r-1);background:none;text-align:left;justify-content:flex-start;white-space:normal;color:var(--ink);line-height:1.5}
+.ov-cols .ov-line {flex-wrap:wrap;justify-content:flex-end}
+.ov-cols .ov-line .ov-task {flex-basis:100%}
 .ov-page button.ov-task:hover {background:var(--fill-1)}
 .ov-line {display:flex;align-items:flex-end;gap:6px}
 .ov-line .ov-task {flex:1}
@@ -141,11 +146,14 @@ button.ov-older {background:none;color:var(--muted);font-size:var(--t-2);padding
 .aides.ended .aide b {font-weight:500;color:var(--soft)}
 .aides.ended .aide-state {color:var(--muted)}
 .ov-links {display:flex;gap:9px;margin:8px 8px 0}
+@container(max-width:740px) {
+  .ov-cols {grid-template-columns:minmax(0,1fr)}
+}
 @media(max-width:730px) {
   .ov-filter,.ov-find {flex:1 1 100%}
   .ov-page .full {display:none}
   .ov-page .short {display:inline}
-  .workspace .ov-filter button {flex:1 0 auto;padding-inline:9px}
+  .workspace .ov-filter button {flex:1 0 auto;padding-inline:5px;font-size:var(--t-1)}
   .ov-page .ov-find input {font-size:16px}
   .ov-page .ov-card {padding:13px 13px 15px}
   .ov-cols {grid-template-columns:minmax(0,1fr)}

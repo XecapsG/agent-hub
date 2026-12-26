@@ -187,7 +187,15 @@ def become():
     signal.SIGBREAK = signal.CTRL_BREAK_EVENT = signal.SIGUSR1
     shutil._use_fd_functions = False
     shutil.sys = ssl.sys = SimpleNamespace(**vars(sys))  # These go on with what is really here.
-    os.replace, os.rename = stubborn(os.replace, 1), stubborn(stubborn(os.rename, 1), 0)
+    rename = os.rename
+
+    def move(source, target, **options):
+        # Windows rename refuses an existing name. Only replace can overwrite.
+        if os.path.lexists(target):
+            raise FileExistsError(errno.EEXIST, "File exists", str(target))
+        return rename(source, target, **options)
+
+    os.replace, os.rename = stubborn(os.replace, 1), stubborn(stubborn(move, 1), 0)
     os.unlink, os.remove, os.rmdir = stubborn(os.unlink, 0), stubborn(os.remove, 0), standing(os.rmdir)
     socket.socketpair = two_ends
     os.open, select.select = without_folder(hidden(os.open, "open")), sockets_only(select.select)

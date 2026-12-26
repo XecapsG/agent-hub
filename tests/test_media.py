@@ -2,16 +2,22 @@
 import base64
 import io
 import json
+import os
+import shutil
 import struct
+import subprocess
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 from unittest.mock import Mock,patch
 
-from controller import feed,media,session
+from controller import feed,media,session,uploads
 from controller.gateway import Gateway
 from controller.transport import Client
-from hub.store import Problem
+from hub import machine,server,thumbnails
+from hub.store import Problem,Store
+from page_words import page_words
 
 PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 URL = 'data:image/png;base64,' + PNG
@@ -49,6 +55,74 @@ class MediaTests(unittest.TestCase):
             self.assertEqual(media.local_file(root,media.relative("docs/report.html",root))[0],"text/plain")
             png.write_text("not a png")
             with self.assertRaises(ValueError):media.local_file(root,ok)
+
+    def test_uploads_refuse_links_tampering_and_oversized_files(self):
+        raw = base64.b64decode(PNG)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = Store(root/"hub.sqlite3")
+            outside = root/"outside.png"
+            outside.write_bytes(raw)
+            saved = uploads.save(store, "host", "pic.png", len(raw), io.BytesIO(raw))
+            with store.db() as db:
+                row = dict(db.execute("SELECT * FROM uploads WHERE id=?", (saved["id"],)).fetchone())
+            place = uploads.path(store, row)
+            self.assertEqual(uploads.content(store, row), ("image/png", raw))
+            self.assertEqual((uploads.shown(store, row)["width"], uploads.shown(store, row)["height"]), (1, 1))
+            # Larger raster uploads still measure in shown() while preview stays bounded by MAX_FILE.
+            with patch.object(media, "MAX_FILE", len(raw)-1):
+                self.assertEqual((uploads.shown(store, row)["width"], uploads.shown(store, row)["height"]), (1, 1))
+                with self.assertRaises(Problem) as exc:
+                    uploads.content(store, row)
+                self.assertEqual(exc.exception.status, 413)
+            # Symlink to an outside file is never followed by shown() or content().
+            place.unlink()
+            place.symlink_to(outside)
+            self.assertNotIn("width", uploads.shown(store, row))
+            with self.assertRaises(OSError):
+                uploads.content(store, row)
+            # Symlink on the per-upload folder is also refused.
+            place.unlink()
+            place.parent.rmdir()
+            outside_dir = root/"outside-dir"
+            outside_dir.mkdir()
+            (outside_dir/"pic.png").write_bytes(raw)
+            place.parent.symlink_to(outside_dir)
+            self.assertNotIn("width", uploads.shown(store, row))
+            with self.assertRaises(OSError):
+                uploads.content(store, row)
+            place.parent.unlink()
+            place.parent.mkdir(mode=0o700)
+            # Hard link is refused.
+            os.link(outside, place)
+            self.assertNotIn("width", uploads.shown(store, row))
+            with self.assertRaises(ValueError):
+                uploads.content(store, row)
+            # Modified content fails the stored sha256 check.
+            place.unlink()
+            place.write_bytes(b"changed")
+            with self.assertRaises(ValueError):
+                uploads.content(store, row)
+            # On-disk growth past MAX_FILE is refused even when the DB size column is smaller.
+            with patch.object(media, "MAX_FILE", len(raw)+10):
+                place.write_bytes(b"x"*(len(raw)+20))
+                with self.assertRaises(ValueError):
+                    uploads.content(store, row)
+
+    @unittest.skipIf(machine.WINDOWS, "Windows has no POSIX FIFO files")
+    def test_fifo_does_not_block_shown_or_content(self):
+        raw = base64.b64decode(PNG)
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp)/"hub.sqlite3")
+            saved = uploads.save(store, "host", "pic.png", len(raw), io.BytesIO(raw))
+            with store.db() as db:
+                row = dict(db.execute("SELECT * FROM uploads WHERE id=?", (saved["id"],)).fetchone())
+            place = uploads.path(store, row)
+            place.unlink()
+            os.mkfifo(place)
+            self.assertNotIn("width", uploads.shown(store, row))
+            with self.assertRaises(ValueError):
+                uploads.content(store, row)
 
     def test_history_only_contains_references(self):
         user={"type":"userMessage","id":"u","content":[{"type":"image","url":URL}]}
@@ -145,3 +219,281 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(frame[:2],b"\x81\xff")
         self.assertEqual(int.from_bytes(frame[2:10],"big"),len(data))
         self.assertEqual(bytes(b^frame[10+(i%4)] for i,b in enumerate(frame[14:])),data)
+
+    def _sample_pngs(self):
+        pack = lambda ihdr, *extra: (thumbnails.MAGIC + thumbnails.chunk(b"IHDR", ihdr)
+                                     + b"".join(extra) + thumbnails.chunk(b"IEND", b""))
+        palette = pack(
+            struct.pack(">IIBBBBB", 8, 8, 8, 3, 0, 0, 0),
+            thumbnails.chunk(b"PLTE", b"\xff\x00\x00\x00\xff\x00"),
+            thumbnails.chunk(b"IDAT", zlib.compress(b"".join(b"\x00" + bytes([y % 2] * 8) for y in range(8)))),
+        )
+        low_depth = [
+            pack(
+                struct.pack(">IIBBBBB", 8, 8, depth, 0, 0, 0, 0),
+                thumbnails.chunk(b"IDAT", zlib.compress((b"\x00" + b"\xaa" * depth) * 8)),
+            )
+            for depth in (1, 2, 4)
+        ]
+        adam7 = b"".join((b"\x00" + b"\x20\x40\x60" * wp) * hp
+                         for wp, hp in ((1, 1), (1, 1), (2, 1), (2, 2), (4, 2), (4, 4), (8, 4)))
+        interlaced = pack(
+            struct.pack(">IIBBBBB", 8, 8, 8, 2, 0, 0, 1),
+            thumbnails.chunk(b"IDAT", zlib.compress(adam7)),
+        )
+        small = (("palette", palette), ("depth1", low_depth[0]), ("depth2", low_depth[1]),
+                 ("depth4", low_depth[2]), ("interlaced", interlaced))
+        big = pack(
+            struct.pack(">IIBBBBB", 2048, 2048, 8, 6, 0, 0, 0),
+            thumbnails.chunk(b"IDAT", zlib.compress(b"\x00" * (2048 * (1 + 2048 * 4)), 0)),
+        )
+        return pack, small, big
+
+    def test_small_palette_low_depth_and_interlaced_png_previews(self):
+        pack, small, big = self._sample_pngs()
+        for name, data in small:
+            with self.subTest(name):
+                with self.assertRaises(ValueError):
+                    thumbnails.resize(data)
+                with patch.object(thumbnails, "host_preview", return_value=b"ok") as host:
+                    self.assertEqual(thumbnails.png_preview(data), b"ok")
+                host.assert_called_once_with(data, 8)
+        # webp_preview() hands png_preview() uncompressed level-0 PNGs over MAX (e.g. 2048x2048).
+        self.assertGreater(len(big), thumbnails.MAX)
+        with patch.object(thumbnails, "host_preview", return_value=b"ok") as host:
+            self.assertEqual(thumbnails.png_preview(big), b"ok")
+        host.assert_called_once_with(big, 512)
+        plain = pack(
+            struct.pack(">IIBBBBB", 8, 8, 8, 2, 0, 0, 0),
+            thumbnails.chunk(b"IDAT", zlib.compress((b"\x00" + b"\x10\x20\x30" * 8) * 8)),
+        )
+        with patch.object(thumbnails, "host_preview", side_effect=AssertionError("unexpected host_preview")):
+            out = thumbnails.png_preview(plain)
+        self.assertEqual(struct.unpack(">II", out[16:24]), (8, 8))
+        with patch.object(thumbnails, "host_preview", side_effect=AssertionError("unexpected host_preview")):
+            for bad in (thumbnails.MAGIC + b"\x00" * 8,
+                        pack(struct.pack(">IIBBBBB", 8, 8, 8, 3, 1, 0, 0)),
+                        pack(struct.pack(">IIBBBBB", 8, 8, 8, 3, 0, 1, 0))):
+                with self.assertRaises(ValueError):
+                    thumbnails.png_preview(bad)
+
+    @unittest.skipIf(machine.WINDOWS, "Needs Linux memory files and /proc")
+    @unittest.skipUnless(Path("/usr/bin/gdk-pixbuf-thumbnailer").is_file(), "needs gdk-pixbuf-thumbnailer")
+    def test_host_preview_handles_small_and_large_uncompressed_pngs(self):
+        _, small, big = self._sample_pngs()
+        for name, data, expected in (*((n, d, 8) for n, d in small), ("webp2048", big, 512)):
+            with self.subTest(name):
+                out = thumbnails.png_preview(data)
+                self.assertTrue(out.startswith(thumbnails.MAGIC))
+                w, h, depth, kind, comp, filt, interlace = struct.unpack(">IIBBBBB", out[16:29])
+                self.assertEqual((w, h, depth, comp, filt, interlace), (expected, expected, 8, 0, 0, 0))
+                self.assertIn(kind, (0, 2, 4, 6))
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_scaled_pictures_fall_back_to_jpeg_without_webp(self):
+        script = """
+        const webpOk=process.argv[2]==="webp";
+        const calls=[],uploaded=[];
+        let seq=0;
+        const elem=(tag="")=>{
+          const el={tag,className:"",type:"",title:"",alt:"",src:"",textContent:"",hidden:false,disabled:false,checked:false,value:"",max:0,
+            dataset:{},children:[],append(...a){this.children.push(...a);},replaceChildren(...a){this.children=a;},
+            setAttribute(){},addEventListener(){},contains(){return false;},querySelectorAll(){return [];},click(){}};
+          if(tag==="canvas"){
+            el.width=0;el.height=0;
+            el.getContext=()=>({imageSmoothingQuality:"",drawImage(){},fillRect(){}});
+            el.toBlob=(cb,format,quality)=>{
+              calls.push([format,quality,el.width,el.height]);
+              const pixels=el.width*el.height;
+              if(format==="image/webp"&&webpOk)cb({type:"image/webp",size:Math.round(pixels*.15),data:"data:image/webp;base64,UklGR"});
+              else if(format==="image/jpeg")cb({type:"image/jpeg",size:Math.round(pixels*(quality>.9?.31:.1)),data:"data:image/jpeg;base64,/9j/"});
+              else cb({type:"image/png",size:pixels*2,data:"data:image/png;base64,iVBOR"});
+            };
+          }
+          return el;
+        };
+        globalThis.document={documentElement:{lang:"en",classList:{remove(){}}},createElement:elem};
+        URL.createObjectURL=()=>"blob:"+ ++seq;
+        URL.revokeObjectURL=()=>{};
+        globalThis.Image=class{constructor(){this.naturalWidth=4032;this.naturalHeight=3024;}decode(){return Promise.resolve();}};
+        globalThis.FileReader=class{readAsDataURL(blob){this.result=blob.data;this.onload();}};
+        const {picker}=await import("./media.js");
+        const choose=elem("button"),input=elem("input"),tray=elem("div"),original=elem("input"),scale=elem("select"),mode=elem("div");
+        scale.value="512";input.files=[];
+        const form={...elem("form"),querySelector:s=>({".choose-image":choose,"input[type=file]":input,".attachment-tray":tray,".original input":original,".review-scale":scale,".review-mode":mode})[s]};
+        const p=picker(form,elem("div"),()=>{},()=>{},async file=>{uploaded.push(file.name);return {id:"u"+uploaded.length,name:file.name};});
+        p.update(true,false);
+        const photo=(name,type,byte)=>({name,type,size:4_000_000,lastModified:byte,async arrayBuffer(){return new Uint8Array([byte]).buffer;}});
+        input.files=[photo("a.jpg","image/jpeg",1)];
+        await input.onchange();
+        const at512=p.values();
+        scale.value="2048";
+        await scale.onchange();
+        const at2048=p.values(),scaleAfter=scale.value;
+        input.files=[photo("b.jpg","image/jpeg",2)];
+        await input.onchange();
+        input.files=[photo("c.png","image/png",3)];
+        await input.onchange();
+        input.files=[photo("d.jpg","image/jpeg",4)];
+        await input.onchange();
+        const four=p.values();
+        p.accepted();
+        input.files=[photo("e.png","image/png",5)];
+        await input.onchange();
+        const smallPng=p.values();
+        console.log(JSON.stringify({at512,at2048,scaleAfter,four,smallPng,uploaded,calls}));
+        """
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("lang.js", "uploads.js", "media.js"):
+                shutil.copy(server.STATIC/name, folder)
+            (Path(folder)/"package.json").write_text('{"type":"module"}')
+            page_words(Path(folder))
+            (Path(folder)/"try.js").write_text(script)
+            def run(mode):
+                out = subprocess.run([shutil.which("node"), "try.js", mode], cwd=folder, capture_output=True, text=True, timeout=30)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                return json.loads(out.stdout)
+            ios = run("ios")
+            self.assertEqual(ios["at512"], ["data:image/jpeg;base64,/9j/"])
+            self.assertEqual((ios["scaleAfter"], ios["at2048"], ios["uploaded"]), ("2048", ["data:image/jpeg;base64,/9j/"], []))
+            self.assertEqual(ios["four"], ["data:image/jpeg;base64,/9j/"] * 4)
+            self.assertEqual(ios["smallPng"], ["data:image/png;base64,iVBOR"])
+            self.assertEqual(ios["calls"], [
+                ["image/webp", 0.92, 512, 384], ["image/jpeg", 0.92, 512, 384],
+                ["image/jpeg", 0.92, 2048, 1536], ["image/jpeg", 0.92, 2048, 1536],
+                ["image/png", 0.92, 2048, 1536], ["image/jpeg", 0.84, 2048, 1536],
+                ["image/jpeg", 0.92, 2048, 1536], ["image/jpeg", 0.84, 2048, 1536],
+                ["image/png", 0.92, 512, 384],
+            ])
+            desktop = run("webp")
+            self.assertEqual(desktop["at512"], ["data:image/webp;base64,UklGR"])
+            self.assertEqual((desktop["scaleAfter"], desktop["four"], desktop["uploaded"]), ("2048", ["data:image/webp;base64,UklGR"] * 4, []))
+            self.assertEqual(desktop["smallPng"], ["data:image/png;base64,iVBOR"])
+            self.assertFalse(any(fmt == "image/jpeg" for fmt, *_ in desktop["calls"]))
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_ios_jpeg_fallback_paints_white_background_for_later_transparent_images(self):
+        script = """
+        const webpOk=process.argv[2]==="webp";
+        const encodes=[];
+        let seq=0;
+        const elem=(tag="")=>{
+          const el={tag,className:"",type:"",title:"",alt:"",src:"",textContent:"",hidden:false,disabled:false,checked:false,value:"",max:0,
+            dataset:{},children:[],append(...a){this.children.push(...a);},replaceChildren(...a){this.children=a;},
+            setAttribute(){},addEventListener(){},contains(){return false;},querySelectorAll(){return [];},click(){}};
+          if(tag==="canvas"){
+            let w=0,h=0,ops=[];
+            const ctx={imageSmoothingQuality:"",globalCompositeOperation:"source-over",fillStyle:"#000",
+              drawImage(){ops.push(["draw"]);},
+              fillRect(x,y,rw,rh){ops.push(["fill",ctx.globalCompositeOperation,ctx.fillStyle,x,y,rw,rh]);}};
+            const reset=()=>{ops=[];ctx.globalCompositeOperation="source-over";ctx.fillStyle="#000";};
+            Object.defineProperty(el,"width",{get:()=>w,set:v=>{w=v;reset();}});
+            Object.defineProperty(el,"height",{get:()=>h,set:v=>{h=v;reset();}});
+            el.getContext=()=>ctx;
+            el.toBlob=(cb,format,quality)=>{
+              encodes.push({format,quality,ops:ops.slice()});
+              const pixels=w*h;
+              if(format==="image/webp"&&webpOk)cb({type:"image/webp",size:Math.round(pixels*.15),data:"data:image/webp;base64,UklGR"});
+              else if(format==="image/jpeg")cb({type:"image/jpeg",size:Math.round(pixels*(quality>.9?.31:.1)),data:"data:image/jpeg;base64,/9j/"});
+              else cb({type:"image/png",size:pixels*2,data:"data:image/png;base64,iVBOR"});
+            };
+          }
+          return el;
+        };
+        globalThis.document={documentElement:{lang:"en",classList:{remove(){}}},createElement:elem};
+        URL.createObjectURL=()=>"blob:"+ ++seq;
+        URL.revokeObjectURL=()=>{};
+        globalThis.Image=class{constructor(){this.naturalWidth=4032;this.naturalHeight=3024;}decode(){return Promise.resolve();}};
+        globalThis.FileReader=class{readAsDataURL(blob){this.result=blob.data;this.onload();}};
+        const {picker}=await import("./media.js");
+        const choose=elem("button"),input=elem("input"),tray=elem("div"),original=elem("input"),scale=elem("select"),mode=elem("div");
+        scale.value="2048";input.files=[];
+        const form={...elem("form"),querySelector:s=>({".choose-image":choose,"input[type=file]":input,".attachment-tray":tray,".original input":original,".review-scale":scale,".review-mode":mode})[s]};
+        const p=picker(form,elem("div"),()=>{},()=>{},async file=>({id:"u1",name:file.name}));
+        p.update(true,false);
+        const photo=(name,type,byte)=>({name,type,size:4_000_000,lastModified:byte,async arrayBuffer(){return new Uint8Array([byte]).buffer;}});
+        input.files=[photo("first.jpg","image/jpeg",1)];
+        await input.onchange();
+        input.files=[photo("alpha.webp","image/webp",2)];
+        await input.onchange();
+        input.files=[photo("alpha.png","image/png",3)];
+        await input.onchange();
+        console.log(JSON.stringify(encodes));
+        """
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("lang.js", "uploads.js", "media.js"):
+                shutil.copy(server.STATIC/name, folder)
+            (Path(folder)/"package.json").write_text('{"type":"module"}')
+            page_words(Path(folder))
+            (Path(folder)/"try.js").write_text(script)
+            def run(mode):
+                out = subprocess.run([shutil.which("node"), "try.js", mode], cwd=folder, capture_output=True, text=True, timeout=30)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                return json.loads(out.stdout)
+            ios = run("ios")
+            white = ["fill", "destination-over", "#fff", 0, 0, 2048, 1536]
+            self.assertEqual(ios, [
+                {"format": "image/webp", "quality": 0.92, "ops": [["draw"]]},
+                {"format": "image/jpeg", "quality": 0.92, "ops": [["draw"], white]},
+                {"format": "image/jpeg", "quality": 0.92, "ops": [["draw"], white]},
+                {"format": "image/png", "quality": 0.92, "ops": [["draw"]]},
+                {"format": "image/jpeg", "quality": 0.84, "ops": [["draw"], white]},
+            ])
+            desktop = run("webp")
+            self.assertEqual(desktop, [
+                {"format": "image/webp", "quality": 0.92, "ops": [["draw"]]},
+                {"format": "image/webp", "quality": 0.92, "ops": [["draw"]]},
+                {"format": "image/png", "quality": 0.92, "ops": [["draw"]]},
+                {"format": "image/webp", "quality": 0.84, "ops": [["draw"]]},
+            ])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_show_pictures_uses_blob_mime_extension_for_inline_downloads(self):
+        script = """
+        const revoked=[],asked=[];
+        let seq=0,dialog=null;
+        const elem=(tag="")=>{
+          const el={tag,className:"",type:"",title:"",alt:"",src:"",href:"",download:"",textContent:"",hidden:false,open:false,
+            dataset:{},children:[],firstChild:{},
+            classList:{toggle(){},remove(){}},
+            append(...a){this.children.push(...a);},setAttribute(){},removeAttribute(){},
+            showModal(){this.open=true;},close(){this.open=false;this.onclose?.();},remove(){}};
+          if(tag==="dialog")dialog=el;
+          return el;
+        };
+        const find=(el,cls)=>el.className===cls?el:el.children?.reduce((hit,c)=>hit||(c&&typeof c==="object"?find(c,cls):null),null)||null;
+        globalThis.document={documentElement:{lang:"en",classList:{remove(){}}},body:elem("body"),createElement:elem};
+        globalThis.Image=class{constructor(){Object.assign(this,elem("img"));}};
+        URL.createObjectURL=()=>"blob:"+ ++seq;
+        URL.revokeObjectURL=u=>revoked.push(u);
+        const {showPictures}=await import("./thumbs.js");
+        const items=[
+          [{file:{name:"Picture",image:true},label:""},{type:"image/webp",size:120}],
+          [{file:{name:"Picture",image:true},label:""},{type:"image/jpeg; charset=binary",size:240}],
+          [{file:{name:"Picture",image:true},label:""},{type:"image/png",size:90}],
+          [{file:{name:"shot.jpg",link:"docs/shot.jpg",image:true},label:"Chart"},{type:"image/jpeg",size:300}],
+          [{file:{name:"IMG_001.JPG",upload:true,image:true},label:""},{type:"image/jpeg",size:400}],
+        ];
+        const blobs=new Map(items.map(([entry,blob])=>[entry.file,blob]));
+        await showPictures(items.map(([entry])=>entry),0,async file=>{asked.push(file.name);return blobs.get(file);},()=>"");
+        const save=find(dialog,"mp-save");
+        const next=dialog.children[1].children.find(el=>el.dataset?.step===1);
+        const downloads=[save.download];
+        for(let i=0;i<6;i++){await next.onclick();downloads.push(save.download);}
+        dialog.close();
+        console.log(JSON.stringify({downloads,asked:asked.length,revoked:revoked.length}));
+        """
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("lang.js", "thumbs.js"):
+                shutil.copy(server.STATIC/name, folder)
+            (Path(folder)/"package.json").write_text('{"type":"module"}')
+            page_words(Path(folder))
+            (Path(folder)/"try.js").write_text(script)
+            out = subprocess.run([shutil.which("node"), "try.js"], cwd=folder, capture_output=True, text=True, timeout=30)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            got = json.loads(out.stdout)
+            self.assertEqual(got, {
+                "downloads": ["Picture.webp", "Picture.jpeg", "Picture.png", "shot.jpg", "IMG_001.JPG", "Picture.webp", "Picture.jpeg"],
+                "asked": 5,
+                "revoked": 5,
+            })

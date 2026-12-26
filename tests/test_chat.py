@@ -1,0 +1,967 @@
+"""Chat composer request ids, duty model refreshes, reconnects after aborted sends, and upload ticket renewal."""
+import base64
+import io
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from controller import gateway, seat, uploads
+from hub.server import STATIC
+from hub.store import Store
+from page_words import page_words
+
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+PNG_URL = "data:image/png;base64," + base64.b64encode(PNG).decode()
+JPEG_URL = "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8\xff\xe0\x00\x10JFIF").decode()
+
+STUBS = {
+    "lang.js": 'export const english=true,called=s=>s,many=(n,a,b)=>n===1?a:b,say=s=>s,tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b),formats={day:{format:()=>""},exact:{format:()=>""}};',
+    "ui.js": 'export const api=async()=>({}),ago=()=>"",answer=async p=>(await p).json(),esc=s=>s,reading=()=>"";',
+    "targets.js": "export const targets=globalThis.__targets;",
+    "rules.js": 'export const agentFor=id=>globalThis.__agent[id]||"Claude",linkFor=()=>({there:true,link:"idle",text:""}),'
+                "observeSession=(id,d)=>{if(d?.agent)globalThis.__agent[id]=d.agent;},paintSessions=()=>{},standingIn=()=>false;",
+    "timeline.js": "export const timeline=()=>({rename(){},working(){},began(){},page(){},live(){},nearEnd:()=>true,clear(){},scroll(){},accepted(){}});",
+    "thumbs.js": "export const showPictures=()=>{},thumbs=()=>({known:new Set()});",
+    "attention.js": "export const decisions=()=>({reset(){},update(){}});",
+    "floating.js": "export const onlyNames=s=>globalThis.__onlyNames?globalThis.__onlyNames(s):false;",
+    "stop.js": "export const stopButton=()=>()=>{};",
+    "prompts.js": "export const unturned=v=>v,tongue=({text})=>({turned:()=>{},wanted:()=>false,kept:{pairs:[]},words:()=>text.value,"
+                  "ready:()=>globalThis.__ownReady?globalThis.__ownReady():Promise.resolve(),said:()=>undefined});",
+    "dictation.js": "export const dictation=()=>({current:()=>globalThis.__voice.current(),listening:()=>globalThis.__voice.listening(),"
+                    "stop:i=>globalThis.__voice.stop(i),start:()=>globalThis.__voice.start()});",
+    "media.js": """export const attachment=()=>{},preview=()=>{};
+export function picker(form,panel,hint,controls,transfer){
+  const state={has:false,values:[],files:[],list:[],controls,transfer};
+  globalThis.__pickers[panel.dataset.chat]=state;
+  return {
+    update(){},has:()=>state.has,undecided:()=>false,loading:()=>false,forget(){},
+    list:()=>state.list,look:()=>({raw:false,edge:512}),pending:()=>false,settled:async()=>"",
+    canReload:()=>!state.pending,whole:()=>true,references:()=>[],values:()=>state.values,files:()=>state.files,
+    accepted(){state.has=false;state.values=[];state.files=[];state.list=[];controls();}
+  };
+}""",
+    "drafts.js": """export function chatDraft(place,text,{number,images}){
+  const log={number,saved:[]};
+  globalThis.__drafts[place]=log;
+  const before=globalThis.__restore?.[place];
+  if(before){
+    number.set(before.number||"");
+    if(before.meta?.length){
+      images.expect(before.meta,{raw:false,edge:512});
+      Promise.resolve().then(()=>images.restore(before.files,[]));
+    }
+  }
+  return {filesKept:()=>globalThis.__pickers[place.slice(5)]?.safe,save(){log.saved.push(number.get());},sent(){log.saved.push("sent:"+number.get());}};
+}""",
+    "lane.js": "export const stream=(route,opts)=>globalThis.__watch(route,opts);",
+}
+
+HARNESS = """export function setup(targets){
+  globalThis.__targets=targets;
+  globalThis.__agent={};
+  globalThis.__pickers={};
+  globalThis.__drafts={};
+  globalThis.__restore={};
+  globalThis.__voice={current:()=>false,listening:()=>false,stop:async()=>false,start:()=>{}};
+  globalThis.__ownReady=null;
+  globalThis.__onlyNames=null;
+  AbortSignal.timeout=undefined;
+  globalThis.CustomEvent??=class extends Event{constructor(t,o){super(t);this.detail=o?.detail;}};
+  globalThis.Option=class{constructor(text="",value=""){this.text=text;this.value=value;}};
+  globalThis.ResizeObserver=class{observe(){}disconnect(){}};
+  globalThis.requestAnimationFrame=fn=>fn();
+  globalThis.location={hash:""};
+
+  let nextId=1;
+  const timers=new Map(),autoMs=new Set();
+  globalThis.setTimeout=(fn,ms)=>{
+    if(autoMs.has(ms)){queueMicrotask(fn);return 0;}
+    const id=nextId++;timers.set(id,{fn,ms});return id;
+  };
+  globalThis.clearTimeout=id=>{timers.delete(id);};
+  globalThis.setInterval=()=>0;
+  globalThis.clearInterval=()=>{};
+
+  const mkSelect=()=>{
+    let val="";
+    return {
+      options:[],disabled:false,onchange:null,
+      replaceChildren(...kids){this.options=kids;val=kids[0]?.value??"";},
+      get value(){return val;},
+      set value(v){val=this.options.some(o=>o.value===v)?v:"";}
+    };
+  };
+  const mkEl=(tag="div")=>{
+    const nodes=new Map();
+    return {
+      tag,className:"",hidden:false,disabled:false,readOnly:false,checked:false,value:"",textContent:"",title:"",placeholder:"",href:"",
+      maxLength:16000,selectionStart:0,selectionEnd:0,isConnected:true,dataset:{},classList:{toggle(){}},
+      children:[],
+      set innerHTML(s){if(s.includes("<button"))this.children=[mkEl("i"),mkEl("span"),mkEl("button")];},
+      before(){},remove(){},focus(){},setAttribute(){},setRangeText(){},append(){},replaceChildren(){},addEventListener(){},
+      dispatchEvent(ev){if(ev.type==="input")this.oninput?.(ev);},
+      querySelector(sel){
+        if(sel===".receiver>span:not(.portrait)")return null;
+        if(!nodes.has(sel))nodes.set(sel,sel==="#model"||sel==="#effort"?mkSelect():mkEl(sel));
+        return nodes.get(sel);
+      },
+      querySelectorAll(){return [];}
+    };
+  };
+
+  const docListeners=new Map(),winListeners=new Map();
+  const listen=map=>(type,fn)=>{if(!map.has(type))map.set(type,[]);map.get(type).push(fn);};
+  const fire=map=>(type,ev={type})=>{for(const fn of map.get(type)||[])fn(ev);};
+  const bar=mkEl("div");bar.hidden=true;
+  globalThis.document={
+    documentElement:{lang:"zh",dataset:{}},
+    hidden:false,
+    addEventListener:listen(docListeners),
+    dispatchEvent:ev=>fire(docListeners)(ev.type,ev),
+    createElement:tag=>mkEl(tag),
+    createTextNode:s=>({textContent:s}),
+    querySelector:sel=>sel==="#recording"?bar:sel==="#refresh"?{click(){}}:null
+  };
+  globalThis.window=globalThis;
+  globalThis.addEventListener=listen(winListeners);
+
+  const watches=[];
+  globalThis.__watch=(route,options)=>{
+    let ctrl;
+    const body=new ReadableStream({start(c){ctrl=c;},cancel(){}});
+    const entry={
+      route,body:JSON.parse(options.body),aborted:false,
+      push(obj){ctrl.enqueue(new TextEncoder().encode(JSON.stringify(obj)+"\\n"));},
+      close(){try{ctrl.close();}catch{}}
+    };
+    options.signal?.addEventListener("abort",()=>{
+      entry.aborted=true;
+      try{ctrl.error(new DOMException("aborted","AbortError"));}catch{}
+    });
+    watches.push(entry);
+    return Promise.resolve(new Response(body,{status:200}));
+  };
+
+  const flush=async()=>{for(let i=0;i<20;i++)await new Promise(r=>setImmediate(r));};
+  const fireTimer=ms=>{
+    let count=0;
+    for(const [id,t] of [...timers])if(t.ms===ms){timers.delete(id);t.fn();count++;}
+    return count;
+  };
+  const hasTimer=ms=>[...timers.values()].some(t=>t.ms===ms);
+  const ndjson=(...objs)=>new Response(new ReadableStream({start(c){
+    for(const o of objs)c.enqueue(new TextEncoder().encode(JSON.stringify(o)+"\\n"));
+    c.close();
+  }}));
+  const json=obj=>new Response(JSON.stringify(obj),{status:200,headers:{"Content-Type":"application/json"}});
+  return {watches,timers,autoMs,flush,fireTimer,hasTimer,ndjson,json,fireDoc:fire(docListeners),fireWin:fire(winListeners)};
+}
+"""
+
+
+class RepeatedSendTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.store = Store(self.root/"hub.sqlite3")
+        self.log = seat.Log(self.store, "host")
+
+    def test_repeated_checks_images_and_files(self):
+        req_img = "-".join(("1"*8, "1"*4, "1"*4, "1"*4, "1"*12))
+        mid = self.log.add("owner", "", [PNG_URL], ref="send/"+req_img)
+        self.assertEqual(self.log.repeated(req_img, "", [PNG_URL]), {"accepted": True, "turn": f"m{mid}", "steered": False})
+        for images in ([JPEG_URL], [], [PNG_URL, JPEG_URL]):
+            ans = self.log.repeated(req_img, "", images)
+            self.assertTrue(ans.get("already"), images)
+            self.assertNotIn("accepted", ans)
+
+        u1 = uploads.save(self.store, "host", "a.txt", 3, io.BytesIO(b"one"))
+        u2 = uploads.save(self.store, "host", "b.txt", 3, io.BytesIO(b"two"))
+        u1_again = uploads.save(self.store, "host", "a.txt", 3, io.BytesIO(b"one"))
+        u1_renamed = uploads.save(self.store, "host", "c.txt", 3, io.BytesIO(b"one"))
+        req_file = "-".join(("2"*8, "2"*4, "2"*4, "2"*4, "2"*12))
+        fid = self.log.add("owner", (""+uploads.note(self.store, [u1])).strip(), attached=[u1["id"]], ref="send/"+req_file)
+        self.assertEqual(self.log.repeated(req_file, "", (), [u1["id"]]), {"accepted": True, "turn": f"m{fid}", "steered": False})
+        # A reload re-uploads the same file under a new id; the same content and name still match the earlier send.
+        self.assertEqual(self.log.repeated(req_file, "", (), [u1_again["id"]]), {"accepted": True, "turn": f"m{fid}", "steered": False})
+        for files in ([u2["id"]], [u1_renamed["id"]], [], [u1["id"], u2["id"]], ["0"*16]):
+            ans = self.log.repeated(req_file, "", (), files)
+            self.assertTrue(ans.get("already"), files)
+            self.assertNotIn("accepted", ans)
+
+        handler = gateway.OwnerHandler.__new__(gateway.OwnerHandler)
+        handler.server = SimpleNamespace(store=self.store)
+        with patch.object(gateway, "opus", return_value=True):
+            self.assertTrue(json.loads(handler.stored("host", {"request": req_img, "text": "", "images": [PNG_URL]}))["accepted"])
+            self.assertTrue(json.loads(handler.stored("host", {"request": req_img, "text": "", "images": [JPEG_URL]}))["already"])
+            self.assertTrue(json.loads(handler.stored("host", {"request": req_file, "text": "", "files": [u1["id"]]}))["accepted"])
+            self.assertTrue(json.loads(handler.stored("host", {"request": req_file, "text": "", "files": [u2["id"]]}))["already"])
+
+
+@unittest.skipUnless(shutil.which("node"), "needs node")
+class ChatPageTests(unittest.TestCase):
+    def run_chat(self, script, targets=None, real_media=False):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            for name in ("chat.js", "shift.js", "uploads.js", *(("media.js",) if real_media else ())):
+                shutil.copy(STATIC/name, base/name)
+            (base/"package.json").write_text('{"type":"module"}')
+            for name, content in STUBS.items():
+                if real_media and name == "media.js":
+                    continue
+                (base/name).write_text(content)
+            page_words(base)
+            (base/"harness.mjs").write_text(HARNESS)
+            (base/"run.mjs").write_text(script)
+            run = subprocess.run([shutil.which("node"), "run.mjs", json.dumps(targets or [{"id": "host", "name": "Host", "kind": "controller", "about": "", "ai": ""}])],
+                                 cwd=base, capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            return json.loads(run.stdout)
+
+    def test_retry_advice_follows_the_seat_that_answered_status(self):
+        out = self.run_chat("""
+import {setup} from "./harness.mjs";
+const env=setup(JSON.parse(process.argv[2]));
+document.documentElement.lang="en";
+env.autoMs.add(500);
+let standing=false,seq=0;
+const sends=[];
+globalThis.fetch=async(url,opts)=>{
+  if(url.endsWith("/status"))return env.json({agent:"Codex",standing,binding:"one",boot:"a",state:"idle",
+    ticket:"t"+(++seq),models:{},canSteer:true});
+  const {ticket,request}=JSON.parse(opts.body);
+  sends.push({ticket,request});
+  if(sends.length===5)return env.ndjson({accepted:true,turn:"m7"});
+  if(sends.length%2)return env.ndjson();
+  return new Response("",{status:409});
+};
+const {startChats,chat}=await import("./chat.js");
+startChats();await env.flush();
+const panel=chat(),text=panel.querySelector("textarea"),form=panel.querySelector("form");
+text.value="first";text.oninput();
+await form.onsubmit();await env.flush();
+const warning=panel.querySelector(".chat-info").textContent;
+const attempts=new Set(sends.map(s=>s.ticket)).size;
+// A stand-in on the seat that logs requests can confirm the same send on a new ticket.
+standing=true;env.fireWin("online");await env.flush();
+text.value="";text.oninput();text.value="second";text.oninput();
+await form.onsubmit();await env.flush();
+console.log(JSON.stringify({warning,attempts,second:sends.slice(2),left:text.value}));
+""")
+        self.assertIn("check in the codex app", out["warning"].lower())
+        self.assertEqual(out["attempts"], 1)
+        self.assertEqual(len({s["request"] for s in out["second"]}), 1)
+        self.assertEqual(len({s["ticket"] for s in out["second"]}), 2)
+        self.assertEqual(out["left"], "")
+
+    def test_boot_change_reopens_a_watch_even_before_the_old_stream_ends(self):
+        out = self.run_chat("""
+import {setup} from "./harness.mjs";
+const env=setup(JSON.parse(process.argv[2]));
+let boot="a";
+globalThis.fetch=async()=>env.json({agent:"Claude",binding:"one",boot,state:"idle",ticket:boot,models:{}});
+const {startChats}=await import("./chat.js");
+startChats();await env.flush();
+env.fireWin("online");await env.flush();
+boot="b";env.fireWin("online");await env.flush();
+console.log(JSON.stringify(env.watches.map(w=>[w.body.ticket,w.aborted])));
+""")
+        self.assertEqual(out, [["a", True], ["b", False]])
+
+    def test_disjoint_watch_page_resets_links_and_earlier_cursor(self):
+        with patch.dict(STUBS, {
+            "timeline.js": (STATIC/"timeline.js").read_text(),
+            "pieces.js": "export const pieces=log=>({arrange:m=>log.ids=[...m.keys()].sort(),clear(){}});",
+            "ui.js": STUBS["ui.js"]+"export const explainTerms=()=>null;",
+            "media.js": STUBS["media.js"]+"export const words=s=>s,richText=()=>{};",
+            "shown.js": "export const other=()=>'',ownFirst=s=>s,ownRest=s=>s,whenShown=()=>{};",
+        }):
+            out = self.run_chat("""
+import {setup} from "./harness.mjs";
+setup(JSON.parse(process.argv[2]));
+globalThis.cancelAnimationFrame=()=>{};
+const {timeline}=await import("./timeline.js");
+const log=document.createElement("div"),older={dataset:{}};
+Object.assign(log,{scrollTop:0,clientHeight:200,scrollHeight:200,getBoundingClientRect:()=>({top:0}),insertBefore(){}});
+const feed=timeline(log,older);
+const page=(ids,cursor,prepend=false)=>{
+  feed.page({turns:ids.map(id=>({id,messages:[]})),cursor},prepend);
+  return [log.ids,older.dataset.cursor,!!log.dataset.paged];
+};
+page([3,4],"c3");
+page([1,2],"c1",true);
+const overlap=page([4,5],"c4");
+const wake=page([8,9],"c8");
+const earlier=page([6,7],"c6",true);
+console.log(JSON.stringify({overlap,wake,earlier}));
+""")
+        self.assertEqual(out, {"overlap": [[1, 2, 3, 4, 5], "c1", True], "wake": [[8, 9], "c8", False],
+                               "earlier": [[6, 7, 8, 9], "c6", True]})
+
+    def test_changed_send_uploads_a_fresh_copy_only_after_already(self):
+        out = self.run_chat("""
+import {setup} from "./harness.mjs";
+const env=setup(JSON.parse(process.argv[2]));
+env.autoMs.add(1000);
+let ticket=0;
+const sent=[],uploaded=[];
+globalThis.fetch=async(url,opts)=>{
+  if(url.endsWith("/status"))return env.json({agent:"Claude",binding:"one",boot:"a",state:"idle",media:true,
+    ticket:"t"+(++ticket),models:{},canSteer:true});
+  sent.push(JSON.parse(opts.body));
+  return sent.length===1?env.ndjson({already:true,error:"First sent"}):env.ndjson({accepted:true,turn:"m1"});
+};
+globalThis.XMLHttpRequest=class{
+  constructor(){this.upload={};}
+  open(){} setRequestHeader(){}
+  send(file){
+    uploaded.push(file.name);
+    this.responseText=JSON.stringify({name:file.name,id:"upload"+uploaded.length});
+    this.status=200;this.onload();this.onloadend();
+  }
+};
+const {startChats,chat}=await import("./chat.js");
+startChats();await env.flush();
+const panel=chat(),form=panel.querySelector("form"),input=form.querySelector("input[type=file]"),text=panel.querySelector("textarea");
+input.files=[{name:"doc.pdf",type:"application/pdf",size:3,lastModified:1}];
+await input.onchange();await env.flush();
+text.value="edited";text.oninput();
+globalThis.__drafts["chat/host"].number.set("first");
+await form.onsubmit();await env.flush();
+const before=[sent.length,text.value];
+await form.onsubmit();await env.flush();
+console.log(JSON.stringify({uploaded,before,files:sent.map(b=>b.files),numbers:sent.map(b=>b.request),left:text.value}));
+""", real_media=True)
+        self.assertEqual(out["before"], [1, "edited"])
+        self.assertEqual(out["uploaded"], ["doc.pdf", "doc.pdf"])
+        self.assertEqual(out["files"], [["upload1"], ["upload2"]])
+        self.assertEqual(out["numbers"][0], "first")
+        self.assertNotEqual(out["numbers"][1], "first")
+        self.assertEqual(out["left"], "")
+
+    def test_clearing_composer_resets_request_id(self):
+        out = self.run_chat("""
+import {setup} from "./harness.mjs";
+const env=setup(JSON.parse(process.argv[2]));
+let tSeq=0,statusOffline=false,sendDrops=true;
+const sent=[];
+globalThis.fetch=async(url,opts)=>{
+  const body=JSON.parse(opts.body);
+  if(url==="/controller/status"){
+    if(statusOffline)throw new TypeError("offline");
+    return env.json({state:"idle",binding:"b1",boot:"1",ticket:"t"+(++tSeq),agent:"Claude",
+      models:{"claude-opus-5-6":{label:"Opus",levels:["high"]}},standing:true,model:"claude-opus-5-6",effort:"high",
+      waiting:false,canSteer:true,canStop:true,media:true,lazy:true});
+  }
+  if(url==="/controller/send"){
+    sent.push(body);
+    return sendDrops?env.ndjson():env.ndjson({accepted:true,turn:"m"+sent.length});
+  }
+  throw new Error(url);
+};
+const {startChats,chat}=await import("./chat.js");
+startChats();
+await env.flush();
+const panel=chat("host"),text=panel.querySelector("textarea"),form=panel.querySelector("form"),back=panel.querySelector(".chat-back");
+const picker=globalThis.__pickers.host,draft=globalThis.__drafts["chat/host"];
+
+// Dropped reply on short text, then owner cancels retry, empties the field, and sends the same text again.
+text.value="ok";text.oninput();
+statusOffline=true;sendDrops=true;
+const p1=form.onsubmit();
+await env.flush();env.fireTimer(500);await env.flush();env.fireTimer(2000);await env.flush();
+await p1;await env.flush();
+const req1=sent.at(-1).request;
+back.onclick();
+statusOffline=false;sendDrops=false;
+env.fireTimer(3000);await env.flush();
+text.value="";text.oninput();
+const clearedTextNumber=draft.saved.at(-1);
+text.value="ok";text.oninput();
+await form.onsubmit();await env.flush();
+const req2=sent.at(-1).request;
+
+// Dropped reply on a captionless attachment, then owner empties the tray and sends another attachment.
+picker.has=true;picker.values=["data:image/png;base64,AAA"];picker.list=[{name:"a.png",size:10}];picker.controls();
+statusOffline=true;sendDrops=true;
+const p2=form.onsubmit();
+await env.flush();env.fireTimer(500);await env.flush();env.fireTimer(2000);await env.flush();
+await p2;await env.flush();
+const reqImg1=sent.at(-1).request;
+back.onclick();
+statusOffline=false;sendDrops=false;
+env.fireTimer(3000);await env.flush();
+picker.has=false;picker.values=[];picker.list=[];picker.controls();
+const clearedImgNumber=draft.saved.at(-1);
+picker.has=true;picker.values=["data:image/png;base64,BBB"];picker.list=[{name:"b.png",size:20}];picker.controls();
+await form.onsubmit();await env.flush();
+const reqImg2=sent.at(-1).request;
+
+console.log(JSON.stringify({req1,req2,clearedTextNumber,reqImg1,reqImg2,clearedImgNumber}));
+""")
+        self.assertEqual(out["clearedTextNumber"], "")
+        self.assertNotEqual(out["req1"], out["req2"])
+        self.assertEqual(out["clearedImgNumber"], "")
+        self.assertNotEqual(out["reqImg1"], out["reqImg2"])
+
+    def test_duty_switch_refreshes_model_picker_without_breaking_legacy_renew(self):
+        out = self.run_chat("""
+import {setup} from "./harness.mjs";
+const env=setup(JSON.parse(process.argv[2]));
+const claudeModels={"claude-opus-5-6":{label:"Opus 5.6",levels:["low","high"]},"claude-sonnet-5-6":{label:"Sonnet 5.6",levels:["low","high"]}};
+const codexModels={codex:{label:"codex",levels:[]}};
+let tSeq=0,hostStage=0,legacyCalls=0;
+const statusBodies=[];
+globalThis.fetch=async(url,opts)=>{
+  const body=JSON.parse(opts.body);
+  if(url!=="/controller/status")throw new Error(url);
+  statusBodies.push(body);
+  if(body.target==="legacy"){
+    legacyCalls++;
+    return env.json({renewed:!!body.renew,state:"idle",binding:"leg-1",boot:"1",ticket:"lt"+(++tSeq),agent:"Codex",
+      models:body.renew?{}:{"gpt-5":{label:"GPT-5",levels:["low","high"]}},standing:false,canSteer:true,canStop:true,media:true,lazy:true});
+  }
+  const claude=hostStage===1;
+  return env.json({renewed:!!body.renew,state:"idle",binding:"same-pin",boot:"1",ticket:"t"+(++tSeq),
+    agent:claude?"Claude":"Codex",models:claude?claudeModels:codexModels,standing:true,
+    model:claude?"claude-opus-5-6":"codex",effort:claude?"high":"",waiting:false,canSteer:true,canStop:true,media:true,lazy:true,
+    duty:{offered:true,holder:claude?"claude":"codex",state:"on",number:hostStage+1}});
+};
+const {startChats,chat}=await import("./chat.js");
+startChats();
+await env.flush();
+const host=chat("host"),model=host.querySelector("#model"),effort=host.querySelector("#effort");
+const legacy=chat("legacy"),legacyModel=legacy.querySelector("#model");
+const snap=()=>({models:model.options.map(o=>o.value),model:model.value,efforts:effort.options.map(o=>o.value),effort:effort.value,effortDisabled:effort.disabled});
+const initial=snap(),legacyBefore=legacyModel.options.map(o=>o.value);
+
+// 1. Codex -> Claude handover via watch() duty event.
+hostStage=1;
+env.watches.find(w=>w.body.target==="host").push({state:"idle",standing:true,model:"claude-opus-5-6",effort:"high",waiting:false,
+  agent:"Claude",duty:{offered:true,holder:"claude",state:"on",number:2}});
+await env.flush();
+const afterToClaude=snap();
+
+// 2. Claude -> Codex handover discovered directly inside status({renew: true}) after tab return;
+// legacy also runs status({renew: true}) with empty models and must keep its cached options.
+document.hidden=true;env.fireDoc("visibilitychange");await env.flush();
+hostStage=2;
+document.hidden=false;env.fireDoc("visibilitychange");await env.flush();
+const afterToCodex=snap(),legacyAfter=legacyModel.options.map(o=>o.value);
+console.log(JSON.stringify({initial,afterToClaude,afterToCodex,legacyBefore,legacyAfter,
+  hostRenews:statusBodies.filter(b=>b.target==="host").map(b=>!!b.renew),
+  legacyRenews:statusBodies.filter(b=>b.target==="legacy").map(b=>!!b.renew)}));
+""", targets=[{"id": "host", "name": "Host", "kind": "controller", "about": "", "ai": ""},
+              {"id": "legacy", "name": "Legacy", "kind": "controller", "about": "", "ai": ""}])
+        self.assertEqual(out["initial"]["models"], ["codex"])
+        self.assertEqual(out["afterToClaude"], {"models": ["claude-opus-5-6", "claude-sonnet-5-6"], "model": "claude-opus-5-6",
+                                                "efforts": ["low", "high"], "effort": "high", "effortDisabled": False})
+        self.assertEqual(out["afterToCodex"], {"models": ["codex"], "model": "codex", "efforts": [], "effort": "", "effortDisabled": True})
+        self.assertEqual(out["hostRenews"], [False, False, True])
+        self.assertEqual(out["legacyRenews"], [False, True])
+        self.assertEqual(out["legacyBefore"], ["", "gpt-5"])
+        self.assertEqual(out["legacyAfter"], ["", "gpt-5"])
+
+    def test_skipped_check_during_aborted_send_runs_afterward(self):
+        out = self.run_chat("""
+import {setup} from "./harness.mjs";
+const env=setup(JSON.parse(process.argv[2]));
+let tSeq=0,statusCount=0;
+globalThis.fetch=async url=>{
+  if(url==="/controller/status"){
+    statusCount++;
+    return env.json({state:"idle",binding:"b1",boot:"1",ticket:"t"+(++tSeq),agent:"Claude",
+      models:{"claude-opus-5-6":{label:"Opus",levels:["high"]}},standing:true,model:"claude-opus-5-6",effort:"high",
+      waiting:false,canSteer:true,canStop:true,media:true,lazy:true});
+  }
+  throw new Error(url);
+};
+const {startChats,chat}=await import("./chat.js");
+startChats();
+await env.flush();
+const panel=chat("host"),text=panel.querySelector("textarea"),form=panel.querySelector("form");
+
+// 1. Tab hidden and returned while awaiting own.ready(), which then fails with a non-network error.
+text.value="hello";text.oninput();
+let failReady;
+globalThis.__ownReady=()=>new Promise((_,rej)=>{failReady=rej;});
+const p1=form.onsubmit();
+await env.flush();
+document.hidden=true;env.fireDoc("visibilitychange");await env.flush();
+document.hidden=false;env.fireDoc("visibilitychange");await env.flush();
+const statusDuring1=statusCount;
+failReady(new Error("translation failed"));
+await p1;await env.flush();
+const afterTabReturn={statusDuring1,statusCount,watchCount:env.watches.length,watchOpen:!env.watches.at(-1).aborted,hasKeepalive:env.hasTimer(120000)};
+
+// 2. Keepalive 120s timer fires while awaiting voice.stop(), which then returns false.
+globalThis.__ownReady=null;
+let voiceOn=true,finishVoice;
+globalThis.__voice={current:()=>voiceOn,listening:()=>voiceOn,stop:()=>new Promise(r=>{finishVoice=v=>{voiceOn=false;r(v);};}),start:()=>{}};
+globalThis.__pickers.host.controls();
+const p2=form.onsubmit();
+await env.flush();
+const fired=env.fireTimer(120000);await env.flush();
+const statusDuring2=statusCount;
+finishVoice(false);
+await p2;await env.flush();
+const afterTimer={fired,statusDuring2,statusCount,hasKeepalive:env.hasTimer(120000)};
+console.log(JSON.stringify({afterTabReturn,afterTimer}));
+""")
+        self.assertEqual(out["afterTabReturn"], {"statusDuring1": 1, "statusCount": 2, "watchCount": 2, "watchOpen": True, "hasKeepalive": True})
+        self.assertEqual(out["afterTimer"], {"fired": 1, "statusDuring2": 2, "statusCount": 3, "hasKeepalive": True})
+
+    def test_upload_renews_expired_ticket(self):
+        out = self.run_chat("""
+import {setup} from "./harness.mjs";
+const env=setup(JSON.parse(process.argv[2]));
+env.autoMs.add(1000);
+let tSeq=0,statusCount=0;
+globalThis.fetch=async url=>{
+  if(url==="/controller/status"){
+    statusCount++;
+    return env.json({state:"idle",binding:"b1",boot:"1",ticket:"t"+(++tSeq),agent:"Claude",
+      models:{"claude-opus-5-6":{label:"Opus",levels:["high"]}},standing:true,model:"claude-opus-5-6",effort:"high",
+      waiting:false,canSteer:true,canStop:true,media:true,lazy:true});
+  }
+  throw new Error(url);
+};
+const xhrTickets=[];
+globalThis.XMLHttpRequest=class{
+  constructor(){this.headers={};this.upload={};}
+  open(){}
+  setRequestHeader(k,v){this.headers[k]=v;}
+  abort(){this.aborted=true;this.onabort?.();}
+  send(){
+    const ticket=this.headers["X-Ticket"];
+    xhrTickets.push(ticket);
+    queueMicrotask(()=>{
+      if(this.aborted)return;
+      if(ticket==="t2"){this.status=200;this.responseText='{"id":"0123456789abcdef","name":"doc.pdf"}';}
+      else{this.status=409;this.responseText='{"error":"Please connect again."}';}
+      this.onloadend?.();
+      this.onload?.();
+    });
+  }
+};
+const {startChats}=await import("./chat.js");
+startChats();
+await env.flush();
+const res=await globalThis.__pickers.host.transfer({name:"doc.pdf",size:10},new AbortController().signal,()=>{});
+
+// Also check direct sender(): aborting during renew() stops without sleeping or retrying.
+const {sender}=await import("./uploads.js");
+const sleeps=[];
+globalThis.setTimeout=(fn,ms)=>{sleeps.push(ms);queueMicrotask(fn);return sleeps.length;};
+let directTicket="stale",abortTickets=[];
+globalThis.XMLHttpRequest=class{
+  constructor(){this.headers={};this.upload={};}
+  open(){}
+  setRequestHeader(k,v){this.headers[k]=v;}
+  abort(){this.aborted=true;this.onabort?.();}
+  send(){
+    abortTickets.push(this.headers["X-Ticket"]);
+    queueMicrotask(()=>{if(this.aborted)return;this.status=409;this.responseText='{"error":"expired"}';this.onloadend?.();this.onload?.();});
+  }
+};
+const ac=new AbortController();
+let cancelErr="";
+try{await sender("host",()=>directTicket,async()=>{ac.abort();})({name:"a.txt",size:3},ac.signal,()=>{});}
+catch(e){cancelErr=e.message;}
+console.log(JSON.stringify({id:res.id,xhrTickets,statusCount,cancelErr,abortTickets,sleeps}));
+""")
+        self.assertEqual(out, {"id": "0123456789abcdef", "xhrTickets": ["t1", "t2"], "statusCount": 2,
+                               "cancelErr": "Cancelled", "abortTickets": ["stale"], "sleeps": []})
+
+    def test_reloading_captionless_attachment_draft_keeps_request_id(self):
+        out = self.run_chat("""
+import {setup} from "./harness.mjs";
+const env=setup(JSON.parse(process.argv[2]));
+const restoredId="an-earlier-number";
+const file={name:"doc.pdf",type:"application/pdf",size:12,lastModified:1};
+globalThis.__restore["chat/host"]={number:restoredId,meta:[{name:file.name,size:file.size}],files:[file]};
+let tSeq=0;
+const sent=[];
+globalThis.fetch=async(url,opts)=>{
+  const body=JSON.parse(opts.body);
+  if(url==="/controller/status"){
+    return env.json({state:"idle",binding:"b1",boot:"1",ticket:"t"+(++tSeq),agent:"Claude",
+      models:{"claude-opus-5-6":{label:"Opus",levels:["high"]}},standing:true,model:"claude-opus-5-6",effort:"high",
+      waiting:false,canSteer:true,canStop:true,media:true,lazy:true});
+  }
+  if(url==="/controller/send"){
+    sent.push(body);
+    return env.ndjson({accepted:true,turn:"m1"});
+  }
+  throw new Error(url);
+};
+globalThis.XMLHttpRequest=class{
+  constructor(){this.headers={};this.upload={};}
+  open(){}
+  setRequestHeader(k,v){this.headers[k]=v;}
+  abort(){this.aborted=true;this.onabort?.();}
+  send(){
+    queueMicrotask(()=>{
+      if(this.aborted)return;
+      this.status=200;this.responseText='{"id":"0123456789abcdef","name":"doc.pdf"}';
+      this.onloadend?.();
+      this.onload?.();
+    });
+  }
+};
+const {startChats,chat}=await import("./chat.js");
+startChats();
+await env.flush();
+const draft=globalThis.__drafts["chat/host"];
+const savedBeforeSend=draft.saved.slice();
+const panel=chat("host"),form=panel.querySelector("form");
+const sendDisabled=panel.querySelector("button[type=submit]").disabled;
+await form.onsubmit();
+await env.flush();
+console.log(JSON.stringify({savedBeforeSend,sendDisabled,sent:sent[0]}));
+""", real_media=True)
+        self.assertFalse(out["sendDisabled"])
+        self.assertTrue(out["savedBeforeSend"])
+        self.assertEqual(set(out["savedBeforeSend"]), {"an-earlier-number"})
+        self.assertEqual(out["sent"]["request"], "an-earlier-number")
+        self.assertEqual(out["sent"]["files"], ["0123456789abcdef"])
+        self.assertEqual(out["sent"]["text"], "")
+
+    def test_hidden_tab_upload_renews_expired_ticket_without_watch(self):
+        out = self.run_chat("""
+import {setup} from "./harness.mjs";
+const env=setup(JSON.parse(process.argv[2]));
+env.autoMs.add(1000);
+let tSeq=0;
+const statusBodies=[];
+globalThis.fetch=async(url,opts)=>{
+  if(url==="/controller/status"){
+    statusBodies.push(JSON.parse(opts.body));
+    return env.json({state:"idle",binding:"b1",boot:"1",ticket:"t"+(++tSeq),agent:"Claude",
+      models:{"claude-opus-5-6":{label:"Opus",levels:["high"]}},standing:true,model:"claude-opus-5-6",effort:"high",
+      waiting:false,canSteer:true,canStop:true,media:true,lazy:true});
+  }
+  throw new Error(url);
+};
+const xhrTickets=[];
+globalThis.XMLHttpRequest=class{
+  constructor(){this.headers={};this.upload={};}
+  open(){}
+  setRequestHeader(k,v){this.headers[k]=v;}
+  abort(){this.aborted=true;this.onabort?.();}
+  send(){
+    const ticket=this.headers["X-Ticket"];
+    xhrTickets.push(ticket);
+    queueMicrotask(()=>{
+      if(this.aborted)return;
+      if(ticket==="t2"){this.status=200;this.responseText='{"id":"0123456789abcdef","name":"bg.pdf"}';}
+      else{this.status=409;this.responseText='{"error":"Please connect again."}';}
+      this.onloadend?.();
+      this.onload?.();
+    });
+  }
+};
+const {startChats}=await import("./chat.js");
+startChats();
+await env.flush();
+document.hidden=true;env.fireDoc("visibilitychange");await env.flush();
+const res=await globalThis.__pickers.host.transfer({name:"bg.pdf",size:10},new AbortController().signal,()=>{});
+await env.flush();
+console.log(JSON.stringify({id:res.id,xhrTickets,statusBodies,watchCount:env.watches.length,hasKeepalive:env.hasTimer(120000)}));
+""")
+        self.assertEqual(out, {"id": "0123456789abcdef", "xhrTickets": ["t1", "t2"],
+                               "statusBodies": [{"target": "host"}, {"renew": True, "target": "host"}],
+                               "watchCount": 1, "hasKeepalive": False})
+
+    def test_codex_real_model_after_handover_refreshes_picker(self):
+        out = self.run_chat("""
+import {setup} from "./harness.mjs";
+const env=setup(JSON.parse(process.argv[2]));
+const claudeModels={"claude-opus-5-6":{label:"Opus 5.6",levels:["low","high"]}};
+let tSeq=0,stage=0,statusCount=0;
+globalThis.fetch=async(url,opts)=>{
+  const body=JSON.parse(opts.body);
+  if(url!=="/controller/status")throw new Error(url);
+  statusCount++;
+  if(stage===0){
+    return env.json({renewed:!!body.renew,state:"idle",binding:"same-pin",boot:"1",ticket:"t"+(++tSeq),agent:"Claude",
+      models:claudeModels,standing:true,model:"claude-opus-5-6",effort:"high",waiting:false,canSteer:true,canStop:true,media:true,lazy:true,
+      duty:{offered:true,holder:"claude",state:"on",number:1}});
+  }
+  const real=stage===2;
+  return env.json({renewed:!!body.renew,state:"idle",binding:"same-pin",boot:"1",ticket:"t"+(++tSeq),agent:"Codex",
+    models:real?{"gpt-5.4":{label:"gpt-5.4",levels:["high"]}}:{codex:{label:"codex",levels:[]}},standing:true,
+    model:real?"gpt-5.4":"codex",effort:real?"high":"",waiting:false,canSteer:true,canStop:true,media:true,lazy:true,
+    duty:{offered:true,holder:"codex",state:real?"on":"asked",number:2}});
+};
+const {startChats,chat}=await import("./chat.js");
+startChats();
+await env.flush();
+const host=chat("host"),model=host.querySelector("#model"),effort=host.querySelector("#effort");
+const snap=()=>({models:model.options.map(o=>o.value),model:model.value,efforts:effort.options.map(o=>o.value),effort:effort.value,statusCount});
+
+// 1. Handover begins: holder flips to codex while model is still the placeholder "codex".
+stage=1;
+env.watches.at(-1).push({state:"idle",standing:true,model:"codex",effort:"",waiting:false,agent:"Codex",
+  duty:{offered:true,holder:"codex",state:"asked",number:2}});
+await env.flush();
+const asked=snap();
+
+// 2. Codex opens its thread and watch() reports its real model/effort without changing holder.
+stage=2;
+env.watches.at(-1).push({state:"idle",standing:true,model:"gpt-5.4",effort:"high",waiting:false,agent:"Codex",
+  duty:{offered:true,holder:"codex",state:"on",number:2}});
+await env.flush();
+const started=snap();
+
+// 3. Repeat watch event with the same real model does not trigger extra status polls.
+env.watches.at(-1).push({state:"idle",standing:true,model:"gpt-5.4",effort:"high",waiting:false,agent:"Codex",
+  duty:{offered:true,holder:"codex",state:"on",number:2}});
+await env.flush();
+console.log(JSON.stringify({asked,started,statusAfterRepeat:statusCount}));
+""")
+        self.assertEqual(out["asked"], {"models": ["codex"], "model": "codex", "efforts": [], "effort": "", "statusCount": 2})
+        self.assertEqual(out["started"], {"models": ["gpt-5.4"], "model": "gpt-5.4", "efforts": ["high"], "effort": "high", "statusCount": 3})
+        self.assertEqual(out["statusAfterRepeat"], 3)
+
+    def test_replaced_chat_can_reload_with_saved_attachments_only(self):
+        page = (STATIC/"ultra.js").read_text()
+        blocked = page[page.index("function blocked("):page.index("// Unsent words are stored")]
+        out = self.run_chat("""
+import {setup} from "./harness.mjs";
+const env=setup(JSON.parse(process.argv[2]));
+let binding="one";
+globalThis.fetch=async()=>env.json({state:"idle",binding,agent:"Claude",boot:"a",ticket:"t",models:{},media:true});
+const chat=await import("./chat.js"), {attachmentsBlock}=chat;
+const replaced=new Set(), view={querySelector:()=>null}, tr=()=>"wait", lower=s=>s.toLowerCase();
+document.addEventListener("replaced",e=>replaced.add(e.detail));
+chat.startChats();await env.flush();
+const panel=chat.chat(),unsent=()=>[panel],picker=globalThis.__pickers.host;
+panel.querySelector("#mic").getAttribute=()=>"false";
+panel.querySelector(".attachment-tray").childElementCount=1;
+picker.has=true;picker.safe=true;picker.controls();
+""" + blocked + """
+const answers=[!!blocked()];
+binding="two";env.fireWin("online");await env.flush();
+answers.push(!!blocked());
+picker.safe=false;answers.push(!!blocked());
+picker.safe=true;picker.pending=true;answers.push(!!blocked());
+console.log(JSON.stringify(answers));
+""")
+        self.assertEqual(out, [True, False, True, True])
+
+    def test_replaced_session_cancels_waiting_and_inflight_uploads(self):
+        out = self.run_chat("""
+import {setup} from "./harness.mjs";
+const env=setup(JSON.parse(process.argv[2]));
+document.documentElement.lang="en";
+const origCreate=document.createElement;
+document.createElement=tag=>{
+  const el=origCreate(tag);
+  el.append=function(...a){this.children.push(...a);};
+  el.replaceChildren=function(...a){this.children=a;};
+  return el;
+};
+let tSeq=0;
+const bindings={wait:"b1",flight:"b1",conflict:"b1",hidden:"b1"};
+globalThis.fetch=async(url,opts)=>{
+  const body=JSON.parse(opts.body);
+  if(url==="/controller/status"){
+    return env.json({state:"idle",binding:bindings[body.target],boot:"1",ticket:"t"+(++tSeq),agent:"Claude",
+      models:{"claude-opus-5-6":{label:"Opus",levels:["high"]}},standing:true,model:"claude-opus-5-6",effort:"high",
+      waiting:false,canSteer:true,canStop:true,media:true,lazy:true});
+  }
+  throw new Error(url);
+};
+const xhrs=[];
+globalThis.XMLHttpRequest=class{
+  constructor(){this.headers={};this.upload={};this.aborted=false;}
+  open(){}
+  setRequestHeader(k,v){this.headers[k]=v;}
+  abort(){this.aborted=true;this.onloadend?.();this.onabort?.();}
+  send(){xhrs.push(this);}
+  respond(status,body){
+    if(this.aborted)return;
+    this.status=status;this.responseText=JSON.stringify(body);
+    this.onloadend?.();this.onload?.();
+  }
+};
+const {startChats,chat}=await import("./chat.js");
+startChats();
+await env.flush();
+
+const wire=id=>{
+  const form=chat(id).querySelector("form");
+  const tray=form.querySelector(".attachment-tray"),input=form.querySelector("input[type=file]");
+  tray.append=function(...a){this.children.push(...a);};
+  tray.replaceChildren=function(...a){this.children=a;};
+  return {tray,input,row:()=>tray.children[0]};
+};
+const wWait=wire("wait"),wFlight=wire("flight"),wConflict=wire("conflict"),wHidden=wire("hidden");
+
+// 1. Offline upload waiting for a ticket cancels immediately when the session is replaced.
+env.fireWin("offline");
+await env.flush();
+wWait.input.files=[{name:"wait.pdf",type:"application/pdf",size:100,lastModified:1}];
+await wWait.input.onchange();
+await env.flush();
+const waitingHadTimer=env.hasTimer(1000);
+bindings.wait="b2";
+env.fireTimer(3000);
+await env.flush();
+const waitRow=wWait.row();
+const waitAfter={
+  waitingHadTimer,
+  hasTimer1000:env.hasTimer(1000),
+  failed:"failed" in waitRow.dataset,
+  barHidden:waitRow.children.find(c=>c.tag==="progress").hidden,
+  name:waitRow.children.find(c=>c.tag==="b").textContent,
+};
+// Clicking Retry on a failed upload after replacement must not re-enter the wait loop.
+waitRow.children.find(c=>c.tag==="button"&&c.textContent==="Retry").onclick();
+await env.flush();
+const waitAfterRetry={
+  hasTimer1000:env.hasTimer(1000),
+  failed:"failed" in wWait.row().dataset,
+  barHidden:wWait.row().children.find(c=>c.tag==="progress").hidden,
+};
+
+// 2. XHR in flight is aborted when status() observes a replaced binding.
+wFlight.input.files=[{name:"flight.pdf",type:"application/pdf",size:200,lastModified:2}];
+await wFlight.input.onchange();
+await env.flush();
+const flightXhr=xhrs.find(x=>x.headers["X-Target"]==="flight");
+bindings.flight="b2";
+env.fireTimer(120000);
+await env.flush();
+const flightRow=wFlight.row();
+const flightAfter={
+  xhrAborted:flightXhr.aborted,
+  hasTimer1000:env.hasTimer(1000),
+  failed:"failed" in flightRow.dataset,
+  barHidden:flightRow.children.find(c=>c.tag==="progress").hidden,
+  name:flightRow.children.find(c=>c.tag==="b").textContent,
+};
+
+// 3. XHR failing with 409 triggers renew(), discovers the replaced binding, and stops without looping.
+wConflict.input.files=[{name:"conflict.pdf",type:"application/pdf",size:300,lastModified:3}];
+await wConflict.input.onchange();
+await env.flush();
+const conflictXhr=xhrs.find(x=>x.headers["X-Target"]==="conflict");
+bindings.conflict="b2";
+conflictXhr.respond(409,{error:"Please connect again."});
+await env.flush();
+const conflictRow=wConflict.row();
+const conflictAfter={
+  hasTimer1000:env.hasTimer(1000),
+  failed:"failed" in conflictRow.dataset,
+  barHidden:conflictRow.children.find(c=>c.tag==="progress").hidden,
+  name:conflictRow.children.find(c=>c.tag==="b").textContent,
+};
+
+// 4. Hidden tab: XHR failing with 409 calls renew() directly, sees binding changed, marks stale and stops without retrying.
+wHidden.input.files=[{name:"hidden.pdf",type:"application/pdf",size:400,lastModified:4}];
+await wHidden.input.onchange();
+await env.flush();
+const hiddenXhr=xhrs.find(x=>x.headers["X-Target"]==="hidden");
+document.hidden=true;
+env.fireDoc("visibilitychange");
+await env.flush();
+bindings.hidden="b2";
+hiddenXhr.respond(409,{error:"Please connect again."});
+await env.flush();
+const hiddenRow=wHidden.row();
+const hiddenAfter={
+  xhrCount:xhrs.filter(x=>x.headers["X-Target"]==="hidden").length,
+  hasTimer1000:env.hasTimer(1000),
+  failed:"failed" in hiddenRow.dataset,
+  barHidden:hiddenRow.children.find(c=>c.tag==="progress").hidden,
+  name:hiddenRow.children.find(c=>c.tag==="b").textContent,
+  presenceState:chat("hidden").querySelector("#presence").dataset.state,
+};
+console.log(JSON.stringify({waitAfter,waitAfterRetry,flightAfter,conflictAfter,hiddenAfter}));
+""", targets=[{"id": t, "name": t, "kind": "controller", "about": "", "ai": ""} for t in ("wait", "flight", "conflict", "hidden")], real_media=True)
+        self.assertEqual(out["waitAfter"], {"waitingHadTimer": True, "hasTimer1000": False, "failed": True, "barHidden": True, "name": "wait.pdf"})
+        self.assertEqual(out["waitAfterRetry"], {"hasTimer1000": False, "failed": True, "barHidden": True})
+        self.assertEqual(out["flightAfter"], {"xhrAborted": True, "hasTimer1000": False, "failed": True, "barHidden": True, "name": "flight.pdf"})
+        self.assertEqual(out["conflictAfter"], {"hasTimer1000": False, "failed": True, "barHidden": True, "name": "conflict.pdf"})
+        self.assertEqual(out["hiddenAfter"], {"xhrCount": 1, "hasTimer1000": False, "failed": True, "barHidden": True, "name": "hidden.pdf", "presenceState": "offline"})
+
+    def test_upload_renews_expired_ticket_after_connection_reset(self):
+        out = self.run_chat("""
+import {setup} from "./harness.mjs";
+const env=setup(JSON.parse(process.argv[2]));
+let tSeq=0,statusCount=0;
+globalThis.fetch=async url=>{
+  if(url==="/controller/status"){
+    statusCount++;
+    return env.json({state:"idle",binding:"b1",boot:"1",ticket:"t"+(++tSeq),agent:"Claude",
+      models:{"claude-opus-5-6":{label:"Opus",levels:["high"]}},standing:true,model:"claude-opus-5-6",effort:"high",
+      waiting:false,canSteer:true,canStop:true,media:true,lazy:true});
+  }
+  throw new Error(url);
+};
+const xhrTickets=[];
+globalThis.XMLHttpRequest=class{
+  constructor(){this.headers={};this.upload={};}
+  open(){}
+  setRequestHeader(k,v){this.headers[k]=v;}
+  abort(){this.aborted=true;this.onloadend?.();this.onabort?.();}
+  send(){
+    const ticket=this.headers["X-Ticket"];
+    xhrTickets.push(ticket);
+    queueMicrotask(()=>{
+      if(this.aborted)return;
+      if(ticket==="t2"){
+        this.status=200;this.responseText='{"id":"abcdef0123456789","name":"big.bin"}';
+        this.onloadend?.();this.onload?.();
+      }else{
+        this.onloadend?.();this.onerror?.();
+      }
+    });
+  }
+};
+const {startChats}=await import("./chat.js");
+startChats();
+await env.flush();
+let res=null,err="";
+const pending=globalThis.__pickers.host.transfer({name:"big.bin",size:50_000_000},new AbortController().signal,()=>{})
+  .then(r=>{res=r;},e=>{err=e.message;});
+await env.flush();
+const hadBackoff=env.hasTimer(2000);
+for(const ms of [2000,4000,6000]){env.fireTimer(ms);await env.flush();}
+await pending;
+
+// Aborting during the err.lost backoff cancels immediately without calling renew().
+const {sender}=await import("./uploads.js");
+let renewed=0;
+globalThis.XMLHttpRequest=class{
+  constructor(){this.headers={};this.upload={};}
+  open(){}
+  setRequestHeader(k,v){this.headers[k]=v;}
+  abort(){this.aborted=true;this.onloadend?.();this.onabort?.();}
+  send(){queueMicrotask(()=>{if(!this.aborted){this.onloadend?.();this.onerror?.();}});}
+};
+const ac=new AbortController();
+let cancelErr="";
+const abortRun=sender("host",()=>"stale",async()=>{renewed++;})({name:"big.bin",size:50_000_000},ac.signal,()=>{})
+  .catch(e=>{cancelErr=e.message;});
+await env.flush();
+const backoffBeforeAbort=env.hasTimer(2000);
+ac.abort();
+await abortRun;
+const backoffAfterAbort=env.hasTimer(2000);
+console.log(JSON.stringify({id:res?.id||null,err,xhrTickets,statusCount,hadBackoff,cancelErr,renewed,backoffBeforeAbort,backoffAfterAbort}));
+""")
+        self.assertEqual(out, {
+            "id": "abcdef0123456789", "err": "", "xhrTickets": ["t1", "t2"], "statusCount": 2, "hadBackoff": True,
+            "cancelErr": "Cancelled", "renewed": 0, "backoffBeforeAbort": True, "backoffAfterAbort": False,
+        })
+
+
+if __name__ == "__main__":
+    unittest.main()

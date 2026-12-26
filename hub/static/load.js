@@ -39,11 +39,13 @@ function dot(row){
   return el;
 }
 
-// A block shows its number only where it fits. Seen first when the bar gets its place, and again when the window changes.
+// A block shows its number only where it fits with room at both ends. Seen first when the bar gets its place, and again when the window changes.
 const fit=new ResizeObserver(bars=>{
+  const range=document.createRange();
   for(const {target} of bars)for(const part of target.children){
     part.textContent=part.dataset.share;
-    if(part.scrollWidth>part.clientWidth)part.textContent="";
+    range.selectNodeContents(part);
+    if(part.scrollWidth>part.clientWidth||range.getBoundingClientRect().width+10>part.clientWidth)part.textContent="";
   }
 });
 function bar(data,rows,key,label){
@@ -52,7 +54,8 @@ function bar(data,rows,key,label){
   const whole={cpu:data.measured?tr`about ${few(rows.reduce((n,r)=>n+r.cpu,0))} / ${data.threads} cores`:"",
     memory:data.memory?size(data.memory.used)+" / "+size(data.memory.total):"",graphics:"",
     video:data.video?video(data.video.used)+" / "+video(data.video.total):""}[key];
-  const words=known?[tr`${percent(total)} in use`,whole,tr`${percent(Math.max(0,100-total))} free`].filter(Boolean).join(" · "):
+  const used=Math.min(100,Math.max(0,total)),free=used>=1?100-Math.round(used):100-used;
+  const words=known?[tr`${percent(used)} in use`,whole,tr`${percent(free)} free`].filter(Boolean).map(s=>s.replaceAll(" ","\u00a0")).join(" · "):
     key==="cpu"?tr`Still collecting. The first numbers come in about 20 seconds`:tr`Cannot read how much each project uses`;
   head.append(make("b","",label),make("span","",words));
   const parts=known?rows.filter(r=>r.share[key]>=.3):[];
@@ -143,6 +146,8 @@ export function told(r,now){
 }
 function stuck(data,propose){
   const box=make("div","load-stuck"),open=data.stuck.filter(r=>r.state==="stuck"),busy=data.stuck.filter(r=>r.state==="busy");
+  if(data.sessions_ok===false)box.append(make("p","load-note",tr`Could not check for stalled sessions`));
+  if(data.queue===false)box.append(make("p","load-note",tr`Could not check for stalled jobs`));
   if(!data.stuck.length)return box;
   box.append(make("h3","",open.length?tr`May be stuck`:tr`Running long, but working`));
   for(const r of [...open,...busy]){

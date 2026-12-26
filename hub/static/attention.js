@@ -118,6 +118,7 @@ export function decisions(id,name,way,fill){
     if(!replacing)counts();
   }
   function reset(){
+    if(!entries.size && !groups.size)return;
     for(const group of groups.values())group.box.remove();
     entries.clear();
     groups.clear();
@@ -241,8 +242,7 @@ export function decisions(id,name,way,fill){
       counts();
       ack.result.textContent=tr`Handed to the controller. Waiting for the system.`;
     }
-    if(data.message?.role==="owner" || data.catchup?.some(m=>m.role==="owner") ||
-       (Array.isArray(data.questionDrafts) && !data.questionDrafts.length))remove("draft");
+    if(data.message?.role==="owner" || (Array.isArray(data.questionDrafts) && !data.questionDrafts.length))remove("draft");
     const matchingInput=questions=>[...entries.values()].find(({card})=>
       (card.kind==="input" || card.kind==="blocked") && card.questions &&
       JSON.stringify(card.questions)===JSON.stringify(questions));

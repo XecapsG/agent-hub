@@ -68,6 +68,11 @@ class Case(unittest.TestCase):
 
 
 class ListTests(Case):
+    def test_missing_git_reports_a_read_error(self):
+        path = self.make()
+        with mock.patch.object(repos.subprocess, "Popen", side_effect=FileNotFoundError):
+            self.assertEqual(files.names({"path": path, "private": False}), {"state": "error"})
+
     def test_only_what_git_names_is_listed(self):
         path = self.make()
         self.put(path, ".gitignore", "*.log\n")
@@ -289,6 +294,43 @@ class ListTests(Case):
             (plain/".git").write_text((self.home/"tree/.git").read_text())
             with mock.patch.dict(targets.MORE, plain="ws"):
                 self.assertEqual(both("plain"), ("foreign", True))
+
+    def test_non_ascii_worktrees_stay_isolated(self):
+        work, diary = "\u5de5\u4f5c", "\u65e5\u8bb0"
+        self.assertEqual((targets.whose(work), targets.whose(diary)), (set(), set()))
+        theirs = self.make(work)
+        git(theirs, "add", ".")
+        git(theirs, "commit", "-q", "-m", "words of theirs")
+        git(theirs, "worktree", "add", "-q", "../"+diary)
+        self.cfg["projects"][diary] = {}
+        both = lambda name: (self.seen(name) and self.last["state"] or self.last["state"], "error" in repos.read(self.home/name, 1.0))
+        self.assertEqual(both(diary), ("foreign", True))
+        with self.store.db(True) as db:
+            for ident, title, folder in (("work-a", "Work", work), ("diary-b", "Diary", diary)):
+                db.execute("INSERT INTO projects(id,title,folder,fresh,purpose,model,effort,colour,state,at,actor,changed) VALUES(?,?,?,1,'','','',0,'open',1,'me',1)",
+                           (ident, title, folder))
+        self.assertEqual((targets.whose(work), targets.whose(diary)), ({"work-a"}, {"diary-b"}))
+        self.assertEqual(both(diary), ("foreign", True))
+        with mock.patch.dict(targets.MORE, {work: "ws", diary: "ws"}):
+            self.assertEqual(both(diary), ("open", False))
+        # Mixed non-ASCII/ASCII folder names must not collide on leftover ASCII fragments.
+        work2, diary2 = "\u5de5\u4f5c-2026", "\u65e5\u8bb0-2026"
+        self.assertEqual((targets.whose(work2), targets.whose(diary2)), (set(), set()))
+        theirs2 = self.make(work2)
+        git(theirs2, "add", ".")
+        git(theirs2, "commit", "-q", "-m", "words of theirs")
+        git(theirs2, "worktree", "add", "-q", "../"+diary2)
+        self.cfg["projects"][diary2] = {}
+        self.assertEqual(both(diary2), ("foreign", True))
+        with self.store.db(True) as db:
+            for ident, title, folder in (("work-2026", "Work 2026", work2), ("diary-2026", "Diary 2026", diary2)):
+                db.execute("INSERT INTO projects(id,title,folder,fresh,purpose,model,effort,colour,state,at,actor,changed) VALUES(?,?,?,1,'','','',0,'open',1,'me',1)",
+                           (ident, title, folder))
+        self.assertEqual((targets.whose(work2), targets.whose(diary2)), ({"work-2026"}, {"diary-2026"}))
+        self.assertEqual(both(diary2), ("foreign", True))
+        with mock.patch.dict(targets.SETTINGS, claude_only=["app"]):
+            self.assertFalse(targets.private("\u65e5\u8bb0-app"))
+            self.assertTrue(targets.private("app"))
 
     def test_git_starts_nothing_of_the_repository(self):
         path, sign = self.make(), self.root/"started"

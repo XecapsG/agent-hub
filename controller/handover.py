@@ -46,8 +46,9 @@ def messages(log, where, args, limit, width):
     rows = log.rows(where, args, "DESC", limit)[::-1]
     lines = []
     for row in rows:
-        who = "Owner" if row["role"] == "owner" else shifts.NAMES.get(row["author"] or "claude", "Hub")
-        note = "" if row["role"] != "owner" or row["delivered"] else ", not delivered yet: it waits for Claude" if row["text"].startswith(seat.REQUESTS) \
+        who = ("Hub" if row["author"] == "hub" else "Owner") if row["role"] == "owner" else shifts.NAMES.get(row["author"] or "claude", "Hub")
+        note = "" if row["role"] != "owner" or row["delivered"] else ", stopped by the owner before delivery" if row["stopped"] \
+            else ", not delivered yet: it waits for Claude" if row["author"] == "hub" or row["text"].startswith(seat.REQUESTS) \
             else ", not delivered yet: it will be sent to you by itself"
         lines.append(f"{who}, {clock(row['at'])}{note}:\n{quoted(words(row), width)}")
     return "\n\n".join(lines) or "(none)"
@@ -60,7 +61,7 @@ def unanswered(log, before, brief=None):
                     "AND m.text!=?", (before, hook.BROKEN, brief or ""), "DESC", 1)
     # What was written during an answer and handed over only after it belongs to the next turn. That answer is not about it.
     # Typed into a running turn it counts as arrived at the end of that turn, so there the time says nothing.
-    rows = log.rows("m.role='owner' AND (m.id>? OR m.delivered>? AND NOT coalesce(m.steered,0)) AND m.delivered IS NOT NULL AND m.at<?",
+    rows = log.rows("m.role='owner' AND coalesce(m.author,'')!='hub' AND (m.id>? OR m.delivered>? AND NOT coalesce(m.steered,0)) AND m.delivered IS NOT NULL AND m.at<?",
                     (last[0]["id"], last[0]["at"], before) if last else (0, 0, before), "ASC", 5)
     return "\n\n".join(quoted(words(row), WORDS) for row in rows)
 
@@ -138,7 +139,7 @@ working copy and name it in your return brief.
 
 # The last messages of the owner
 
-{messages(log, "m.role='owner'", (), LAST, WORDS)}
+{messages(log, "m.role='owner' AND m.stopped IS NULL AND coalesce(m.author,'')!='hub'", (), LAST, WORDS)}
 
 # The workspace brief
 
@@ -154,15 +155,15 @@ def returning(store, target, row):
                             (target, row["id"])).fetchone()
     if not former:
         return "You are on duty in this chat."
-    left = unanswered(log, former["at"])
-    half = f"\n\nYou were stopped before you finished with these messages:\n{left}" if left else ""
-    half += stopped(store, target, former, former["began"] or row["at"])
     if not former["began"]:
+        left = unanswered(log, former["at"])
+        half = (f"\n\nYou were stopped before you finished with these messages:\n{left}" if left else "")+\
+            stopped(store, target, former, row["at"])
         return f"""You are on duty again. At {clock(former['at'])} the owner asked Codex to stand in for you, and it did not start. Nothing was
 changed. Check your own last step, then go on.{half}"""
-    if late := unanswered(log, row["at"], row["brief"]):
-        half = f"\n\nThese messages were taken and not answered. Take care of them first:\n{late}"+\
-            stopped(store, target, former, former["began"])
+    late = unanswered(log, row["at"], row["brief"])
+    half = (f"\n\nThese messages were taken and not answered. Take care of them first:\n{late}" if late else "")+\
+        stopped(store, target, former, former["began"])
     spoken = messages(log, "m.at>=? AND m.at<=?", (former["at"], row["at"]), 40, WORDS)
     if len(spoken) > 4*ANSWERS:
         spoken = "(older messages left out)\n"+spoken[-4*ANSWERS:]
@@ -184,11 +185,16 @@ with the files. Tell the owner in one short message in {LANGUAGE} what you take 
 
 
 def changes(target, former):
-    from .stand_in import git, history, workplace
+    from .stand_in import git, history, intact, workplace
     place = workplace(target, former["id"])
     log = history(place)
-    if log is None or not log[1]:
-        return f"No commits. Its working copy, in case something lies there uncommitted: {place['files']}"
+    if log is None:
+        return "No commits."
+    copy = (f"Its working copy, in case something lies there uncommitted: {place['files']} "
+            "(if you run git there, pass -c core.fsmonitor=false -c core.hooksPath=/dev/null -c diff.external= --no-pager)") if intact(place) \
+        else "Its working copy was left out because its Git metadata was altered or missing."
+    if not log[1]:
+        return f"No commits. {copy}"
     base, log = log
     careful = sorted({*RULES, board(target), *(rule.careful if (rule := closed(target)) else ())})
     touched = [name for name in git("-C", place["repo"], "diff", "--name-only", "--no-renames", "-z", base, place["branch"]).stdout.split("\0")
@@ -199,7 +205,7 @@ history, ignored, private and large files, so never merge the branch and never t
 
 Read changes to the rules, the task board and the project's own hand-over and ledger tools line by line before you apply them
 ({', '.join(careful)}). It changed {'these of them: '+', '.join(touched) if touched else 'none of them'}.
-Its working copy, in case something lies there uncommitted: {place['files']}
+{copy}
 To try whether all of it fits, from the project folder, and then the same without --check:
 git -C {place['repo']} diff --binary {base} {place['branch']} | git apply --check
 To look at it first:

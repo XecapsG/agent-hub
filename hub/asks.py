@@ -45,9 +45,16 @@ HELD = f"decided IS NOT NULL AND message IS NULL AND decider!='{CHAT}'"
 
 
 def workspace(seat):
-    """Also for a closed project, whose answered questions stay in the list."""
+    """Also for a closed project or bridged session, whose answered questions stay in the list."""
     target = TARGETS.get(seat)
-    return target and target.parent or seat
+    if target:
+        return target.parent or seat
+    if TARGETS.store is not None:
+        with TARGETS.store.db() as db:
+            row = db.execute("SELECT parent FROM bridges WHERE id=?", (seat,)).fetchone()
+        if row:
+            return row["parent"]
+    return seat
 
 
 def written(value):
@@ -56,18 +63,23 @@ def written(value):
 
 
 def line(value, limit, name, required=False, breaks=False):
-    value = string(value, 20000).strip()
+    value = string(value, 20000)
+    if breaks:
+        value = value.replace("\r\n", "\n").replace("\r", "\n")
+    value = value.strip()
     require(value or not required, f"Please write {name}.")
-    require(len(value) <= limit and all(c.isprintable() or breaks and c == "\n" for c in value),
+    require(len(value) <= limit and (breaks or "\n" not in value and "\r" not in value),
             f"{name[0].upper()+name[1:]}: at most {limit} characters"+("." if breaks else ", in one line."))
+    require(all(c.isprintable() or breaks and c in "\n\t" for c in value))
     return value
 
 
 def typed(value, name, required=False):
     """What the owner wrote on the page, which shows these sentences in its own language."""
-    value = string(value, 20000).strip()
+    value = string(value, 20000).replace("\r\n", "\n").replace("\r", "\n").strip()
     require(value or not required, f"Please write {name}.")
-    require(len(value) <= WORDS and all(c.isprintable() or c == "\n" for c in value), f"{name}: at most {WORDS} characters.")
+    require(len(value) <= WORDS, f"{name}: at most {WORDS} characters.")
+    require(all(c.isprintable() or c in "\n\t" for c in value))
     return value
 
 
@@ -161,10 +173,14 @@ def chosen(row):
 
 def reached(row):
     """Where an answer is: held here, in the chat's queue, or handed to the session. Or it came from the chat."""
+    if row["stopped"] is not None:
+        return "stopped"
     return "chat" if row["decider"] == CHAT else "held" if row["message"] is None else "queued" if row["delivered"] is None else "delivered"
 
 
-ANSWERED = """SELECT a.*,coalesce(m.delivered,m.handed) AS delivered FROM asks a LEFT JOIN seat_messages m ON m.id=a.message
+ANSWERED = """SELECT a.*,CASE WHEN m.delivered IS NULL THEN m.stopped END AS stopped,
+                     CASE WHEN m.stopped IS NULL THEN coalesce(m.delivered,m.handed) ELSE m.delivered END AS delivered
+              FROM asks a LEFT JOIN seat_messages m ON m.id=a.message
               WHERE a.decided IS NOT NULL {} ORDER BY a.decided DESC,a.id DESC LIMIT ?"""
 
 
@@ -192,19 +208,22 @@ def asides(db):
     return {row["entry"] for row in db.execute("SELECT entry FROM ask_later")}, notes
 
 
-def naming(db, space):
+def naming(db, space=None, later=None):
     """For each task of a workspace the question that names it: an open one first, then one that was put off, then the last answer."""
-    later, chats = {r["entry"] for r in db.execute("SELECT entry FROM ask_later")}, {t.id for t in shown()}
-    found, order = {}, ("open", "later", "answered")
+    if later is None:
+        later = {r["entry"] for r in db.execute("SELECT entry FROM ask_later")}
+    chats, found, order = {t.id for t in shown()}, {}, ("open", "later", "answered")
     for row in db.execute("SELECT id,seat,question,tasks,decided FROM asks WHERE board IS NULL AND withdrawn IS NULL AND tasks!='[]' "
                           "ORDER BY waits='',decided DESC,id"):
-        if workspace(row["seat"]) != space or row["decided"] is None and row["seat"] not in chats:
+        place = workspace(row["seat"])
+        if (space is not None and place != space) or (row["decided"] is None and row["seat"] not in chats):
             continue
         state = "answered" if row["decided"] else "later" if str(row["id"]) in later else "open"
+        target = found if space is not None else found.setdefault(place, {})
         for task in json.loads(row["tasks"]):
-            old = found.get(task["id"])
+            old = target.get(task["id"])
             if not old or (order.index(state), -(row["decided"] or 0)) < (order.index(old["state"]), -(old["decided"] or 0)):
-                found[task["id"]] = {"state": state, "id": row["id"], "question": row["question"], "decided": row["decided"]}
+                target[task["id"]] = {"state": state, "id": row["id"], "seat": row["seat"], "question": row["question"], "decided": row["decided"]}
     return found
 
 
@@ -234,7 +253,8 @@ def boards(store, cfg, now):
         if space == "host":
             continue
         try:
-            found.update((item["key"], dict(item)) for item in pending(store, cfg, space) if item["changed"] <= now+30)
+            # A clock jump hides future cards but does not clear their answers or reminders.
+            found.update((item["key"], dict(item)) for item in pending(store, cfg, space))
             read.append(space)
         except (Problem, OSError):
             unread.append(space)
@@ -247,7 +267,7 @@ def boards(store, cfg, now):
         with store.db(True) as db:
             db.executemany("UPDATE asks SET cleared=? WHERE board=? AND cleared IS NULL", [(now, key) for key in gone])
             db.executemany("DELETE FROM ask_later WHERE entry=?", [(key,) for key in gone])
-    return sorted((item for key, item in found.items() if key not in handled), key=lambda i: -(i["asked"] or i["changed"])), unread
+    return sorted((item for key, item in found.items() if key not in handled and item["changed"] <= now+30), key=lambda i: -(i["asked"] or i["changed"])), unread
 
 
 def waits(store, cfg):
@@ -300,7 +320,7 @@ def decide(store, cfg, actor, body):
     if set(body) == {"entry", "later"}:
         return put_off(store, cfg, body["entry"], body["later"])
     if set(body)-{"said"} == {"entry", "question"}:
-        return ask_back(store, cfg, actor, body["entry"], body["question"], original(body))
+        return ask_back(store, cfg, actor, body["entry"], body["question"], original(body), now)
     require(set(body) == {"answers"})
     items, saved, refused = answers(body["answers"]), [], []
     found = {item["key"]: item for item in boards(store, cfg, now)[0]} if any("key" in item for item in items) else {}
@@ -364,16 +384,19 @@ def put_off(store, cfg, name, later):
     return {"later": later}
 
 
-def ask_back(store, cfg, actor, name, text, said=""):
+def ask_back(store, cfg, actor, name, text, said="", now=None):
     """Ask first. The entry stays open and moves up again. release() sends the text."""
-    text = typed(text, "your question", True)
+    text, now = typed(text, "your question", True), time.time() if now is None else now
     found = on_board(store, cfg, name)
     with store.db(True) as db:
         seat, about = found or asked(db, name)
         if db.execute("SELECT 1 FROM ask_notes WHERE entry=? AND owner=1 AND text=? AND message IS NULL", (str(name), text)).fetchone():
             raise Problem(409, "This is already being sent.")
-        db.execute("INSERT INTO ask_notes(entry,seat,owner,about,text,at,actor,said) VALUES(?,?,1,?,?,?,?,?)",
-                   (str(name), seat, about, text, time.time(), actor, said))
+        # A lost reply can be retried just after release. A new note or an explanation ends the retry window.
+        last = db.execute("SELECT owner,text,said,actor,at FROM ask_notes WHERE entry=? ORDER BY id DESC LIMIT 1", (str(name),)).fetchone()
+        if not (last and last["owner"] and last["actor"] == actor and last["text"] == text and last["said"] == said and -HOLD <= now-last["at"] < 120):
+            db.execute("INSERT INTO ask_notes(entry,seat,owner,about,text,at,actor,said) VALUES(?,?,1,?,?,?,?,?)",
+                       (str(name), seat, about, text, now, actor, said))
         db.execute("DELETE FROM ask_later WHERE entry=?", (str(name),))
     return {"asked": name}
 

@@ -8,9 +8,16 @@ import sqlite3
 import sys
 
 
+USAGE = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+
+
 def reading(text):
-    used = (json.loads(text).get("context_window") or {}).get("total_input_tokens")
-    return used if type(used) is int and used > 0 else None
+    window = json.loads(text).get("context_window")
+    usage = window.get("current_usage") if isinstance(window, dict) else None
+    if not isinstance(usage, dict):
+        return None
+    used = sum(v for k in USAGE if type(v := usage.get(k)) is int and v > 0)
+    return used or None
 
 
 def limits(text):

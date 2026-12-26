@@ -14,10 +14,8 @@ const date=at=>formats.date.format(at*1000);
 const short=Object.fromEntries(targets.filter(t=>t.short).map(t=>[t.id,t.short]));
 const total=counts=>Object.values(counts).reduce((a,b)=>a+b,0);
 function day(at){
-  const start=new Date();
-  start.setHours(0,0,0,0);
-  const past=Math.ceil((start/1000-at)/86400);
-  return past<=0?tr`Today`:past===1?tr`Yesterday`:date(at);
+  const d=new Date(at*1000).toDateString(),now=new Date(),y=new Date(now.getFullYear(),now.getMonth(),now.getDate()-1,12);
+  return d===now.toDateString()?tr`Today`:d===y.toDateString()?tr`Yesterday`:date(at);
 }
 const go=(path,html,cls="soft")=>`<button type="button" class="${cls}" data-go="${esc(path)}">${html}</button>`;
 // The host has plan pages instead of a board, and a named piece of work has no page at all.
@@ -72,7 +70,7 @@ function morningBody(box,report,seek){
   box.innerHTML=html+(list?"</ul>":"")+"</section>";
   for(const spot of box.querySelectorAll("[data-words]")){
     const r=report.morning.rows[spot.dataset.words];
-    whenShown(spot,r.words,r.space,text=>richText(spot,text,[],()=>{},false),{item:"report/"+report.id});
+    whenShown(spot,r.words,r.seat||r.space,text=>richText(spot,text,[],()=>{},false),{item:"report/"+report.id});
   }
 }
 
@@ -169,22 +167,26 @@ function reports(body,page,{projects,name,toast,count,space,issues}){
   const timers=new Map();
   let marks=Promise.resolve();
   const watch=new IntersectionObserver(entries=>{
-    for(const {target,isIntersecting} of entries){
+    for(const {target,isIntersecting,intersectionRatio} of entries){
       clearTimeout(timers.get(target));
-      if(isIntersecting)timers.set(target,setTimeout(()=>read(target),1000));
+      if(isIntersecting&&intersectionRatio>=.9)timers.set(target,setTimeout(()=>read(target),1000));
     }
   },{threshold:.9});
   async function read(title){
     if(!title.isConnected)return;
     if(document.hidden){timers.set(title,setTimeout(()=>read(title),1000));return;}
-    watch.unobserve(title);
     const item=items.find(i=>i.id===Number(title.closest("[data-report]").dataset.report));
-    if(item.read)return;
-    item.read=true;
+    if(item.read)return watch.unobserve(title);  // Redrawn while the mark was on its way.
+    if(item.marking)return;
+    item.marking=true;
     // One after the other, so that the last answer has the last number.
     marks=marks.then(async()=>{
-      try{count((await api("reports/"+item.id,"POST",{seen:true})).unread);}
-      catch{item.read=false;}
+      try{
+        count((await api("reports/"+item.id,"POST",{seen:true})).unread);
+        item.read=true;
+        watch.unobserve(title);
+      }catch{/* Leave the title under watch for the next visit. */}
+      finally{item.marking=false;}
     });
   }
   // The body stays as it was written, so that a picture of the screen can go to others. The morning report is for the owner alone.

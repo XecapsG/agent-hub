@@ -77,21 +77,30 @@ memory() {
   done
   new=$(mktemp -d "$shm/.heavy.XXXXXX" 2>/dev/null) || return 0
   # Others see it only once it is held.
-  exec {lock}<"$new"
-  flock "$lock"
+  exec {lock}<"$new" || { rmdir -- "$new"; return 0; }
   folder=$shm/heavy.${new##*.}
-  mv "$new" "$folder"
-  # It must not be a child of the job, nor hold its slot, its lock or its output.
+  # Never move into an existing directory. A skipped move can also return success.
+  if ! flock "$lock" || ! mv -nT -- "$new" "$folder" || [ -d "$new" ]; then
+    exec {lock}<&-
+    rmdir -- "$new"
+    return 0
+  fi
+  [ "$(stat -c %s "$dir/jobs" 2>/dev/null || echo 0)" -lt 2000000 ] || mv "$dir/jobs" "$dir/jobs.old" 2>/dev/null
+  # It must not be a child of the job, nor hold its slot, its lock or its output. Open jobs and the folder now so the
+  # helper never touches $dir by path after the job ends, and removes the folder last.
   (
-    exec {lock}<&- {fd}>&-
+    exec {lock}<&- {fd}>&- 8>>"$dir/jobs" 9<"$folder"
     setsid bash -c '
-      mark=$( { git --no-optional-locks rev-parse HEAD; git --no-optional-locks diff HEAD; printf "%s\0" "$PWD" "${@:5}"; } 2>/dev/null | sha256sum)
-      exec 9<"$1" && flock 9
-      rm -rf -- "$1"
+      # Reading the revision alone avoids work tree filters and diff drivers.
+      mark=$( { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none \
+        git --no-optional-locks --no-pager -c core.fsmonitor=false -c core.hooksPath=/dev/null rev-parse HEAD
+        printf "%s\0" "$PWD" "${@:4}"; } 2>/dev/null | sha256sum)
+      flock 9 || exit 1
       end=${EPOCHREALTIME//[!0-9]/}
-      [ "$(stat -c %s "$2/jobs" 2>/dev/null || echo 0)" -lt 2000000 ] || mv "$2/jobs" "$2/jobs.old"
-      echo "$(($4 / 1000000)) $((($4 - $3) / 1000)) $(((end - $4) / 1000)) ${mark:0:16} $PWD" >>"$2/jobs"
-    ' heavy "$folder" "$dir" "$came" "$REPLY" "$@" </dev/null >/dev/null 2>&1 &
+      echo "$(($3 / 1000000)) $((($3 - $2) / 1000)) $(((end - $3) / 1000)) ${mark:0:16} $PWD" >&8
+      exec 9<&-
+      rm -rf -- "$1"
+    ' heavy "$folder" "$came" "$REPLY" "$@" </dev/null >/dev/null 2>&1 &
   )
   [ "${HEAVY_TMP:-}" != disk ] && [ -z "${TMPDIR:-}" ] || return 0
   # With little room left the disk is the better place. Both numbers in GB.

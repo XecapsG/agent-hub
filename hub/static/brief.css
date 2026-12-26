@@ -24,7 +24,10 @@
 .bf-page .bf-cols details+details {border-top:1px solid var(--line)}
 .bf-page .bf-cols summary {display:flex;align-items:center;gap:12px;padding:10px 2px;cursor:pointer;min-height:46px}
 .bf-cols summary b {flex:none;font-weight:600;font-size:var(--t-4);color:var(--ink);white-space:nowrap}
-.bf-cols summary span {min-width:0;margin-left:auto;color:var(--soft);font-size:var(--t-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bf-cols summary>span {min-width:0;margin-left:auto;color:var(--soft);font-size:var(--t-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bf-cols summary>span:has(>.bf-cut) {display:flex;align-items:center;gap:5px}
+.bf-cols .bf-cut {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bf-cols .bf-at {flex:none;white-space:nowrap}
 .bf-cols details>div {padding:0 2px 14px 21px}
 .bf-page :is(ul,ol) {margin:0 0 8px;padding-left:1.3em}
 .bf-page li {margin:6px 0;font-size:var(--t-4);line-height:1.7;overflow-wrap:anywhere}
@@ -43,6 +46,8 @@
 #brief .soft+.soft {margin:0}
 
 @media(max-width:730px) {
+  .bf-page .full {display:none}
+  .bf-page .short {display:inline}
   .bf-page .panel {padding:12px 14px}
   .bf-top .bf-lines>div {grid-template-columns:minmax(0,1fr)}
 }

@@ -12,11 +12,11 @@ import json
 import re
 import time
 
-from . import machine, overview, plugins, usage
+from . import machine, overview, plugins, shifts, usage
 from .deliveries import fingerprint
 from .names import SETTINGS
 from .store import dump, require
-from .targets import HUB, TARGETS, workspace, workspaces
+from .targets import HUB, TARGETS, shown, workspace, workspaces
 
 PARTS = {"done": "Finished and checked", "tried": "Tried, and what came out", "stuck": "Stuck or late, and why", "today": "Today", "waits": "Waits for you"}
 NEWS, OWED, QUOTA = "Reports of the last day", "Results you were promised and do not have yet", "Quota"
@@ -29,7 +29,14 @@ AROUND = {"news": [("report", r"(?P<words>.*) \(report (?P<number>\d+)\)")], "wa
                     ("left", r"(?P<name>.+?) (?P<left>[\d.]+) % left(?:, renews (?P<when>\w+ \d+, [\d:]+))?(?P<old> \(old reading\))?"),
                     ("money", r"(?P<name>\w+) (?P<left>\S.*) left")]}
 LINE, MANY = 240, 8
-BEFORE, LATE, DAY = 1800, 6*3600, 86400
+BEFORE, LATE = 1800, 6*3600
+
+
+def on(day, back=0):
+    """The time of the report on `day` (or `back` days earlier) in the owner's zone, and the name of that day."""
+    at = datetime.strptime(SETTINGS["morning"]["at"], "%H:%M")
+    due = (datetime.fromisoformat(day)-timedelta(days=back)).replace(hour=at.hour, minute=at.minute, tzinfo=machine.zone(SETTINGS["morning"].get("zone")))
+    return due.timestamp(), due.date().isoformat()
 
 
 def local(at):
@@ -39,10 +46,7 @@ def local(at):
 
 def hour(now, back=0):
     """The time of the report on the day of `now` in the owner's zone, and the name of that day."""
-    here = local(now)
-    at = datetime.strptime(SETTINGS["morning"]["at"], "%H:%M")
-    due = here.replace(hour=at.hour, minute=at.minute, second=0, microsecond=0)-timedelta(days=back)
-    return due.timestamp(), due.date().isoformat()
+    return on(local(now).date().isoformat(), back)
 
 
 def coming(now):
@@ -100,11 +104,19 @@ def owed(store, space=None):
                                            "WHERE closed IS NULL AND (? IS NULL OR space=?) ORDER BY id", (space, space))]
 
 
-def told(store, since):
-    """Titles of the reports since then, by project."""
+def span(store, day, now):
+    """From yesterday's published report (or scheduled hour) to today's published report (or `now`)."""
+    since, before = on(day, 1)
     with store.db() as db:
-        rows = db.execute("SELECT id,space,title FROM reports WHERE at>? AND id NOT IN (SELECT report FROM morning_days WHERE report IS NOT NULL) "
-                          "ORDER BY id", (since,)).fetchall()
+        rows = {r["day"]: r["at"] for r in db.execute("SELECT m.day,r.at FROM morning_days m JOIN reports r ON r.id=m.report WHERE m.day IN (?,?)", (before, day))}
+    return rows.get(before, since), rows.get(day, now)
+
+
+def told(store, since, until=None):
+    """Titles of the reports in that span, by project."""
+    with store.db() as db:
+        rows = db.execute("SELECT id,space,title FROM reports WHERE at>? AND (? IS NULL OR at<=?) AND id NOT IN (SELECT report FROM morning_days WHERE report IS NOT NULL) "
+                          "ORDER BY id", (since, until, until)).fetchall()
     found = {}
     for row in rows:
         found.setdefault(row["space"], []).append(f"{row['title']} (report {row['id']})")
@@ -114,11 +126,13 @@ def told(store, since):
 def asked(store):
     """The questions that wait for the owner, by project."""
     from .asks import WAITING, workspace as home
+    chats = {t.id for t in shown()}
     with store.db() as db:
         rows = db.execute(f"SELECT id,seat,question FROM asks WHERE board IS NULL AND {WAITING} ORDER BY id").fetchall()
     found = {}
     for row in rows:
-        found.setdefault(home(row["seat"]), []).append(f"#{row['id']} {' '.join(row['question'].split())}")
+        if row["seat"] in chats:
+            found.setdefault(home(row["seat"]), []).append(f"#{row['id']} {' '.join(row['question'].split())}")
     return found
 
 
@@ -155,7 +169,7 @@ def text(store, day, now, seen):
     spaces, left = seen
     with store.db() as db:
         own = {r["space"]: json.loads(r["lines"]) for r in db.execute("SELECT space,lines FROM mornings WHERE day=?", (day,))}
-    news, open_ = told(store, now-DAY), asked(store)
+    news, open_ = told(store, *span(store, day, now)), asked(store)
     parts, silent = [], []
     for row in spaces:
         space, name = row["space"], TARGETS[row["space"]].title
@@ -179,9 +193,11 @@ def text(store, day, now, seen):
     return "\n".join(["\n".join(head).strip(), "", *("\n\n".join(parts).split("\n")), *(["", "Nothing new: "+", ".join(silent)+"."] if silent else [])]).strip()
 
 
-def rows(report):
+def rows(report, db=None):
     """A finished report line by line, so that the page says what this program wrote in its own language, and has the words of each AI
-    translated only by those who may read that project (`space`). What it does not know is shown as it is."""
+    translated only by those who may read that project (`space`). With `db` a question also names the chat that asked (`seat`): it may have a rule of its own.
+    What it does not know is shown as it is."""
+    from .asks import workspace as home
     homes = {t.title: t.id for t in TARGETS.values() if t.kind == "controller"}
     space, part, found = None, "", []
     for line in filter(None, report.splitlines()):
@@ -201,6 +217,13 @@ def rows(report):
             words = line.removeprefix("- ")
             kind, m = next(((kind, m) for kind, form in AROUND.get(part, ()) if (m := re.fullmatch(form, words))), ("line", None))
             row = {"kind": kind, **({k: v for k, v in m.groupdict().items() if v} if m else {"words": words})}
+            if db is not None and kind == "ask":
+                # A controller's own line may also start with a task number. Only asked() names another chat.
+                ask = db.execute("SELECT seat,question FROM asks WHERE id=?", (row["number"],)).fetchone()
+                if ask and home(ask["seat"]) == space and " ".join(ask["question"].split()) == row.get("words"):
+                    row["seat"] = ask["seat"]
+                else:
+                    row = {"kind": "line", "words": words}
             found.append({**row, "space": homes.get(row["name"]) if kind == "owed" else space})
     return found
 
@@ -235,13 +258,14 @@ def step(store, cfg, now=None):
     with store.db() as db:
         row = db.execute("SELECT asked,report FROM morning_days WHERE day=?", (day,)).fetchone()
     if now < due and not row:
-        news = told(store, now-DAY)
+        news = told(store, *span(store, day, now))
         spaces = [r["space"] for r in overview.summary(store, cfg, now)["spaces"] if r["space"] in workspaces() and moved(r, news) and seat.alive(r["space"])]
         words = [(s, request(store, s, due, now)) for s in spaces]
         with store.db(True) as db:
             db.execute("INSERT INTO morning_days(day,asked) VALUES(?,?)", (day, now))
             for space, said in words:
-                db.execute("INSERT INTO seat_messages(seat,role,text,at,final,author) VALUES(?,'owner',?,?,1,'hub')", (space, said, now))
+                if shifts.current(db, space)["holder"] == "claude":
+                    db.execute("INSERT INTO seat_messages(seat,role,text,at,final,author) VALUES(?,'owner',?,?,1,'hub')", (space, said, now))
     elif now >= due and not (row and row["report"]):
         date = datetime.fromisoformat(day)
         seen, title = facts(store, cfg, now), f"Morning report, {date:%B} {date.day}"
@@ -256,7 +280,7 @@ def run(store, cfg, actor, args):
     given = {part: getattr(args, part) for part in PARTS if getattr(args, part)}
     require(bool(given)+bool(args.owe)+(args.paid is not None)+args.show == 1, "Give one of these: your lines, --owe, --paid or --show.")
     require(args.paid is not None or args.show or args.space, "Name the workspace.")
-    require(bool(SETTINGS["morning"]) or not given, "config/hub.json has no `morning`, so there is no morning report.")
+    require(bool(SETTINGS["morning"]) or not (given or args.show), "config/hub.json has no `morning`, so there is no morning report.")
     if args.show:
         now = time.time()
         return {"day": coming(now), "text": text(store, coming(now), now, facts(store, cfg, now)), "owed": owed(store)}

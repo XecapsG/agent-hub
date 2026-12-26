@@ -77,7 +77,7 @@ def save(store, actor, payload, key=None):
     if profile is not None:
         profile=validate_profile(profile)
     require(set(payload) == set(FIELDS) | ({"version"} if key else set()))
-    values=[string(payload[f],limit,True).strip() for f,limit in zip(FIELDS,(40,140,12,6000,300,500))]
+    values=[string(payload[f],limit,True).strip() for f,limit in zip(FIELDS,(40,140,20,6000,300,500))]
     require(values[2] in ("Confirmed","On trial","To be confirmed","Exception","Archived"))
     with store.db(True) as db:
         if key:

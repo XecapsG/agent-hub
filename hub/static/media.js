@@ -232,6 +232,7 @@ export async function preview(file,request){
 }
 
 const MAX=3*1024*1024;
+let webp=true;
 function read(blob,original){
   return new Promise((resolve,reject)=>{
     const reader=new FileReader();
@@ -260,8 +261,16 @@ async function prepare(file,room,original,edge){
       const ctx=canvas.getContext("2d");
       ctx.imageSmoothingQuality="high";
       ctx.drawImage(image,0,0,canvas.width,canvas.height);
-      const format=n===0 && file.type==="image/png"?"image/png":"image/webp";
-      const blob=await new Promise(resolve=>canvas.toBlob(resolve,format,n===0 ? .92 : .84));
+      const format=n===0 && file.type==="image/png"?"image/png":webp?"image/webp":"image/jpeg",quality=n===0 ? .92 : .84;
+      const white=()=>{ctx.globalCompositeOperation="destination-over";ctx.fillStyle="#fff";ctx.fillRect(0,0,canvas.width,canvas.height);};
+      if(format==="image/jpeg")white();
+      let blob=await new Promise(resolve=>canvas.toBlob(resolve,format,quality));
+      if(format==="image/webp" && blob?.type!=="image/webp"){
+        // WebKit on iOS ignores quality and returns lossless PNG for image/webp.
+        webp=false;
+        white();
+        blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/jpeg",quality));
+      }
       if(blob && blob.size<=room){
         return {...await read(blob,false),width:canvas.width,height:canvas.height};
       }
@@ -453,17 +462,20 @@ export function picker(form,zone,hint,controls,transfer,whom=tr`Controller`){
     },
     choose:()=>{if(!choose.disabled)input.click();},
     loading:()=>loading||!others.ready(),undecided,
-    has:()=>!!(items.length||awaited.length||later.length||gone.length)||others.has(),
+    has:()=>!!(items.length||coming.length||awaited.length||later.length||gone.length)||others.has(),
     // Before sending: what is still being read or added, and whether everything in the tray can go out.
     pending:()=>unready()||!!later.length,
+    // A reference to an earlier picture must never turn into a new upload on reload.
+    canReload:()=>!unready()&&items.every(i=>i.choice==="send"),
     whole:()=>!unready()&&!later.length&&!gone.length&&others.ready(),
     // Resolves when nothing is on its way any more, with the reason why a file was left out, if any was.
     async settled(){refused="";await new Promise(done=>{waiters.push(done);settle();});return refused;},
     files:()=>others.ids(),
+    reupload:others.reupload,
     values:()=>items.filter(i=>i.choice==="send").map(i=>i.value),
     references:()=>items.filter(i=>i.choice==="reference").map(i=>
       tr`See ${i.prior} in this chat (${i.width}×${i.height}). If you cannot see it, please ask me to send it again.`),
-    forget(){receipts.clear();},
+    forget(){receipts.clear();others.stop();},
     // For the draft: every file that is not sent yet, and how the pictures are to be made.
     list:()=>[...new Set([...items.map(i=>i.file),...others.list(),...coming,...awaited,...later,...gone])],
     look:()=>({raw:original.checked,edge:Number(scale.value)}),

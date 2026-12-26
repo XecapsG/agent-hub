@@ -19,7 +19,8 @@ jobs:
       fail-fast: false
       matrix:
         python: ["3.12"]
-        tests: [machine, demo, services, login, fresh, export, chinese, lanes media speech, dashboard glass quota repos rules sync heavy wallpapers, files mcp]
+        tests: [machine, demo, services, login, fresh, export, chinese, lanes media speech, dashboard glass quota repos rules sync heavy wallpapers, files mcp,
+                accounts_setup, chat_seats, desk_hooks, reports, page_views, projects_check, linux_seats]
         include:
           # The newest one, which somebody who installs Python today gets.
           - python: "3.14"

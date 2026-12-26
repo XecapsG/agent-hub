@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from controller import door
+from controller import door, lanes
 from controller.gateway import OwnerHandler
 from hub import devices, machine, qr, server
 from hub.store import Problem, Store
@@ -53,8 +53,9 @@ class Base(unittest.TestCase):
             data = json.dumps(body).encode()
             fields |= {**JSON, "Origin": self.origin, "Sec-Fetch-Site": "same-origin", "Content-Length": len(data)}
         fields |= dict(change)
-        link = ground.connect(self.web)
+        link = ground.connect(self.web, lanes.BEAT+5)
         self.addCleanup(link.close)
+
         lines = [f"{method} {path} HTTP/1.1", *(f"{k}: {v}" for k, values in fields.items() if values is not None for v in (values if isinstance(values, list) else [values]))]
         link.sendall("\r\n".join(lines).encode()+b"\r\n\r\n"+(b"" if hold else data))
         return (link, data) if hold else link
@@ -105,6 +106,31 @@ class DoorTests(Base):
         for path in ("/api/look", "/controller/status", "/controller/lane", "/controller/send", "/controller/upload", "/login/devices", "/login/known"):
             self.assertEqual(self.ask("POST", path, {}).code, 401, path)
         self.assertNotIn(b"%BRAND%", self.ask("GET", "/login").data)
+
+    def test_sign_in_hides_settings_with_language_plugin_enabled(self):
+        self.enterContext(patch.dict(server.SETTINGS, {"page": "zh", "prompts": "en", "shown": "zh", "as_is": ["secret-project", "client-alpha"]}))
+        key = self.sign_in()
+        self.assertEqual(self.ask("POST", "/controller/plugins", {"id": "language", "parts": {"prompts": True, "shown": True}}, key).code, 200)
+        login = self.ask("GET", "/login")
+        self.assertEqual(login.code, 200)
+        self.assertIn(b'data-hub="'+server.SLUG.encode()+b'"', login.data)
+        self.assertNotRegex(login.data, b"data-(language|prompts|shown|as-is)=")
+        for secret in (b"secret-project", b"client-alpha", b"%BRAND%", b"%SLUG%"):
+            self.assertNotIn(secret, login.data)
+        ultra = self.ask("GET", "/ultra", key=key).data
+        for expected in (b'data-language="zh"', b'data-prompts="en"', b'data-shown="zh"', b'data-as-is="secret-project client-alpha"'):
+            self.assertIn(expected, ultra)
+
+    def test_the_sign_in_page_reveals_no_project_ids_or_language_settings(self):
+        self.enterContext(patch.dict(server.SETTINGS, {"page": "zh", "prompts": "en", "shown": "zh", "as_is": ["private-lab"]}))
+        login = self.ask("GET", "/login").data
+        self.assertIn(b'data-hub="', login)
+        self.assertNotIn(b"private-lab", login)
+        self.assertNotRegex(login, b"data-(language|prompts|shown|as-is)=")
+        key = self.sign_in()
+        ultra = self.ask("GET", "/ultra", key=key).data
+        for attr in (b'data-language="zh"', b'data-prompts="en"', b'data-shown="zh"', b'data-as-is="private-lab"'):
+            self.assertIn(attr, ultra)
 
     def test_a_code_lets_one_browser_in_and_it_stays_in(self):
         code = devices.make_code(self.store)
@@ -263,8 +289,11 @@ class DoorTests(Base):
 class DeviceTests(Base):
     def test_a_removed_device_is_out_at_once_with_its_streams(self):
         first, second = self.sign_in(User_Agent="Firefox/140 Linux"), self.sign_in(User_Agent="iPhone Safari/605")
-        lane = {name: self.link("POST", "/controller/lane", {"lane": name*32}, key).makefile("rb") for name, key in (("a", first), ("b", second))}
+        sockets = {name: self.link("POST", "/controller/lane", {"lane": name*32}, key) for name, key in (("a", first), ("b", second))}
+        self.assertGreater(sockets["a"].gettimeout(), lanes.BEAT)
+        lane = {name: sock.makefile("rb") for name, sock in sockets.items()}
         for file in lane.values():
+            self.addCleanup(file.close)
             while file.readline().strip() != b"{}":
                 pass
         ask = lambda **body: self.ask("POST", "/login/devices", body, first)
@@ -273,7 +302,7 @@ class DeviceTests(Base):
         number = next(r["id"] for r in rows if not r["here"])
         left = json.loads(ask(op="remove", id=number).data)["devices"]
         self.assertEqual([r["name"] for r in left], ["Firefox · Linux"])
-        self.assertEqual(lane["b"].read(), b"")  # Ends now, not at the next sign of life after five seconds.
+        self.assertEqual(lane["b"].read(1), b"")  # Ends now, not at the next sign of life after five seconds.
         self.assertEqual((self.ask("GET", "/api/look", key=second).code, self.ask("GET", "/api/look", key=first).code), (401, 200))
         self.assertEqual(lane["a"].readline(), b"\n")
         # Removing it a second time, from another tab, changes nothing.
@@ -281,7 +310,7 @@ class DeviceTests(Base):
         # In the terminal there is no connection to cut. The thread of the server does it.
         devices.remove(self.store)
         self.door.cut()
-        self.assertEqual(lane["a"].read(), b"")
+        self.assertEqual(lane["a"].read(1), b"")
 
     def test_the_way_out_and_names(self):
         first, second = self.sign_in(), self.sign_in()
@@ -395,8 +424,9 @@ class DeviceTests(Base):
         with patch.object(door, "STRANGERS", 5), patch.object(self.web.RequestHandlerClass, "timeout", 4 if machine.WINDOWS else 60):
             crowd = []
             for _ in range(20):
-                link = ground.connect(self.web)
+                link = ground.connect(self.web, 30)
                 self.addCleanup(link.close)
+
                 link.sendall(b"GET /login HTTP/1.1\r\nX: ")
                 crowd.append(link)
             self.assertEqual([link.recv(1) for link in crowd[:15]], [b""]*15)  # The oldest had to go.
@@ -525,6 +555,15 @@ console.log(JSON.stringify(process.argv[4]?{before,after:heading.textContent,tit
 
 
 class PageTests(unittest.TestCase):
+    def test_only_signed_in_html_gets_language_and_project_settings(self):
+        with patch.dict(server.SETTINGS, {"page": "zh", "prompts": "en", "shown": "zh", "as_is": ["private-lab"]}):
+            login = server.named((server.STATIC/"login.html").read_bytes(), None)
+            self.assertNotRegex(login, b"data-(language|prompts|shown|as-is)=")
+            self.assertNotIn(b"private-lab", login)
+            page = server.named((server.STATIC/"ultra.html").read_bytes(), False)
+            for field in (b'data-language="zh"', b'data-prompts="en"', b'data-shown="zh"', b'data-as-is="private-lab"'):
+                self.assertIn(field, page)
+
     def opened(self, place, state, *more):
         done = subprocess.run(["node", "--input-type=module", "-e", PAGE, str(server.STATIC/"login.js"), place, state, *more], capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)

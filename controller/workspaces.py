@@ -164,13 +164,22 @@ def systemctl(*args):
     if not machine.SYSTEMD:
         from . import services
         return services.systemctl(*args)
-    return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, timeout=120).returncode
+    return subprocess.run(["systemctl", "--user", *args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, timeout=3 if args == ("show-environment",) else 120).returncode
+
+
+def managed(run=None):
+    """Whether user services work here."""
+    try:
+        return (run or systemctl)("show-environment") == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 @contextmanager
 def alone():
     """One command at a time. The kernel releases the lock with the process."""
-    seat.LOCKS.mkdir(mode=0o711, parents=True, exist_ok=True)
+    seat.LOCKS.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(seat.LOCKS/"projects.lock", os.O_RDWR | os.O_CREAT | machine.OURS, 0o600)
     try:
         try:
@@ -221,7 +230,8 @@ def place(cfg, row):
 
 def own_folder(path):
     info = path.lstat()
-    require(stat.S_ISDIR(info.st_mode) and machine.mine(info), f"{path.name} is not a plain folder of your own (it may be a link). Nothing was changed.")
+    require(stat.S_ISDIR(info.st_mode) and machine.mine(info) and not (machine.WINDOWS and machine.led_away(path)), f"{path.name} is not a plain folder of your own (it may be a link). "
+                                                                                                                    "Nothing was changed.")
 
 
 def put(path, text):
@@ -283,6 +293,12 @@ def prepare(store, cfg, row, say):
         raise Problem(409, f"{at(cfg, row['folder'])}/{collaboration.BOARD} was there already, but its format is unreadable. It was not changed. Please check it first.") from None
     pin = seat.pin(ident)
     pin.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if pin.with_name("quiet").exists() and not seat.alive(ident) and known(ident, path):
+        with store.db() as db:
+            spoke = db.execute("SELECT 1 FROM seat_messages WHERE seat=? AND (delivered IS NOT NULL OR role='agent') LIMIT 1", (ident,)).fetchone()
+        if not spoke:
+            # A quiet start may have left an empty session file with no conversation in it, see Desk.session().
+            pin.write_text(str(uuid.uuid4()))
     first = (BRIEFS/"project.md").read_text().format(
         title=row["title"], folder=path, date=datetime.fromtimestamp(row["at"], timezone.utc).date(),
         start=f"The folder is new and empty except for `{base.name}/`." if all(p == base for p in path.iterdir()) else
@@ -294,7 +310,7 @@ def prepare(store, cfg, row, say):
         say("Wrote the first message to the new controller")
     if not pin.exists():
         put(pin, str(uuid.uuid4()))
-        pin.chmod(0o600)
+        machine.owner_only(pin)
         say("Registered a new session id")
     with store.db() as db:
         saved = db.execute("SELECT at FROM seat_engines WHERE space=?", (ident,)).fetchone()
@@ -326,7 +342,9 @@ def said(store, ident, after=0):
 def start(ident, say, run):
     # A unit that failed before would otherwise refuse to start for a while.
     run("reset-failed", unit(ident))
-    require(run("enable", "--now", unit(ident)) == 0, f"The service {unit(ident)} did not start. The reason: {names.reason(unit(ident))}")
+    require(run("enable", "--now", unit(ident)) == 0,
+            f"The service {unit(ident)} did not start. See why with systemctl --user status." if machine.SYSTEMD else
+            f"The service {unit(ident)} did not start. The reason: {names.reason(unit(ident))}")
     say(f"Started, and set to start with the computer: {unit(ident)}")
 
 
@@ -343,20 +361,46 @@ def furnish(store, cfg, ident):
         row = find(store, ident)
         if row["state"] != "open":
             mark(store, ident, state="opening", note="", opened=row["opened"] or time.time())
-            prepare(store, cfg, row, lambda text: None)
-            waits(ident)
-            mark(store, ident, state="open")
+            try:
+                prepare(store, cfg, row, lambda text: None)
+                waits(ident)
+            except (Problem, OSError, ValueError) as exc:
+                reason = str(exc) if isinstance(exc, Problem) else f"Something went wrong while setting it up: {type(exc).__name__}"
+                mark(store, ident, state="failed", note=reason[:300])
+                raise Problem(409, reason) from None
+            mark(store, ident, state="open", note="")
 
 
-def quietly(ident, say, run, patience=30):
+def active(ident, run):
+    try:
+        return run("is-active", "--quiet", unit(ident)) == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def quietly(ident, say, run, patience=30, settle=1):
     """Start a chat that waits for the owner's first word."""
-    if not seat.alive(ident):
-        waits(ident)
+    if seat.alive(ident):
+        return
+    waits(ident)
+    try:
         start(ident, say, run)
+    except (Problem, OSError, subprocess.SubprocessError):
+        stop(ident, run, service=True)
+        raise
     deadline = time.monotonic()+patience
     while not seat.alive(ident):
-        require(time.monotonic() < deadline, f"The service {unit(ident)} started but did not keep running. The reason: {names.reason(unit(ident))}")
+        if time.monotonic() >= deadline:
+            stop(ident, run, service=True)
+            raise Problem(400, f"The service {unit(ident)} started but did not keep running. systemctl --user status shows why." if machine.SYSTEMD else
+                            f"The service {unit(ident)} started but did not keep running. The reason: {names.reason(unit(ident))}")
         time.sleep(.2)
+    if settle:
+        time.sleep(settle)
+    if not seat.alive(ident) or not active(ident, run):
+        stop(ident, run, service=True)
+        raise Problem(400, f"The service {unit(ident)} started but did not keep running. systemctl --user status shows why." if machine.SYSTEMD else
+                            f"The service {unit(ident)} started but did not keep running. The reason: {names.reason(unit(ident))}")
 
 
 def launch(store, row, path, say, run, patience, poll):
@@ -364,11 +408,20 @@ def launch(store, row, path, say, run, patience, poll):
     if seat.alive(ident) and any(FAILED not in text for text in said(store, ident)):
         say("The controller is running and has answered before, so it was not restarted")
         return
+    note = seat.pin(ident).with_name("quiet")
+    if seat.alive(ident) and note.exists():
+        say("The controller is running and waiting for your first message")
+        return
+    note.unlink(missing_ok=True)
     before = last(store, ident)
     if known(ident, path) and not seat.alive(ident):
         # The session has read its first message in an earlier run. Ask it for a sign of life.
         seat.pin(ident).with_name("again.md").write_text(
             AGAIN.format(language=names.LANGUAGE, date=datetime.now(timezone.utc).date(), words=quoted(row["purpose"]), board=collaboration.BOARD))
+    if not managed(run):
+        if not seat.alive(ident):
+            say(f"No systemd user services here. Start the chat in a terminal: {seat.manual(ident)}")
+        return
     start(ident, say, run)
     deadline = time.monotonic()+patience
     while True:
@@ -391,29 +444,39 @@ def open_project(store, cfg, ident, say=print, run=None, patience=300, poll=2, q
             mark(store, ident, state="opening", note="", opened=row["opened"] or time.time())
         try:
             path = prepare(store, cfg, row, say)
-            launched = True
             if quiet:
-                quietly(ident, say, run)
+                if not seat.alive(ident):
+                    if managed(run):
+                        # quietly rolls back its own start if the service goes down.
+                        quietly(ident, say, run)
+                    else:
+                        waits(ident)
+                        say(f"No systemd user services here. Start the chat in a terminal: {seat.manual(ident)}")
             else:
+                launched = True
                 launch(store, row, path, say, run, patience, poll)
         except (Problem, OSError, ValueError, subprocess.SubprocessError) as exc:
             reason = str(exc) if isinstance(exc, Problem) else f"Something went wrong while setting it up: {type(exc).__name__}"
             if was != "open":
                 # A workspace that never became ready leaves no service behind. Files stay for the next try.
-                if launched:
-                    stop(ident, run)
+                if launched and managed(run) and stop(ident, run, service=True):
                     say(f"Stopped, and no longer starts with the computer: {unit(ident)}")
                 mark(store, ident, state="failed", note=reason[:300])
             raise Problem(409, reason) from None
         if was != "open":
             mark(store, ident, state="open", note="")
-            say(f"“{row['title']}” is ready: its tab and #chat/{ident} work now")
+            if seat.alive(ident):
+                say(f"“{row['title']}” is ready: its tab and #chat/{ident} work now")
+            else:
+                say(f"“{row['title']}” is open. Start its chat with the command above.")
         else:
             say(f"“{row['title']}” was open already")
 
 
-def stop(ident, run, patience=40):
-    """Stop the unit and see that it is gone."""
+def stop(ident, run, patience=40, *, service=False):
+    """Once a unit was found, a second failed probe must not count as stopping it."""
+    if not service and not managed(run):
+        return not seat.alive(ident)
     try:
         code = run("disable", "--now", unit(ident))
     except (OSError, subprocess.SubprocessError):
@@ -432,8 +495,11 @@ def close_project(store, ident, say=print, run=None):
             say("It was closed already. Nothing was changed")
             return
         if row["state"] != "submitted":
-            require(stop(ident, run), f"The service {unit(ident)} did not stop, so the workspace stays as it was. The reason: {names.reason(unit(ident))}")
-            say(f"Stopped, and no longer starts with the computer: {unit(ident)}")
+            if managed(run):
+                require(stop(ident, run, service=True), f"The service {unit(ident)} did not stop, so the workspace stays as it was." + (" See systemctl --user status for the reason." if machine.SYSTEMD else f" The reason: {names.reason(unit(ident))}"))
+                say(f"Stopped, and no longer starts with the computer: {unit(ident)}")
+            else:
+                require(not seat.alive(ident), f"The chat of {row['title']} is still running. Stop its controller.desk process first, then run close again.")
         mark(store, ident, state="closed", note="")
         say(f"“{row['title']}” is hidden from the page. The folder {row['folder']}, the task board and the chat are still there. Run open to go on with it")
 

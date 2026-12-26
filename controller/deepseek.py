@@ -36,7 +36,7 @@ class Stay(request.HTTPRedirectHandler):
         return None
 
 
-def ask(key, address=ASK, patience=10):
+def ask(key, address=ASK, patience=8):
     """What is left: (amount, currency), then {"currency", "total"} for each other one. Refused, or OSError and ValueError when there was no usable answer."""
     call = request.Request(address, headers={"Authorization": "Bearer "+key, "Accept": "application/json"})
     try:
@@ -104,7 +104,7 @@ def look(run=subprocess.run):
     """Ask in a process of its own and return its exit code. This one never holds the key."""
     try:
         return run([*machine.PYTHON, "-m", "controller.deepseek"], cwd=Path(__file__).resolve().parents[1], stdin=subprocess.DEVNULL,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=14, **machine.QUIET).returncode
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, **machine.QUIET).returncode
     except (OSError, subprocess.SubprocessError):
         return SILENT
 

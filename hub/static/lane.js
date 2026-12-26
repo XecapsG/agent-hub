@@ -134,24 +134,31 @@ export async function stream(route,options){
   if(signal?.aborted){lane.leave();throw ended();}
   const number=++lane.count;
   return new Promise((answer,fail)=>{
-    let out;
+    // Other chats can keep the lane alive while this watch never starts or falls silent.
+    const joining=new AbortController();
+    let out,timer;
     const body=new ReadableStream({start(controller){out=controller;}});
     const finish=error=>{
       if(!lane.open.delete(number))return false;
+      clearTimeout(timer);
+      joining.abort();
       signal?.removeEventListener("abort",abort);
       if(error){try{out.error(error);}catch{/* Already closed. */}fail(error);}
       else out.close();
       return true;
     };
     const abort=()=>{if(finish(ended())){if(lane.users>1)lane.drop(number);lane.leave();}};
+    timer=setTimeout(abort,SILENT);
     lane.open.set(number,said=>{
+      clearTimeout(timer);
+      timer=setTimeout(abort,SILENT);
       if(said.lost)finish(new TypeError("connection lost"));
       if(said.status)answer(new Response(body,{status:said.status,headers:{"Content-Type":"application/x-ndjson"}}));
       if(said.data)out.enqueue(text.encode(said.data));
       if(said.end){finish();lane.leave();}
     });
     signal?.addEventListener("abort",abort);
-    fetch(route,{...options,near:undefined,signal:undefined,headers:{...options.headers,"X-Lane":lane.name+"/"+number}}).then(async reply=>{
+    fetch(route,{...options,near:undefined,signal:joining.signal,headers:{...options.headers,"X-Lane":lane.name+"/"+number}}).then(async reply=>{
       if(reply.status===202)return;
       if(reply.status===410)return lane.lost();
       // Refused before it reached the lane.

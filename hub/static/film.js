@@ -47,7 +47,7 @@ export function film(canvas,{watched,shown}){
   }
   function beat(){
     clearTimeout(timer);
-    timer=now?setTimeout(tick,watched()&&!document.hidden?1000/(index.fps||12):500):0;
+    timer=now&&!document.hidden?setTimeout(tick,watched()?1000/(index.fps||12):500):0;
   }
   function tick(){
     if(calm.matches)return sync();
@@ -83,15 +83,16 @@ export function film(canvas,{watched,shown}){
       if(own!==job||clips[state]!==clip)return picture.close();
       Object.assign(clip,{across,cell,picture});
     }catch{
-      if(own!==job)return;
+      if(own!==job||clips[state]!==clip)return;
       // The server may only be busy, so ask once more. Until then the still stands in.
+      delete clips[state];
       failed.add(data.file);
-      setTimeout(()=>{if(own===job){delete clips[state];failed.delete(data.file);bring(state);}},20000);
+      setTimeout(()=>{failed.delete(data.file);if(entry(state)?.file===data.file)bring(state);},20000);
       if(turn===state)turn="";
     }
     sync();
   }
-  document.addEventListener("visibilitychange",()=>{if(!document.hidden&&now)beat();});
+  document.addEventListener("visibilitychange",()=>{if(document.hidden){clearTimeout(timer);timer=0;}else if(now)beat();});
   calm.addEventListener("change",sync);
 
   const player={

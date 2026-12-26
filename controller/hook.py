@@ -10,8 +10,17 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import sys
 import time
+
+ROOT = str(Path(__file__).resolve().parents[1])
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from hub import machine
+
+USERS, SHM = Path("/run/user"), Path("/dev/shm")
 
 MARK = "[WEB PAGE] "
 MARKS = (MARK.strip(),)
@@ -52,48 +61,82 @@ def add(db, target, role, text, now, final, ref=None, author="claude"):
                (target, role, text, now, int(final), now if role == "owner" else None, ref, None if role == "owner" else author))
 
 
-def busy(db, target, value, now):
+def uptime():
+    return machine.up()
+
+
+def on_path():
+    if ROOT not in sys.path:
+        sys.path.insert(0, ROOT)
+
+
+def busy(db, target, value, now, up=None, live=True):
     """Whether a turn runs, and since when. An event that is stored late must not undo a newer one."""
+    if not live:
+        reset = db.execute("SELECT json_extract(value,'$.reset'),json_extract(value,'$.reset_up') FROM cache WHERE name=?",
+                           ("context/live/"+target,)).fetchone()
+        if reset and (up < reset[1] if up is not None and reset[1] is not None else now < (reset[0] or 0)):
+            return
+    if up is not None:
+        db.execute(f"UPDATE cache SET at={'?' if live else 'max(at,?)'},value=json_set(value,'$.busy',json(?),'$.turned',?,'$.turned_up',?) WHERE name=? "
+                   "AND coalesce(json_extract(value,'$.turned_up'),0)<=?",
+                   (now, json.dumps(value), now, up, "context/live/"+target, up))
+        return
     db.execute("UPDATE cache SET at=max(at,?),value=json_set(value,'$.busy',json(?),'$.turned',?) WHERE name=? "
-               "AND coalesce(json_extract(value,'$.turned'),0)<=?",
-               (now, json.dumps(value), now, "context/live/"+target, now))
+               "AND (? OR json_extract(value,'$.turned_up') IS NULL) AND coalesce(json_extract(value,'$.turned'),0)<=?",
+               (now, json.dumps(value), now, "context/live/"+target, live, now))
 
 
-def arrived(db, target, which, now):
+def arrived(db, target, ended, now, up=None, live=True):
     """Page messages typed before this event that the conversation now has. See Log.submitted in seat.py.
 
     What was typed into a waiting window began a turn at once, so it was there from that moment, also when only the end of the
     turn tells it. What was typed into a running turn is known to be there only now."""
+    which = "steered IS NOT NULL" if ended else "steered=0"
+    if up is not None:
+        # Enter can still be waiting for the box to clear. Remember the event for that delayed mark.
+        field = "$.ended_up" if ended else "$.answered_up"
+        db.execute("UPDATE cache SET value=json_set(value,?,?) WHERE name=? AND coalesce(json_extract(value,?),0)<? "
+                   "AND EXISTS(SELECT 1 FROM seat_messages WHERE seat=? AND role='owner' AND delivered IS NULL AND handed IS NOT NULL AND steered IS NULL)",
+                   (field, up, "context/live/"+target, field, up, target))
+        db.execute(f"UPDATE seat_messages SET delivered=CASE steered WHEN 0 THEN handed ELSE ? END WHERE seat=? AND role='owner' AND delivered IS NULL AND {which} "
+                   "AND CASE WHEN handed_up IS NOT NULL THEN handed_up<=? ELSE handed<=? END", (now, target, up, now))
+        return
     db.execute(f"UPDATE seat_messages SET delivered=CASE steered WHEN 0 THEN handed ELSE ? END WHERE seat=? AND role='owner' AND delivered IS NULL AND {which} "
-               "AND handed<=?", (now, target, now))
+               "AND (? OR handed_up IS NULL) AND handed<=?", (now, target, live, now))
 
 
 def began(db, target, text, rest, now):
     """Page messages that waited until the last turn had ended, at `rest`, and begin this one. That turn never had them."""
     said, mark = " ".join(text.split()), "(?:"+"|".join(map(re.escape, MARKS))+")"
     # The time of that end went through JSON, which rounds it.
-    for ident, words in db.execute("SELECT id,text FROM seat_messages WHERE seat=? AND role='owner' AND steered=1 "
-                                   "AND coalesce(delivered,?)>=?", (target, rest, rest-.01)).fetchall():
+    recent = "SELECT id,text FROM seat_messages WHERE seat=? AND role='owner' AND steered=1 AND delivered "
+    for ident, words in db.execute(recent+"IS NULL UNION ALL "+recent+">=?", (target, target, rest-.01)).fetchall():
         # What controller/terminal.py typed: the mark, the words, then maybe pictures or a note. Several may come as one text.
         if re.search(mark+" ?"+re.escape(" ".join(words.split()))+rf"( ?Pictures:| \(System note| ?{mark}| ?</|$)", said):
             db.execute("UPDATE seat_messages SET steered=0,delivered=? WHERE id=?", (now, ident))
 
 
-def expect(db, target, shift, at, steered=False):
+def expect(db, target, shift, at, steered=False, up=None):
     """The note about the return of Claude goes into its window, `at` this time once it was entered. told() says when it is there."""
-    db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", (TYPED+target, at or 0, json.dumps({"shift": shift, "at": at, "steered": steered})))
+    up = uptime() if at is not None and up is None else up
+    db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", (TYPED+target, at or 0, json.dumps({"shift": shift, "at": at, "up": up, "steered": steered})))
     # The turn may have ended before this was stored.
-    ended = at and db.execute("SELECT json_extract(value,'$.turned') FROM cache WHERE name=? AND NOT json_extract(value,'$.busy') "
-                              "AND json_extract(value,'$.turned')>?", ("context/live/"+target, at)).fetchone()
+    ended = at and db.execute("SELECT json_extract(value,'$.turned'),json_extract(value,'$.turned_up') FROM cache WHERE name=? AND NOT json_extract(value,'$.busy') "
+                              "AND CASE WHEN json_extract(value,'$.turned_up') IS NOT NULL THEN json_extract(value,'$.turned_up')>? ELSE json_extract(value,'$.turned')>? END",
+                              ("context/live/"+target, up, at)).fetchone()
     if ended:
-        told(db, target, ended[0], True)
+        told(db, target, ended[0], True, ended[1], live=False)
 
 
-def told(db, target, now, ended):
+def told(db, target, now, ended, up=None, live=True):
     """The session answers, so it has the note. One that was typed into a running turn is confirmed only by the end of a turn."""
     row = db.execute("SELECT value FROM cache WHERE name=?", (TYPED+target,)).fetchone()
     note = json.loads(row[0]) if row else None
-    if note and note["at"] and note["at"] <= now and (ended or not note["steered"]):
+    if note and note.get("up") is not None and up is None and not live:
+        return  # A kept event from before the clock change cannot confirm this note.
+    after = note and note["at"] and (note["up"] <= up if note.get("up") is not None and up is not None else note["at"] <= now)
+    if after and (ended or not note["steered"]):
         db.execute("UPDATE shifts SET told=?,began=?,state='on' WHERE id=? AND seat=? AND told IS NULL", (now, now, note["shift"], target))
         db.execute("DELETE FROM cache WHERE name=?", (TYPED+target,))
 
@@ -197,16 +240,21 @@ def begin(db, target, h, now, again=True):
         db.execute("UPDATE helpers SET started=?,ended=NULL WHERE seat=? AND ident=? AND ended IS NOT NULL", (now, target, h["id"]))
 
 
-def handle(db, target, event, now=None, ref=None):
+def handle(db, target, event, now=None, ref=None, up=None):
     """Store one event. `ref` names an event that was kept, so that storing it twice changes nothing."""
-    now, name = now or time.time(), event.get("hook_event_name")
+    # A supplied event time without a boot clock is historical. Never date it at replay.
+    live, name = ref is None, event.get("hook_event_name")
+    if now is None:
+        now = time.time()
+        if up is None and live:
+            up = uptime()
     if event.get("agent_id") and name != "PermissionRequest":
         return None
     if name == "UserPromptSubmit":
         text = str(event.get("prompt") or "")
         rest = db.execute("SELECT json_extract(value,'$.turned') FROM cache WHERE name=? AND NOT json_extract(value,'$.busy')",
                           ("context/live/"+target,)).fetchone()
-        busy(db, target, True, now)
+        busy(db, target, True, now, up, live)
         typed = PASTED.sub("", text, count=1)
         if NOTED.match(typed):
             return None
@@ -224,8 +272,8 @@ def handle(db, target, event, now=None, ref=None):
     elif name == "MessageDisplay":
         text = piece(db, target, event, now)
         # The session answers. It has the message that started this turn. One typed meanwhile may still wait.
-        arrived(db, target, "steered=0", now)
-        told(db, target, now, False)
+        arrived(db, target, False, now, up, live)
+        told(db, target, now, False, up, live)
         if text:
             add(db, target, "agent", text, now, False, reference(event, text))
     elif name == "Stop":
@@ -234,9 +282,9 @@ def handle(db, target, event, now=None, ref=None):
             ref = reference(event, text)
             add(db, target, "agent", text, now, True, ref)
             db.execute("UPDATE seat_messages SET final=1 WHERE seat=? AND ref=?", (target, ref))
-        arrived(db, target, "steered IS NOT NULL", now)
-        told(db, target, now, True)
-        busy(db, target, False, now)
+        arrived(db, target, True, now, up, live)
+        told(db, target, now, True, up, live)
+        busy(db, target, False, now, up, live)
         helpers(db, target, now, live=event.get("helpers"))
         # A finished turn ends an earlier refusal of the account. See suggestion() in hub/shifts.py.
         db.execute("UPDATE cache SET at=?,value='null' WHERE name='claude/refused' AND value!='null'", (now,))
@@ -246,18 +294,16 @@ def handle(db, target, event, now=None, ref=None):
         note = BROKEN+str(event.get("error_details") or event.get("error") or "")[:600]
         add(db, target, "agent", note if name == "StopFailure" else "Stopped.", now, True, ref)
         if name == "StopFailure":
-            sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-            from hub.shifts import REFUSALS, REFUSED
-            if why := REFUSALS.get(str(event.get("error"))):
-                db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", (REFUSED, now, json.dumps({"why": why, "reset": None})))
-        arrived(db, target, "steered IS NOT NULL", now)
-        told(db, target, now, True)
-        busy(db, target, False, now)
+            from hub import shifts
+            if why := shifts.REFUSALS.get(str(event.get("error"))):
+                db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", (shifts.REFUSED, now, json.dumps({"why": why, "reset": None})))
+        arrived(db, target, True, now, up, live)
+        told(db, target, now, True, up, live)
+        busy(db, target, False, now, up, live)
     elif name == "Cut":
         cut(db, target, now)
     elif name == "SessionStart" and event.get("source") == "compact":
         # The context was compacted. The status line has just told how much it held.
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from hub.health import compacted
         used = db.execute("SELECT json_extract(value,'$.used') FROM cache WHERE name=?", ("context/live/"+target,)).fetchone()
         compacted(db, str(event["session_id"]), used and used[0], now=now)
@@ -266,16 +312,50 @@ def handle(db, target, event, now=None, ref=None):
     return None
 
 
-def spool(path, target):
-    """Files in memory, private to this user. They work with a full disk and outlive the process, not a reboot."""
+def private_folder(folder):
     try:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        info = folder.lstat()
+        return (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077
+                and os.access(folder, os.R_OK | os.W_OK | os.X_OK))
+    except OSError:
+        return False
+
+
+def spool(path, target, create=False):
+    """Files in memory, private to this user. They work with a full disk and outlive the process, not a reboot."""
+    on_path()
+    try:
         from hub.names import SLUG
     except ValueError:
         SLUG = "hub"  # The settings are broken. Keep the words all the same.
     database = hashlib.sha256(str(Path(path).resolve()).encode()).hexdigest()[:12]
-    from hub import machine
-    return machine.passing()/(SLUG+"-unsaid")/database/target
+    if machine.WINDOWS:
+        return machine.passing()/(SLUG+"-unsaid")/database/target
+    xdg = os.environ.get("XDG_RUNTIME_DIR")
+    runtime = Path(xdg) if xdg else USERS/str(os.getuid())
+    spare = SHM/f"{SLUG}-unsaid-{os.getuid()}"
+    # Keep draining the same queue if a login creates the normal folder later.
+    if private_folder(spare) and (spare/database/target).is_dir():
+        return spare/database/target
+    if runtime.is_absolute():
+        normal = runtime/(SLUG+"-unsaid")/database/target
+        if private_folder(runtime):
+            return normal
+        if xdg and private_folder(runtime.parent) and not runtime.exists() and not runtime.is_symlink():
+            if not create:
+                return normal
+            try:
+                runtime.mkdir(mode=0o700, exist_ok=True)
+            except OSError:
+                pass
+            if private_folder(runtime):
+                return normal
+    if create:
+        spare.mkdir(mode=0o700, exist_ok=True)
+        if not private_folder(spare):
+            raise PermissionError("unsafe hook folder")
+        return spare/database/target
+    return None
 
 
 def relieved(db, target, shift, now):
@@ -284,7 +364,7 @@ def relieved(db, target, shift, now):
     return later is not None and now >= later
 
 
-def write(path, target, event, now, ref=None, patience=5):
+def write(path, target, event, now, ref=None, patience=5, up=None):
     db = sqlite3.connect(path, timeout=patience)
     try:
         with db:
@@ -292,35 +372,41 @@ def write(path, target, event, now, ref=None, patience=5):
             if "shift" in event and relieved(db, target, event["shift"], now):
                 print("not on duty any more, not stored", file=sys.stderr, flush=True)
                 return
-            handle(db, target, event, now, ref)
+            handle(db, target, event, now, ref, up)
     finally:
         db.close()
 
 
-def store(path, target, event, patience=5, *, now=None):
+def store(path, target, event, patience=5, *, now=None, up=None):
     """Store one event now, after those kept before it. A busy or full database only delays it."""
-    now, folder = now or time.time(), spool(path, target)
+    now, up = (time.time() if now is None else now), (uptime() if up is None else up)
     try:
         catch_up(path, target, patience)
-        if not any(folder.glob("*.json")):
-            return write(path, target, event, now, patience=patience)
+        folder = spool(path, target)
+        if folder is None or not any(folder.glob("*.json")):
+            return write(path, target, event, now, patience=patience, up=up)
         reason = "others wait"
     except sqlite3.OperationalError as exc:
         reason = exc.sqlite_errorname
+    folder = spool(path, target, create=True)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     name = f"{time.time_ns()}-{os.getpid()}"
     with open(os.open(folder/(name+".part"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
-        json.dump([now, event], file)
+        json.dump([now, {**event, "_up": up} if isinstance(event, dict) else event], file)
     (folder/(name+".part")).rename(folder/(name+".json"))
     print("kept for later:", reason, file=sys.stderr, flush=True)
 
 
 def catch_up(path, target, patience=5):
     """Store what was kept, oldest first. Two processes at once, or a crash before a file is gone, store nothing twice."""
-    for file in sorted(spool(path, target).glob("*.json")):
+    folder = spool(path, target)
+    if folder is None:
+        return
+    for file in sorted(folder.glob("*.json")):
         try:
-            now, event = json.loads(file.read_text())
-            write(path, target, event, now, "kept/"+file.stem, patience)
+            now, event, *rest = json.loads(file.read_text())
+            up = rest[0] if rest else (event.pop("_up", None) if isinstance(event, dict) else None)
+            write(path, target, event, now, "kept/"+file.stem, patience, up)
         except FileNotFoundError:
             continue
         except sqlite3.OperationalError:
@@ -328,7 +414,7 @@ def catch_up(path, target, patience=5):
         except (ValueError, KeyError, TypeError, sqlite3.Error) as exc:
             print("cannot store a kept event:", type(exc).__name__, file=sys.stderr, flush=True)
             if file.exists():
-                file.replace(file.with_suffix(".bad"))
+                machine.replace(file, file.with_suffix(".bad"))
         else:
             file.unlink(missing_ok=True)
 

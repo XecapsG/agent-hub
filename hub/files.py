@@ -104,13 +104,14 @@ def names(row):
         return {"state": "private"}
     if not repos.present(row["path"]):
         return {"state": "none"}
-    if not repos.own(row["path"]):
-        return {"state": "foreign"}
+    own = repos.own(row["path"])
+    if not own:
+        return {"state": "error" if own is None else "foreign"}
     rules = shut(row["path"])
     if rules is None:
         return {"state": "broken"}
     out = repos.run(row["path"], "ls-files", "-z", "--cached", "--others", "--exclude-standard", most=NAMES_MAX)
-    if out is None:
+    if out is None or not repos.own(row["path"]):  # The folder may have changed during the read.
         return {"state": "error"}
     # Python's own way of keeping a name that is not UTF-8, so that the file still opens. A repository inside of this one ends with a slash.
     every = sorted({os.fsdecode(name) for name in out.split(b"\0") if name and not name.endswith(b"/")})
@@ -132,12 +133,14 @@ def listing(cfg):
 def view(store, cfg, key):
     """The names of one project, from the last look, and its line of the page Git."""
     row = project(cfg, key)
+    if row["private"]:
+        return {"key": key, "at": None, "reading": False, "state": "private", "files": [], "git": None}
     at, found, reading = kept.get(key, lambda: names(row))
     found = found or {"state": "reading"}
     git = next((r for r in repos.view(store)["rows"] if r["name"] == row["name"] and not r.get("error")), None)
     return {"key": key, "at": at, "reading": reading, **found,
             "files": [{"id": ident, "path": path} for ident, path in found.get("files", {}).items()],
-            "git": {k: git[k] for k in ("at", "branch", "detached", "empty", "changed", "new", "deleted", "ahead", "behind")} if git and not row["private"] else None}
+            "git": {k: git[k] for k in ("at", "branch", "detached", "empty", "changed", "new", "deleted", "ahead", "behind")} if git else None}
 
 
 def chosen(cfg, key, ident):

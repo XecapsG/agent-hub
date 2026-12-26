@@ -6,7 +6,7 @@ import sqlite3
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import date
 
 from . import machine
@@ -106,6 +106,7 @@ CREATE TABLE IF NOT EXISTS briefs (
 CREATE TABLE IF NOT EXISTS brief_reminders (space TEXT PRIMARY KEY, at REAL NOT NULL, text TEXT NOT NULL, sent REAL);
 CREATE TABLE IF NOT EXISTS wait_reminders (space TEXT PRIMARY KEY, at REAL NOT NULL, text TEXT NOT NULL, sent REAL);
 CREATE TABLE IF NOT EXISTS prompt_calls (at REAL NOT NULL, kind TEXT NOT NULL, ai TEXT NOT NULL, cached INTEGER NOT NULL, fresh INTEGER NOT NULL, written INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS prompt_calls_at ON prompt_calls(at);
 CREATE TABLE IF NOT EXISTS shown (digest TEXT PRIMARY KEY, text TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS shown_failed (digest TEXT PRIMARY KEY, asked TEXT NOT NULL, times INTEGER NOT NULL, until REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS mornings (day TEXT NOT NULL, space TEXT NOT NULL, lines TEXT NOT NULL, at REAL NOT NULL, actor TEXT NOT NULL, PRIMARY KEY(day,space));
@@ -121,9 +122,12 @@ CREATE TABLE IF NOT EXISTS todos (
 CREATE TABLE IF NOT EXISTS todo_log (
  id INTEGER PRIMARY KEY AUTOINCREMENT, todo INTEGER REFERENCES todos(id), message INTEGER REFERENCES seat_messages(id),
  state TEXT NOT NULL, who TEXT NOT NULL, note TEXT NOT NULL, at REAL NOT NULL, actor TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS todo_messages ON todo_log(message) WHERE message IS NOT NULL AND todo IS NOT NULL;
+CREATE INDEX IF NOT EXISTS origin_messages ON task_origins(space,message,task) WHERE message IS NOT NULL;
 CREATE TABLE IF NOT EXISTS helpers (
  seat TEXT NOT NULL, ident TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, started REAL NOT NULL, ended REAL,
  name TEXT NOT NULL DEFAULT '', PRIMARY KEY(seat,ident));
+CREATE INDEX IF NOT EXISTS helpers_seat_ended ON helpers(seat,ended);
 CREATE TABLE IF NOT EXISTS bridges (
  id TEXT PRIMARY KEY, parent TEXT NOT NULL, title TEXT NOT NULL, about TEXT NOT NULL, ai TEXT NOT NULL, state TEXT NOT NULL,
  sign REAL, opened REAL NOT NULL, closed REAL, changed REAL NOT NULL, actor TEXT NOT NULL);
@@ -138,15 +142,17 @@ CREATE TABLE IF NOT EXISTS session_health (
  ref TEXT PRIMARY KEY, space TEXT NOT NULL, chat TEXT, name TEXT NOT NULL, role TEXT NOT NULL, provider TEXT NOT NULL,
  model TEXT, task TEXT, started REAL, worked REAL, since REAL, busy REAL, changed REAL, ended REAL,
  compactions INTEGER, counted REAL);
+CREATE INDEX IF NOT EXISTS session_health_live ON session_health(ended,changed);
+CREATE INDEX IF NOT EXISTS session_health_chat ON session_health(chat) WHERE chat IS NOT NULL;
 CREATE TABLE IF NOT EXISTS session_compactions (
  ref TEXT NOT NULL, at REAL NOT NULL, before INTEGER, after INTEGER, PRIMARY KEY(ref,at));
 """
 
 
 class Problem(Exception):
-    def __init__(self, status, message):
+    def __init__(self, status, message, **extra):
         super().__init__(message)
-        self.status = status
+        self.status, self.extra = status, extra
 
 
 def require(condition, message="Invalid input"):
@@ -208,17 +214,17 @@ class Store:
         except FileExistsError:
             # Never open an existing database here. Closing it again would drop every lock this process holds on
             # it, also those of a transaction in another thread, and other processes could write into that one.
-            if path.is_symlink():
+            if machine.led_away(path):
                 raise OSError(errno.ELOOP, "database path is a link") from None
-            path.chmod(0o600)
+            machine.owner_only(path)
         with self.db() as db:
             db.executescript(SCHEMA)
             columns = {row["name"] for row in db.execute("PRAGMA table_info(seat_messages)")}
             # `handed` and `steered`: how far an owner message got into the session. See Log in controller/seat.py.
             # `said`: the owner's words before the page put them into English. Only the owner sees them, and `hub todo read`.
             # `author`: who wrote it, claude, codex or hub. An owner row of the hub is a note of its program to the controller. Empty in older rows, which are all from Claude.
-            for name, kind in (("seat", "TEXT NOT NULL DEFAULT 'host'"), ("ref", "TEXT"), ("handed", "REAL"), ("steered", "INTEGER"),
-                               ("author", "TEXT"), ("said", "TEXT")):
+            for name, kind in (("seat", "TEXT NOT NULL DEFAULT 'host'"), ("ref", "TEXT"), ("handed", "REAL"), ("handed_up", "REAL"), ("steered", "INTEGER"),
+                               ("author", "TEXT"), ("said", "TEXT"), ("stopped", "REAL")):
                 if name not in columns:
                     try:
                         db.execute(f"ALTER TABLE seat_messages ADD COLUMN {name} {kind}")
@@ -244,7 +250,12 @@ class Store:
                             raise
             # Every seat asks for its next message once a second.
             db.execute("CREATE INDEX IF NOT EXISTS seat_waiting ON seat_messages(seat,id) WHERE role='owner' AND delivered IS NULL")
+            db.execute("CREATE INDEX IF NOT EXISTS seat_owner ON seat_messages(seat,id) WHERE role='owner' AND author IS NULL")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS seat_refs ON seat_messages(seat,ref) WHERE ref IS NOT NULL")
+            db.execute("CREATE INDEX IF NOT EXISTS seat_history ON seat_messages(seat,id,role,final,at,stopped)")
+            db.execute("CREATE INDEX IF NOT EXISTS seat_steered ON seat_messages(seat,delivered) WHERE role='owner' AND steered=1")
+            db.execute("CREATE INDEX IF NOT EXISTS seat_origin ON seat_messages(seat,at,id) WHERE role='owner' AND author IS NULL")
+            db.execute("CREATE INDEX IF NOT EXISTS seat_by_time ON seat_messages(role,at)")
             from .rules import seed
             seed(db)
 
@@ -302,21 +313,33 @@ class Store:
         copy = folder/f"hub-{date.today().isoformat()}.sqlite3"
         if not copy.exists():
             part = copy.with_suffix(".part")
-            part.unlink(missing_ok=True)
+
+            def clear():
+                # A crash may have left a journal from an earlier copy with this name.
+                for suffix in ("", "-journal", "-wal", "-shm"):
+                    part.with_name(part.name+suffix).unlink(missing_ok=True)
+
+            clear()
             os.close(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-            target = sqlite3.connect(part)
             try:
-                with self.db() as db:
-                    db.backup(target)
-                # Putting an old copy back must not let a device in again that was removed since. See hub/devices.py.
-                target.executescript("DROP TABLE IF EXISTS devices; DROP TABLE IF EXISTS device_code; DROP TABLE IF EXISTS device_home;")
-                if target.execute("PRAGMA quick_check").fetchone()[0] != "ok":
-                    raise sqlite3.DatabaseError("backup is damaged")
-                target.close()  # Windows renames no file that is open.
+                with closing(sqlite3.connect(part)) as target:
+                    # Only the disposable file can skip sync. One pass avoids restarts on every seat heartbeat.
+                    for setting in ("journal_mode=OFF", "synchronous=OFF", "locking_mode=EXCLUSIVE"):
+                        target.execute("PRAGMA "+setting).fetchone()
+                    with self.db() as db:
+                        db.backup(target)
+                    # Restoring a copy must never let a removed device in again. See hub/devices.py.
+                    target.executescript("DROP TABLE IF EXISTS devices; DROP TABLE IF EXISTS device_code; DROP TABLE IF EXISTS device_home;")
+                    if target.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                        raise sqlite3.DatabaseError("backup is damaged")
+                fd = os.open(part, os.O_RDWR | machine.OURS)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
                 part.rename(copy)
             finally:
-                target.close()
-                part.unlink(missing_ok=True)
+                clear()
         for old in sorted(folder.glob("hub-????-??-??.sqlite3"))[:-keep]:
             old.unlink()
         return copy

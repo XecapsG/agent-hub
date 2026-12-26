@@ -14,9 +14,23 @@ def matches(meta, target):
             not meta.get("parentThreadId") and not meta.get("archived") and not meta.get("ephemeral"))
 
 
+def loaded(client):
+    params, ids, cursors = {"limit": 100}, set(), set()
+    while True:
+        page = client.call("thread/loaded/list", params)
+        ids.update(page["data"])
+        cursor = page.get("nextCursor")
+        if not cursor:
+            return ids
+        if cursor in cursors:
+            raise ValueError("repeated loaded cursor")
+        cursors.add(cursor)
+        params = {"limit": 100, "cursor": cursor}
+
+
 def resolve(client, target, verified=None):
     root, _ = STUDIOS[target]
-    ids = set(client.call("thread/loaded/list", {"limit": 100})["data"])
+    ids = loaded(client)
     # Only use metadata for discovery. Never load children, history or fallback titles.
     rows = read_rows(Path.home()/".codex/state_5.sqlite",
                      "SELECT id,cwd FROM threads WHERE cwd=? AND archived=0 AND source NOT LIKE '%subagent%'", (str(root),))

@@ -16,7 +16,7 @@ from .extras import coded
 from .providers import place
 from .readonly import read_rows
 from .system import discover, sensitive
-from .usage import Counter, INTERVAL, NAMES, PAID, UNKNOWN, valid, save_sample, save_slots
+from .usage import Counter, INTERVAL, NAMES, PAID, UNKNOWN, valid, save_sample
 
 ERRORS = (OSError, sqlite3.Error, ValueError, KeyError, TypeError, AttributeError,
           OverflowError, subprocess.SubprocessError)
@@ -214,7 +214,4 @@ def collect(store,cfg):
     from controller import deepseek
     attempt(deepseek.renew)
     build=attempt(grok_build,home,projects,root)
-    if build:
-        with store.db(True) as db:
-            save_slots(db,"grok",build["rows"])
-    save_sample(store,readings,limits,projects.values(),time.time())
+    save_sample(store,readings,limits,projects.values(),time.time(),build)

@@ -4,11 +4,11 @@ import os
 import subprocess
 import time
 
-from hub import usage
-from hub.names import starts
+from hub import machine, usage
+
 from hub.providers import CONTROLLER, PROVIDERS, BY_ID, find, typed
 from hub.targets import shown
-from . import deepseek
+from . import deepseek, seat, setup
 from .transport import connect
 
 # agy 1.6.1 signs in to a file on a machine without a keyring, but looks for the keyring session unless told so.
@@ -21,29 +21,35 @@ def installed(key):
     return find(BY_ID[key])
 
 
-def probe(key, binary):
+def probe(key, binary, path=None):
     try:
-        if key=="codex":
+        if key=="codex" and path is None:
             try:
                 with connect() as client:
                     account=client.call("account/read",{"refreshToken":False}).get("account")
                 if account is None:
                     return "Signed out"
                 return {"chatgpt":"Signed in · ChatGPT","apiKey":"Set up · API"}.get(account.get("type"),"Connected")
-            except FileNotFoundError:
+            except (FileNotFoundError,ConnectionRefusedError):
                 # No app-server runs here, so the program itself is asked.
+                binary=binary or installed(key)
                 if binary is None:
                     raise
-        if key=="deepseek" and deepseek.kept():
-            return {deepseek.FINE:"Set up · API",deepseek.REFUSED:"Key not accepted"}.get(deepseek.look(),"Not confirmed")
-        if key=="deepseek" and (money:=usage.balance()) and not money["old"]:
-            return "Set up · API"
+        if key=="deepseek":
+            if deepseek.kept():
+                return {deepseek.FINE:"Set up · API",deepseek.REFUSED:"Key not accepted"}.get(deepseek.look(),"Not confirmed")
+            if usage.PAID["balance"] and (money:=usage.balance()):
+                return "Not confirmed" if money["old"] else "Set up · API"
+            return "Signed out"
         flags=BY_ID[key].status
         if not flags:
-            return "Check in the client"
+            return "Check in the client" if binary else "Not confirmed"
+        if not binary:
+            return "Not confirmed"
         # Use only documented status exit codes. Never capture output.
+        env={**os.environ,**FILE_SIGN_IN,**({"PATH":path} if path is not None else {})}
         result=subprocess.run([str(binary),*flags],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL,timeout=5,env={**os.environ,**FILE_SIGN_IN})
+                              stderr=subprocess.DEVNULL,timeout=5,env=env,**machine.QUIET)
         if result.returncode==0:
             return "Signed in"
         if result.returncode==1:
@@ -63,7 +69,12 @@ def phase(state):
 
 def command(row, binary):
     """The official sign-in, to be typed on the server."""
-    return typed(row,binary)+" "+row.login
+    if row.id=="deepseek":
+        return row.login
+    if machine.WINDOWS and row.id=="neon":
+        return "$env:AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1; "+typed(row,binary)+" "+row.login
+    prefix=" ".join(f"{k}={v}" for k,v in FILE_SIGN_IN.items())+" " if row.id=="neon" else ""
+    return prefix+typed(row,binary)+" "+row.login
 
 
 def card(row, binary, state, stands, there=True, until=None):
@@ -74,7 +85,8 @@ def card(row, binary, state, stands, there=True, until=None):
 
 def start():
     """The command for each chat, for somebody who sets the Hub up. Nothing here runs it."""
-    return list(dict.fromkeys(starts(t.id) for t in shown() if t.kind=="controller"))
+    services=setup.managed()
+    return list(dict.fromkeys(seat.start_command(t.id,services) for t in shown() if t.kind=="controller"))
 
 
 def catalog(verify=False, store=None):
@@ -82,7 +94,7 @@ def catalog(verify=False, store=None):
 
     def item(row):
         binary=installed(row.id)
-        there=bool(binary) or row.id=="deepseek" and deepseek.kept()
+        there=bool(binary) or row.id=="deepseek"
         state="Not checked" if there else "Client not found"
         if there and verify:
             state=probe(row.id,binary)
@@ -91,8 +103,11 @@ def catalog(verify=False, store=None):
         if stands in (READY,UNKNOWN) and there and row.maker in empty:
             stands=EMPTY
         return card(row,binary,state,stands,there,empty.get(row.maker))
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        rows=list(pool.map(item,PROVIDERS))
+    with ThreadPoolExecutor(max_workers=len(PROVIDERS)) as pool:
+        pending=[pool.submit(item,row) for row in PROVIDERS]
+        commands=pool.submit(start)
+        rows=[job.result() for job in pending]
+        starts=commands.result()
     # Without one of these no chat can answer. When nobody can tell, the page does not claim that something is missing.
     lead=[r for r in rows if r["role"]==CONTROLLER]
-    return {"providers":rows,"at":time.time(),"checked":verify,"start":start(),"alone":verify and all(r["phase"] in (MISSING,OUT) for r in lead)}
+    return {"providers":rows,"at":time.time(),"checked":verify,"start":starts,"alone":verify and all(r["phase"] in (MISSING,OUT) for r in lead)}

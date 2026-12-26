@@ -81,5 +81,5 @@ await again("slept",async()=>{ahead+=30000;},15000);
 await say("quiet");
 await sleep(700);
 ending=true;
-console.log("have "+JSON.stringify(have));
-process.exit(0);
+// Pipe stdout is non-blocking in Node, so wait for the whole line before exiting.
+process.stdout.write("have "+JSON.stringify(have)+"\n",()=>process.exit(0));

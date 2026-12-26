@@ -81,14 +81,31 @@ def _items(client, thread, turn, after=None):
         params["cursor"] = cursor
 
 
+IN_PROGRESS = (None, "", "inProgress", "in_progress", "generating")
+
+
+def _incomplete(item):
+    kind = item.get("type")
+    if kind not in ("agentMessage", "imageGeneration"):
+        return False
+    done = bool(item.get("completedAtMs"))
+    if kind == "imageGeneration":
+        status = item.get("status")
+        return status in IN_PROGRESS or (not done and status not in ("failed", "cancelled"))
+    return not done
+
+
 def _messages(client, thread, turn, tail=None):
     after = tail.get("anchor") if tail is not None else None
     messages = {}
+    advance = True
     for item in _items(client, thread, turn, after):
         if tail is not None:
             # Keep the final item as an anchor only. No tool or message text
             # is needed to recover notifications missed during a subscription.
-            if item.get("id"):
+            if _incomplete(item):
+                advance = False
+            elif advance and item.get("id"):
                 tail["anchor"] = item["id"]
             if item["type"] == "userMessage":
                 tail["questions"] = []
@@ -149,24 +166,24 @@ def initial_status(client,thread,tail):
     if active:
         # A summary can still contain the old question but omit the owner's
         # mid-turn reply. Use the latest actual item order, never that summary.
-        has_question=any(i.get("questions") for i in head.get("items",[]))
-        recent = client.call("thread/items/list", {"threadId":thread,"turnId":active,
-                                                  "sortDirection":"desc","limit":24 if has_question else 1})["data"]
-        for record in recent:
-            if record.get("turnId")!=active:
-                raise ValueError("wrong turn in background watch")
-            item=record["item"]
-            tail.setdefault("anchor",item.get("id"))
-            if item.get("type")=="userMessage":
-                break
-            if item.get("type")=="agentMessage" and item.get("questions"):
-                drafts=questions(item["questions"])
-                break
+        # Leave anchor unset: a truncated tail slice cannot prove earlier items are complete.
+        if any(i.get("questions") for i in head.get("items",[])):
+            recent = client.call("thread/items/list", {"threadId":thread,"turnId":active,
+                                                      "sortDirection":"desc","limit":24})["data"]
+            for record in recent:
+                if record.get("turnId")!=active:
+                    raise ValueError("wrong turn in background watch")
+                item=record["item"]
+                if item.get("type")=="userMessage":
+                    break
+                if item.get("type")=="agentMessage" and item.get("questions"):
+                    drafts=questions(item["questions"])
+                    break
     tail["questions"]=drafts
     return {"background":True,"activeTurn":active,"turnStartedAt":head.get("startedAt") if active else None,"questionDrafts":drafts}
 
 
-def follow(client, thread, verify, duty, interactive=False, mode="", observer=None, target="host"):
+def follow(client, thread, verify, duty, interactive=False, mode="", observer=None, target="host", stdin=None):
     client.capture = True
     info = client.call("thread/resume", resume_params(thread, target, "manager"))
     state = verify(info["thread"], thread)
@@ -178,7 +195,7 @@ def follow(client, thread, verify, duty, interactive=False, mode="", observer=No
     if observer is not None:
         observer.start(info.get("model"))
         snapshot["contextStats"] = observer.watch_turn(active, info)
-    prompts = Requests(thread,duty) if interactive else None
+    prompts = Requests(thread,duty,stdin=stdin) if interactive else None
     flags = info["thread"]["status"].get("activeFlags", [])
     waiting=any(k in flags for k in ("waitingOnApproval","waitingOnUserInput"))
     yield {**snapshot, "waitingForOwner": waiting, "state": state, "model": info.get("model"), "effort": info.get("reasoningEffort")}
@@ -236,8 +253,10 @@ def follow(client, thread, verify, duty, interactive=False, mode="", observer=No
                 yield {"state":"idle", **stats}
                 return
             # One final incremental read closes any gap before the idle state.
+            previous = tail.get("questions", [])
             extra = _messages(client,thread,active,tail)
-            yield {"state":"idle","activeTurn":active,"catchup":extra,"syncedAt":int(time.time()*1000),**stats}
+            yield {"state":"idle","activeTurn":active,"catchup":extra,"syncedAt":int(time.time()*1000),
+                   **({"questionDrafts":tail.get("questions",[])} if previous != tail.get("questions",[]) else {}),**stats}
             tail = {"lastTurn":active}
             active = None
             continue

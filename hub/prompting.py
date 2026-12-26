@@ -28,24 +28,57 @@ def add(store, kind, who, cached, fresh, written, now=None):
         db.execute("INSERT INTO prompt_calls(at,kind,ai,cached,fresh,written) VALUES(?,?,?,?,?,?)", (now, kind, MAKERS[who], cached, fresh, written))
 
 
+def empty():
+    return {"tokens": 0, "dollars": 0., "claude": 0, **{k: {"calls": 0, "tokens": 0} for k in KINDS}}
+
+
+def tally(box, kind, tokens, cost):
+    box[kind]["calls"] += 1
+    box[kind]["tokens"] += tokens
+    box["tokens"] += tokens
+    if cost is None:
+        box["claude"] += tokens
+    else:
+        box["dollars"] += cost
+
+
+def finish(box):
+    return {**box, "dollars": round(box["dollars"], 5)}
+
+
 def summed(db, since):
-    kinds = {k: {"calls": 0, "tokens": 0} for k in KINDS}
-    total = {"tokens": 0, "dollars": 0., "claude": 0}
+    box = empty()
     for r in db.execute("SELECT at,kind,ai,cached,fresh,written FROM prompt_calls WHERE at>?", (since,)):
         tokens = r["cached"]+r["fresh"]+r["written"]
-        kinds[r["kind"]]["calls"] += 1
-        kinds[r["kind"]]["tokens"] += tokens
-        total["tokens"] += tokens
-        if r["ai"] in PRICE:
-            total["dollars"] += dollars(r["at"], r["cached"], r["fresh"], r["written"], r["ai"])
-        else:
-            total["claude"] += tokens
-    return {**total, "dollars": round(total["dollars"], 5), **kinds}
+        tally(box, r["kind"], tokens, dollars(r["at"], r["cached"], r["fresh"], r["written"], r["ai"]) if r["ai"] in PRICE else None)
+    return finish(box)
+
+
+def day(store, now=None):
+    """Since when it has been counted and the last 24 hours. None where nobody uses it."""
+    now = now or time.time()
+    with store.db() as db:
+        first = db.execute("SELECT min(at) FROM prompt_calls").fetchone()[0]
+        return first and {"since": first, **summed(db, now-DAY)}
 
 
 def view(store, now=None):
     """The last day, the last week and everything since the first call. None where nobody uses it."""
     now = now or time.time()
+    cut_day, cut_week, first = now-DAY, now-7*DAY, None
+    boxes = {"day": empty(), "week": empty(), "all": empty()}
     with store.db() as db:
-        first = db.execute("SELECT min(at) FROM prompt_calls").fetchone()[0]
-        return first and {"since": first, "speech": "speech" not in machine.LACKS, "day": summed(db, now-DAY), "week": summed(db, now-7*DAY), "all": summed(db, 0)}
+        for r in db.execute("SELECT at,kind,ai,cached,fresh,written FROM prompt_calls"):
+            at = r["at"]
+            if first is None or at < first:
+                first = at
+            if at <= 0:
+                continue
+            tokens = r["cached"]+r["fresh"]+r["written"]
+            cost = dollars(at, r["cached"], r["fresh"], r["written"], r["ai"]) if r["ai"] in PRICE else None
+            tally(boxes["all"], r["kind"], tokens, cost)
+            if at > cut_week:
+                tally(boxes["week"], r["kind"], tokens, cost)
+            if at > cut_day:
+                tally(boxes["day"], r["kind"], tokens, cost)
+    return first and {"since": first, "speech": "speech" not in machine.LACKS, **{k: finish(v) for k, v in boxes.items()}}

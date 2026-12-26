@@ -6,6 +6,8 @@ an exit code. This file reads no settings, because setup needs it before there a
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import platform
+import re
 
 from . import machine
 
@@ -72,7 +74,7 @@ PROVIDERS = (
              "After the device sign-in, type /usage in grok-xai to check the quota. This page does not read account details.",
              places=(".grok-xai/bin", ".grok/bin"), reading="grok-xai"),
     Provider("deepseek", "deepseek", "DeepSeek", "OpenCode adapter", "DeepSeek", ("opencode",), "API, pay as you go",
-             "https://opencode.ai/docs/", "auth login --provider deepseek",
+             "https://opencode.ai/docs/", "bin/hub setup deepseek",
              "https://api-docs.deepseek.com/", ("DeepSeek platform", "https://platform.deepseek.com/"), HELPER,
              "A helper, never a controller. Every use costs money." if machine.STANDS_IN else CLOSED,
              "Can be connected through OpenCode. Manage API keys on the DeepSeek platform and set them up only in the official client on this server "
@@ -87,15 +89,28 @@ def folders(row, home=None):
     return [(home or Path.home())/place for place in (*USUAL, *row.places)]
 
 
+def windows_drive(path):
+    """On WSL a Windows npm shim can also be linked into a Linux bin folder."""
+    try:
+        return bool(re.match(r"/+mnt/[a-z](/|$)", str(path.resolve()), re.I))
+    except (OSError, RuntimeError):
+        return True
+
+
 def find(row, home=None):
     """The program of a provider, or None. A name counts more than a folder. A PATH with more folders is asked last."""
+    wsl = "microsoft" in platform.release().lower()
     for name in row.programs:
         for folder in folders(row, home):
             path = folder/(name+machine.EXE)
-            if path.is_file() and os.access(path, os.X_OK):
+            if path.is_file() and os.access(path, os.X_OK) and not (wsl and windows_drive(path)):
                 return path
-        if home is None and (other := machine.which(name)):
-            return Path(other)
+        if home is None:
+            extra = os.environ.get("PATH")
+            if wsl and extra:
+                extra = os.pathsep.join(entry for entry in extra.split(os.pathsep) if not windows_drive(Path(entry)/name))
+            if other := machine.which(name, path=extra):
+                return Path(other)
     return None
 
 

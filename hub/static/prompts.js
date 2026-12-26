@@ -53,52 +53,84 @@ addEventListener("storage",e=>{
 // The way to the server for a field outside the chats. Its ticket only admits speech and English.
 // `about`: the chat that the words are for, also when they go by the gateway of another one. The server refuses words without it, because what
 // only Claude may read is put into English by Claude too.
-export function gate(about,target="host"){
+export function gate(about,target="host",consult=false){
   let ticket="";
   const post=(action,data,signal)=>fetch("/controller/"+action,{method:"POST",mode:"same-origin",redirect:"error",cache:"no-store",signal,
     headers:{"X-Hub":"1","Content-Type":"application/json"},body:JSON.stringify({...data,target})});
   const renew=async()=>{
-    try{const res=await post("status",{renew:true},AbortSignal.timeout?.(15000));ticket=res.ok?(await res.json()).ticket:"";}catch{ticket="";}
+    try{const res=await post(consult?"consult":"status",consult?{op:"ticket"}:{voice:about},AbortSignal.timeout?.(15000));ticket=res.ok?(await res.json()).ticket:"";}catch{ticket="";}
   };
   return {post,renew,about,ticket:()=>ticket};
 }
 
 // The English of a text, or an Error with words for the owner. What was spoken is polished when it is English already.
 // A busy translator, an old ticket and a Hub that is starting again are no failure: the page asks again after these pauses.
-const PAUSES=[0,1000,2000,4000,6000];
+const PAUSES=[0,1000,2000,4000,6000],WAIT=70000;
 export async function english(text,{post,ticket,renew,about},signal,spoken=false){
-  if(!ticket())await renew();
-  for(let n=0;;n++){
-    let answer,data={};
-    try{
-      answer=await post("voice",{ticket:ticket(),text,about,...spoken?{spoken:"yes"}:{}},signal);
-      data=await answer.json().catch(()=>({}));
-    }catch(err){if(signal?.aborted)throw err;}
-    if(answer?.ok&&typeof data.text==="string")return data.text;
-    if(n===PAUSES.length||answer&&![409,429,502].includes(answer.status))
-      throw Object.assign(new Error(answer?.status===400&&say(data.error)||tr`It could not be put into English, so the Chinese stays.`),{away:!answer});
-    await new Promise(resolve=>setTimeout(resolve,PAUSES[n]));
-    signal?.throwIfAborted();
-    if(answer?.status!==429)await renew();
+  signal?.throwIfAborted();
+  const own=new AbortController(),fail=(msg,away)=>Object.assign(new Error(msg||tr`It could not be put into English, so the Chinese stays.`),{away});
+  let late=false;
+  const stop=()=>own.abort(signal.reason);
+  signal?.addEventListener("abort",stop,{once:true});
+  const clock=setTimeout(()=>{late=true;own.abort();},WAIT);
+  try{
+    if(!ticket())await renew();
+    for(let n=0;;n++){
+      signal?.throwIfAborted();
+      if(late)throw fail("",true);
+      let answer,data={};
+      try{
+        answer=await post("voice",{ticket:ticket(),text,about,...spoken?{spoken:"yes"}:{}},own.signal);
+        data=await answer.json().catch(()=>({}));
+      }catch(err){if(signal?.aborted)throw err;}
+      signal?.throwIfAborted();
+      if(answer?.ok&&typeof data.text==="string")return data.text;
+      if(late||n===PAUSES.length||answer&&![409,429,502].includes(answer.status))
+        throw fail(answer?.status===400&&say(data.error),late||!answer);
+      await new Promise(resolve=>{
+        const pause=setTimeout(()=>{own.signal.removeEventListener("abort",wake);resolve();},PAUSES[n]);
+        const wake=()=>{clearTimeout(pause);resolve();};
+        own.signal.addEventListener("abort",wake,{once:true});
+      });
+      signal?.throwIfAborted();
+      if(late)throw fail("",true);
+      if(answer?.status!==429)await renew();
+    }
+  }finally{
+    clearTimeout(clock);
+    signal?.removeEventListener("abort",stop);
   }
 }
 
 // One field whose text goes to an AI. `kept` is plain data that a draft can store: `pairs` of the owner's words and their English, `own`: when
 // the owner took their words back, `failed`: the text that nobody could put into English. All of it ends when the field is empty again.
-const fresh=()=>({pairs:[],own:0,failed:""}),fields=new WeakMap();
+const fresh=()=>({pairs:[],own:0,failed:"",failedAt:0}),fields=new WeakMap();
 const usable=k=>Array.isArray(k?.pairs)&&k.pairs.every(p=>Array.isArray(p)&&p.length===2&&p.every(t=>t&&typeof t==="string"));
+// In a page in Chinese both stand side by side, and a short part may stand inside a longer one. So the longest is set first, and nothing is set twice.
+const parts=(pairs,own)=>pairs.flatMap(([said,words],n)=>[[words,1,n],...own?[[said,0,n]]:[]]).sort((a,b)=>b[0].length-a[0].length||b[1]-a[1]||b[2]-a[2]);
+function set(value,pairs,want){
+  // Keep matched indices separate from text. A digit can itself be a translation.
+  const chunks=[value];
+  for(const [part,,n] of parts(pairs,true)){
+    const i=chunks.findIndex(s=>typeof s==="string"&&s.includes(part));
+    if(i<0)continue;
+    const s=chunks[i],at=s.indexOf(part);
+    chunks.splice(i,1,s.slice(0,at),n,s.slice(at+part.length));
+  }
+  return chunks.map(s=>typeof s==="string"?s:pairs[s][want]).join("");
+}
 // Words of a draft with every English part turned back into what the owner said.
-export const unturned=(value,pairs=[])=>pairs.reduceRight((all,[own,words])=>all.replace(words,()=>own),value);
+export const unturned=(value,pairs=[])=>chineseView?set(value,pairs,0):pairs.reduceRight((all,[own,words])=>all.replace(words,()=>own),value);
 export function tongue({text,swap,kept,changed=()=>{},hint=()=>{},...way}){
   const data={...fresh(),...usable(kept)?kept:{}};
   const plain=asIs(way.about);
   let coming=null;  // The English of what was just dictated, while it is being written.
   let heard=false;
   const held=()=>data.own>touched;
+  const skipped=v=>!!data.failed&&data.failed===v&&(!data.failedAt||data.failedAt>touched);
   const back=value=>unturned(value,data.pairs);
-  // In a page in Chinese the parts lie side by side, and the English of one may quote the words of the next. Elsewhere one is made from the other.
-  const forth=value=>chineseView?data.pairs.reduce((all,[own],n)=>all.replace(own,()=>`\0${n}\0`),value).replace(/\0(\d+)\0/g,(_,n)=>data.pairs[n][1]):
-    data.pairs.reduce((all,[own,words])=>all.replace(own,()=>words),value);
+  // In a page in English one part is made from the other.
+  const forth=value=>chineseView?set(value,data.pairs,1):data.pairs.reduce((all,[own,words])=>all.replace(own,()=>words),value);
   function offer(){
     const translated=back(text.value)!==text.value;
     swap.hidden=!translated&&(plain||forth(text.value)===text.value||edited(text.value));
@@ -131,9 +163,9 @@ export function tongue({text,swap,kept,changed=()=>{},hint=()=>{},...way}){
     const before=coming?.done,one=coming={said:said=said.trim(),done:english(said,way,undefined,true).then(words=>{if(text.value.includes(said))turned(said,words);})
       .catch(()=>{/* Sending asks once more. */}).then(()=>before).then(()=>{if(coming===one)coming=null;})};
   }
-  const use=()=>chineseView&&!plain&&!!offered&&on&&!held()&&data.failed!==text.value.trim();
-  // What of the draft has no English yet.
-  const rest=value=>data.pairs.reduce((all,[own,words])=>(chineseView?all.replace(own,()=>""):all).replace(words,()=>""),value);
+  const use=()=>chineseView&&!plain&&!!offered&&on&&!held()&&!skipped(text.value.trim());
+  // What of the draft has no English yet. Strip English before own words, so an appended "(Original words: ...)" is removed whole.
+  const rest=value=>parts(data.pairs,chineseView).reduce((all,[part])=>all.replace(part,()=>"\0"),value).replaceAll("\0"," ");
   // Something was written beside words that have their English already: "200" became "2000". Then the English no longer belongs to the draft.
   const edited=value=>chineseView&&forth(value)!==value&&!!rest(value).trim();
   const field={kept:data,offer,turned,prepare,
@@ -153,7 +185,7 @@ export function tongue({text,swap,kept,changed=()=>{},hint=()=>{},...way}){
         text.readOnly=locked;
       }
       const own=text.value.trim();
-      if(!own||data.failed===own)return;
+      if(!own||skipped(own))return;
       const done=!(use()&&edited(own))&&!field.wanted(rest(own),heard&&!chinese(own));
       if(done&&field.words().length<=text.maxLength)return;
       text.readOnly=true;
@@ -165,12 +197,13 @@ export function tongue({text,swap,kept,changed=()=>{},hint=()=>{},...way}){
           long(words);
           data.pairs=[];
         }else put(words);
+        data.failed="";data.failedAt=0;
         turned(own,words);
         hint("");
       }catch(err){
         hint("");
         if(err.away)throw err;  // Without a network nothing goes out, neither like this nor like that.
-        data.failed=own;  // The next click sends it as it is.
+        data.failed=own;data.failedAt=Date.now();  // The next click sends it as it is.
         changed();
         throw new Error(tr`${err.message} Click send again to send it as it is.`);
       }finally{text.readOnly=locked;}

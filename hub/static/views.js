@@ -33,8 +33,8 @@ export function wireRequests(reload){
     try {await api("requests/"+s.dataset.request,"PATCH",{status:s.value});await reload();}catch(err){notice(err.message);s.disabled=false;}
   });
 }
-const metric=(name,value,at)=>card('<small>'+esc(name)+'</small><div '+holds(sampled(at))+'><div class="metric">'+value+'</div>'+ago(at)+stale()+'</div>');
-const detail=(name,value,at)=>'<div><dt>'+esc(name)+'</dt><dd '+holds(sampled(at))+'>'+value+'</dd>'+ago(at)+'</div>';
+const metric=(name,value,at,limit)=>card('<small>'+esc(name)+'</small><div '+holds(sampled(at,limit))+'><div class="metric">'+value+'</div>'+ago(at)+stale()+'</div>');
+const detail=(name,value,at,limit)=>'<div><dt>'+esc(name)+'</dt><dd '+holds(sampled(at,limit))+'>'+value+'</dd>'+ago(at)+'</div>';
 const portion=(used,total)=>{
   if(used==null||total==null)return tr`unknown`;
   const [n,unit]=bytes(used).split(" "),all=bytes(total);
@@ -62,14 +62,14 @@ export function server(data){
   const mib=n=>n==null?null:n*1048576;
   // Eight values are read at a glance. The rest are details in a list below them.
   const seen=(...rows)=>watched?rows:[];
-  const cards=[...seen(metric(tr`CPU temperature`,val(m.cpu_temp_c," °C"),m.at),metric(tr`GPU temperature`,val(m.gpu_temp_c," °C"),m.at),
-    metric(tr`CPU load`,val(m.cpu_util_pct,"%"),m.at),metric(tr`GPU load`,val(m.gpu_util_pct,"%"),m.at)),
+  const cards=[...seen(metric(tr`CPU temperature`,val(m.cpu_temp_c," °C"),m.at,60),metric(tr`GPU temperature`,val(m.gpu_temp_c," °C"),m.at,60),
+    metric(tr`CPU load`,val(m.cpu_util_pct,"%"),m.at,60),metric(tr`GPU load`,val(m.gpu_util_pct,"%"),m.at,60)),
     metric(tr`Memory used`,portion(mem.MemAvailable==null?null:mem.MemTotal-mem.MemAvailable,mem.MemTotal),h.at),
-    ...seen(metric(tr`GPU memory used`,h.gpus.length===1?portion(mib(m.gpu_mem_mib),mib(h.gpus[0].memory)):val(m.gpu_mem_mib," MiB"),m.at)),
-    metric(tr`Load, 1 minute`,val(h.load),h.at),...seen(metric(tr`GPU power`,val(m.gpu_power_w," W"),m.at))];
+    ...seen(metric(tr`GPU memory used`,h.gpus.length===1?portion(mib(m.gpu_mem_mib),mib(h.gpus[0].memory)):val(m.gpu_mem_mib," MiB"),m.at,60)),
+    metric(tr`Load, 1 minute`,val(h.load),h.at),...seen(metric(tr`GPU power`,val(m.gpu_power_w," W"),m.at,60))];
   // Which sensors there are, and what they are called, comes from the settings or from the computer itself.
   const turns=" "+tr`rpm`,sensor=s=>detail(say(s.label),val(s.value,s.unit==="rpm"?turns:" "+s.unit),s.at),fan=s=>s.unit==="rpm";
-  const details=[...sensors.filter(s=>!fan(s)).map(sensor),...(watched?[detail(tr`GPU fan`,val(m.gpu_fan_pct,"%"),m.at)]:[]),...sensors.filter(fan).map(sensor),
+  const details=[...sensors.filter(s=>!fan(s)).map(sensor),...(watched?[detail(tr`GPU fan`,val(m.gpu_fan_pct,"%"),m.at,60)]:[]),...sensors.filter(fan).map(sensor),
     detail(tr`Uptime`,h.uptime==null?tr`unknown`:tr`${(h.uptime/3600).toFixed(1)} h`,h.at),
     detail(tr`Last start`,boot?esc(when(boot.at)):h.uptime!=null?esc(when(h.at-h.uptime)):tr`unknown`,h.at)];
   for(const g of h.gpus) details.push(detail(g.name+" · "+tr`power limit`,val(g.limit," W"),h.at),detail(tr`Driver / GPU memory`,esc(g.driver)+" / "+val(g.memory," MiB"),h.at));
@@ -81,7 +81,7 @@ export function server(data){
   const charts=[["cpu_temp_c",tr`CPU temperature`,"°C"],["gpu_temp_c",tr`GPU temperature`,"°C"],["cpu_util_pct",tr`CPU load`,"%"],
     ["gpu_util_pct",tr`GPU load`,"%"],["gpu_power_w",tr`GPU power`,"W"],["gpu_mem_mib",tr`GPU memory`,"MiB"],["gpu_fan_pct",tr`GPU fan`,"%"],
     ...sensors.filter(s=>s.chart).map(s=>[s.chart,say(s.label),fan(s)?tr`rpm`:s.unit]),["load1",tr`Load, 1 minute`,""]];
-  return section(tr`Live readings`,'<div class="grid readings">'+cards.join("")+'</div><dl class="reading-details">'+details.join("")+'</dl>'+(h.gpus.length||!watched?"":empty(tr`No GPU model or power limit`)),!watched?"":"<span "+holds(sampled(m.at))+'><span class="current">'+pill(tr`Monitoring works`)+'</span><span class="stale pill gold">'+tr`Monitoring data missing or out of date`+"</span></span>")+
+  return section(tr`Live readings`,'<div class="grid readings">'+cards.join("")+'</div><dl class="reading-details">'+details.join("")+'</dl>'+(h.gpus.length||!watched?"":empty(tr`No GPU model or power limit`)),!watched?"":"<span "+holds(sampled(m.at,60))+'><span class="current">'+pill(tr`Monitoring works`)+'</span><span class="stale pill gold">'+tr`Monitoring data missing or out of date`+"</span></span>")+
     (watched?section(tr`Last 24 hours`,grid(charts.map(args=>chart(h.monitor.history,...args)))):"")+
     section(tr`Services`,units+(data.user_units_ok?"":empty(tr`The user services in use cannot be read`)))+(q.length?section(tr`Task queues`,grid(q)):"")+
     section(tr`Starts and shutdowns`,table([tr`Event`,tr`Time`,tr`Evidence`],h.boots.map(r=>[r.kind==="reboot"?tr`Start`:tr`Shutdown`,source(r.at),r.unclean?pill(tr`power loss`):"—"]),tr`No starts or shutdowns recorded`));
@@ -94,14 +94,14 @@ function projectDetail(p,opened){
   return '<details class="panel" '+(opened?"open":"")+'><summary>'+esc(p.title)+'&emsp;'+statePill(p.state,p.state_at,p.activity_limit)+'</summary>'+
     '<p>'+esc(p.path)+'</p><p>'+esc(p.note)+'</p>'+hubLink(p.hub_url)+
     labelValue(tr`State seen`,source(p.state_at))+labelValue(tr`Last active`,source(p.activity))+
-    section(tr`Agent processes`,procTable(p.processes))+section(tr`tmux panes`,table([tr`Session`,tr`Pane`,tr`Folder`,"PID",tr`Agent state`,tr`Read`],
-      p.panes.map(t=>[esc(t.session),esc(t.pane),esc(t.cwd),esc(t.pid),statePill(t.state,t.at,p.activity_limit),source(t.at)]),tr`No tmux panes`))+
+    section(tr`Agent processes`,p.proc_ok===false?empty(tr`Cannot be read right now`):procTable(p.processes))+section(tr`tmux panes`,table([tr`Session`,tr`Pane`,tr`Folder`,"PID",tr`Agent state`,tr`Read`],
+      p.panes.map(t=>[esc(t.session),esc(t.pane),esc(t.cwd),esc(t.pid),statePill(t.state,t.at,p.activity_limit),source(t.at)]),p.panes_ok===false?tr`Cannot be read right now`:tr`No tmux panes`))+
     section(tr`User services of the project`,table([tr`Services`,tr`Main process`,tr`Agent state`,tr`Agent PIDs`,tr`Read`],
       p.units.map(u=>[esc(u.name),val(u.pid),statePill(u.state,u.at,p.activity_limit),esc(u.agent_pids.join(tr`, `)||"—"),source(u.at)]),tr`No user services for this project`))+
     section(tr`Session records`,labelValue(tr`Claude sessions`,val(p.claude.count)+" · "+tr`counted ${source(p.at)}`+" · "+tr`last active ${source(p.claude.latest)}`)+
       labelValue(tr`Codex sessions`,val(p.codex.count)+" · "+tr`counted ${source(p.at)}`+" · "+tr`last active ${source(p.codex.latest)}`)+
       labelValue(tr`Gemini sessions`,val(p.gemini?.count)+" · "+tr`counted ${source(p.at)}`+" · "+tr`last active ${source(p.gemini?.latest)}`)+
-      table([tr`Latest sessions`,tr`Session id`,tr`Created`,tr`Update`],p.codex.threads.map(t=>[esc(t.title||tr`Untitled`)+(t.archived?tr` (archived)`:""),esc(t.id),source(t.created),source(t.at)]),tr`No Codex sessions`))+
+      table([tr`Latest sessions`,tr`Session id`,tr`Created`,tr`Update`],p.codex.threads.map(t=>[esc(t.title||tr`Untitled`)+(t.archived?tr` (archived)`:""),esc(t.id),source(t.created),source(t.at)]),p.codex.count==null?tr`Cannot be read right now`:tr`No Codex sessions`))+
     section(tr`Repository and storage`,labelValue("Git",git(p.git)+" · "+source(p.git.at))+
       (p.git.commit?labelValue(tr`Last commit`,source(p.git.commit)):"")+(p.storage_visible?labelValue(tr`Project size`,size(p)):""))+'</details>';
 }
@@ -176,6 +176,6 @@ export function storage(data){
     labelValue(tr`Size`,size(p))+labelValue(tr`Growth since last week`,s?.growth==null?tr`Nothing to compare with yet`:bytes(s.growth)+" · "+tr`compared with ${source(s.base_at)}`)+
     (s?table([tr`Largest top-level folders`,tr`Size`],s.folders.map(f=>[esc(f.name),bytes(f.bytes)]),tr`No top-level folders to show`):""));});
   const full=st.disks.some(d=>d.pct>=85);
-  return section(tr`Disk space`,grid(disks),chibi("whale",full?"full":"idle",full?tr`A disk is almost full`:tr`Storage is fine`,false))+section(tr`Drives and partitions`,table([tr`Device`,tr`Model`,tr`Capacity`,tr`Read`],st.devices.map(d=>[esc(d.name),esc(d.model)||tr`unknown`,bytes(d.size),source(st.at)]),tr`No data about drives and partitions`,"stacked"))+
+  return section(tr`Disk space`,grid(disks),chibi("whale",full?"full":"idle",full?tr`A disk is almost full`:!st.disks.length||st.disks.some(d=>d.pct==null)?tr`unknown`:tr`Storage is fine`,false))+section(tr`Drives and partitions`,table([tr`Device`,tr`Model`,tr`Capacity`,tr`Read`],st.devices.map(d=>[esc(d.name),esc(d.model)||tr`unknown`,bytes(d.size),source(st.at)]),tr`No data about drives and partitions`,"stacked"))+
     section(tr`Project size`,ps.length?grid(ps):empty(tr`No projects`));
 }

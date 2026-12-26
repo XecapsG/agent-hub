@@ -3,9 +3,10 @@
 // Controllers and agents with a chat go on, so they can hand over to a new session. A worker ends with its task: it stands in a
 // list of its own and never asks for a handover.
 import {english,formats,large,many,say,tr} from "./lang.js";
-import {api,age,esc,when} from "./ui.js";
+import {ago,api,esc,when} from "./ui.js";
 import {face} from "./faces.js";
 import {sayThis} from "./floating.js";
+import {who} from "./overview.js";
 import {toRead} from "./shown.js";
 
 const levels={fresh:tr`Handover due`,watch:tr`Watch`,fine:tr`Fine`},roles={controller:tr`Controller`,agent:"Agent",worker:tr`Worker`,reviewer:tr`Review`};
@@ -50,14 +51,16 @@ export async function healthPage({projects,agents}){
   const root=document.createElement("div");
   root.className="workspace hs-page";
   root.innerHTML=`<p class="hs-guide">${tr`Each time the context is compacted, rules that were only said in the chat can get lost, so put important ones into the brief or a task. Sessions that reach the limit are marked here. Whether to switch is up to you.`}</p>
-    <div class="hs-tools"><div class="hs-pick ov-filter" role="group" aria-label="${tr`Show only`}"></div><div class="hs-pick ov-filter" role="group" aria-label="${tr`Sort by`}">${Object.entries(orders).map(([key,[name]])=>`<button type="button" data-order="${key}">${name}</button>`).join("")}</div></div>
-    <section class="hs-part"><h2>${tr`Controllers and permanent agents`} <i></i></h2><p>${tr`You talk with them, and they go on. After many compactions they can hand over to a new session.`}</p><div class="hs-list"></div></section>
-    <section class="hs-part"><h2>${tr`Workers and reviewers`} <i></i></h2><p>${tr`A controller sent them to do one thing. They end with it, so there is nothing to hand over.`}</p><div class="hs-list"></div></section>
+    <p class="hs-warning" hidden></p>
+    <div class="hs-tools"><div class="hs-pick" role="group" aria-label="${tr`Show only`}"></div><div class="hs-pick" role="group" aria-label="${tr`Sort by`}">${Object.entries(orders).map(([key,[name]])=>`<button type="button" data-order="${key}">${name}</button>`).join("")}</div></div>
+    <section class="hs-part"><h2>${tr`Controllers and permanent agents`}&nbsp;<i></i></h2><p>${tr`You talk with them, and they go on. After many compactions they can hand over to a new session.`}</p><div class="hs-list"></div></section>
+    <section class="hs-part"><h2>${tr`Workers and reviewers`}&nbsp;<i></i></h2><p>${tr`A controller sent them to do one thing. They end with it, so there is nothing to hand over.`}</p><div class="hs-list"></div></section>
     <p class="empty" hidden>${tr`No sessions are running right now.`}</p>
     <details class="hs-more" hidden><summary></summary><div class="hs-list"></div></details><details class="hs-more" hidden><summary></summary><div class="hs-list"></div></details>`;
   const pick=root.querySelector(".hs-pick"),parts=root.querySelectorAll(".hs-part"),empty=root.querySelector(".empty"),[blank,gone]=root.querySelectorAll(".hs-more");
   const fold=(box,name,rows)=>{box.hidden=!rows.length;box.firstElementChild.textContent=`${name} · ${rows.length}`;box.lastElementChild.innerHTML=rows.join("");};
-  let data=await api("health/sessions"),drawn="";
+  const warning=root.querySelector(".hs-warning");
+  let data=await api("health/sessions"),drawn="",failed=false;
   if(data.lacks)empty.textContent=say(data.lacks);
   const where=s=>s.chat&&agents.has(s.chat)?projects[agents.get(s.chat).parent]:projects[s.space]||(s.space?tr`${esc(s.space)} (closed)`:tr`another folder`);
   const task=s=>`<button type="button" class="hs-task" data-go="task/${esc(s.space)}/${esc(s.task)}">${esc(s.task)}</button>`;
@@ -65,16 +68,25 @@ export async function healthPage({projects,agents}){
     const part=share(s),why=reason(s,data.limits,data.limits?.unit),level=levels[levelOf(s)];
     return `<article class="hs-row panel" data-space="${esc(s.space)}" data-role="${esc(s.role)}" data-level="${esc(levelOf(s)||"unknown")}">
       ${face(s.model||s.provider||"",s.task?`task/${s.space}/${s.task}`:s.chat||s.role==="controller"?"chat/"+(s.chat||s.space):"")}
-      <div class="hs-who"><b>${s.task===s.name?task(s):toRead(say(s.name),s.space)}<i class="hs-role">${esc(roles[s.role]||"")}</i></b><small>${[where(s)!==s.name&&where(s),nice(s),states[s.state]].filter(Boolean).join(" · ")}${s.task&&s.task!==s.name?" · "+task(s):""}</small></div>
+      <div class="hs-who"><b>${s.task===s.name?task(s):!stays(s)&&s.name?.includes(":")?esc(who(s.name)):toRead(say(s.name),s.space)}<i class="hs-role">${esc(roles[s.role]||"")}</i></b><small>${[where(s)!==s.name&&where(s),nice(s),states[s.state]||tr`Status unknown`].filter(Boolean).join(" · ")}${s.task&&s.task!==s.name?" · "+task(s):""}</small></div>
       <dl><div><dt>${tr`Running since`}</dt><dd>${s.started==null?unknown:`<time title="${esc(when(s.started))}">${esc(formats.day.format(s.started*1000))}</time>`}</dd></div>
         <div><dt>${tr`Worked`}</dt><dd>${s.worked==null?unknown:least(s,hours(s.worked))}</dd></div>
         <div title="${(s.compacted||[]).map(at=>esc(when(at))).join("\n")}"><dt>${tr`Compacted`}</dt><dd>${s.compactions==null?unknown:least(s,tr`${s.compactions} ${many(s.compactions,"time","times")}`)}</dd></div>
         <div><dt>${tr`Context`}</dt><dd>${part==null?s.used==null?unknown:tokens(s.used):`<meter min="0" max="1" value="${Math.min(1,part)}"></meter>${Math.round(100*part)}%`}</dd></div>
-        <div><dt>${tr`Last active`}</dt><dd>${s.sign==null?unknown:`<time title="${esc(when(s.sign))}">${esc(age(s.sign))}</time>`}</dd></div></dl>
+        <div><dt>${tr`Last active`}</dt><dd>${s.sign==null?unknown:ago(s.sign)}</dd></div></dl>
       <div class="hs-end"><i class="hs-level" title="${level?"":tr`Not enough records, which does not mean all is well`}">${level||tr`Not known yet`}</i>${stays(s)&&s.state!=="gone"&&["fresh","watch"].includes(s.level)&&projects[s.space]?relieve(s):""}</div>
       ${why?`<p>${esc(why)}</p>`:""}</article>`;
   }
+  function showWarning(){
+    if(warning){
+      const age=Date.now()/1000-data.at;
+      const stale=failed||!data.at||age< -30||age>90;
+      warning.hidden=!stale&&data.codex_ok!==false;
+      if(!warning.hidden)warning.innerHTML=(stale?tr`Cannot be read right now`:tr`Cannot read the Codex session list`)+(data.at?" · "+ago(data.at):"");
+    }
+  }
   function draw(){
+    showWarning();
     // Sessions without a single number would bury the others.
     const bare=s=>s.worked==null&&s.compactions==null&&s.used==null&&!s.chat;
     const open=data.sessions.filter(s=>s.state!=="gone"),live=open.filter(s=>!bare(s)),of=level=>live.filter(s=>levelOf(s)===level);
@@ -91,7 +103,7 @@ export async function healthPage({projects,agents}){
     drawn=JSON.stringify(html);
     pick.innerHTML=html[0];
     html[1].forEach((cards,n)=>{parts[n].hidden=!cards.length;parts[n].querySelector("h2 i").textContent=cards.length;parts[n].lastElementChild.innerHTML=cards.join("");});
-    empty.hidden=!!rows.length;
+    empty.hidden=!!open.length;
     fold(blank,tr`Seen, but without numbers`,html[2]);fold(gone,tr`Ended in the last day`,html[3]);
   }
   root.addEventListener("click",e=>{
@@ -104,7 +116,9 @@ export async function healthPage({projects,agents}){
   const timer=setInterval(async()=>{
     if(!root.isConnected)return clearInterval(timer);
     if(document.hidden)return;
-    try{data=await api("health/sessions");draw();}catch{/* Keep what is shown. Its ages go on. */}
+    try{data=await api("health/sessions");failed=false;}
+    catch{failed=true;showWarning();return;}
+    draw();
   },PERIOD);
   return root;
 }

@@ -498,7 +498,7 @@ export function startHelper({targets,name,portrait,wears,tap,pick,turn:change,re
         <label><span>${tr`Playfulness`}</span><select data-set="feel">${Object.entries(LEVELS).map(([id,{label}])=>opt(id,label,id===mine.feel)).join("")}</select><small>${tr`She bounces and reacts when you click her. With “Lively” you can throw her across the page. With “Off” you can still drag her.`}</small></label>
         <label><input type="checkbox" data-set="sound">${tr`A soft sound when you click her`}</label>
         <label><span>${tr`Size`}</span><input type="range" min="90" max="130" step="5" aria-label="${tr`Size of the character`}"></label>
-        <div class="hp-cast">${targets.map(t=>`<label><span>${toRead(t.title,t.parent)}</span><select data-cast="${esc(t.id)}">${Object.entries(characters).map(([id,label])=>opt(id,label,id===who(t.id))).join("")}</select></label>`).join("")}</div>
+        <div class="hp-cast">${targets.map(t=>`<label><span>${toRead(t.title,t.parent&&t.id)}</span><select data-cast="${esc(t.id)}">${Object.entries(characters).map(([id,label])=>opt(id,label,id===who(t.id))).join("")}</select></label>`).join("")}</div>
         <small>${tr`This only changes her looks. Which model answers is shown in the chat.`}</small>`;
       const [on,chats,walks,sound,size]=box.querySelectorAll("input"),[feel,...picks]=box.querySelectorAll("select");
       const sync=()=>{on.checked=mine.on;chats.checked=chatty();walks.checked=mine.walks;sound.checked=mine.sound;size.value=mine.size;for(const field of [chats,walks,feel,sound,size,...picks])field.disabled=!mine.on;};

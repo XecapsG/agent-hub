@@ -14,7 +14,7 @@ let written="",near=[],rest=[],home="host",section=null,open="backgrounds";
 const guests={};  // Temporary consultations live in this page only.
 const plains={};  // What an agent with a conversation shows until the owner gives it a face.
 const controllers=table.filter(t=>t.kind==="controller").map(t=>t.id);
-document.addEventListener("joined",({detail:t})=>{if(t.kind==="controller")controllers.push(t.id);});
+document.addEventListener("joined",({detail:t})=>{if(t.kind==="controller")controllers.push(t.id);update();});
 
 export const avatar=name=>/codex|gpt-|astra/i.test(name)?"Codex":/claude|opus/i.test(name)?"Claude":/gemini|carbon|neon/i.test(name)?"Gemini":/grok/i.test(name)?"Grok":/deepseek|whale/i.test(name)?"Deepseek":"";
 // Claude's drawings look alike when small. This is their order from the most different on: dark and straight ahead, pale with a

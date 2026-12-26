@@ -32,9 +32,11 @@ export function thumbs(log,ask,pill){
   // {url}, or {words} when there is no small picture: the pill, and why if the file itself is missing.
   async function bring(file){
     for(let n=0;;n++){
-      const res=await ask(file,undefined,true).catch(()=>null);
-      if(res?.ok)return {url:URL.createObjectURL(await res.blob())};
-      if(res&&!AGAIN.includes(res.status))return {words:res.status===404?say((await res.json().catch(()=>({}))).error)||tr`This file is gone`:""};
+      try{
+        const res=await ask(file,AbortSignal.timeout?.(90000),true);
+        if(res?.ok)return {url:URL.createObjectURL(await res.blob())};
+        if(res&&!AGAIN.includes(res.status))return {words:res.status===404?say((await res.json().catch(()=>({}))).error)||tr`This file is gone`:""};
+      }catch{/* A network change can also cut the body after the headers arrived. */}
       if(n===4)return {words:"",later:true};
       await new Promise(done=>setTimeout(done,1500*(n+1)));
     }
@@ -177,7 +179,7 @@ export function thumbs(log,ask,pill){
 // The large picture: as large as the window allows. A click beside it, Esc or the cross closes it, the arrows go through the message.
 export function showPictures(all,start,ask,known){
   const dialog=make("dialog","media-preview picture"),title=make("strong","fade"),count=make("span","mp-count"),save=make("a","mp-save",tr`Download`),close=make("button","mp-close",sign(SHUT));
-  const img=new Image(),line=make("p","mp-say"),stage=make("div","mp-stage",img,line),urls=new Map();
+  const img=new Image(),line=make("p","mp-say"),stage=make("div","mp-stage",img,line),urls=new Map(),exts=new Map();
   let at=start,cancel;
   close.type="button";close.title=tr`Close`;close.setAttribute("aria-label",tr`Close`);
   line.setAttribute("role","status");
@@ -203,7 +205,7 @@ export function showPictures(all,start,ask,known){
       try{
         const data=await ask(file,signal);
         if(signal.aborted||!dialog.open)return;
-        if(data?.type?.startsWith("image/")&&data.size)urls.set(mine,URL.createObjectURL(data));
+        if(data?.type?.startsWith("image/")&&data.size){urls.set(mine,URL.createObjectURL(data));exts.set(mine,data.type.split(";")[0].trim().split("/")[1]||"png");}
         else problem=say(data?.error)||problem;
       }catch{if(signal.aborted||!dialog.open)return;}
       if(!urls.has(mine)){img.hidden=true;line.textContent=problem;return;}
@@ -213,7 +215,7 @@ export function showPictures(all,start,ask,known){
     img.hidden=false;
     line.textContent="";
     save.href=urls.get(mine);
-    save.download=file.link||file.upload?file.name:name+".png";
+    save.download=file.link||file.upload?file.name:name+"."+(exts.get(mine)||"png");
     save.hidden=false;
   }
   if(all.length>1)for(const [step,path,name] of [[-1,BACK,tr`Previous`],[1,NEXT,tr`Next`]]){

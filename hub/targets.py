@@ -26,6 +26,7 @@ from pathlib import Path
 import re
 import time
 
+from . import machine
 from .names import BRAND, SETTINGS
 from .providers import PROVIDERS, page
 from .store import Problem
@@ -120,7 +121,7 @@ def title_name(value):
 
 def folder_name(value):
     """One visible folder directly under the owner's home."""
-    return (plain_name(value, 80) and not value.startswith((".", "-")) and not set(value) & set("/\\"))
+    return (plain_name(value, 80) and not (machine.WINDOWS and machine.reserved(value)) and not value.startswith((".", "-")) and not set(value) & set("/\\"))
 
 
 def usable(row):
@@ -250,12 +251,13 @@ def whose(folder):
     if TARGETS.store is not None:
         with TARGETS.store.db() as db:
             found |= {row["id"] for row in db.execute("SELECT id FROM projects WHERE folder=?", (folder,))}
-    return found-{None} | {re.sub("[^a-z0-9]+", "-", folder.lower()).strip("-")}
+    slug = re.sub("[^a-z0-9]+", "-", folder.lower()).strip("-") if folder.isascii() else ""
+    return (found | {slug}) - {None, ""}
 
 
 def private(folder):
     """Only Claude may read this project, `claude_only` in the settings."""
-    return not whose(folder).isdisjoint(SETTINGS["claude_only"])
+    return folder in SETTINGS["claude_only"] or not whose(folder).isdisjoint(SETTINGS["claude_only"])
 
 
 def script():

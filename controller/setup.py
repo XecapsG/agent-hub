@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -81,15 +82,28 @@ def translated(text):
 
 # ---- 1. this computer
 
-def managed():
-    """Whether user services work here. Where there is no systemd at all, controller/services.py runs them."""
+SYSTEMD = Path("/run/systemd/system")
+_MANAGED = None  # (monotonic time, result)
+
+
+def managed(fresh=False):
+    """Whether user services work here."""
     if not machine.SYSTEMD:
         return True
-    try:
-        return subprocess.run(["systemctl", "--user", "show-environment"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, timeout=10).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
+    global _MANAGED
+    now = time.monotonic()
+    if not fresh and _MANAGED is not None and now - _MANAGED[0] < 60:
+        return _MANAGED[1]
+    if not SYSTEMD.is_dir():
+        ok = False
+    else:
+        try:
+            ok = subprocess.run(["systemctl", "--user", "show-environment"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=3, env=os.environ).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            ok = False
+    _MANAGED = (now, ok)
+    return ok
 
 
 def lingers():
@@ -106,8 +120,24 @@ def windows(release, booted, folder):
              +"https://learn.microsoft.com/windows/wsl/filesystems")]
 
 
+def scrub():
+    found = [name for name in HIDDEN if name in os.environ]
+    for name in found:
+        # Also for the programs that are asked or started from here.
+        del os.environ[name]
+    if found:
+        names = ", ".join(found)
+        say("   "+f"This terminal sets {names}. The services do not see it, so the checks below leave it out.")
+
+
+def linux():
+    if there := machine.unsupported():
+        raise Stop(f"Agent Hub runs on Linux (or Windows with WSL 2), not {there}.")
+
+
 def computer():
     head(1, "This computer")
+    linux()
     if machine.administrator():
         raise Stop("Run this as your usual user, not as root: the AIs can do whatever this user can." if machine.SYSTEMD else
                    "This terminal was opened as administrator. Close it, open PowerShell in the usual way and run this again: the AIs can do whatever this terminal can.")
@@ -125,13 +155,7 @@ def computer():
     rows += windows(platform.release(), Path("/run/systemd/system").is_dir(), ROOT)
     for ok, name, hint in rows:
         say(("   ✓ " if ok else "   – ")+name+("" if ok else ": no. "+hint))
-    found = [name for name in HIDDEN if name in os.environ]
-    for name in found:
-        # Also for the programs that are asked or started from here.
-        del os.environ[name]
-    if found:
-        names = ", ".join(found)
-        say("   "+f"This terminal sets {names}. The services do not see it, so the checks below leave it out.")
+    scrub()
     return services
 
 
@@ -259,11 +283,30 @@ def words(stand):
 
 def stands(row):
     """(how it stands, program) of one provider, asked in the way of the page."""
-    from . import accounts, deepseek
+    from . import accounts
     program = providers.find(row)
-    if not program and not (row.id == "deepseek" and deepseek.kept()):
+    if not program and row.id != "deepseek":
         return accounts.MISSING, None
     return accounts.phase(accounts.probe(row.id, program)), program
+
+
+def service_path():
+    """The PATH that the user services run with, from config/units/seat@.service."""
+    match = re.search(r'(?m)^Environment="PATH=([^"]+)"$', (TEMPLATES/"seat@.service").read_text())
+    return match[1].replace("%h", str(Path.home()))
+
+
+def service_issue(row, stand, program, services):
+    """Why a program that works here will not work in the user services, or nothing."""
+    if not machine.SYSTEMD or not services or not program or row.id == "deepseek":
+        return ""
+    if program.parent not in providers.folders(row):
+        return f"It is {program}, where the services do not look. Please link it into ~/.local/bin."
+    if row.status and stand != "unknown":
+        from . import accounts
+        if accounts.phase(accounts.probe(row.id, program, path=service_path())) != stand:
+            return f"{program} did not run with the PATH of the services. If it needs node, link node into ~/.local/bin or install the standalone binary."
+    return ""
 
 
 def tell(row, stand):
@@ -272,14 +315,14 @@ def tell(row, stand):
 
 def sign_in(row, program):
     """The provider's own program with this terminal. Nothing of what it shows or reads passes through here."""
-    from .accounts import FILE_SIGN_IN
-    line = providers.typed(row, program)+" "+row.login
+    from . import accounts
+    line = accounts.command(row, program)
     if not yes(f"Sign in to {row.called} now? This runs {line}", row.role == providers.CONTROLLER):
         say("     "+"You can run it later: "+line)
         return
     say()
     try:
-        subprocess.run([str(program), *row.login.split()], env={**os.environ, **FILE_SIGN_IN})
+        subprocess.run([str(program), *row.login.split()], env={**os.environ, **accounts.FILE_SIGN_IN})
     except KeyboardInterrupt:
         pass
     except OSError as exc:
@@ -311,33 +354,49 @@ def deepseek_key():
         return
 
 
-def connect(row):
+def connect(row, services=False, asked=False):
     """One provider as far as it goes now. Returns how it stands."""
     stand, program = stands(row)
+    note = service_issue(row, stand, program, services)
+    if note and program.parent in providers.folders(row):
+        say(f"   – {row.called} · {role(row)} · "+"not in the PATH of the services")
+        say("     "+note)
+        return "outside"
     tell(row, stand)
     if row.id == "deepseek":
         from . import deepseek
-        if stand != "ready" and (stand == "out" or not deepseek.kept()) and yes("Enter a DeepSeek key now?", False):
+        if (asked or stand != "ready" and (stand == "out" or not deepseek.kept())) and yes("Enter a DeepSeek key now?", asked):
             deepseek_key()
             stand, _ = stands(row)
     elif stand == "missing":
         say("     "+"Official page to install it: "+row.install)
     elif stand == "out":
         sign_in(row, program)
-        stand, _ = stands(row)
+        stand, program = stands(row)
+        note = service_issue(row, stand, program, services)
+        if note and program.parent in providers.folders(row):
+            say(f"   – {row.called} · {role(row)} · "+"not in the PATH of the services")
+            say("     "+note)
+            return "outside"
         tell(row, stand)
     elif stand == "unknown":
-        say("     "+"To sign in, run: "+providers.typed(row, program)+" "+row.login)
+        from . import accounts
+        say("     "+"To sign in, run: "+accounts.command(row, program))
     if machine.SYSTEMD and program and program.parent not in providers.folders(row):
         say("     "+f"It is {program}, where the services do not look. Please link it into ~/.local/bin.")
+        if services and stand in ("ready", "unknown"):
+            return "outside"
     return stand
 
 
-def connections(only=None):
+def connections(only=None, services=False):
     head(3, "Your AI accounts")
     say("   "+"You sign in with each provider's own program. The Hub sees no password and no code. Each has its own terms and costs. Signing in to the page of the Hub is something else.")
+    scrub()
+    if services is None:
+        services = managed()
     rows = [only] if only else sorted(providers.PROVIDERS, key=lambda row: row.role != providers.CONTROLLER)
-    return {row.id: connect(row) for row in rows}
+    return {row.id: connect(row, services, bool(only)) for row in rows}
 
 
 # ---- 4. the first project
@@ -481,14 +540,36 @@ def rules(store, chats, unfinished):
                       "Commands that ask for administrator rights (runas, sudo, Start-Process -Verb RunAs) are refused outright."))
 
 
+def endpoint(page, address):
+    """Where the page unit listens: its --tcp option if edited in, else the configured address."""
+    if not machine.SYSTEMD:
+        return address
+    lines = []
+    for path in [UNITS/page, *(sorted((UNITS/(page+".d")).glob("*.conf")) if (UNITS/(page+".d")).is_dir() else ())]:
+        try:
+            lines += re.findall(r"(?m)^ExecStart=(.+)$", path.read_text())
+        except OSError:
+            pass
+    tcp = re.search(r"--tcp(?:=|\s+)['\"]?(127\.0\.0\.1:([0-9]+))['\"]?(?=\s|$)", lines[-1]) if lines else None
+    return f"http://{tcp[1]}" if tcp and 0 < int(tcp[2]) <= 65535 else address
+
+
 def answers(address):
-    """Whether the page is there. Only a place on this computer can be tried."""
+    """Whether the page is there, on its local port or its UNIX socket."""
     local = re.fullmatch(r"http://127\.0\.0\.1:([0-9]+)", address)
-    if not local:
-        return True
-    with socket.socket() as probe:
+    if local:
+        with socket.socket() as probe:
+            probe.settimeout(1)
+            return probe.connect_ex(("127.0.0.1", int(local[1]))) == 0
+    if not machine.SOCKETS:
+        return False
+    from hub.names import RUN
+    with socket.socket(socket.AF_UNIX) as probe:
         probe.settimeout(1)
-        return probe.connect_ex(("127.0.0.1", int(local[1]))) == 0
+        try:
+            return probe.connect_ex(str(RUN/"hub.sock")) == 0
+        except OSError:
+            return False
 
 
 def by_hand(store, cfg, chats, unfinished):
@@ -500,13 +581,14 @@ def by_hand(store, cfg, chats, unfinished):
     if chats or unfinished:
         rules(store, chats, unfinished)
     say("   "+"Open a terminal for each of these and keep it open:")
+    here = shlex.quote(str(ROOT))
     if not answers(cfg["address"]):
-        say(f"     cd {ROOT} && bin/hub serve")
+        say(f"     cd {here} && bin/hub serve")
     for ident in chats+[row["id"] for row in unfinished]:
-        say(f"     cd {ROOT} && /usr/bin/python3 -B -m controller.desk {ident}")
+        say(f"     cd {here} && /usr/bin/python3 -B -m controller.desk {ident}")
 
 
-def begin(store, cfg, services, ready):
+def begin(store, cfg, services, ready, outside=False):
     """The project, the services and the chats."""
     from hub.store import Problem
     from hub.names import reason
@@ -514,23 +596,30 @@ def begin(store, cfg, services, ready):
     from . import seat, workspaces
     head(4, "Your first project")
     if not ready:
-        say("   – "+"Skipped for now: only Claude can run a chat today. Install it and sign in, then run bin/hub setup again.")
+        say("   – "+("Skipped for now: link Claude into ~/.local/bin so the services find it, then run bin/hub setup again." if outside else
+                     "Skipped for now: only Claude can run a chat today. Install it and sign in, then run bin/hub setup again."))
     elif not controllers() and not begun(store):
         new_project(store, cfg)
     rows, chats, unfinished = begun(store), [], []
     if ready:
-        for t in controllers():
-            if t.id not in BUILT_IN:
-                say(f"   ✓ {t.title} · {t.folder}")
-            if t.id not in BUILT_IN or furnished(t):
-                chats.append(t.id)
+        try:
+            for t in controllers():
+                if t.id not in BUILT_IN:
+                    say(f"   ✓ {t.title} · {t.folder}")
+                if t.id not in BUILT_IN or furnished(t):
+                    chats.append(t.id)
+        except Problem as exc:
+            raise Stop(translated(str(exc))) from None
         unfinished = [row for row in rows if row["state"] != "open"]
         chats = [ident for ident in ["host", *chats] if ident not in {row["id"] for row in unfinished} and not seat.alive(ident)]
 
     head(5, "Start")
     if not services:
         if chats or unfinished or not answers(cfg["address"]):
-            by_hand(store, cfg, chats, unfinished)
+            try:
+                by_hand(store, cfg, chats, unfinished)
+            except Problem as exc:
+                raise Stop(translated(str(exc))) from None
         else:
             say("   ✓ "+"everything is running")
         return
@@ -555,8 +644,8 @@ def begin(store, cfg, services, ready):
         workspaces.systemctl("reset-failed", page)
         if workspaces.systemctl("enable", "--now", page):
             raise Stop(f"{page} did not start. The reason: "+why)
-        limit = time.monotonic()+20
-        while not answers(cfg["address"]):
+        where, limit = endpoint(page, cfg["address"]), time.monotonic()+20
+        while not answers(where):
             if time.monotonic() > limit:
                 raise Stop(f"{page} started, but the page does not answer. The reason: "+why)
             time.sleep(.3)
@@ -597,13 +686,20 @@ def check():
     data = given()
     if data.get("page") in ("en", "zh"):
         config.spoken = data["page"]
-    computer()
+    services = computer()
     missing = [name for name in ("language", "owners", "sign_in", "address") if not data.get(name)]
     head(2, "Settings (config/hub.json)")
     say("   "+("– "+"missing: "+", ".join(missing) if missing else "✓ "+"complete"))
     head(3, "Your AI accounts")
     for row in providers.PROVIDERS:
-        tell(row, stands(row)[0])
+        stand, program = stands(row)
+        note = service_issue(row, stand, program, services)
+        if note and stand == "ready":
+            say(f"   – {row.called} · {role(row)} · "+"not in the PATH of the services")
+        else:
+            tell(row, stand)
+        if note:
+            say("     "+note)
 
 
 def main(argv=None):
@@ -612,6 +708,7 @@ def main(argv=None):
     parser.add_argument("--check", action="store_true", help="Show what is there and what is missing, change nothing")
     args = parser.parse_args(argv)
     try:
+        linux()
         if args.check:
             check()
             return 0
@@ -620,14 +717,15 @@ def main(argv=None):
         if args.provider:
             if given().get("page") in ("en", "zh"):
                 config.spoken = given()["page"]
-            connections(providers.BY_ID.get(args.provider) or providers.BY_MAKER[args.provider])
+            connections(providers.BY_ID.get(args.provider) or providers.BY_MAKER[args.provider], services=None)
             return 0
         services = computer()
         settings()
-        found = connections()
-        ready = any(found[row.id] in ("ready", "unknown") for row in providers.PROVIDERS if row.role == providers.CONTROLLER)
+        found = connections(services=services)
+        lead = [found[row.id] for row in providers.PROVIDERS if row.role == providers.CONTROLLER]
+        ready = any(stand in ("ready", "unknown") for stand in lead)
         store, cfg = opened()
-        begin(store, cfg, services, ready)
+        begin(store, cfg, services, ready, outside=not ready and "outside" in lead)
         entrance(store, cfg)
         return 0
     except (KeyboardInterrupt, EOFError):

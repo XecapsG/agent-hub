@@ -5,10 +5,12 @@ import os
 from pathlib import Path
 import re
 import socket
+import sys
 import subprocess
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from urllib import error, request
 
 from hub.server import ASSETS
@@ -20,7 +22,7 @@ CHATS = (*SPACES, "paint", "taste", "data", "tester")
 
 # Runs in the process of the demo, before anything of it is loaded.
 WATCH = '''
-import json, os, sys, sysconfig
+import json, os, sys, sysconfig, urllib.parse
 root, seen, count = sys.argv[1], [], {}
 same = os.path.normcase  # On Windows one file has many spellings.
 library = {sys.base_prefix} if os.name == "nt" else {sysconfig.get_path(n) for n in ("stdlib", "platstdlib")}
@@ -48,7 +50,7 @@ def watch(event, args):
     if event == "sqlite3.connect":
         if name.startswith("file:"):
             from urllib.request import url2pathname
-            name = url2pathname(name[5:].split("?")[0].removeprefix("//"))
+            name = url2pathname(name[5:].split("?")[0].split("#")[0].removeprefix("//"))
         if name == ":memory:":
             return
     count[event] = count.get(event, 0)+1
@@ -234,6 +236,11 @@ class DemoTests(unittest.TestCase):
         for chat in CHATS:
             self.assertGreater(len(demo.texts(chat)), 20, chat)
         status = demo.json("/controller/status", {"target": "host"})
+        self.assertIsNotNone(status["createdAt"])
+        self.assertEqual((status["contextStats"]["observed"], status["contextStats"]["before"], status["contextStats"]["after"]), (2, 480000, 60000))
+        journal = demo.json("/controller/status", {"target": "journal"})
+        self.assertIsNotNone(journal["createdAt"])
+        self.assertEqual(journal["contextStats"]["observed"], 0)
         sent = {"target": "host", "ticket": status["ticket"], "text": "How long will the Claude quota last?", "model": "", "effort": ""}
         self.assertIn("accepted", json.dumps(demo.json("/controller/send", sent)))
         demo.until(lambda: "lasts until this afternoon" in demo.texts("host"), "the answer")
@@ -344,6 +351,34 @@ class DemoTests(unittest.TestCase):
         self.assertEqual({name for name, result in out.items() if result != "refused"}, set(), out)
         self.assertEqual((home/".claude/one").read_text(), "private")
 
+    def test_the_guard_allows_encoded_sqlite_uris_in_paths_with_spaces_or_non_ascii(self):
+        from demo import guard
+        root = (self.folder/"My Projects"/"café"/"agent-hub").resolve()
+        own = (self.folder/"My Run"/"café").resolve()
+        (root/"demo/data").mkdir(parents=True)
+        (root/"data").mkdir(parents=True)
+        own.mkdir(parents=True)
+        g = guard.Guard(own)
+        with patch.object(guard, "ROOT", root):
+            self.assertTrue(g.allows("sqlite3.connect", ((root/"demo/data/hub.sqlite3").as_uri()+"?mode=ro",)))
+            self.assertTrue(g.allows("sqlite3.connect", ((own/"hub.sqlite3").as_uri()+"?mode=ro",)))
+            self.assertFalse(g.allows("sqlite3.connect", ((root/"data/hub.sqlite3").as_uri()+"?mode=ro",)))
+            self.assertFalse(g.allows("sqlite3.connect", ((own/"hub.sqlite3").as_uri().replace("hub.sqlite3", "..%2foutside.sqlite3")+"?mode=ro",)))
+
+    def test_the_watch_hook_decodes_encoded_sqlite_uris(self):
+        root = (self.folder/"My Projects"/"café"/"agent-hub").resolve()
+        own = (self.folder/"My Run"/"café").resolve()
+        code = WATCH.split("\nsys.path[:]", 1)[0]
+        ns = {}
+        with patch.object(sys, "argv", ["", str(root)]), patch.dict(os.environ, {"TMPDIR": str(own)}):
+            exec(code, ns)
+            ns["watch"]("sqlite3.connect", ((root/"demo/data/hub.sqlite3").as_uri()+"?mode=ro",))
+            ns["watch"]("sqlite3.connect", ((own/"hub.sqlite3").as_uri()+"?mode=ro",))
+            self.assertEqual(ns["seen"], [])
+            ns["watch"]("sqlite3.connect", ((root/"data/hub.sqlite3").as_uri()+"?mode=ro",))
+            ns["watch"]("sqlite3.connect", ((own/"hub.sqlite3").as_uri().replace("hub.sqlite3", "..%2foutside.sqlite3")+"?mode=ro",))
+        self.assertEqual(len(ns["seen"]), 2)
+
     def test_the_same_seed_tells_the_same_story_and_the_clock_can_stand_still(self):
         def story(seed):
             demo = self.run_demo("--freeze", "--seed", seed)
@@ -366,6 +401,33 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(read(""), [[r["id"] for r in rows], given["brand"], [r["id"] for r in rows if "code" in r]])
         self.assertEqual(read("from pathlib import Path; from hub import config; config.FOLDER=Path('demo/config').resolve(); "),
                          [["host", "weather", "journal", "pixel", "paint"], "Agent Hub", []])
+
+    def test_demo_offline_seat_stays_inside_guard(self):
+        code = (
+            "import json, os, sys; from pathlib import Path; "
+            "root, own = Path(sys.argv[1]), Path(sys.argv[2]); "
+            "home = own/'home'; home.mkdir(); "
+            "sys.path.insert(0, str(root)); "
+            "os.environ.update(HOME=str(home), TMPDIR=str(own)); os.chdir(own); "
+            "from demo import guard, words; "
+            "closed = guard.Guard(own).close(); "
+            "from hub import config, providers; "
+            "config.FOLDER = words.use('en'); "
+            "providers.find = lambda row, home=None: None; "
+            "from hub.store import Store; from hub.targets import TARGETS; "
+            "from controller import seat, setup; from demo import outside; "
+            "store = Store(own/'hub.sqlite3'); TARGETS.attach(store, home); "
+            "outside.replace(store); "
+            "setup.SYSTEMD = own; setup._MANAGED = None; seat.OPUS_HUB = own/'none'; "
+            "msg = seat.offline('host'); "
+            "print(json.dumps({'msg': msg, 'refused': closed.refused}))"
+        )
+        out = json.loads(subprocess.run(
+            [*ground.PYTHON, "-s", "-E", "-B", "-c", code, str(ROOT), str(self.folder)],
+            capture_output=True, text=True, check=True, timeout=30).stdout)
+        self.assertEqual(out["refused"], [])
+        self.assertNotIn("systemctl", out["msg"])
+        self.assertIn("-m controller.desk host", out["msg"])
 
 
 if __name__ == "__main__":

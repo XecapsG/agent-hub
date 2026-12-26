@@ -1,4 +1,4 @@
-// The Windows program: whether this page runs inside it, its button for a new version, and its row in the settings.
+// App downloads in Settings and the Windows button for a new version.
 import {language,tr} from "./lang.js";
 import {age,api} from "./ui.js";
 
@@ -75,10 +75,32 @@ export function startDesktop({settle,waits,keep,toast,nothingLost,reload}){
   tick();
 }
 
+// The app appends its brand (letters and digits only) and version. Browser downloads work on small screens too.
+function androidRow(box,newest){
+  const brand=document.querySelector("#home span").textContent.replace(/[^a-z0-9]/gi,"")||HUB;
+  const running=new RegExp("\\b"+brand+"Android/(\\d+\\.\\d+\\.\\d+)$","i").exec(navigator.userAgent)?.[1];
+  const line=running?tr`Running ${running}`:"",file=HUB.toUpperCase()+".apk";
+  const number=v=>v.split(".").reduce((n,part)=>n*10000+Number(part),0);
+  box.className="android";
+  box.innerHTML=`<h2>${tr`Android app`}</h2><div><span role="status"></span><a class="soft" href="/client/${file}" download="${file}" hidden></a></div>`;
+  const state=box.querySelector("span"),link=box.querySelector("a");
+  state.textContent=line||tr`Reading the version…`;
+  newest.then(({android})=>{
+    if(!android){state.textContent=line||tr`The installer is not here yet.`;return;}
+    const {version,size}=android;
+    if(running&&number(version)<=number(running))return;
+    state.textContent=(line||tr`Version ${version}`)+" · "+Math.ceil(size/1024)+" KB";
+    link.textContent=running?tr`Download ${version}`:tr`Download`;
+    link.hidden=false;
+  }).catch(()=>{state.textContent=(line?line+" · ":"")+tr`Could not read the version. Open the settings again later.`;});
+  return [box];
+}
+
 export function desktopRow(){
   const box=document.createElement("section");
   box.id="desktopRow";
   const newest=api("client");
+  if(/Android/i.test(navigator.userAgent))return androidRow(box,newest);
   if(DESKTOP){
     const running=new RegExp("\\b"+HUB+"(?:-desktop)?/([\\d.]+)","i").exec(navigator.userAgent)?.[1]??tr`unknown`;
     let latest="…",said="";

@@ -1,9 +1,9 @@
 import {english,language,large,lower,many,say,seatName,starter,tr} from "./lang.js";
 import {ago,ahead,answer,api,esc,age,isOld,patience,reach,when,source,tick,opt,empty} from "./ui.js";
-import {agentFor,controllerStatus,linkFor,newSession,sessionNote} from "./rules.js";
+import {agentFor,controllerStatus,linkFor,newSession,sessionNote,standingIn} from "./rules.js";
 import {providers,targets} from "./targets.js";
 import {richText} from "./media.js";
-import {chat,noteOf,panelOf,startChats} from "./chat.js";
+import {attachmentsBlock,chat,noteOf,panelOf,startChats} from "./chat.js";
 import {crewLine,helpersBox,helping,showHelpers,startOverview,tasksPage,who} from "./overview.js";
 import {decisionCounts} from "./attention.js";
 import {hostView} from "./ultra-host.js";
@@ -116,16 +116,26 @@ function leaving(){
   try{if(READING.test(current)&&positions.has(current))sessionStorage.setItem(PLACE,JSON.stringify([current,positions.get(current)]));}catch{/* Private window. */}
 }
 const LONG_AWAY=300000;
-let toastId;
+let toastId,liveId;
 function toast(text,undo,label=tr`Undo`,stay=9000){
-  clearTimeout(toastId);
+  clearTimeout(toastId);clearTimeout(liveId);
+  const pic=$("dialog.picture-viewer[open] .picture-status");
+  const hide=()=>{
+    clearTimeout(toastId);clearTimeout(liveId);
+    $("#toast").hidden=true;$("#toastLive").textContent="";
+    if(pic&&pic.textContent===text)pic.textContent="";
+  };
   $("#undo").hidden=!undo;$("#undo").textContent=label;
-  $("#undo").onclick=()=>{$("#toast").hidden=true;undo();};
+  $("#undo").onclick=()=>{hide();undo();};
   $("#toast span").textContent=text;
+  const spoken=undo&&label&&!text.toLowerCase().includes(label.toLowerCase())?text+" · "+label:text;
+  $("#toastLive").textContent="";
+  liveId=setTimeout(()=>{$("#toastLive").textContent=spoken;},0);
   // An open window lies over it, so its own line says it as well.
   if(sheet.open&&!undo)$("#problem").textContent=text;
+  if(pic&&!undo)pic.textContent=text;
   $("#toast").hidden=false;
-  toastId=setTimeout(()=>$("#toast").hidden=true,undo?stay:5500);
+  toastId=setTimeout(hide,undo?stay:5500);
 }
 // A field takes only what fits and drops the end of a long text without a word.
 document.addEventListener("paste",e=>{
@@ -149,14 +159,20 @@ function report(err){
   if(sheet.open)$("#problem").textContent=err.message;
   else toast(err.message);
 }
-function guarded(action){
+function guarded(action,fallback){
   return async event=>{
     const button=event.currentTarget;
     if(button.inert)return;
+    const held=document.activeElement===button||button.contains(document.activeElement)?document.activeElement:null;
     button.inert=true;
     try{await action(event);}
     catch(err){report(err);}
-    finally{button.inert=false;}
+    finally{
+      button.inert=false;
+      const next=held&&held.isConnected&&held.disabled?fallback?.():held;
+      const box=next?.closest("dialog");
+      if(next&&next.isConnected&&!next.disabled&&(!box||box.open)&&(!document.activeElement||document.activeElement===document.body))next.focus({preventScroll:true});
+    }
   };
 }
 async function post(target,fields,route="task",signal=fields.op==="ask"?undefined:patience()){  // Only an AI may think for longer.
@@ -189,6 +205,7 @@ async function submit(s,fields){
   throw new Error(tr`It is unclear whether this arrived, and it was not sent again. Check the controller’s chat. Request ${receipt}`);
 }
 const statusText=s=>({idle:tr`Connected`,active:tr`Busy`,offline:tr`Disconnected`})[controllerStatus(s).state]||tr`Status unknown`;
+const hubText=s=>[agentFor(s),statusText(s),newSession(s)].filter(Boolean).join(" · ");
 const agentText=id=>linkFor(id)?agentFor(id)+" · "+linkFor(id).text:agentFor(id)+" · "+(newSession(id)||"Agent")+" · "+(controllerStatus(id).state==="active"?tr`Busy`:statusText(id));
 // The mark before that line: at work, or cut off. Everyone else needs none.
 const liveMark=id=>({busy:"working",active:"working",offline:"off"})[linkFor(id)?.link||controllerStatus(id).state]||"";
@@ -196,11 +213,14 @@ const liveMark=id=>({busy:"working",active:"working",offline:"off"})[linkFor(id)
 const accounts=Object.fromEntries(providers.filter(p=>!p.quiet).toSorted((a,b)=>(b.id==="claude")-(a.id==="claude")).map(p=>[p.id,p.bar])),makers=Object.fromEntries(providers.map(p=>[p.id,p.name]));
 let availability=null;
 function providerState(key){
-  if(key==="deepseek")return dashboard?.quota?.deepseek?.day?dashboard.payer?`Connected · used by ${dashboard.payer}`:"Connected":"Pay as you go";
-  // Grok has no sign-in query, and a program cannot ask this build for its plan. Only a reading by the program proves a sign-in.
-  if(key==="grok")return dashboard?.quota?.grok&&!isOld(dashboard.quota.grok)&&!dashboard.quota.grok.manual?"Signed in":"Sign-in unknown";
   const passed=Date.now()/1000-availability?.at;
   const state=passed>=-30&&passed<600?availability.providers?.find(p=>p.id===key)?.state:"";
+  if(key==="deepseek"){
+    if(state==="Key not accepted"||state==="Set up · API"&&!dashboard?.quota?.deepseek?.day)return state;
+    return dashboard?.quota?.deepseek?.day?dashboard.payer?`Connected · used by ${dashboard.payer}`:"Connected":"Pay as you go";
+  }
+  // Grok has no sign-in query, and a program cannot ask this build for its plan. Only a reading by the program proves a sign-in.
+  if(key==="grok")return state==="Client not found"?state:dashboard?.quota?.grok&&!isOld(dashboard.quota.grok)&&!dashboard.quota.grok.manual?"Signed in":"Sign-in unknown";
   if(state)return state;
   if(scopes.some(s=>agentFor(s)===makers[key]&&["idle","active"].includes(controllerStatus(s).state)))return "Controller connected";
   return "Sign-in unknown";
@@ -230,40 +250,53 @@ const money=q=>{
 };
 // What the English prompts of the last day took. The usage page has the parts.
 const few=n=>n<1000?String(n):large(n,v=>String(Number(v.toFixed(v>=100?0:1))));
-const prompted=q=>q?`<span class="signal prompts" title="${esc(tr`English prompts, last 24 hours: Chinese to English ${q.english.calls} ${many(q.english.calls,"time","times")}, ${few(q.english.tokens)} tokens; English polished ${q.polish.calls} ${many(q.polish.calls,"time","times")}, ${few(q.polish.tokens)} tokens; about $${q.dollars.toFixed(4)}`+(q.speech?tr`. Speech becomes text on this server and uses no tokens`:""))}">${tr`Prompts`}<b>${few(q.tokens)}</b></span>`:"";
+const prompted=q=>q?`<span class="signal prompts" title="${esc(tr`English prompts, last 24 hours: Chinese to English ${q.english.calls} ${many(q.english.calls,"time","times")}, ${few(q.english.tokens)} tokens; English polished ${q.polish.calls} ${many(q.polish.calls,"time","times")}, ${few(q.polish.tokens)} tokens; about $${q.dollars.toFixed(4)}`+(!dashboard?.lacks?.speech?tr`. Speech becomes text on this server and uses no tokens`:""))}">${tr`Prompts`}<b>${few(q.tokens)}</b></span>`:"";
 // The title of the browser's tab: the number of the Decisions button goes first, so that it is seen while another tab is open.
 let heading=document.title,undecided=0;
 const tabTitle=()=>{const text=(undecided?`(${undecided}) `:"")+heading;if(document.title!==text)document.title=text;};
 const permits=()=>Object.values(decisionCounts()).reduce((a,b)=>a+b,0);
 // Every chat reports several times a minute, and most reports change nothing up here. Writing the same again draws the bar and its glass anew.
 const drawn=new WeakMap(),fill=(el,html)=>{if(drawn.get(el)!==html){drawn.set(el,html);el.innerHTML=html;}},words=(el,text)=>{if(el.textContent!==String(text))el.textContent=text;};
+const namedAs=(el,text)=>{if(el.getAttribute("aria-label")!==text)el.setAttribute("aria-label",text);};
 function status(){
   const hardware=dashboard?.hardware, sample=hardware?.monitor?.latest;
   const ageSeconds=Date.now()/1000-sample?.at;
-  const fresh=ageSeconds>=-30&&ageSeconds<=180;
+  const fresh=ageSeconds>=-30&&ageSeconds<=60;
   const memory=Number(hardware?.gpus?.[0]?.memory);
   const heat=n=>n>=90?"hot":n>=82?"warm":"";
-  const metric=(name,n,suffix,tone="")=>`<span data-tone="${fresh?tone:""}">${name}<b>${fresh&&Number.isFinite(n)?Math.round(n*10)/10+suffix:"—"}</b></span>`;
   $("#hardware").hidden=!!dashboard?.lacks?.numbers;
-  fill($("#hardware"),metric("CPU",Math.round(sample?.cpu_temp_c),"°",heat(sample?.cpu_temp_c))+metric("GPU",Math.round(sample?.gpu_temp_c),"°",heat(sample?.gpu_temp_c))+
-    metric(tr`<i>Free</i> VRAM`,memory>0&&Number.isFinite(sample?.gpu_mem_mib)?Math.round((memory-sample.gpu_mem_mib)/1024):null," G"));
-  $("#hardware").title=tr`Hardware read ${when(sample?.at)}. Click for hardware and services`;
-  const quota=dashboard?.quota||{};
-  fill($("#connections"),Object.entries(accounts).map(([key,name])=>{
+  const value=(n,suffix)=>fresh&&Number.isFinite(n)?Math.round(n)+suffix:"—";
+  const cpu=value(sample?.cpu_temp_c,"°"),gpu=value(sample?.gpu_temp_c,"°"),
+    vram=value(memory>0&&Number.isFinite(sample?.gpu_mem_mib)?(memory-sample.gpu_mem_mib)/1024:null," G");
+  const free=tr`<i>Free</i> VRAM`;
+  const metric=(name,shown,tone="")=>`<span data-tone="${fresh?tone:""}">${name}<b>${shown}</b></span>`;
+  fill($("#hardware"),metric("CPU",cpu,heat(sample?.cpu_temp_c))+metric("GPU",gpu,heat(sample?.gpu_temp_c))+metric(free,vram));
+  namedAs($("#hardware"),`${tr`Hardware and services`} · CPU ${cpu} · GPU ${gpu} · ${free.replace(/<[^>]*>/g,"")} ${vram}`);
+  const hwTitle=tr`Hardware read ${when(sample?.at)}. Click for hardware and services`;
+  if($("#hardware").title!==hwTitle)$("#hardware").title=hwTitle;
+  const quota=dashboard?.quota||{},readings=[],hints=[],conn=$("#connections"),previous=drawn.get(conn);
+  fill(conn,Object.entries(accounts).map(([key,name])=>{
     const state=providerState(key),q=quota[key==="neon"?"gemini":key];
     const [left,more,past]=key==="deepseek"?money(q):key==="grok"?grokPlan(q):plan(q,state),hint=name+" · "+say(state)+more;
-    return `<span class="signal" title="${esc(hint)}" data-state="${/Signed in|Connected/.test(state)?"online":/Signed out|Not found/.test(state)?"wrong":"unknown"}">${name}<b${past?" data-old":""}${/^\d+%$/.test(left)?` data-left="${parseInt(left)<15?"little":parseInt(left)<40?"some":"much"}"`:""}>${left}</b></span>`;
+    readings.push(name+" "+left);
+    hints.push(hint);
+    return `<span class="signal" data-state="${/\b(Signed in|Set up|Connected)\b/i.test(state)?"online":/Signed out|not found|Key not accepted/i.test(state)?"wrong":"unknown"}">${name}<b${past?" data-old":""}${/^\d+%$/.test(left)?` data-left="${parseInt(left)<15?"little":parseInt(left)<40?"some":"much"}"`:""}>${left}</b></span>`;
   }).join("")+prompted(quota.prompts));
-  for(const b of $("#connections").querySelectorAll("[data-left]"))b.style.setProperty("--left",parseInt(b.textContent));
+  if(quota.prompts)readings.push(tr`Prompts`+" "+few(quota.prompts.tokens));
+  namedAs($("#connections"),[tr`Usage and quota`,...readings].join(" · "));
+  hints.forEach((hint,i)=>{const el=conn.children[i];if(el&&el.title!==hint)el.title=hint;});
+  if(drawn.get(conn)!==previous)for(const b of conn.querySelectorAll("[data-left]"))b.style.setProperty("--left",parseInt(b.textContent));
   if($("#modelStates")){
     $("#modelStates").innerHTML=(Object.entries(accounts).map(([key,name])=>`<p>${name}&emsp;${esc(say(providerState(key)))}</p>`).join("")+"<small>"+tr`Sign-in checked: ${when(availability?.at)}`+" · "+tr`Being signed in says nothing about the quota left or the model that really runs.`+"</small>");
     $("#projectStates").innerHTML=scopes.map(s=>`<p>${projects[s]}&emsp;${statusText(s)} · ${tr`board last read ${when(store[s]?.at)}`}</p>`).join("");
   }
   // On a phone the bar has no room for the accounts. The list has the two that do most of the work.
-  $("#quotaRow small").textContent=["claude","codex"].map(key=>accounts[key]&&accounts[key]+" "+plan(quota[key],providerState(key))[0]).filter(Boolean).join(" · ");
+  words($("#quotaRow small"),["claude","codex"].map(key=>accounts[key]&&accounts[key]+" "+plan(quota[key],providerState(key))[0]).filter(Boolean).join(" · "));
   const n=(dashboard?.asks||0)+permits();
   $("#pendingButton").classList.toggle("active",!!n);
   words($("#decisionCount"),n||"");
+  $("#pendingButton").title=n?tr`Decisions`+" · "+tr`${n} to decide`:tr`Decisions`;
+  namedAs($("#pendingButton"),$("#pendingButton").title);
   undecided=n;tabTitle();
   const news=dashboard?.reports||0;
   $("#reportCount").hidden=!news;
@@ -271,7 +304,7 @@ function status(){
   $("#briefs").title=news?tr`Reports`+" · "+tr`${news} unread`:tr`Reports`;
   $("#briefs").setAttribute("aria-label",$("#briefs").title);
   const put=(line,id,text)=>{words(line,text);line.closest(".room").title=newSession(id)&&tr`${newSession(id)}. It knows the brief, not the messages before.`;line.dataset.live=liveMark(id);};
-  if($("#hubRoom small"))put($("#hubRoom small"),space,agentFor(space)+" · "+(newSession(space)||tr`Controller`)+" · "+statusText(space));
+  if($("#hubRoom small"))put($("#hubRoom small"),space,hubText(space));
   for(const row of document.querySelectorAll("#hosted [data-agent-chat]"))put(row.querySelector("small"),row.dataset.agentChat,agentText(row.dataset.agentChat));
   switcher.paint();
 }
@@ -339,20 +372,24 @@ async function restoreConsultations(s){
 }
 // A reading that was asked for before the owner read or answered something must not bring the old numbers back.
 let counted=0;
-let wrongClock=0;
+let wrongClock=0,askedDashboard=0,gotDashboard=0;
 async function readDashboard(){
-  const before=counted,data=await api("ultra/host/dashboard","GET",null,{"X-Short":"1"});
+  const n=++askedDashboard,before=counted,data=await api("ultra/host/dashboard","GET",null,{"X-Short":"1",...(dashboard?.stamp?{"X-Have":dashboard.stamp}:{})});
+  if(n<gotDashboard)return;
+  gotDashboard=n;
   // Every age on the page counts with the clock of this device. Said once, and not for a single late answer.
   wrongClock=Math.abs(ahead)>180?wrongClock+1:0;
   if(wrongClock===2)toast(ahead>0?tr`The clock of this device is ${Math.round(ahead/60)} min fast, so the ages on this page are wrong. Please set the clock.`:
     tr`The clock of this device is ${Math.round(-ahead/60)} min slow, so the ages on this page are wrong. Please set the clock.`,()=>{},tr`Got it`,60000);
-  if(before!==counted&&dashboard)Object.assign(data,{reports:dashboard.reports,asks:dashboard.asks,spaces:dashboard.spaces});
+  if(data.same){if(dashboard)await follow(dashboard);return;}
+  if(before!==counted&&dashboard){Object.assign(data,{reports:dashboard.reports,asks:dashboard.asks,spaces:dashboard.spaces});delete data.stamp;}
   dashboard=data;status();await follow(data);await opened(data.opening);
 }
 // The owner has just read or answered something: the new total, and the number of each workspace.
 function recount(what,total,by){
   counted++;
   if(dashboard){
+    delete dashboard.stamp;
     dashboard[what]=total;
     for(const [s,room] of Object.entries(dashboard.spaces||{}))room[what]=by[s]||0;
   }
@@ -363,7 +400,7 @@ async function refresh(){
 }
 const narrow=matchMedia("(max-width:730px)"),upright=matchMedia("(orientation:portrait)");
 // The top bar shows as much as its free room allows, the richest form first. ultra.css says what each word means.
-const forms={wide:["words all brand line","words all brand","words brand","words",""],
+const forms={wide:["words all brand line","words all brand","words all","words brand","words",""],
   tall:["big words all brand read","big words all read","big words all","words all","big words read","big words","words","big read","big",""]};
 function fitBar(){
   const bar=$("body>header"),edge=q=>bar.querySelector(q).getBoundingClientRect();
@@ -395,43 +432,63 @@ function keep(shut){
   try{localStorage.setItem(HUB+"-rail",saved);}catch{/* Private window: use the default next time. */}
 }
 function search(open){
-  const label=$(".find"),box=$("#find");
+  const label=$(".find"),box=$("#find"),back=!open&&!label.hidden&&(label.contains(document.activeElement)||$("#list").contains(document.activeElement)&&!!box.value);
   label.hidden=!open;
   $("#searchOpen").setAttribute("aria-expanded",open);
   if(open){box.focus();box.select();}
-  else if(box.value){box.value="";rail();}
+  else{
+    if(box.value){box.value="";rail();}
+    if(back)$("#searchOpen").focus();
+  }
 }
 function sidebar(open){
-  if(!narrow.matches){if(open)fold(false);return;}
+  if(!narrow.matches){
+    $("header").inert=$("#thread").inert=false;
+    if(open)fold(false);
+    return;
+  }
+  const back=!open&&main.classList.contains("showList")&&($("#rail").contains(document.activeElement)||document.activeElement===$("#cover"));
   main.classList.toggle("showList",open);
+  $("header").inert=$("#thread").inert=open;
   $("#menu").setAttribute("aria-expanded",open);
+  if(open){if(!$("#rail").contains(document.activeElement))$("#closeRail").focus();}
+  else if(back)$("#menu").focus();
 }
 // The host shows each project's newest pictures until the owner puts them away. The project keeps its own entry.
 const onDesk=s=>store[s]?.pictures&&!store[s].pictures.away;
-async function putAway(s,away=true){
-  const set=store[s].pictures;
+async function putAway(s,away=true,id=store[s]?.pictures?.id){
+  const set=store[s]?.pictures;
+  if(!set||set.id!==id){rail();toast(tr`The project has changed. Refresh to see the new version. Your draft is kept.`);return false;}
   try{await api("pictures/"+s+"/"+set.id,"POST",{away});}
   catch(error){toast(tr`Could not put it away: ${error.message}`);rail();return false;}
   set.away=away;rail();
   // A list that was requested before this must not bring the row back.
   load(s).catch(()=>{});
-  if(away)toast(tr`Removed from ${projects.host}. It is still in ${projects[s]}, and comes back when there are new pictures.`,()=>putAway(s,false));
+  if(away)toast(tr`Removed from ${projects.host}. It is still in ${projects[s]}, and comes back when there are new pictures.`,()=>putAway(s,false,id));
   else toast(tr`Put back into ${projects.host}.`);
   return true;
 }
 let pushing=false;
+const focusKey=e=>e&&JSON.stringify([e.id||"",e.closest?.("[data-key]")?.dataset.key||"",e.closest?.("[data-aides]")?.dataset.aides||"",Object.fromEntries(Object.entries(e.dataset||{}).filter(([k])=>k!=="state"))]);
 function rail(){
   if(pushing)return;
   const data=store[space], pins=data?.prefs.pins||[], hidden=data?.prefs.hidden||{};
   const query=$("#find").value.trim().toLowerCase();
+  if(!query)alsoCalled("","","");
   const filtered=values=>!query||values.join(" ").toLowerCase().includes(query);
   const room=(route,title,description,owner,at,pin=false,hub=false,live="",about="")=>`<button class="room" ${hub?'id="hubRoom"':""} aria-current="${route===current}" data-go="${esc(route)}">
     ${face(owner,route)}<span class="fill"><span class="row">${pin?icon("pin"):""}<b class="fade fill">${about?toRead(title,about):esc(title)}</b>${at?ago(at):""}</span><small class="fade" data-live="${live}">${esc(description)}</small></span></button>`;
-  const hosted=$("#hosted"),key=e=>e&&JSON.stringify(e.dataset),held=hosted.contains(document.activeElement)&&key(document.activeElement);
+  const hosted=$("#hosted"),list=$("#list"),shelves=$("#shelves"),strip=$("#strip");
+  const held=[hosted,list,shelves,strip].map(box=>{
+    const at=document.activeElement;
+    if(!box.contains(at))return null;
+    const id=focusKey(at),idx=[...box.querySelectorAll("button")].filter(b=>focusKey(b)===id).indexOf(at);
+    return idx<0?null:[box,id,idx];
+  }).find(Boolean);
   const down=[...hosted.querySelectorAll("[data-aides]")].map(e=>[e.dataset.aides,e.scrollTop]);
-  hosted.innerHTML=room(chatPath(space),tr`${projects[space]} controller`,agentFor(space)+" · "+(newSession(space)||tr`Controller`)+" · "+statusText(space),agentFor(space),null,false,true,liveMark(space))+crewLine(space,icon)+helpersBox(space,icon)+
+  hosted.innerHTML=room(chatPath(space),tr`${projects[space]} controller`,hubText(space),agentFor(space),null,false,true,liveMark(space))+crewLine(space,icon)+helpersBox(space,icon)+
     agentsOf(space).map(a=>`<button class="room picture-room" data-agent-chat="${a.id}" aria-current="${current===chatPath(a.id)}" data-go="${chatPath(a.id)}">${agentFace(a)}
-      <span class="fill"><b class="fade">${toRead(a.title,a.parent)}</b><small class="fade" data-live="${liveMark(a.id)}">${esc(agentText(a.id))}</small></span></button>`+helpersBox(a.id,icon)).join("")+
+      <span class="fill"><b class="fade">${toRead(a.title,a.id)}</b><small class="fade" data-live="${liveMark(a.id)}">${esc(agentText(a.id))}</small></span></button>`+helpersBox(a.id,icon)).join("")+
     (space==="host"?scopes.slice(1):[space]).map(s=>{
       const latest=store[s]?.pictures;
       if(space==="host"?!onDesk(s):!latest&&!pages[s].gallery)return "";
@@ -439,19 +496,19 @@ function rail(){
       const row=`<button class="room picture-room" aria-current="${current===route||current.startsWith(route+"/")}" data-go="${route}"><span class="portrait">${icon("image")}</span>
         <span class="fill"><span class="row"><b class="fade fill">${tr`${space==="host"?projects[s]+(english?" · ":" "):""}Picture review`}</b>${latest?.fresh?('<span class="fresh">'+tr`New`+"</span>"):""}${latest?.at?ago(latest.at):""}</span>
         <small class="fade">${latest?toRead(latest.title,s):tr`Pictures from the controller show up here`}</small></span></button>`;
-      return space==="host"?`<div class="putaway" data-key="${s}">${row}<button type="button" class="icon" data-away aria-label="${tr`Seen, put away the picture review of ${projects[s]}`}" title="${tr`Seen, put away. Swiping also works`}">${icon("close")}</button></div>`:row;
+      return space==="host"?`<div class="putaway" data-key="${s}" data-set="${latest.id}">${row}<button type="button" class="icon" data-away aria-label="${tr`Seen, put away the picture review of ${projects[s]}`}" title="${tr`Seen, put away. Swiping also works`}">${icon("close")}</button></div>`:row;
     }).join("");
   // An update keeps the place in a long list of helpers, and the focus.
   for(const [name,top] of down){const box=hosted.querySelector(`[data-aides="${name}"]`);if(box)box.scrollTop=top;}
-  if(held)[...hosted.querySelectorAll("button")].find(b=>key(b)===held)?.focus({preventScroll:true});
   // The host's cards are plan pages, not running work. They stay in the plan tool and in search.
-  const rows=(query?all():space==="host"?[]:data?.rows||[]).filter(t=>filtered([t.id,t.owner,t.title,t.delivery?.version,t.delivery?.batch,t.delivery?.path,t.summary,alsoCalled(t.title,t.space,query)]));
+  const rows=query?all().filter(t=>filtered([t.id,t.owner,t.title,t.delivery?.version,t.delivery?.batch,t.delivery?.path,t.summary,alsoCalled(t.title,t.space,query)])):space==="host"?[]:data?.rows||[];
   const folder=(t)=>Object.hasOwn(hidden,t.id)?"archives":t.state==="done"&&!pins.includes(t.id)?"finished":"";
   const item=t=>room(taskPath(t),t.title,(query?projects[t.space]+" · ":"")+t.id+" · "+label(t),t.owner,t.at,t.space===space&&pins.includes(t.id),false,t.state==="active"&&label(t)===tr`Running`?"working":"",t.space);
   const waiting=t=>query||pins.includes(t.id)||t.decision?"":t.held||t.state==="paused"?"paused":["review","queued"].includes(t.state)?t.state:t.state==="active"&&!t.startedAt?"registered":"";
   const open=rows.filter(t=>query||!folder(t));
   const recent=open.filter(t=>!waiting(t)).sort((a,b)=>Number(pins.includes(b.id))-Number(pins.includes(a.id)));
-  const before=$("#list").scrollTop;
+  const active=open.filter(t=>t.state==="active"&&!t.held&&t.startedAt).length;
+  const before=list.scrollTop;
   const shortcuts=(query?scopes:[space]).map(s=>Object.entries(tools[s]).filter(([k,name])=>query?filtered([name,projects[s]]):data?.prefs.tools.includes(k))
     .map(([k,name])=>jump(toolPath(s,k),icon("layers")+(query?projects[s]+" · ":"")+name,"side-action")).join("")).join("");
   const local=[...temps.values()].filter(t=>t.space===space&&!t.archived&&filtered([t.title,t.model]));
@@ -466,22 +523,21 @@ function rail(){
     (data?.pending||[]).map(r=>`<p class="pending-note">${esc([r.id,r.requestedModel].filter(Boolean).join(" · "))} · ${r.delivery==="sent"?(tr`Sent`+" · "+tr`to be logged`):tr`May not have arrived`}</p>`).join("");
   const consults=local.map(t=>room("consult/"+space+"/"+t.id,t.title,t.model+" · "+t.status,t.model,t.updated)).join("");
   // The search also finds the chats of every workspace.
-  const talk=(id,title,more="")=>filtered([title,agentFor(id),more])?room(chatPath(id),title,agentText(id),agentFor(id)):"";
+  const talk=(id,title,more="")=>filtered([title,agentFor(id),more])?room(chatPath(id),title,agents.has(id)?agentText(id):hubText(id),agentFor(id)):"";
   const talks=query?[...scopes.map(s=>talk(s,tr`${projects[s]} controller`)),...[...agents.values()].map(a=>talk(a.id,projects[a.parent]+" · "+titleOf(a),a.title+" "+a.about))].filter(Boolean):[];
   const hits=talks.length+shortcuts.split("data-go=").length-1+recent.length+local.length;
-  $("#list").innerHTML=(query?'<div class="cap">'+(hits?tr`Search results`+" · "+hits:tr`Nothing found`)+"</div>"+talks.join("")+shortcuts+consults+recent.map(item).join(""):
-    shortcuts+consults+(space==="host"&&!others&&!local.length?"":line("tasks",tr`Tasks`,data||offline[space]?(recent.length?tr`${recent.length} in progress`:tr`None in progress`):tr`Loading`,shown,"task-box")+
+  list.innerHTML=(query?'<div class="cap">'+(hits?tr`Search results`+" · "+hits:tr`Nothing found`)+"</div>"+talks.join("")+shortcuts+consults+recent.map(item).join(""):
+    shortcuts+consults+(space==="host"&&!others&&!local.length?"":line("tasks",tr`Tasks`,data||offline[space]?(active?tr`${active} in progress`:tr`None in progress`):tr`Loading`,shown,"task-box")+
       (shown?notes+recent.map(item).join("")+(others?line("more",tr`Other tasks`,others,deep):"")+
         (deep?folders.map(([key,name,group])=>line(key,name,group.length,unfolded.has(space+key),"deep")+(unfolded.has(space+key)?group.map(item).join(""):"")).join("")+'<button class="side-action" id="organize">'+icon("settings")+tr`Tidy-up settings`+"</button>":""):""))+
     (query?"":[["files",tr`Files`,"page"],["mcp",tr`MCP tools`,"layers"]].filter(([k])=>space!=="host"||!data?.prefs.tools.includes(k)).map(([k,name,sign])=>jump(space==="host"?k:k+"/"+space,icon(sign)+name,"side-action")).join("")));
-  for(const b of $("#list").querySelectorAll("[data-fold]"))b.onclick=()=>{
+  for(const b of list.querySelectorAll("[data-fold]"))b.onclick=()=>{
     const key=["tasks","more"].includes(b.dataset.fold)?b.dataset.fold:space+b.dataset.fold;
     unfolded.has(key)?unfolded.delete(key):unfolded.add(key);
     if(key==="tasks")try{localStorage.setItem(HUB+"-tasks",unfolded.has(key)?"open":"shut");}catch{/* Private window. */}
     rail();
   };
-  $("#list").scrollTop=before;
-  const shelves=$("#shelves");
+  list.scrollTop=before;
   shelves.hidden=!deep;
   const shelf=(id,listId,title)=>{
     const group=rows.filter(t=>!query&&folder(t)===id);
@@ -497,39 +553,66 @@ function rail(){
   if($("#organize"))$("#organize").onclick=settings;
   const latest=space==="host"?scopes.slice(1).find(onDesk):(store[space]?.pictures||pages[space].gallery)&&space;
   const tab=(act,name,body,on)=>`<button type="button" ${act} aria-label="${name}" title="${name}"${on?' aria-current="true"':""}>${body}</button>`;
-  $("#strip").innerHTML=tab(`data-go="${chatPath(space)}"`,tr`${projects[space]} controller`,chatFace(space),current===chatPath(space))+
+  strip.innerHTML=tab(`data-go="${chatPath(space)}"`,tr`${projects[space]} controller`,chatFace(space),current===chatPath(space))+
     agentsOf(space).map(a=>tab(`data-go="${chatPath(a.id)}"`,esc(titleOf(a)),agentFace(a),current===chatPath(a.id))).join("")+
     (helping(space)?tab('data-strip="helpers"',tr`Agents helping now`+" · "+helping(space),icon("agent")+`<small>${helping(space)}</small>`):"")+
     (latest?tab(`data-go="pictures/${latest}"`,tr`Picture review`,icon("image")+(store[latest]?.pictures?.fresh?'<i class="dot"></i>':""),current.startsWith("pictures/")):"")+
-    (space==="host"?"":tab('data-strip="tasks"',tr`Tasks`+" · "+tr`${recent.length} in progress`,icon("list")+`<small>${recent.length||""}</small>`))+
+    (space==="host"?"":tab('data-strip="tasks"',tr`Tasks`+" · "+(active?tr`${active} in progress`:tr`None in progress`),icon("list")+`<small>${active||""}</small>`))+
     tab('data-strip="search"',tr`Search`+" · Ctrl K",icon("search"))+tab('data-strip="settings"',tr`Settings`,icon("settings"));
-  for(const b of $("#strip").querySelectorAll("[data-strip]"))b.onclick=()=>{
+  for(const b of strip.querySelectorAll("[data-strip]"))b.onclick=()=>{
     if(b.dataset.strip==="settings"){settings();return;}
     keep(false);
     if(b.dataset.strip==="search")search(true);
     else if(b.dataset.strip==="helpers"){showHelpers(space);rail();$("#hosted [data-helpers]")?.focus();}
-    else{unfolded.add("tasks");rail();}
+    else{
+      unfolded.add("tasks");
+      if(!$(".find").hidden||$("#find").value)search(false);
+      rail();$("#list [data-fold='tasks']")?.focus();
+    }
   };
+  if(held&&!held[0].hidden&&(held[0]!==strip||main.classList.contains("noList"))){
+    const same=[...held[0].querySelectorAll("button")].filter(b=>focusKey(b)===held[1]);
+    (same[held[2]]||same[0])?.focus({preventScroll:true});
+  }
   document.body.dataset.space=space;
   switcher.show(space);
 }
 function settings(){
   const s=space,p=store[s]?.prefs,chatId=current.startsWith("chat/")?current.slice(5):s;
-  modal(projects[s]+" · "+tr`Settings`,`<div id="settings">${Object.entries(tools[s]).map(([key,name])=>`<div class="row">${jump(toolPath(s,key),name,"fill option")}<button class="icon" title="${tr`Pin tool`}" aria-pressed="${!!p?.tools.includes(key)}" data-tool="${key}">${icon("pin")}</button></div>`).join("")}${s==="host"?"":jump("files/"+s,tr`Files`,"option")+jump("mcp/"+s,tr`MCP tools`,"option")+jump("accounts",tr`AI accounts`,"option")}
+  modal(projects[s]+" · "+tr`Settings`,`<div id="settings">${Object.entries(tools[s]).map(([key,name])=>`<div class="row">${jump(toolPath(s,key),name,"fill option")}<button type="button" class="icon" aria-label="${esc(tr`${tr`Pin tool`}: ${name}`)}" title="${esc(tr`${tr`Pin tool`}: ${name}`)}" aria-pressed="${!!p?.tools.includes(key)}" data-tool="${key}">${icon("pin")}</button></div>`).join("")}${s==="host"?"":jump("files/"+s,tr`Files`,"option")+jump("mcp/"+s,tr`MCP tools`,"option")+jump("accounts",tr`AI accounts`,"option")}
   <h2>${tr`Tidy up finished chats`}</h2>
   <small>${tr`Only moves tasks in the list. Pinned, undecided, paused and unsigned ones stay. Tidying up closes idle quick questions of this project. Restoring the list does not restart assistants.`}</small>
-  <select id="frequency">${[24,12,0].map(n=>opt(n,n?tr`Archive ${n} hours after finishing`:tr`By hand`,p?.frequency===n)).join("")}</select>
-  <small>${tr`Last tidied`} · ${when(p?.last)}</small><div class="row"><button class="soft" id="tidyNow">${tr`Tidy up now`}</button>
-  <button id="restore" ${Object.keys(p?.undo||{}).length?"":"disabled"}>${tr`Undo last tidy-up`}</button></div></div>`);
-  $("#settings").prepend(languagePanel(),...own?[own()]:[],looksPanel(s,projects[s],{id:chatId,title:agents.has(chatId)?titleOf(agents.get(chatId)):tr`${projects[chatId]} controller`,who:avatar(agentFor(chatId))}),floating.settings(),...s==="host"?[pluginsPanel(settle,()=>{try{sessionStorage.setItem(REOPEN,"plugins");}catch{/* The settings stay closed. */}location.reload();})]:[],...devicesRow(),...desktopRow());
-  panel.querySelectorAll("[data-tool]").forEach(b=>b.onclick=guarded(async()=>{await prefs(s,"tool",b.dataset.tool);settings();}));
-  $("#frequency").onchange=guarded(async e=>{await prefs(s,"frequency",Number(e.target.value));settings();});
-  $("#restore").onclick=guarded(async()=>{await prefs(s,"undo",null);settings();});
-  $("#tidyNow").onclick=guarded(async()=>{
+  <select id="frequency" aria-label="${tr`Tidy up finished chats`}">${[24,12,0].map(n=>opt(n,n?tr`Archive ${n} hours after finishing`:tr`By hand`,p?.frequency===n)).join("")}</select>
+  <small id="lastTidied">${tr`Last tidied`} · ${when(p?.last)}</small><div class="row"><button type="button" class="soft" id="tidyNow">${tr`Tidy up now`}</button>
+  <button type="button" id="restore" ${Object.keys(p?.undo||{}).length?"":"disabled"}>${tr`Undo last tidy-up`}</button></div></div>`);
+  const root=$("#settings");
+  let ownNode=own?own():null;
+  root.prepend(languagePanel(),...ownNode?[ownNode]:[],looksPanel(s,projects[s],{id:chatId,title:agents.has(chatId)?titleOf(agents.get(chatId)):tr`${projects[chatId]} controller`,who:avatar(agentFor(chatId))}),floating.settings(),...s==="host"?[pluginsPanel(settle,()=>{try{sessionStorage.setItem(REOPEN,"plugins");}catch{/* The settings stay closed. */}location.reload();})]:[],...devicesRow(),...desktopRow());
+  const paint=(ok=true)=>{
+    if(!root.isConnected)return;
+    if(ok)$("#problem").textContent="";
+    const next=store[s]?.prefs;
+    for(const b of root.querySelectorAll("[data-tool]"))b.setAttribute("aria-pressed",String(!!next?.tools.includes(b.dataset.tool)));
+    if(next?.frequency!==undefined)root.querySelector("#frequency").value=String(next.frequency);
+    root.querySelector("#lastTidied").textContent=tr`Last tidied`+" · "+when(next?.last);
+    root.querySelector("#restore").disabled=!Object.keys(next?.undo||{}).length;
+  };
+  const syncOwn=()=>{
+    if(!root.isConnected||!sheet.open||!ownNode||!own)return;
+    const next=own();
+    ownNode.replaceWith(next);
+    ownNode=next;
+  };
+  root.querySelectorAll("[data-tool]").forEach(b=>b.onclick=guarded(async()=>{await prefs(s,"tool",b.dataset.tool);paint();}));
+  root.querySelector("#frequency").onchange=guarded(async e=>{try{await prefs(s,"frequency",Number(e.target.value));paint();}catch(err){paint(false);throw err;}});
+  root.querySelector("#restore").onclick=guarded(async()=>{await prefs(s,"undo",null);paint();syncOwn();},()=>root.querySelector("#tidyNow"));
+  root.querySelector("#tidyNow").onclick=guarded(async()=>{
     await prefs(s,"organize",[]);
-    const idle=[...temps.values()].filter(t=>t.space===s&&!t.archived&&!t.busy&&!t.uncertain);
-    for(const t of idle)await release(t);
-    settings();
+    paint();
+    try{
+      const idle=[...temps.values()].filter(t=>t.space===s&&!t.archived&&!t.busy&&!t.uncertain);
+      for(const t of idle)await release(t);
+    }finally{syncOwn();}
     if(current.startsWith("consult/"))route();
   });
 }
@@ -574,19 +657,21 @@ async function panelBrief(s){
     if(!briefs[s]||Date.now()-briefs[s].at>60000)briefs[s]={...await briefCard(s),at:Date.now()};
     if(current!==here||card)return;
     const {data,html}=briefs[s];
-    dispose($("#brief"));$("#brief").innerHTML=html;renew($("#brief"));
+    dispose($("#brief"));$("#brief").innerHTML=html();renew($("#brief"));
     const next=$("#details .mini-next");
     whenShown(next,starter(data.lines.next||data.lines.now)||freshly(data,age),s,text=>{next.textContent=text;});
   }catch{/* The note from the task board stays. */}
 }
 function briefPanel(visible){
+  const box=$("#miniPanel"),back=!visible&&!box.hidden&&box.contains(document.activeElement);
   if(!visible)pinned=false;
-  $("#miniPanel").hidden=!visible;
-  $("#miniPanel").classList.toggle("pinned",pinned);
+  box.hidden=!visible;
+  box.classList.toggle("pinned",pinned);
   $("#pin").hidden=false;
   $("#pin").setAttribute("aria-pressed",pinned);
   $("#thread").classList.toggle("hasPin",pinned);
   $("#details")?.setAttribute("aria-expanded",visible);
+  if(back)$("#details")?.focus();
 }
 function thumb(t){
   const d=t.delivery;
@@ -772,23 +857,23 @@ function taskDetail(t,historyPage,pin){
 }
 
 // The switch and the way back to the owner's own words, for the field at the foot of a task or a consultation. `draft` keeps them.
-function ownWords(s,text,draft,changed){
+function ownWords(s,text,draft,changed,quick=false){
   const under=$(".c-under");
   $(".c-tongue").replaceWith(...promptSwitch(s));
-  const own=tongue({text,swap:under.querySelector(".c-swap"),kept:draft.tongue,changed,hint:words=>{under.querySelector("small").textContent=words;},...gate(s,s)});
+  const own=tongue({text,swap:under.querySelector(".c-swap"),kept:draft.tongue,changed,hint:words=>{under.querySelector("small").textContent=words;},...gate(s,s,quick)});
   draft.tongue=own.kept;
   return own;
 }
 async function chooseAgent(){
   const s=space;
   modal(tr`New agent`,`<small>${tr`Checking current subscriptions and models…`}</small>`);
-  const [catalog]=await Promise.all([post(s,{op:"models"},"consult",AbortSignal.timeout(12000)).catch(err=>({away:err.away})),checkProviders()]);
+  const [catalog]=await Promise.all([post(s,{op:"models"},"consult",AbortSignal.timeout(12000)).catch(err=>({away:err.away})),checkProviders(),gathered]);
   if(!sheet.open||s!==space)return;
   const models=catalog?.models||[];
   // A project that only Claude may read has no quick consult, which another maker answers.
   modal(tr`New agent`,(catalog?.private?"":"<h3>"+tr`Quick question`+"</h3>"+models.map(m=>`<button class="option" data-model="${esc(m)}">${face(m)}<b>${esc(m)}</b></button>`).join("")+(models.length?`<p>${tr`An assistant starts only when you send the first line, and stops after ${Math.round(catalog.timeout/60)} idle minutes or when you archive it. A refresh keeps only the id, model, time, status and what you have not sent. The text stays on this page.`}</p>`:
      empty(catalog?.away?tr`The server is not answering.`:tr`No subscription model is confirmed for quick questions, so no assistant was started.`)))+"<h3>"+tr`Ask the ${projects[s]} controller for a new worker`+"</h3>\n    <small>"+tr`This takes you to the controller’s chat with the first words already in the box. Add the task and send it. The controller sees it only then.`+"</small>"+["claude","neon","codex"].map(id=>[id,makers[id]]).map(([key,name])=>`<button class="option" data-worker="${name}">${face(name)}<b>${name}</b>
-        <small>${esc(say(providerState(key)))} · ${/Signed in|Connected/.test(providerState(key))?tr`Ask the controller to check the model`:tr`Waiting for a check. No work before that`}</small></button>`).join(""));
+        <small>${esc(say(providerState(key)))} · ${/\b(Signed in|Set up|Connected)\b/i.test(providerState(key))?tr`Ask the controller to check the model`:tr`Waiting for a check. No work before that`}</small></button>`).join(""));
   panel.querySelectorAll("[data-worker]").forEach(b=>b.onclick=()=>propose(s,tr`Please open a new ${b.dataset.worker} worker for this task: `));
   panel.querySelectorAll("[data-model]").forEach(b=>b.onclick=()=>askNew(s,b.dataset.model));
 }
@@ -863,13 +948,14 @@ function consult(t){
   const text=$("#draft");
   if(!text)return;
   sendKeys(text);
-  const own=ownWords(t.space,text,t,()=>stayAsked(t));
+  const own=ownWords(t.space,text,t,()=>stayAsked(t),true);
   text.oninput=()=>{t.draft=text.value;stayAsked(t);};
   $("#compose").onsubmit=guarded(async e=>{
     e.preventDefault();
     if(!t.draft.trim()||t.busy||t.closed)return;
     await own.ready();
     if(t.busy||t.closed)return;
+    const started=!!t.started;
     t.busy=t.started=true;t.status=tr`Answering`;t.updated=Date.now()/1000;t.created||=t.updated;
     const message=own.words().trim(),mine=t.draft.trim();
     if(!t.messages.length)t.title=mine.split("\n")[0].slice(0,45);
@@ -877,13 +963,17 @@ function consult(t){
     t.messages.push({sender:tr`You`,text:mine});
     t.sending={text:mine,tongue:t.tongue};
     t.draft="";t.tongue=null;consult(t);rail();
+    let sent=false;
     try{
-      const {ticket}=await post(t.space,{renew:true},"status");
+      const {ticket}=await post(t.space,{op:"ticket"},"consult");
+      sent=true;
       const reply=await post(t.space,{op:"ask",ticket,room:t.id,model:t.model,text:message,request},"consult");
       t.messages.push({sender:reply.model,text:reply.text,model:true});
       t.status=tr`Answered`;t.request=null;t.sending=null;
     }catch(err){
-      t.status=tr`Result not confirmed`;t.problem=err.message;t.uncertain=true;
+      const uncertain=sent&&(err.uncertain??![400,401,403].includes(err.status)),recorded=sent&&(err.recorded??uncertain);
+      t.started=started||recorded;
+      t.status=uncertain?tr`Result not confirmed`:started?tr`Answered`:tr`Not started`;t.problem=err.message;t.uncertain=uncertain;
       t.closed=true;
       // On its own page it stands below the question.
       if(current!==askedAt(t))toast(t.problem||t.status);
@@ -927,7 +1017,7 @@ function decorateComposer(root,s){
   send.setAttribute("aria-label",tr`Send`);
   row.className="u-input";
   row.innerHTML=`<button class="moreTools" type="button" aria-label="${tr`Add files or pictures`}" title="${tr`Add files or pictures. Any format works, and you can also drag them in or paste`}">${icon("plus")}</button>
-    <button class="receiver" type="button" aria-expanded="false" aria-label="${tr`${agent?titleOf(agent):tr`${projects[s]} controller`}, open input options`}" title="${esc(agent?titleOf(agent):tr`${projects[s]} controller`)} · ${tr`click to choose ${agent?.ai?tr`the picture size`:tr`the model, reasoning effort and picture size`}`}">${chatFace(s)}${icon("down")}</button>`;
+    <button class="receiver" type="button" aria-expanded="false" aria-label="${esc(tr`${agent?titleOf(agent):tr`${projects[s]} controller`}, open input options`)}" title="${esc(agent?titleOf(agent):tr`${projects[s]} controller`)} · ${tr`click to choose ${agent?.ai?tr`the picture size`:tr`the model, reasoning effort and picture size`}`}">${chatFace(s)}${icon("down")}</button>`;
   const extra=document.createElement("div");
   extra.className="extraTools";
   extra.hidden=true;
@@ -966,7 +1056,7 @@ const talks=[...scopes,...agents.keys()],unsent=()=>talks.map(panelOf).filter(Bo
 function blocked(word=tr`Refresh`){
   if(view.querySelector(".dc-mic[aria-pressed=true]")||unsent().some(root=>root.querySelector("#mic")?.getAttribute("aria-pressed")==="true"))return tr`Recording. Click the microphone to stop first.`;
   if(unsent().some(root=>root.querySelector(".composer textarea")?.readOnly))return tr`A message is being sent. Wait a moment, then ${lower(word)}.`;
-  if(unsent().some(root=>root.querySelector(".attachment-tray")?.childElementCount))return tr`There are attachments you have not sent. Send or remove them, then ${lower(word)}.`;
+  if(attachmentsBlock(replaced.size>0))return replaced.size?tr`Some attachments cannot be kept yet. Try again later or check the attachments before you ${lower(word)}.`:tr`There are attachments you have not sent. Send or remove them, then ${lower(word)}.`;
   return "";
 }
 // Unsent words are stored while they are written, see drafts.js. Not where the browser has no room for them.
@@ -1020,6 +1110,7 @@ function renewPage(){
 document.addEventListener("replaced",e=>{replaced.add(e.detail);renewPage();renewing||=setInterval(renewPage,1000);});
 function prepare(s){
   const root=chat(s);
+  if(!panelOf(s))return false;
   decorateComposer(root,s);
   return root;
 }
@@ -1027,6 +1118,7 @@ const floating=startFloating({prepare,quote,go,toast,
   portrait:chatFace,wears:id=>picked(id,agents.get(id)?.ai||agentFor(id))});
 // Add one line to a chat's draft without sending it. With now, the owner goes on speaking or typing behind it.
 function quote(s,line,now){
+  if(!panelOf(s))return false;
   const text=prepare(s).querySelector(".composer textarea");
   if(text.readOnly||text.value.length+line.length+1>text.maxLength)return false;
   // A running dictation puts the line between the words before and after it.
@@ -1076,7 +1168,8 @@ async function settingsHere(){
   await initial;
   settings();
 }
-async function route(){
+async function route(stay){
+  stay=stay===true;
   await gathered;  // A field that is drawn earlier would miss the draft of a closed window, and write over it.
   if(location.hash==="#settings")return settingsHere();
   const n=++epoch,asked=/^#(?:chat|task|brief|pictures|tool)\/([a-z0-9-]+)/.exec(location.hash)?.[1];
@@ -1115,7 +1208,7 @@ async function route(){
   setTimeout(()=>{if(n===epoch&&!view.childElementCount)view.innerHTML=`<div class="workspace">${empty(tr`Loading…`)}</div>`;},700);
   floating.page(next,s);
   rail();
-  const rerender=()=>{if(current===next)return route();};
+  const rerender=()=>{if(current===next)return route(true);};
   const title=tools[s][b]||tools.host[key]||projects[s];
   const data=store[s];
   const brief=data?.management?.[0];
@@ -1127,12 +1220,12 @@ async function route(){
   };
   try{
     if(agent){
-      topic(agent.title,agent.ai?tr`Connected by ${projects[agent.parent]} itself`+" · "+agentFor(a):tr`Permanent agent`+" · "+agentFor(a),agent.about,agentFor(a));whenShown($("#topic h1"),agent.title,agent.parent,text=>{$("#topic h1").textContent=text;});noted(a);
+      topic(agent.title,agent.ai?tr`Connected by ${projects[agent.parent]} itself`+" · "+agentFor(a):tr`Permanent agent`+" · "+agentFor(a),agent.about,agentFor(a));whenShown($("#topic h1"),agent.title,agent.id,text=>{$("#topic h1").textContent=text;});noted(a);
       const root=chat(a);
       decorateComposer(root,a);
       view.append(root);
     }else if(key==="chat"){
-      topic(tr`${projects[s]} controller`,tr`Permanent controller`+" · "+agentFor(s),summary,agentFor(s));noted(s);
+      topic(tr`${projects[s]} controller`,standingIn(s)?tr`Codex standing in`:tr`Permanent controller`+" · "+agentFor(s),summary,agentFor(s));noted(s);
       const root=chat(s);
       decorateComposer(root,s);
       view.append(root);
@@ -1155,8 +1248,8 @@ async function route(){
       topic(tr`Picture review`,projects[s],summary,"");
       $("#topic .topic-name").insertAdjacentHTML("afterbegin",jump(previous,tr`← Back`,"back"));
       const root=await picturesPage({space:s,id:b,go,toast,quote:(text,now)=>quote(s,text,now),
-        seen:()=>{if(store[s]?.pictures)store[s].pictures.fresh=false;rail();},
-        home:{away:()=>store[s]?.pictures?.away,put:away=>putAway(s,away)}});
+        seen:id=>{if(store[s]?.pictures?.id===id)store[s].pictures.fresh=false;rail();},
+        home:{away:()=>store[s]?.pictures?.away,put:(away,id)=>putAway(s,away,id)}});
       if(n!==epoch)return;
       view.replaceChildren(root);
     }else if(key==="brief"){
@@ -1183,7 +1276,7 @@ async function route(){
       if(!Object.hasOwn(tools[s],bodyKey))throw new Error(tr`Unknown page of this workspace.`);
       topic(title,projects[s],summary,"");
       $("#topic .topic-name").insertAdjacentHTML("afterbegin",jump(previous,tr`← Back`,"back"));
-      const result=s==="host"?await hostView(bodyKey,a,rerender,toast,propose):
+      const result=s==="host"?await hostView(bodyKey,stay&&bodyKey==="rules"&&a==="context"?"":a,rerender,toast,propose):
         // Only a workspace with pages of its own, see hub/extras.py, brings this file.
         await (await import("./ultra-studio.js")).studioView({s,key:bodyKey,focus:c,quick:named(pages[s].quick),store:store[s],jump,management,overview,post,thumbnails,dispose,go,toast});
       if(n!==epoch)return;
@@ -1200,7 +1293,7 @@ async function route(){
       editor=result.editor;
     }
     if(n===epoch&&!agent&&!["task","consult","brief"].includes(key))panelBrief(s);
-    if(n===epoch&&positions.has(next)&&!(key==="briefing"&&c))requestAnimationFrame(()=>{
+    if(n===epoch&&positions.has(next)&&!(key==="briefing"&&c)&&(stay||!(key==="rules"&&a==="context")))requestAnimationFrame(()=>{
       const box=view.querySelector(".workspace,.dialogue,#flow");
       if(n!==epoch||!box)return;
       const at=positions.get(next);  // A number where the page could not be drawn the last time.
@@ -1236,7 +1329,7 @@ document.addEventListener("holder",({detail:s})=>{
   const who=agentFor(s),faces=[chat(s).querySelector(".receiver .portrait")];
   if(current===chatPath(s)){
     faces.push($("#topic .portrait"));
-    $("#topic .meta span").textContent=(tr`Permanent controller`+" · "+who);
+    $("#topic .meta span").textContent=standingIn(s)?tr`Codex standing in`:tr`Permanent controller`+" · "+who;
     document.body.dataset.model=avatar(who)||"";
   }
   for(const el of faces)if(el)el.outerHTML=chatFace(s);
@@ -1253,7 +1346,7 @@ document.addEventListener("click",e=>{
   const el=e.target.closest("[data-go]");
   if(el)go(el.dataset.go);
 });
-pushable($("#hosted"),{row:".putaway",busy:on=>{pushing=on;},done:s=>putAway(s)});
+pushable($("#hosted"),{row:".putaway",busy:on=>{pushing=on;},done:(s,id)=>putAway(s,true,id)});
 $("#menu").onclick=()=>narrow.matches?sidebar(true):keep(!main.classList.contains("noList"));
 let saved;
 try{saved=localStorage.getItem(HUB+"-rail");}catch{/* Use the default. */}
@@ -1262,7 +1355,7 @@ try{saved=localStorage.getItem(HUB+"-rail");}catch{/* Use the default. */}
 const usualFold=()=>fold(saved?saved==="shut":!narrow.matches&&matchMedia("(orientation:portrait),(pointer:coarse) and (max-height:500px)").matches);
 usualFold();
 $("#searchOpen").onclick=()=>search($(".find").hidden);
-narrow.onchange=()=>{main.classList.remove("showList");usualFold();};
+narrow.onchange=()=>{main.classList.remove("showList");$("header").inert=$("#thread").inert=false;$("#menu").setAttribute("aria-expanded",false);usualFold();};
 $("#closeRail").onclick=$("#cover").onclick=()=>sidebar(false);
 $("#home").onclick=()=>go(chatPath(space));
 $("#briefs").onclick=()=>go("briefing");
@@ -1271,7 +1364,7 @@ $("#manager").onclick=settings;
 sunSwitch($("#sun"));
 // A file dropped beside the chat must not replace the page.
 for(const kind of ["dragover","drop"])addEventListener(kind,e=>{if(e.dataTransfer?.types.includes("Files"))e.preventDefault();});
-$("#find").oninput=rail;
+$("#find").oninput=()=>{alsoCalled("","","");rail();};
 document.addEventListener("translated",()=>{if($("#find").value.trim())rail();});
 // Enter opens the first thing that was found, the arrows go through all of them.
 $("#find").onkeydown=e=>{
@@ -1300,11 +1393,20 @@ document.addEventListener("keydown",e=>{
   if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==="k"&&!$("dialog[open]")){
     e.preventDefault();sidebar(true);search(true);
   }
-  if(e.key==="Escape"){if(document.activeElement===$("#find"))search(false);sidebar(false);briefPanel(false);}
+  if(e.key==="Escape"&&!e.defaultPrevented&&!e.isComposing&&!$("dialog[open]")){
+    const at=document.activeElement,railOpen=narrow.matches?main.classList.contains("showList"):!main.classList.contains("noList");
+    if(railOpen&&!$(".find").hidden&&($("#rail").contains(at)||$("#miniPanel").hidden))search(false);
+    else if(narrow.matches&&main.classList.contains("showList"))sidebar(false);
+    else if(!$("#miniPanel").hidden)briefPanel(false);
+  }
 });
 document.addEventListener("workstatus",status);
 // Another width, another number, another workspace or a font that arrived late: measure again, outside of the observer's own round.
-const watchBar=new ResizeObserver(()=>requestAnimationFrame(fitBar));
+const watchBar=new ResizeObserver(changes=>{
+  const recent=changes.find(change=>change.target.id==="recent");
+  if(recent)switcher.hideFaces(recent.contentRect.width===0);
+  requestAnimationFrame(fitBar);
+});
 for(const part of ["body>header","header .workspaces","#switch","#recent","#hardware","#connections","header .tools"])watchBar.observe($(part));
 fitBar();
 window.addEventListener("beforeunload",e=>{if(editor?.pending()){e.preventDefault();e.returnValue="";}});
@@ -1323,7 +1425,7 @@ if(location.pathname.startsWith("/studio")){
 }
 if(normalize().startsWith("chat/"))route();
 else initial.then(()=>{if(!current)route();});
-setInterval(()=>{tick();status();},5000);
+setInterval(()=>{if(!document.hidden){tick();status();}},5000);
 // The sign-in lights check themselves. A reading counts for ten minutes. Without an AI that can answer, the page begins with the accounts.
 const plain=!location.hash||location.hash==="#chat/host";
 checkProviders().then(()=>{if(plain&&availability?.alone&&current==="chat/host")go("accounts");});
@@ -1334,7 +1436,7 @@ async function pulse(){
   try{await readDashboard();}catch{/* Keep the last reading with its age. */}
 }
 setInterval(pulse,20000);
-document.addEventListener("visibilitychange",pulse);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden){tick();status();}pulse();});
 // A phone freezes a page in the background, often for hours. Pages that do not read again by themselves would then show the old state.
 let left=0;
 document.addEventListener("visibilitychange",()=>{

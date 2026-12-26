@@ -1,6 +1,8 @@
 """The Git page: real small repositories in a temporary folder, and a stand-in git for the slow and the forbidden commands."""
 import json
 import os
+import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -8,7 +10,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from hub import machine, repos
+from hub import machine, repos, targets
+from hub.server import STATIC
+from page_words import page_words
 
 FIVE = {"config", "status", "log", "rev-parse", "rev-list"}
 
@@ -64,6 +68,24 @@ class ReposTests(unittest.TestCase):
         self.assertEqual((row["ahead"], row["behind"]), (None, None))  # No upstream.
         self.assertEqual(row["last"]["subject"], "first")
         self.assertEqual(len(row["commits"]), 1)
+
+    def test_nested_links_in_refs_and_objects_close_the_repository(self):
+        path = self.make("links", commit=None)
+        for name in ("refs/heads/topic/next", "refs/tags/old", "refs/remotes/up/main",
+                     "objects/pack/test.pack", "objects/ab/loose", "objects/info/extra"):
+            with self.subTest(name=name):
+                link = path/".git"/name
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(self.root/"missing")
+                self.assertFalse(repos.own(path))
+                link.unlink()
+        loose = path/".git/objects/cd"
+        loose.symlink_to(self.root, target_is_directory=True)
+        self.assertFalse(repos.own(path))
+        loose.unlink()
+        self.assertTrue(repos.own(path))
+        with mock.patch.object(repos, "ENTRIES", 1):
+            self.assertFalse(repos.own(path))
 
     def test_a_key_in_a_subject_or_a_branch_is_covered(self):
         path = self.make("keys", "use sk-"+"Ab1"*8+" now")
@@ -206,6 +228,167 @@ class ReposTests(unittest.TestCase):
         repos.Watch(store, cfg).look(now=1234.0)
         self.assertEqual(repos.view(store)["rest"], ["two"])
         self.assertEqual([r["name"] for r in repos.view(store)["rows"]], ["one"])
+
+    def test_timeout_or_read_error_fails_closed_even_when_git_exits_zero(self):
+        path = self.make("race")
+        (path/"keep.txt").write_text("dirty")
+
+        class FakeProc:
+            pid = 424242
+
+            def __init__(self, read_error=None, wait_timeout=False):
+                self.closed = False
+                self.wait_timeout = wait_timeout
+                self.waits = 0
+                outer = self
+
+                class Stdout:
+                    def read(self, n):
+                        if read_error is not None:
+                            raise read_error("read failed")
+                        return b"ok"
+
+                    def close(self):
+                        outer.closed = True
+
+                self.stdout = Stdout()
+
+            def wait(self, timeout=None):
+                self.waits += 1
+                if self.wait_timeout and timeout is not None:
+                    raise subprocess.TimeoutExpired("git", timeout)
+                return 0
+
+        class TimeoutPool:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def submit(self, fn, *args):
+                class Future:
+                    def result(self, timeout=None):
+                        raise TimeoutError("timed out")
+
+                    def running(self):
+                        return False
+                return Future()
+
+        # Timeout race: reading times out right as git finishes and exits 0.
+        proc, killed = FakeProc(), []
+        with mock.patch.object(repos.subprocess, "Popen", return_value=proc), \
+                mock.patch.object(repos, "ThreadPoolExecutor", return_value=TimeoutPool()), \
+                mock.patch.object(repos, "end", killed.append):
+            self.assertIsNone(repos.run(path, "status"))
+            self.assertEqual((killed, proc.closed), ([proc], True))
+            self.assertIsNone(repos.unfiltered(path))
+
+        # Read OSError: real executor finishes with OSError while git exits 0.
+        proc, killed = FakeProc(read_error=OSError), []
+        with mock.patch.object(repos.subprocess, "Popen", return_value=proc), \
+                mock.patch.object(repos, "end", killed.append):
+            self.assertIsNone(repos.run(path, "status"))
+            self.assertEqual((killed, proc.closed), ([proc], True))
+            self.assertIsNone(repos.unfiltered(path))
+
+        # Wait timeout race: proc.wait(timeout=...) times out, then exits 0 before SIGKILL.
+        proc, killed = FakeProc(wait_timeout=True), []
+        with mock.patch.object(repos.subprocess, "Popen", return_value=proc), \
+                mock.patch.object(repos, "end", killed.append):
+            self.assertIsNone(repos.run(path, "status"))
+            self.assertEqual((killed, proc.waits, proc.closed), ([proc], 2, True))
+
+        # In repos.read(), a status timeout race must report an error, never 0 changes.
+        real_popen, real_pool, real_end = repos.subprocess.Popen, repos.ThreadPoolExecutor, repos.end
+        in_status = [False]
+
+        def popen_race(argv, *args, **kwargs):
+            if "status" in argv:
+                in_status[0] = True
+                return FakeProc()
+            return real_popen(argv, *args, **kwargs)
+
+        def pool_race(*args, **kwargs):
+            if in_status[0]:
+                in_status[0] = False
+                return TimeoutPool()
+            return real_pool(*args, **kwargs)
+
+        with mock.patch.object(repos.subprocess, "Popen", popen_race), \
+                mock.patch.object(repos, "ThreadPoolExecutor", pool_race), \
+                mock.patch.object(repos, "end", lambda p: None if isinstance(p, FakeProc) else real_end(p)):
+            self.assertEqual(repos.read(path, 1.0), {"at": 1.0, "error": True})
+
+    def test_private_repository_stores_no_branch_words_or_names(self):
+        path = self.make("Diary", "secret commit message")
+        git(path, "checkout", "-q", "-b", "secret-branch")
+        (path/"notes.txt").write_text("x")
+        cfg = {"project_root": str(self.root), "exclude": [], "projects": {}}
+        store = Cache()
+        with mock.patch.dict(targets.SETTINGS, claude_only=["diary"]):
+            repos.Watch(store, cfg).look(now=1234.0)
+        [row] = repos.view(store)["rows"]
+        self.assertEqual((row["branch"], row["files"], row["more"], row["last"], row["commits"]), (None, [], 0, None, []))
+        self.assertEqual((row["new"], row["hidden"]), (1, 1))
+        dumped = json.dumps(repos.view(store))
+        for secret in ("secret-branch", "secret commit message", "notes.txt"):
+            self.assertNotIn(secret, dumped)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_git_page_omits_hidden_branch_without_saying_detached(self):
+        priv = self.make("Diary", "secret commit message")
+        git(priv, "checkout", "-q", "-b", "secret-branch")
+        (priv/"notes.txt").write_text("x")
+        detached = self.make("Detached", "commit")
+        git(detached, "checkout", "-q", "--detach")
+        self.make("Empty", commit=None)
+        self.make("Normal", "commit")
+        cfg = {"project_root": str(self.root), "exclude": [], "projects": {}}
+        store = Cache()
+        with mock.patch.dict(targets.SETTINGS, claude_only=["diary"]):
+            repos.Watch(store, cfg).look(now=1700000000.0)
+        data = repos.view(store)
+
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            for name in ("repos.js", "lang.js", "ui.js"):
+                shutil.copy(STATIC/name, base/name)
+            (base/"package.json").write_text('{"type":"module"}')
+            page_words(base)
+            (base/"targets.js").write_text("export const targets=[];")
+            (base/"data.json").write_text(json.dumps(data))
+            (base/"check.mjs").write_text(
+                'import fs from "node:fs";\n'
+                'const lang = process.argv[2];\n'
+                'globalThis.NodeFilter = {SHOW_TEXT: 4};\n'
+                'globalThis.document = {documentElement: {lang, classList: {remove(){}}}, body: {querySelectorAll: ()=>[]}, '
+                'createTreeWalker: ()=>({nextNode: ()=>null})};\n'
+                'const {missing} = await import("./lang.js");\n'
+                'const {reposPage} = await import("./repos.js");\n'
+                'const html = reposPage(JSON.parse(fs.readFileSync("./data.json", "utf8")));\n'
+                'console.log(JSON.stringify({html, missing: [...missing]}));\n'
+            )
+            for lang in ("en", "zh-CN"):
+                run = subprocess.run([shutil.which("node"), "check.mjs", lang], cwd=base, capture_output=True, text=True, timeout=30)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                out = json.loads(run.stdout)
+                self.assertEqual(out["missing"], [])
+                cards = {re.search(r'<span class="repo-title">([^<]+)</span>', card)[1]: card
+                         for card in re.findall(r'<details class="panel repo">.*?</details>', out["html"], re.S)}
+                self.assertEqual(set(cards), {"Diary", "Detached", "Empty", "Normal"})
+                self.assertNotIn("repo-branch", cards["Diary"])
+                self.assertNotIn("secret-branch", cards["Diary"])
+                self.assertIn('<span class="repo-branch">main</span>', cards["Normal"])
+                if lang == "en":
+                    self.assertNotIn("Not on a branch", cards["Diary"])
+                    self.assertIn('<span class="repo-branch">Not on a branch</span>', cards["Detached"])
+                    self.assertIn('<span class="repo-branch">No commits yet</span>', cards["Empty"])
+                else:
+                    self.assertIn('<span class="repo-branch">', cards["Detached"])
+                    self.assertNotIn("Not on a branch", cards["Detached"])
+                    self.assertIn('<span class="repo-branch">', cards["Empty"])
+                    self.assertNotIn("No commits yet", cards["Empty"])
 
 
 FAKE = '''#!/usr/bin/env python3

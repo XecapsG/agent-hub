@@ -23,6 +23,7 @@ const makers=Object.fromEntries(providers.map(p=>[p.maker,p.name]));
 // A session that a project connects itself names its model in the table.
 const guest=id=>targets.find(t=>t.id===id)?.ai;
 export const agentFor=id=>sessions.get(id)?.agent||makers[guest(id)]||"Claude";
+export const standingIn=id=>sessions.get(id)?.duty?.holder==="codex";
 // How such a session is, in words. A reading that is too old counts as unknown. Undefined for every other chat.
 export function linkFor(id){
   if(!guest(id))return undefined;
@@ -32,18 +33,22 @@ export function linkFor(id){
   const word={idle:tr`Idle`,busy:tr`Busy`,offline:tr`Offline`,unknown:tr`Status unknown`}[link];
   return {link,word,there:["idle","busy"].includes(link),text:word+(at===null?"":" · "+age(at)+(link==="offline"?tr` still there`:""))};
 }
+const STATUS=["state","agent","link","turnStartedAt","newSince","binding"];
 export function observeSession(id,data){
-  let snapshot=sessions.get(id)||{};
+  const prev=sessions.get(id),prevLink=linkFor(id)?.link,now=Date.now();
+  const fresh=prev && now-prev.checked>=-30000 && now-prev.checked<600000;
+  let snapshot={...prev};
   if(data.binding && snapshot.binding && data.binding!==snapshot.binding)snapshot={};
   if(data.state==="offline")delete snapshot.contextStats;
-  for(const key of ["agent","binding","createdAt","turnStartedAt","state","contextStats","link","linkAt","newSince"]){
+  for(const key of ["agent","binding","createdAt","turnStartedAt","state","contextStats","link","linkAt","newSince","duty"]){
     if(Object.hasOwn(data,key))snapshot[key]=data[key];
   }
   if(data.state==="idle" || data.state==="offline")snapshot.turnStartedAt=null;
-  snapshot.checked=Date.now();
+  snapshot.checked=now;
   sessions.set(id,snapshot);
-  document.dispatchEvent(new Event("workstatus"));
-  paintSessions();
+  const changed=!fresh || STATUS.some(k=>snapshot[k]!==prev[k]) || linkFor(id)?.link!==prevLink || snapshot.duty?.holder!==prev.duty?.holder;
+  if(changed)document.dispatchEvent(new Event("workstatus"));
+  if(changed || snapshot.createdAt!==prev.createdAt || JSON.stringify(snapshot.contextStats)!==JSON.stringify(prev.contextStats))paintSessions();
 }
 function seconds(value){
   if(!Number.isFinite(value) || value<=0)return null;
@@ -82,14 +87,14 @@ function contextLabel(stats,reading){
   if(stats.approvalCheck==="unknown")lines.push(tr`Current permissions not verified yet`);
   if(reading.mismatch)lines.push(tr`The context size of this turn differs from the plan. Check where the session was first opened`);
   if(reading.stamp)lines.push(reading.input+" · "+reading.stamp);
-  if(!Number.isSafeInteger(stats.observed))lines.push(tr`Compaction records are not available right now`);
-  else if(stats.observed===0)lines.push(tr`No compaction seen yet`);
-  else{
-    lines.push(tr`${stats.observed} ${many(stats.observed,"compaction","compactions")} seen`+" · "+tr`latest ${when(stats.at)}`);
+  if(stats.observed===0)lines.push(tr`No compaction seen yet`);
+  else if(Number.isSafeInteger(stats.observed) && stats.observed>0){
+    lines.push(tr`${stats.observed} ${many(stats.observed,"compaction","compactions")} seen`+(stats.at!=null?" · "+tr`latest ${when(stats.at)}`:""));
     if(stats.observed>=4)lines.push(tr`Compacted often enough to prepare a handover. It happens after you confirm`);
     const gap=stats.gapSeconds;
     if(Number.isSafeInteger(gap))lines.push(tr`The last two at the same context size were ${Math.floor(gap/60)} min ${gap%60} s apart`);
-    lines.push(tr`Read before and after the last compaction: ${count(stats.before)} → ${count(stats.after)}`);
+    if(Number.isSafeInteger(stats.before) || Number.isSafeInteger(stats.after))
+      lines.push(tr`Read before and after the last compaction: ${count(stats.before)} → ${count(stats.after)}`);
   }
   return lines.join("\n");
 }
@@ -118,18 +123,20 @@ export function paintSessions(){
       el.title=[reading.input,reading.stamp,tr`See how much can be read at once`].filter(Boolean).join(" · ");
       continue;
     }
-    const created=seconds(s.createdAt),turn=seconds(s.turnStartedAt);
+    const created=seconds(s.createdAt),turn=seconds(s.turnStartedAt),ageEl=el.querySelector("small");
     el.querySelector("b").textContent=valid?(s.state==="idle"?tr`Idle`:s.state==="active"?tr`This turn ${duration(turn)}`:tr`unknown`):tr`Not connected`;
-    el.querySelector("small").textContent=valid?tr`Session length: ${duration(created)}`:tr`Waiting for a reliable time`;
+    ageEl.hidden=valid && !created;
+    ageEl.textContent=valid?(created?tr`Session length: ${duration(created)}`:""):tr`Waiting for a reliable time`;
     el.querySelector(".window-size").textContent=count(stats?.reportedWindow);
     el.querySelector(".window-state").textContent=reading.status;
     el.querySelector(".context-stats").textContent=contextLabel(stats,reading);
-    el.title=valid?tr`created ${when(created)}`+" · "+tr`last checked ${when(s.checked/1000)}`:"";
+    el.title=valid?[created&&tr`created ${when(created)}`,tr`last checked ${when(s.checked/1000)}`].filter(Boolean).join(" · "):"";
   }
 }
 setInterval(()=>{if(!document.hidden)paintSessions();},5000);
 
 const labels={scope:tr`Scope`,mode:tr`Mode`,provider:tr`Provider / tool`,effort:tr`Starting effort`,context:tr`Context scope`};
+const efforts={low:tr`Low`,medium:tr`Medium`,high:tr`High`,xhigh:tr`Very high`,max:tr`Max`};
 // Title, mode, effort, context, text. The server knows the three in the middle by these names.
 const starter=[
   [tr`Bulk checks`,"Checked by script","Default","Smallest excerpt",tr`When input and output are clear and the check can be repeated, prefer a script with a fixed result.`],
@@ -140,7 +147,7 @@ const starter=[
 function tags(profile){
   if(!profile)return "";
   const values=profile.mode==="Checked by script"?[profile.scope,profile.mode,profile.context]:
-    [profile.scope,profile.mode,profile.provider,profile.model,profile.effort,profile.context];
+    [profile.scope,profile.mode,profile.provider,profile.model,efforts[profile.effort]||profile.effort,profile.context];
   return '<div class="profile-tags">'+values.filter(Boolean).map(v=>'<span class="pill">'+esc(say(v))+'</span>').join("")+'</div>'+
     (profile.stop?"<small>"+tr`When to stop or lower the effort`+" · "+toRead(profile.stop,"host")+"</small>":"");
 }
@@ -155,7 +162,7 @@ function formProfile(form,item,profiles){
     select.dataset.field=key;
     select.name="profile."+key;
     label.append(title,select);
-    for(const value of profiles[key])select.add(new Option(say(value),value));
+    for(const value of profiles[key])select.add(new Option(key==="effort"?efforts[value]||say(value):say(value),value));
     if(item?.profile?.[key])select.value=item.profile[key];
     options[key]=select;
     fields.append(label);
@@ -200,7 +207,7 @@ function studioReference(root,data,reload){
     <div class="grid studio-rules"></div>`;
   for(const [title,mode,effort,context,body] of starter){
     const btn=document.createElement("button");
-    btn.textContent=title+" · "+(mode==="Checked by script"?tr`script`:effort);
+    btn.textContent=title+" · "+(mode==="Checked by script"?tr`script`:efforts[effort]||say(effort));
     btn.onclick=()=>edit({title,body,category:tr`Assignment`,status:"On trial",source:tr`Server Hub`+" · "+tr`assignment template`,
       profile:{scope:"All projects",mode,effort,context,provider:"Controller’s choice"}},reload,data.profiles);
     area.querySelector(".toolbar").append(btn);
@@ -278,22 +285,21 @@ const sourceLabel=source=>source;
 export function rulesPage(data,reload){
   const root=document.createElement("div");
   root.className="rules-page";
-  root.innerHTML=`<section>
-    <div class="section-head"><h2>${tr`How much each controller can read at once`}</h2><small>${tr`In tokens`} · ${tr`click to open the chat`}</small></div>
-    <div class="grid">${controllers.map(({id,name})=>
-      '<a class="card rule-session" data-target="'+id+'" data-context="'+id+'" href="'+routeFor(id)+'"><span>'+name+" ↗</span><b>"+tr`Checking…`+'</b><small></small><div class="window-report">'+tr`Context size reported by the AI`+'<strong class="window-size"></strong><span class="window-state"></span></div><small class="context-stats"></small></a>').join("")}</div>
-    <p class="meta">${tr`The context size is how much can be read at once. Astra reserves about 5%, so a setting of 400K gives about 380K. The percentage only covers what was read last. How much is left right now is not known.`}</p>
-    <p class="meta">${tr`After a reconnect, or when data is older than 10 minutes, the last record is shown. The length of a chat includes waiting time and says nothing about cost.`}</p>
-    <p class="meta">${tr`When a chat gets too long, the AI compacts older content into a summary. This only shows what was seen while the Hub was connected, up to 128 in the last 32 days. Some may be missing.`}</p>
-  </section>
-  <section class="routing"></section>
-  <section><div class="section-head"><h2>${tr`General rules`}</h2><button class="primary">${tr`+ New rule`}</button></div>
-    <p>${tr`Working agreements shared by all projects. Exceptions and special requirements stay in the workbench of each project.`}</p>
+  root.innerHTML=`<section><div class="section-head"><p>${tr`Working agreements shared by all projects. Exceptions and special requirements stay in the workbench of each project.`}</p><button class="primary">${tr`+ New rule`}</button></div>
     <div class="toolbar"><input type="search" placeholder="${tr`Search titles, text or sources`}" aria-label="${tr`Search rules`}">
     <select aria-label="${tr`Filter rules`}"><option>${tr`Current rules`}</option>${states.map(s=>opt(s,say(s))).join("")}</select>
     ${data.guide?`<a href="${esc(data.guide)}" target="_blank" rel="noopener noreferrer">${tr`Assignment and handover guide ↗`}</a>`:""}
     ${data.review?`<a href="${esc(data.review)}" target="_blank" rel="noopener noreferrer">${tr`Token saving guide ↗`}</a>`:""}</div>
     <div class="stack rule-list"></div>
+  </section>
+  <section class="routing"></section>
+  <section id="controller-context">
+    <div class="section-head"><h2>${tr`How much each controller can read at once`}</h2><small>${tr`In tokens`} · ${tr`click to open the chat`}</small></div>
+    <div class="grid">${controllers.map(({id,name})=>
+      '<a class="card rule-session" data-target="'+id+'" data-context="'+id+'" href="'+routeFor(id)+'"><span>'+name+" ↗</span><b>"+tr`Checking…`+'</b><small></small><div class="window-report">'+tr`Context size reported by the AI`+'<strong class="window-size"></strong><span class="window-state"></span></div><small class="context-stats"></small></a>').join("")}</div>
+    <p class="meta">${tr`The context size is how much can be read at once. The percentage only covers what was read last. How much is left right now is not known.`}</p>
+    <p class="meta">${tr`After a reconnect, or when data is older than 10 minutes, the last record is shown. The length of a chat includes waiting time and says nothing about cost.`}</p>
+    <p class="meta">${tr`When a chat gets too long, the AI compacts older content into a summary. This only shows what was seen while the Hub was connected, up to 128 in the last 32 days. Some may be missing.`}</p>
   </section>`;
   const search=root.querySelector('input[type=search]'),filter=root.querySelector('select');
   studioReference(root,data,reload);
@@ -303,7 +309,7 @@ export function rulesPage(data,reload){
     const query=search.value.toLowerCase().trim();
     for(const item of data.items){
       if(filter.selectedIndex?item.status!==filter.value:item.status==="Archived")continue;
-      if(![item.title,item.category,item.source,sourceLabel(item.source),item.body,alsoCalled(item.title,"host"),alsoCalled(item.body,"host"),...Object.values(item.profile||{})].join(" ").toLowerCase().includes(query))continue;
+      if(![item.title,item.category,item.source,sourceLabel(item.source),item.body,alsoCalled(item.title,"host"),alsoCalled(item.body,"host"),...Object.values(item.profile||{}),efforts[item.profile?.effort]].join(" ").toLowerCase().includes(query))continue;
       const card=document.createElement("article");
       card.className="card rule-entry";
       const own={item:"rule/"+item.id},title=toRead(item.title,"host",own),body=toRead(item.body,"host",own);
@@ -313,7 +319,7 @@ export function rulesPage(data,reload){
         <div class="row"><small>${tr`Source`} · ${tr`${esc(sourceLabel(item.source))} · updated ${when(item.updated)}`}</small>
         <div><button>${tr`Earlier versions`}</button> <button>${tr`Edit`}</button></div></div>
         <div class="rule-history" hidden></div>`;
-      const [history,revise]=card.querySelectorAll("button");
+      const [history,revise]=card.querySelectorAll("button:not(.other)");
       revise.onclick=()=>edit(item,reload,data.profiles);
       history.onclick=async()=>{
         const block=card.querySelector(".rule-history");

@@ -10,7 +10,7 @@ import json
 import re
 import time
 
-from . import asks, contexts, engines, health, overview, reports, shifts, todos, usage
+from . import asks, contexts, engines, health, overview, reports, repos, shifts, todos, usage
 from .config import english
 from .deliveries import fingerprint
 from .names import room
@@ -105,7 +105,7 @@ def questions(store, cfg, space):
     rows = [i for i in page["asked"]+page["boards"] if i["space"] == space and not i["later"]]
     # Work that stands still goes first.
     rows.sort(key=lambda i: not i.get("waits"))
-    return {"total": len(rows), "items": [{"id": i.get("id"), "question": i["question"], "waits": i.get("waits", ""),
+    return {"total": len(rows), "items": [{"id": i.get("id"), "seat": i.get("seat") or space, "question": i["question"], "waits": i.get("waits", ""),
                                            "at": i.get("at") or i.get("asked") or i.get("changed")} for i in rows[:SHOWN]]}
 
 
@@ -115,8 +115,13 @@ def answers(store, space):
         # Only this workspace, before the limit: the answers of the others must not push these out.
         seats = [r["seat"] for r in db.execute("SELECT DISTINCT seat FROM asks") if asks.workspace(r["seat"]) == space]
         rows = db.execute(asks.ANSWERED.format(f"AND a.seat IN ({','.join('?'*len(seats))})"), (*seats, asks.RECENT*4)).fetchall()
-    return [{"question": r["question"], "answer": ". ".join(filter(None, (asks.chosen(r), r["words"]))), "at": r["decided"]}
-            for r in rows if asks.reached(r) != "held"]
+    answers = []
+    for r in rows:
+        if asks.reached(r) != "held":
+            choice = asks.chosen(r)
+            answers.append({"seat": r["seat"], "question": r["question"], "at": r["decided"], "choice": choice,
+                            "words": r["words"], "said": r["said"], "answer": ". ".join(filter(None, (choice, r["words"])))})
+    return answers
 
 
 def vcs(store, cfg, space):
@@ -124,7 +129,9 @@ def vcs(store, cfg, space):
     at, snap = store.cache("overview")
     name = TARGETS[space].folder.name
     found = next((p["git"] for p in (snap or {}).get("projects", ()) if p["name"] == name), None)
-    return {"folder": name, "at": at, **{k: (found or {}).get(k) for k in ("state", "branch", "commit", "subject", "dirty")}}
+    found = repos.summary(name, found)
+    return {"folder": name, "at": found.get("at", at) if found else at,
+            **{k: (found or {}).get(k) for k in ("state", "branch", "commit", "subject", "dirty")}}
 
 
 def chores(store, now):
@@ -289,7 +296,8 @@ def markdown(data):
     def version(g):
         return ["- "+", ".join(filter(None, (
             f"folder ~/{g['folder']}", g["branch"] and f"branch {g['branch']}", english(g["state"] or "") or "state unknown",
-            g["commit"] and f"last commit {when(g['commit'])} “{g['subject']}”", g["dirty"] is not None and f"uncommitted changes: {g['dirty']}",
+            g["commit"] and (f"last commit {when(g['commit'])} “{g['subject']}”" if g["subject"] else f"last commit {when(g['commit'])}"),
+            g["dirty"] is not None and f"uncommitted changes: {g['dirty']}",
             f"read {since(g['at'])}")))]
 
     def quota(q):

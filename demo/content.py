@@ -394,7 +394,7 @@ class Story:
                  ("w3", "pixel", None, "claude:scenes", "worker", "claude", 4*HOUR, True, 3), ("w4", "weather", None, "codex:cards", "worker", "codex", 2*HOUR, True, 0)]
         with self.store.db(True) as db:
             for name, space, chat, title, role, ai, worked, busy, count in rows:
-                ref = health.reference(ai, name)
+                ref = health.reference(ai, "demo-"+name if chat and ai == "claude" else name)
                 db.execute("INSERT INTO session_health(ref,space,chat,name,role,provider,model,task,started,worked,busy,changed,compactions) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                            (ref, space, chat, title, role, ai, None, {"w1": "W12", "w2": "J8", "w3": "P6", "w4": "W11"}.get(name), now-worked*1.6,
                             worked, now-60 if busy else None, now-60, count))

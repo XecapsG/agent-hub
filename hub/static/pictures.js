@@ -18,8 +18,10 @@ export function enlarge(set,space,r,c,say){
     <div class="picture-stage"><figure class="reference" hidden><img alt=""><figcaption></figcaption></figure><figure class="main"><img alt=""><figcaption></figcaption></figure></div>
     <div class="row picture-steps"><button type="button" data-step="-1,0">${tr`↑ Previous angle`}</button><button type="button" data-step="0,-1">${tr`← Previous ${unit}`}</button>
       <button type="button" data-step="0,1">${tr`Next ${unit} →`}</button><button type="button" data-step="1,0">${tr`Next angle ↓`}</button>
-      <button type="button" class="soft" data-verdict="${tr`Choose this`}">${tr`Choose this`}</button><button type="button" class="soft" data-verdict="${tr`Send back for changes`}">${tr`Send back`}</button><button type="button" class="soft" data-say title="${tr`Puts it into the mini chat’s draft, so you can go on from there`}">${tr`Discuss`}</button></div>`;
-  const stage=box.querySelector(".picture-stage"),pair=box.querySelector('[data-act="pair"]');
+      <button type="button" class="soft" data-verdict="${tr`Choose this`}">${tr`Choose this`}</button><button type="button" class="soft" data-verdict="${tr`Send back for changes`}">${tr`Send back`}</button><button type="button" class="soft" data-say title="${tr`Puts it into the mini chat’s draft, so you can go on from there`}">${tr`Discuss`}</button><small role="status" class="picture-status"></small></div>`;
+  const stage=box.querySelector(".picture-stage"),pair=box.querySelector('[data-act="pair"]'),status=box.querySelector(".picture-status");
+  let clear=0;
+  const note=text=>{clearTimeout(clear);status.textContent=text;if(text)clear=setTimeout(()=>{if(status.textContent===text)status.textContent="";},5500);};
   // Compare with the first column, usually the reference drawing.
   let beside=innerWidth>=700;
   pair.textContent=tr`Side by side with ${set.columns[0].label}`;
@@ -44,7 +46,9 @@ export function enlarge(set,space,r,c,say){
     box.querySelector("strong").textContent=set.rows[r]+" · "+title(set.columns[c]);
     show(box.querySelector(".main"),r,c);
     // floating.js listens for this button and opens the chat over the picture.
-    Object.assign(box.querySelector("[data-say]").dataset,{to:space,
+    const discuss=box.querySelector("[data-say]");
+    discuss.hidden=!Object.hasOwn(names,space);
+    Object.assign(discuss.dataset,{to:space,
       say:tr`Picture “${set.title||set.rows[r]}” ${set.title?set.rows[r]+" · ":""}${title(set.columns[c])}: `});
     const reference=box.querySelector(".reference"),can=!!say&&c>0&&!!cells[r][0];
     pair.hidden=!can;
@@ -54,7 +58,7 @@ export function enlarge(set,space,r,c,say){
     if(can&&beside)show(reference,r,0);
     for(const b of box.querySelectorAll("[data-step]"))b.disabled=!find(...step(b));
   }
-  function move(dr,dc){const to=find(dr,dc);if(to){[r,c]=to;draw();}}
+  function move(dr,dc){const to=find(dr,dc);if(to){[r,c]=to;note("");draw();}}
   box.onclick=e=>{
     const b=e.target.closest("button");
     if(!b){if(e.target===box)box.close();return;}
@@ -65,13 +69,13 @@ export function enlarge(set,space,r,c,say){
     else if(b.dataset.act==="actual"){
       const on=stage.classList.toggle("actual");
       b.textContent=on?tr`Fit to window`:tr`Actual size`;
-    }else say(r,c,b.dataset.verdict);
+    }else if(b.dataset.verdict&&say)say(r,c,b.dataset.verdict,note);
   };
   box.onkeydown=e=>{
     const to={ArrowLeft:[0,-1],ArrowRight:[0,1],ArrowUp:[-1,0],ArrowDown:[1,0]}[e.key];
     if(to){e.preventDefault();move(...to);}
   };
-  box.onclose=()=>box.remove();
+  box.onclose=()=>{clearTimeout(clear);box.remove();};
   document.body.append(box);
   draw();
   box.showModal();
@@ -115,7 +119,10 @@ export async function picturesPage({space,id,quote,go,toast,seen,home}){
     return root;
   }
   const set=await api("pictures/"+space+"/"+(sets.some(s=>s.id===id)?id:sets[0].id));
-  if(set.id===sets[0].id)api("pictures/"+space+"/"+set.id,"POST",{seen:true}).then(seen,()=>{});
+  // The owner may already have left before the set arrived.
+  if(set.id===sets[0].id)requestAnimationFrame(()=>{
+    if(root.isConnected&&!document.hidden)api("pictures/"+space+"/"+set.id,"POST",{seen:true}).then(()=>seen(set.id),()=>{});
+  });
   let lines=0;
   const shape=set.cells.flat().find(c=>c?.width&&c.height);
   root.innerHTML=`<div class="row picture-head"><h2>${toRead(set.title,space)}</h2><span class="latest">${set.id===sets[0].id?tr`Latest set`:tr`Earlier set`}</span><small>${set.at?tr`added ${ago(set.at)}`+" · "+when(set.at):tr`time unknown`}</small>
@@ -136,14 +143,14 @@ export async function picturesPage({space,id,quote,go,toast,seen,home}){
   grid.style.setProperty("--columns",set.columns.length);
   if(shape)grid.style.setProperty("--shape",shape.width+"/"+shape.height);
   for(const img of root.querySelectorAll("img"))img.onerror=()=>{img.closest(".picture-cell").replaceChildren(tr`This picture cannot be opened. Please ask the controller to check.`);};
-  const say=(r,c,verdict)=>{
-    if(!quote(tr`Picture “${set.title}” ${r==null?tr`whole version`:set.rows[r]} · ${title(set.columns[c])}: ${verdict}`,!verdict)){toast(tr`The draft is too long or being sent. Send or shorten the one in the chat first.`);return;}
+  const say=(r,c,verdict,notice=toast)=>{
+    if(!quote(tr`Picture “${set.title}” ${r==null?tr`whole version`:set.rows[r]} · ${title(set.columns[c])}: ${verdict}`,!verdict)){notice(tr`The draft is too long or being sent. Send or shorten the one in the chat first.`);return;}
     if(!verdict)return;
     lines++;
     const bar=root.querySelector(".picture-draft");
     bar.hidden=false;
     bar.firstElementChild.textContent=tr`${lines} ${many(lines,"comment is","comments are")} in your draft to the ${names[space]} controller, who sees them only after you send.`;
-    toast(tr`Noted: ${verdict}`);
+    notice(tr`Noted: ${verdict}`);
   };
   root.onclick=e=>{
     const b=e.target.closest("[data-at],[data-column]");
@@ -153,7 +160,7 @@ export async function picturesPage({space,id,quote,go,toast,seen,home}){
   };
   // The newest set is also listed in the host until the owner has seen enough of it.
   const keep=root.querySelector(".picture-home"),label=()=>{keep.textContent=home.away()?tr`Put back into ${names.host}`:tr`Seen. Remove it from ${names.host}`;};
-  if(keep){label();keep.onclick=async()=>{keep.disabled=true;await home.put(!home.away());keep.disabled=false;label();};}
+  if(keep){label();keep.onclick=async()=>{keep.disabled=true;await home.put(!home.away(),set.id);keep.disabled=false;label();};}
   const pick=root.querySelector("select");
   if(pick)pick.onchange=()=>go("pictures/"+space+"/"+pick.value);
   return root;

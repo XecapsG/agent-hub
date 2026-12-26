@@ -48,18 +48,18 @@
 
 dialog.media-preview.picture {width:100vw;max-width:none;height:100dvh;max-height:none;margin:0;padding:0;border:0;border-radius:0;background:#07070df2;backdrop-filter:none;box-shadow:none;color:#f0f0f6;overflow:hidden}
 .media-preview.picture[open] {display:grid;grid-template-rows:auto minmax(0,1fr)}
-.media-preview.picture>.row {margin:0;padding:8px 10px 8px 18px;gap:12px;min-width:0}
+.media-preview.picture>.row {margin:0;padding:calc(8px + env(safe-area-inset-top)) calc(10px + env(safe-area-inset-right)) 8px calc(18px + env(safe-area-inset-left));gap:12px;min-width:0}
 .media-preview.picture strong {flex:0 1 auto;font-weight:600}
 .mp-count {flex:none;color:#b9bac9;font-size:13px;font-variant-numeric:tabular-nums}
 .media-preview.picture .mp-save {margin-left:auto;padding:8px 14px;border-radius:99px;color:inherit;text-decoration:none;box-shadow:var(--rim)}
 .media-preview.picture .mp-save[hidden]+.mp-close {margin-left:auto}
 .media-preview.picture .mp-close {flex:none;width:44px;height:44px;padding:0;border-radius:50%;color:inherit}
-.mp-stage {position:relative;display:grid;place-items:center;min-height:0;padding:0 8px 8px;cursor:zoom-out}
+.mp-stage {position:relative;display:grid;place-items:center;min-height:0;padding:0 calc(8px + env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) calc(8px + env(safe-area-inset-left));cursor:zoom-out}
 .media-preview.picture .mp-stage>img {grid-area:1/1;max-width:100%;max-height:100%;width:auto;height:auto;min-height:0;margin:0;object-fit:contain;border-radius:6px;cursor:default}
 .mp-stage>img.rough {filter:blur(3px)}
 .mp-say {grid-area:1/1;margin:0;color:#c9cad8}
 .media-preview.picture .mp-step {position:absolute;top:50%;translate:0 -50%;width:48px;height:64px;padding:0;border-radius:18px;color:#fff;background:#0b0b1599;box-shadow:var(--rim)}
-.mp-step[data-step="-1"] {left:12px}
-.mp-step[data-step="1"] {right:12px}
+.mp-step[data-step="-1"] {left:calc(12px + env(safe-area-inset-left))}
+.mp-step[data-step="1"] {right:calc(12px + env(safe-area-inset-right))}
 .media-preview.picture .mp-step:hover {background:#26263acc}
 .media-preview.picture svg {width:22px;height:22px}

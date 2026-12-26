@@ -129,6 +129,14 @@ class ChineseTests(unittest.TestCase):
                 self.assertEqual(re.findall(r"<[^>]*>", value), re.findall(r"<[^>]*>", key), key)
         self.assertEqual([len(table) for table in tables()], [len(page), len(answers)], "twice in one table")
 
+    def test_rules_and_pane_labels_in_chinese(self):
+        page, answers = map(dict, tables())
+        note = "The context size is how much can be read at once. The percentage only covers what was read last. How much is left right now is not known."
+        self.assertEqual(page[note], "上下文大小是一次最多能读多少内容。百分比只反映上次读入量，现在还剩多少无法确定。")
+        for label, text in (("Low", "低"), ("Medium", "中"), ("High", "高"), ("Very high", "超高"), ("Max", "最高")):
+            self.assertEqual(page[label], text)
+        self.assertEqual(answers["Not an agent pane"], "非 Agent 窗格")
+
     def test_the_sign_in_page_has_its_chinese(self):
         found = templates((STATIC/"login.js").read_text())
         known = {json.loads(row) for row in re.findall(r'^("(?:[^"\\]|\\.)*"):', (STATIC/"login-chinese.js").read_text(), re.M)}

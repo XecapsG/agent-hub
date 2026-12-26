@@ -35,6 +35,12 @@ else:
     import resource
 
 
+def unsupported():
+    if sys.platform in ("win32", "linux"):
+        return None
+    return "macOS" if sys.platform == "darwin" else sys.platform
+
+
 def started():
     """Ends a program that was started without UTF-8. Windows would read and write every file in the code page of the computer."""
     if WINDOWS and not sys.flags.utf8_mode:
@@ -43,7 +49,7 @@ def started():
 
 def up():
     """Seconds since the computer started, with the time it slept. The same for every process, and nobody can set this clock."""
-    return TICKS()/1000 if WINDOWS else time.clock_gettime(time.CLOCK_BOOTTIME)
+    return TICKS()/1000 if WINDOWS else time.clock_gettime(getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC))
 
 
 def tongue():
@@ -104,6 +110,12 @@ def place(draft, path):
 def passing():
     """The folder for what may be gone after a restart of the computer. Only this account can read it."""
     return Path.home()/".local/run" if WINDOWS else Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+
+
+def owner_only(path):
+    """Windows inherits the rights of the user folder. chmod there only changes the read-only flag."""
+    if not WINDOWS:
+        path.chmod(0o600)
 
 
 def replace(draft, path):
@@ -392,10 +404,10 @@ PROGRAMS = (".local/bin", "AppData/Local/Programs/OpenAI/Codex/bin", "AppData/Lo
               for kind, name in (("x64", "x86_64"), ("arm64", "aarch64")))) if WINDOWS else ()
 
 
-def which(name):
+def which(name, path=None):
     """A program by the PATH. On Windows not the ones of the Store: an older Claude there is the desktop app and answers to the same name."""
     import shutil
-    found = shutil.which(name+EXE)
+    found = shutil.which(name+EXE, path=path)
     return None if WINDOWS and found and "windowsapps" in found.lower().split(os.sep) else found
 
 

@@ -55,7 +55,7 @@ def number(value):
 
 def alive(pid, start):
     fields = read_text(Path("/proc")/str(pid)/"stat").rsplit(")", 1)[-1].split()
-    return len(fields) > 19 and fields[19] == start
+    return len(fields) > 19 and fields[0] not in ("Z", "X") and fields[19] == start
 
 
 def born(folder, ident):
@@ -67,9 +67,13 @@ def born(folder, ident):
 
 def running(home):
     """The Claude Code sessions that run now. None when their list cannot be read."""
+    if machine.WINDOWS:
+        return None  # There is no /proc start time to confirm the session.
     folder, found = home/".claude/sessions", []
     try:
         paths = [p for p in folder.iterdir() if re.fullmatch(r"[0-9]{1,10}\.json", p.name)]
+    except FileNotFoundError:
+        return [] if home.is_dir() else None  # Claude may never have run here.
     except OSError:
         return None
     for path in paths:
@@ -113,6 +117,19 @@ def worker(space, item, names):
     return (name, None) if HANDLE.fullmatch(name) else (None, None)
 
 
+def unique(rows):
+    """One entry per session, when two live processes hold the same id."""
+    found = {}
+    for item in rows:
+        old = found.get(item["ref"])
+        if old is None:
+            found[item["ref"]] = item
+            continue
+        best = item if (bool(item.get("busy")), item.get("changed") or 0) > (bool(old.get("busy")), old.get("changed") or 0) else old
+        found[item["ref"]] = {**best, "started": min(filter(None, (old.get("started"), item.get("started"))), default=None)}
+    return list(found.values())
+
+
 def claude(home, pins, known=()):
     """The running sessions with the place each has in the Hub. `pins` names the session of each chat, `known` the
     references whose start is on record already."""
@@ -133,41 +150,44 @@ def claude(home, pins, known=()):
         rows.append({**item, "ref": ref, "space": space, "chat": chat, "name": name or "Claude session",
                      "role": role, "provider": "claude", "model": None, "task": task,
                      "started": min(made or item["started"], item["started"]), "process": item["started"]})
-    return rows
+    return unique(rows)
 
 
-def history(home, idents):
+def history(home, idents, *, strict=False):
     """Working time and compactions of these threads, from numbers only. Empty when the file cannot be read or has changed."""
     path, marks, found = home/".codex/thread_history_1.sqlite", ",".join("?"*len(idents)), {}
     if not idents:
         return found
     try:
         turns = read_rows(path, "SELECT thread_id,min(rollout_ordinal),min(started_at),sum(duration_ms),"
-                          "max(CASE WHEN completed_at IS NULL THEN started_at END),max(started_at) "
+                          "max(CASE WHEN completed_at IS NULL THEN started_at END),max(started_at),"
+                          "max(CASE WHEN completed_at IS NULL THEN rollout_ordinal END),max(rollout_ordinal) "
                           f"FROM thread_turns WHERE thread_id IN ({marks}) GROUP BY thread_id", idents, NUMBERS)
         cuts = read_rows(path, "SELECT thread_id,created_at_ms FROM thread_items WHERE item_type='contextCompaction' "
                          f"AND thread_id IN ({marks})", idents, NUMBERS)
     except (OSError, sqlite3.Error):
+        if strict:
+            raise
         return found
-    for ident, first, began, spent, running, last in turns:
+    for ident, first, began, spent, running, last, opened, latest in turns:
         if number(began) is not None:
             # An open turn that is not the last one was cut off long ago.
             found[ident] = {"worked": (number(spent) or 0)/1000, "since": None if first is not None and first < 10 else began,
-                            "busy": running if running == last else None, "cuts": []}
+                            "busy": running if running == last and opened == latest else None, "cuts": []}
     for ident, at in cuts:
         if ident in found and type(at) is int:
             found[ident]["cuts"].append(at/1000)
     return found
 
 
-def codex(home, now, known=None):
+def codex(home, now, known=None, *, strict=False):
     """Codex threads with a sign in the last day. `known` holds the last sign on record of each: no news, no second look."""
     rows, idents = [], {}
     try:
         found = read_rows(home/".codex/state_5.sqlite", "SELECT id,cwd,created_at,updated_at,model FROM threads "
                           "WHERE archived=0 AND updated_at>? AND "+SOURCES, (now-KEEP,))
     except (OSError, sqlite3.Error):
-        return rows
+        return None if strict else rows
     for ident, cwd, created, updated, model in found:
         space, ref = place(cwd) if isinstance(cwd, str) else None, reference("codex", ident)
         if space:
@@ -177,7 +197,8 @@ def codex(home, now, known=None):
                          "provider": "codex", "model": model if isinstance(model, str) and len(model) < 60 else None,
                          "task": None, "started": created, "changed": updated})
     counts = {idents[ident]: numbers for ident, numbers in history(home, list(idents)).items()}
-    return [{**row, "counts": counts.get(row["ref"])} for row in rows]
+    attempted = set(idents.values())
+    return [{**row, "counts": counts.get(row["ref"]), "checked": row["ref"] in attempted} for row in rows]
 
 
 # ---- counting
@@ -206,11 +227,17 @@ def store(db, ref, values):
 
 def record(hub, seen, threads, now):
     """Bring the table up to date with one reading. `seen` is None when Claude Code's list could not be read."""
+    seen, threads = (None if rows is None else unique(rows) for rows in (seen, threads))
+    items = [*(seen or ()), *(threads or ())]
     with hub.db(True) as db:
-        known = {r["ref"]: dict(r) for r in db.execute("SELECT * FROM session_health")}
+        known = {r["ref"]: dict(r) for r in db.execute("SELECT * FROM session_health WHERE ended IS NULL")}
+        refs = [item["ref"] for item in items if item["ref"] not in known]
+        for i in range(0, len(refs), 500):
+            chunk = refs[i:i+500]
+            known.update({r["ref"]: dict(r) for r in db.execute(f"SELECT * FROM session_health WHERE ref IN ({','.join('?'*len(chunk))})", chunk)})
         mark = db.execute("SELECT at FROM cache WHERE name=?", (PASS,)).fetchone()
         last = mark["at"] if mark else None
-        for item in [*(seen or ()), *threads]:
+        for item in items:
             row = known.get(item["ref"])
             if row is None:
                 db.execute("INSERT INTO session_health(ref,space,name,role,provider) VALUES(?,?,?,?,?)",
@@ -221,6 +248,9 @@ def record(hub, seen, threads, now):
                 if counts:
                     db.executemany("INSERT OR IGNORE INTO session_compactions(ref,at) VALUES(?,?)", [(item["ref"], t) for t in counts["cuts"]])
                     values["compactions"] = len(counts["cuts"])
+                elif item.get("checked"):
+                    # Do not advance an old open turn across a failed history read. Retry next pass.
+                    values.update(worked=None, since=None, busy=None, compactions=None)
             elif row is None or row["changed"] is None:
                 values = first(item, now)
             else:
@@ -236,15 +266,15 @@ def record(hub, seen, threads, now):
         if seen is None:
             return
         here, chats = {item["ref"] for item in seen}, {item["chat"]: item["ref"] for item in seen if item["chat"]}
-        for ref, row in known.items():
-            if chats.get(row["chat"], ref) != ref:
-                store(db, ref, {"chat": None})  # Another session answers in that chat now.
+        for chat, ref in chats.items():
+            db.execute("UPDATE session_health SET chat=NULL WHERE chat=? AND ref!=?", (chat, ref))  # Another session answers in that chat now.
         for ref, row in known.items():
             if row["provider"] == "claude" and row["ended"] is None and row["changed"] is not None and ref not in here:
                 end = last or now
                 store(db, ref, {"ended": end, "busy": None,
                                 "worked": row["worked"]+(max(0, end-row["busy"]) if row["busy"] is not None else 0)})
-        db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,'true')", (PASS, now))
+        # The pass time covers Claude. Keep a separate result for the Codex list.
+        db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", (PASS, now, json.dumps(threads is not None)))
 
 
 def read(hub, home=None, now=None):
@@ -260,8 +290,8 @@ def read(hub, home=None, now=None):
     with hub.db() as db:
         # Codex may write its history a moment after the last sign, so a thread counts as settled only later.
         known = {r["ref"]: r["changed"] if r["worked"] is not None and r["busy"] is None and r["changed"] < now-2*GAP else None
-                 for r in db.execute("SELECT ref,changed,worked,busy FROM session_health WHERE changed IS NOT NULL")}
-    record(hub, claude(home, pins, known), codex(home, now, known), now)
+                 for r in db.execute("SELECT ref,changed,worked,busy FROM session_health WHERE ended IS NULL AND changed IS NOT NULL")}
+    record(hub, claude(home, pins, known), codex(home, now, known, strict=True), now)
 
 
 # ---- what a session says about itself
@@ -272,9 +302,9 @@ def opened(hub, ident, space, new, *, chat=None, provider="claude", now=None):
         space = TARGETS[chat].parent or chat
     ref, now = reference(provider, ident), now or time.time()
     with hub.db(True) as db:
-        db.execute("INSERT OR IGNORE INTO session_health(ref,space,chat,name,role,provider) VALUES(?,?,?,?,?,?)",
+        db.execute("INSERT OR IGNORE INTO session_health(ref,space,chat,name,role,provider,started) VALUES(?,?,?,?,?,?,?)",
                    (ref, space, chat, TARGETS[chat].title if chat else "Claude session" if provider == "claude" else "Codex session",
-                    TARGETS[chat].kind if chat else "worker", provider))
+                    TARGETS[chat].kind if chat else "worker", provider, None if chat else now))
         db.execute("UPDATE session_health SET compactions=0,counted=? WHERE ref=? AND compactions IS NULL", (None if new else now, ref))
 
 
@@ -316,12 +346,17 @@ def sessions(hub, now=None, **wanted):
     from . import contexts
     now, rows = now or time.time(), []
     with hub.db() as db:
-        mark = db.execute("SELECT at FROM cache WHERE name=?", (PASS,)).fetchone()
-        found = [dict(r) for r in db.execute("SELECT * FROM session_health WHERE changed IS NOT NULL AND "
-                                              "(ended>? OR ended IS NULL AND (provider='claude' OR changed>?))", (now-KEEP, now-KEEP))]
-        times = {}
-        for r in db.execute("SELECT ref,at,before FROM session_compactions ORDER BY at"):
-            times.setdefault(r["ref"], []).append((r["at"], r["before"]))
+        mark = db.execute("SELECT at,value FROM cache WHERE name=?", (PASS,)).fetchone()
+        codex_ok = bool(mark and mark["value"] != "false")
+        found = [dict(r) for r in db.execute(
+            "SELECT * FROM session_health WHERE ended>? AND changed IS NOT NULL "
+            "UNION ALL SELECT * FROM session_health WHERE ended IS NULL AND changed IS NOT NULL AND (provider='claude' OR changed>?)",
+            (now-KEEP, now-KEEP))]
+        times, refs = {}, [r["ref"] for r in found]
+        for i in range(0, len(refs), 500):
+            chunk = refs[i:i+500]
+            for r in db.execute(f"SELECT ref,at,before FROM session_compactions WHERE ref IN ({','.join('?'*len(chunk))}) ORDER BY ref,at", chunk):
+                times.setdefault(r["ref"], []).append((r["at"], r["before"]))
     at = mark["at"] if mark else None
     current = at is not None and -30 <= now-at <= GAP
     for r in found:
@@ -330,6 +365,9 @@ def sessions(hub, now=None, **wanted):
         if live and busy and not -30 <= now-live["at"] <= OLD:
             live = None  # An idle session keeps its size, a busy one does not.
         claude = r["provider"] == "claude"
+        if not claude and not codex_ok:
+            # Leave the last good reading in the store, but do not advance it on the page.
+            r.update(worked=None, compactions=None)
         # Claude Code's list is read again and again. A Codex thread tells only when it last did something.
         shown = current if claude else r["worked"] is not None and -30 <= now-r["changed"] <= OLD
         until = at if claude or shown else r["changed"]
@@ -348,7 +386,7 @@ def sessions(hub, now=None, **wanted):
         if all(row[k] == v for k, v in wanted.items()):
             rows.append(row)
     rows.sort(key=lambda r: (LEVELS.index(r["level"]), r["state"] == "gone", -(r["compactions"] or 0), -(r["worked"] or 0), r["id"]))
-    return {"at": at, "limits": LIMITS, "sessions": rows, "lacks": machine.LACKS.get("sessions", "")}
+    return {"at": at, "limits": LIMITS, "sessions": rows, "codex_ok": codex_ok, **({"lacks": machine.LACKS["sessions"]} if "sessions" in machine.LACKS else {})}
 
 
 CHOICES = {"space": None, "role": ("controller", "agent", "worker", "reviewer"), "provider": ("claude", "codex"),

@@ -1,6 +1,6 @@
 // The page Files: one button for each project, its files as folders that open, and one file beside them. hub/files.py
 import {many,tr} from "./lang.js";
-import {api,esc,empty,ago,bytes,when} from "./ui.js";
+import {api,esc,empty,ago,bytes,scrollStrip,when} from "./ui.js";
 
 const MOST=200;
 // Stays while the page is open, so that coming back shows the same place.
@@ -62,6 +62,7 @@ export async function filesPage(focus,toast){
       <div class="fl-view" role="region" aria-label="${tr`File`}" tabindex="-1"></div></div>
     ${rest.length?`<p class="meta fl-rest">${tr`Not a repository: ${esc(rest.map(p=>p.title).join(tr`, `))}`}</p>`:""}`;
   const $=name=>root.querySelector(name),body=$(".fl-body"),list=$(".fl-list"),pane=$(".fl-view"),search=$("input");
+  scrollStrip($(".fl-projects"));
   let data=null,folders=null,turn=0,file=0,chosen=null,before=[0,0];
   search.value=kept.query;
 
@@ -107,10 +108,12 @@ export async function filesPage(focus,toast){
       let got;
       try{got=await api("files/"+kept.project);}
       catch(err){
+        if(n!==turn)return;
         // The Hub has started again and gives every project a new mark.
-        const now=err.status===404&&(await api("files")).projects,old=projects.find(p=>p.key===kept.project)?.folder;
+        const now=err.status===404&&(await api("files").catch(e=>{if(n!==turn)return null;throw e;}))?.projects,old=projects.find(p=>p.key===kept.project)?.folder;
+        if(n!==turn)return;
         const same=now&&now.find(p=>p.folder===old);
-        if(!same||same.key===kept.project||n!==turn)throw err;
+        if(!same||same.key===kept.project)throw err;
         for(const b of root.querySelectorAll("[data-project]")){
           const project=projects.find(p=>p.key===b.dataset.project),next=now.find(p=>p.folder===project.folder);
           if(next)b.dataset.project=project.key=next.key;

@@ -1,5 +1,6 @@
 """Many chats through one connection: hub/static/lane.js in Node against the real handler, with breaks and a restart of the server."""
 from http.server import ThreadingHTTPServer
+import io
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,8 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -115,9 +118,11 @@ class Server(ThreadingHTTPServer):
 
 
 class LaneTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_nothing_is_lost_or_doubled(self):
         self.talk("node")
 
+    @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_nor_in_a_browser_that_gets_it_packed(self):
         self.talk("Chrome/140")
 
@@ -193,6 +198,7 @@ class LaneTests(unittest.TestCase):
             self.assertGreaterEqual(len(line), 2049)
             own.close()
 
+    @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_a_refused_or_silent_lane_does_not_take_the_chat_away(self):
         # As on an iPhone, whose requests the Hub refused: each chat then asks on a connection of its own.
         script = """
@@ -215,6 +221,7 @@ class LaneTests(unittest.TestCase):
                 said, seen = json.loads(run.stdout)
                 self.assertEqual((said, seen), (['{"state":"idle"}\n']*3, [["/controller/lane", False]]+[["/controller/watch", False]]*3))
 
+    @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_without_a_lane_the_chats_leave_room_for_everything_else(self):
         # A browser opens six connections at most. One chat is on the screen, first 4, then 5 and 6. Everybody talks without a pause, no answer
         # ever ends by itself, and the one to chat 8 never even begins.
@@ -325,6 +332,25 @@ class LaneTests(unittest.TestCase):
             slow.put(1, data="a")
             self.assertRaises(BrokenPipeError, slow.put, 1, data="b")
             self.assertTrue(slow.closed.is_set())
+
+    def test_a_page_that_leaves_with_the_answer_still_gets_its_stream(self):
+        """The request is only a messenger. Its connection may be gone in the moment in which it is answered."""
+        all_, name = lanes.Lanes(), "a"*32
+        all_.open["owner", name] = lane = lanes.Lane()
+        gone = mock.Mock(shutdown=mock.Mock(side_effect=OSError(107, "Transport endpoint is not connected")))
+        handler = mock.Mock(actor="owner", headers={"Content-Length": "2"}, rfile=io.BytesIO(b"{}"), connection=gone)
+        all_.divert(handler, name+"/7", lambda: handler.wfile.write(b"words"))
+        self.assertEqual([lane.lines.get_nowait() for _ in range(lane.lines.qsize())], [{"id": 7, "data": "words"}, {"id": 7, "end": True}])
+
+    def test_node_tests_skip_without_node(self):
+        empty = self.enterContext(tempfile.TemporaryDirectory())
+        tests = ("test_nothing_is_lost_or_doubled", "test_nor_in_a_browser_that_gets_it_packed",
+                 "test_a_refused_or_silent_lane_does_not_take_the_chat_away", "test_without_a_lane_the_chats_leave_room_for_everything_else")
+        run = subprocess.run([sys.executable, "-B", "-m", "unittest", *(f"test_lanes.LaneTests.{name}" for name in tests)],
+                             cwd=HERE.parent, capture_output=True, text=True, timeout=30,
+                             env={**os.environ, "PATH": empty, "PYTHONPATH": f"{HERE.parent}{os.pathsep}{HERE}"})
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("OK (skipped=4)", run.stderr)
 
 
 if __name__ == "__main__":

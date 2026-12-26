@@ -22,7 +22,7 @@ const find=id=>targets.find(t=>t.id===id);
 const nameOf=t=>t.parent?called(t):t.name,name=id=>nameOf(find(id));
 
 // A button that puts a reference into the draft of one chat. The words of the owner follow it.
-export const sayThis=(to,line,label=tr`Discuss`)=>`<button type="button" class="soft say-this" data-to="${esc(to)}" data-say="${esc(line)}" title="${tr`Puts it into the mini chat’s draft, so you can go on from there`}"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 5.5h13A2.5 2.5 0 0 1 21 8v6.5a2.5 2.5 0 0 1-2.5 2.5H12l-4.5 3.5V17h-2A2.5 2.5 0 0 1 3 14.5V8a2.5 2.5 0 0 1 2.5-2.5zM8 11.2h.01M12 11.2h.01M16 11.2h.01"/></svg>${label}</button>`;
+export const sayThis=(to,line,label=tr`Discuss`)=>find(to)?`<button type="button" class="soft say-this" data-to="${esc(to)}" data-say="${esc(line)}" title="${tr`Puts it into the mini chat’s draft, so you can go on from there`}"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 5.5h13A2.5 2.5 0 0 1 21 8v6.5a2.5 2.5 0 0 1-2.5 2.5H12l-4.5 3.5V17h-2A2.5 2.5 0 0 1 3 14.5V8a2.5 2.5 0 0 1 2.5-2.5zM8 11.2h.01M12 11.2h.01M16 11.2h.01"/></svg>${label}</button>`:"";
 // A draft that only names what it is about, with nothing said yet. The page puts such a line in, see sayThis.
 export const onlyNames=text=>text.split("\n").every(line=>phrases.named.test(line.trim()));
 
@@ -78,12 +78,18 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
   const share=(n,free)=>free>0?within(n/free,0,1):1;
   const seenAt=(place,list)=>[...place.querySelectorAll(list)].map(node=>node.getBoundingClientRect()).filter(r=>r.height&&r.width);
   // The free room between the top bar and whatever bar the page or the open picture has under this part of the window.
-  function room(l=0,r=innerWidth){
-    const top=header.getBoundingClientRect().bottom+GAP,host=box.parentElement;
+  function measureBars(){
+    // The header already fits between the safe edges set by phone.css. A fixed window ignores body padding.
+    const bar=header.getBoundingClientRect(),top=bar.bottom+GAP,host=box.parentElement;
+    const left=(bar.left||0)+GAP,width=(bar.width||innerWidth)-2*GAP;
     const bars=host===document.body?seenAt(document,BARS):seenAt(host,".picture-steps");
-    const all=high(),low=Math.min(all,...bars.filter(b=>b.bottom>all-100&&b.left<r&&b.right>l).map(b=>b.top))-GAP;
-    return {left:GAP,top,width:innerWidth-2*GAP,height:low-top,low};
+    const all=high(),near=bars.filter(b=>b.bottom>all-100);
+    return (l=0,r=innerWidth)=>{
+      const low=Math.min(all,...near.filter(b=>b.left<r&&b.right>l).map(b=>b.top))-GAP;
+      return {left,top,width,height:low-top,low};
+    };
   }
+  const room=(l,r)=>measureBars()(l,r);
   // What she must not cover: the buttons of the top bar, the fields with their microphones, and the row that sends a decision.
   // Then everything else on the page that can be pressed. Of a long row or a large picture enough stays free beside her, so
   // she only goes a short way for one, and a longer one for a line of text. Whatever is scrolled out of its box or lies
@@ -107,8 +113,7 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
     return walls;
   }
   // Of the window, its bar and its field count as much. The text between them only gives way if nothing else is free.
-  function pane({l,t,r,b}){
-    const field=live.line?0:part(".composer").offsetHeight+18;
+  function pane({l,t,r,b},field=live.line?0:part(".composer").offsetHeight+18){
     return [{l,t,r,b,weight:1e7},{l,t,r,b:live.line?b:t+50,weight:1e9},{l,t:b-field,r,b,weight:1e9}];
   }
   // The window may stand aside for her. When she is taken away, it stays where the owner sees it.
@@ -123,32 +128,34 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
   function fit(push){
     // Her size may change in the middle of a drag, which asks for another look as well.
     push||=!!drag?.on;
-    const walls=helper.root.hidden?[]:kept(),her=helper.place(walls,push);
-    if(box.hidden)return false;
+    const walls=helper.root.hidden?[]:kept();
+    if(box.hidden){helper.place(walls,push);return false;}
     const log=part(".dialogue"),end=log.scrollHeight-log.scrollTop-log.clientHeight<40;
+    const field=live.line||narrow.matches?0:part(".composer").offsetHeight+18;
+    const areaOf=narrow.matches?null:measureBars();
+    const lineH=live.line&&!narrow.matches?(box.style.height==="auto"?box.offsetHeight:(box.style.height="auto",box.offsetHeight)):0;
+    const her=helper.place(walls,push);
     let gone=false;
     if(narrow.matches)box.removeAttribute("style");
     else{
-      const {left,width}=room(),w=within(spot.w,Math.min(WIDTH,width),width);
+      const {left,width}=areaOf(),w=within(spot.w,Math.min(WIDTH,width),width);
       const at=x=>{
-        const area=room(x,x+w);
-        box.style.height=live.line?"auto":Math.round(within(spot.h,Math.min(HEIGHT,area.height),area.height))+"px";
-        const h=box.offsetHeight;
+        const area=areaOf(x,x+w);
+        const h=live.line?lineH:Math.round(within(spot.h,Math.min(HEIGHT,area.height),area.height));
         return rect(x,area.top+within(spot.y,0,1)*Math.max(0,area.height-h),w,h);
       };
-      box.style.width=Math.round(w)+"px";
       let own=at(left+within(spot.x,0,1)*(width-w));
       if(her&&meets(own,her,GAP/2)){
         // She steps aside, unless the window would push her away from her place.
-        gone=helper.place([...walls,...pane(own)],push).off>2;
+        gone=helper.place([...walls,...pane(own,field)],push).off>2;
         const sides=[her.l-GAP-w,her.r+GAP].filter(x=>x>=left&&x+w<=left+width).sort((a,b)=>Math.abs(a-own.l)-Math.abs(b-own.l));
         if(gone&&!push&&sides.length){
           gone=false;own=at(sides[0]);
-          helper.place([...walls,...pane(own)]);
+          helper.place([...walls,...pane(own,field)]);
         }
       }
-      box.style.top=Math.round(own.t)+"px";
-      box.style.left=Math.round(own.l)+"px";
+      const css={width:Math.round(w)+"px",height:live.line?"auto":Math.round(own.b-own.t)+"px",top:Math.round(own.t)+"px",left:Math.round(own.l)+"px"};
+      for(const [k,v] of Object.entries(css))if(box.style[k]!==v)box.style[k]=v;
     }
     if(end)log.scrollTop=log.scrollHeight;
     return gone;
@@ -226,6 +233,7 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
   }
 
   function open(target,small=false){
+    if(!find(target))return;
     Object.assign(spot,{target,space});
     Object.assign(live,{open:true,line:small});
     keep();place();
@@ -237,6 +245,7 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
   }
   // Put the cursor behind the draft. Words that are being spoken stay with the chat that hears them.
   function talk(target){
+    if(!find(target))return;
     if(target!==showing){
       if(talking()&&held!==target){toast(tr`Recording for ${name(held)}. The reference is in your draft to ${name(target)}. Switch once you finish recording.`);return;}
       open(target,live.line&&talking());
@@ -283,7 +292,7 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
     if(box.parentElement!==document.body)e.stopPropagation();
   });
   box.addEventListener("keydown",e=>{
-    if(e.key==="Escape"&&!e.isComposing&&box.parentElement===document.body&&!talking())shut();
+    if(e.key==="Escape"&&!e.isComposing&&box.parentElement===document.body&&!talking()){e.stopPropagation();shut();}
     if(box.parentElement!==document.body)e.stopPropagation();
   });
   // Dictation reports its words with events that do not bubble.
@@ -296,7 +305,9 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
   box.addEventListener("scroll",e=>{if(e.target===root?.querySelector(".dialogue"))reading=e.target.scrollTop;},true);
   document.addEventListener("click",e=>{
     const button=e.target.closest("[data-say]");
-    if(button&&!quote(button.dataset.to,button.dataset.say,true))toast(tr`The draft is too long or being sent. Send or shorten the one in the mini chat first.`);
+    if(!button)return;
+    if(!find(button.dataset.to))return toast(tr`There is no such workspace, or it was closed.`);
+    if(!quote(button.dataset.to,button.dataset.say,true))toast(tr`The draft is too long or being sent. Send or shorten the one in the mini chat first.`);
   });
   document.querySelector("#recording a").addEventListener("click",e=>{
     if(showing)return;
@@ -357,14 +368,16 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
   }
   for(const kind of ["pointerup","pointercancel"])box.addEventListener(kind,e=>{if(e.pointerId===drag?.id)release();});
 
-  const sizes=new ResizeObserver(()=>fit());
-  sizes.observe(document.querySelector("#recording"));
+  const sizes=new ResizeObserver(()=>fit()),observed=new Set(),rec=document.querySelector("#recording");
+  sizes.observe(view);
+  if(rec)sizes.observe(rec);
   // The page writes its own content. Follow its bars, and offer the small window in the header of a chat.
   function follow(){
     drawn=0;
-    sizes.disconnect();
-    sizes.observe(view);
-    for(const bar of document.querySelectorAll(BARS))sizes.observe(bar);
+    const now=new Set(document.querySelectorAll(BARS));
+    now.delete(rec);
+    for(const bar of observed)if(!now.has(bar)){sizes.unobserve(bar);observed.delete(bar);}
+    for(const bar of now)if(!observed.has(bar)){sizes.observe(bar);observed.add(bar);}
     const more=document.querySelector("#topic #more");
     if(showing&&more&&!document.querySelector("#toFloating")){
       more.insertAdjacentHTML("beforebegin",`<button type="button" class="soft" id="toFloating" title="${tr`Turn into a mini chat, so you can talk while you look at other pages`}">${svg(marks.small)}<span>${tr`Mini chat`}</span></button>`);
@@ -372,7 +385,11 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
     }
     fit();
   }
-  new MutationObserver(()=>{drawn||=requestAnimationFrame(follow);}).observe(view,{childList:true,subtree:true});
+  const hasElement=list=>[...list].some(node=>node.nodeType===1);
+  new MutationObserver(records=>{
+    if(drawn||!records.some(r=>(hasElement(r.addedNodes)||hasElement(r.removedNodes))&&!r.target.closest?.(".composer")))return;
+    drawn=requestAnimationFrame(follow);
+  }).observe(view,{childList:true,subtree:true});
   for(const kind of ["resize","room"])addEventListener(kind,()=>fit());
   // What can be pressed moves with the page. She looks once it rests.
   let rolled=0;

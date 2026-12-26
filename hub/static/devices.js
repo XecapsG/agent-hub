@@ -27,7 +27,7 @@ function part(){
   box.innerHTML=`<h2>${tr`Devices`}</h2><small>${tr`The Hub knows a device by a random key in its browser, not by the computer. In another browser, or after clearing the browser’s data, sign in again.`}</small>
     <ul></ul><div class="dv-new" hidden></div><div class="dv-do"><button type="button" class="soft" data-do="add">${tr`Add a device`}</button><button type="button" class="soft" data-do="leave">${tr`Sign out everywhere`}</button></div><small role="status"></small>`;
   const list=box.querySelector("ul"),fresh=box.querySelector(".dv-new"),said=box.querySelector("[role=status]");
-  let timer=0,before=null;
+  let timer=0,poll=0,before=null;
   const run=action=>async event=>{
     said.textContent="";
     try{await action(event);}catch(error){said.textContent=error.message;}
@@ -54,7 +54,8 @@ function part(){
         field.value=name.textContent;field.maxLength=40;field.setAttribute("aria-label",tr`Name of the device`);
         name.replaceWith(field);field.select();
         let done=false;
-        const end=save=>{if(done)return;done=true;run(async()=>draw(save&&field.value.trim()?await ask({op:"name",id,name:field.value.trim()}):await ask()))();};
+        const end=save=>{if(done)return;done=true;if(!save||!field.value.trim()){said.textContent="";field.replaceWith(name);return;}
+          run(async()=>{try{draw(await ask({op:"name",id,name:field.value.trim()}));}catch(error){done=false;throw error;}})();};
         field.onblur=()=>end(true);
         field.onkeydown=event=>{
           if(event.key==="Enter")end(true);
@@ -67,27 +68,41 @@ function part(){
       });
     }
   }
+  const closed=()=>{const dialog=box.closest("dialog");return !box.isConnected||!!dialog&&!dialog.open;};
   // While a link waits, look whether somebody has used it.
-  async function look(){
+  async function look(n){
     clearTimeout(timer);
-    if(!box.isConnected)return;
+    if(n!==poll||closed())return;
+    if(document.hidden){timer=setTimeout(()=>look(n),3000);return;}
     const now=await ask().catch(()=>null);
-    if(!now||now.waiting){timer=setTimeout(look,3000);return;}
+    if(n!==poll||closed())return;
+    if(!now||now.waiting){timer=setTimeout(()=>look(n),3000);return;}
     const added=now.devices.find(d=>!before.has(d.id));
     fresh.hidden=true;fresh.innerHTML="";
     said.textContent=added?tr`Added: ${say(added.name)}`:tr`This link no longer works.`;
     draw(now);
   }
   box.querySelector("[data-do=add]").onclick=run(async()=>{
-    before=new Set((await ask()).devices.map(d=>d.id));
-    const made=await ask({op:"add"});
-    fresh.innerHTML=`${made.qr?picture(made.qr):""}<div><p>${tr`Open the link on the new device or scan the code. It works once, for ${made.minutes} minutes, and a new one ends the one before.`}</p>
-      <div class="dv-link"><input readonly aria-label="${tr`One-time link`}" value="${esc(made.link)}"><button type="button" class="soft">${tr`Copy`}</button></div>
-      <p>${tr`Or open <b>${esc(location.host+"/login")}</b> and type the code`}</p><strong>${esc(made.code)}</strong></div>`;
-    fresh.hidden=false;
-    const field=fresh.querySelector("input"),copy=fresh.querySelector("button");
-    copy.onclick=run(async()=>{field.select();await navigator.clipboard.writeText(made.link);copy.textContent=tr`Copied`;});
-    timer=setTimeout(look,3000);
+    const n=++poll;
+    clearTimeout(timer);
+    try{
+      const seen=await ask();
+      if(n!==poll||closed())return;
+      const made=await ask({op:"add"});
+      if(n!==poll||closed())return;
+      before=new Set(seen.devices.map(d=>d.id));
+      fresh.innerHTML=`${made.qr?picture(made.qr):""}<div><p>${tr`Open the link on the new device or scan the code. It works once, for ${made.minutes} minutes, and a new one ends the one before.`}</p>
+        <div class="dv-link"><input readonly aria-label="${tr`One-time link`}" value="${esc(made.link)}"><button type="button" class="soft">${tr`Copy`}</button></div>
+        <p>${tr`Or open <b>${esc(location.host+"/login")}</b> and type the code`}</p><strong>${esc(made.code)}</strong></div>`;
+      fresh.hidden=false;
+      const field=fresh.querySelector("input"),copy=fresh.querySelector("button");
+      copy.onclick=run(async()=>{field.select();await navigator.clipboard.writeText(made.link);copy.textContent=tr`Copied`;});
+      timer=setTimeout(()=>look(n),3000);
+    }catch(error){
+      if(n!==poll||closed())return;
+      if(!fresh.hidden)timer=setTimeout(()=>look(n),3000);
+      throw error;
+    }
   });
   sure(box.querySelector("[data-do=leave]"),async()=>{await ask({op:"leave"});location.replace("/login");});
   run(async()=>draw(await ask()))();

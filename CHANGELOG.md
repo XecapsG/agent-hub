@@ -6,6 +6,38 @@ The newest comes first, dates in UTC. To update, run `git pull` in the folder of
 `systemctl --user restart agents-hub` and, when a chat is not busy, the chat too, for example `systemctl --user restart agents-seat@host`
 ("agents" is `slug` in your settings). On Windows run `bin\hub.cmd stop` before `git pull` and `bin\hub.cmd start` after it. Your chats, questions, pictures and settings stay: Git does not touch `data/` and `config/hub.json`.
 
+## 26 December 2026: chats, decisions, the dashboard and a self-check
+
+**New**
+
+- `python3 tools/self_check.py` compares what the page says with what really runs on the computer, and names every difference. It changes nothing.
+
+**Repaired**
+
+- The page says "unknown" where it could not look, instead of "nobody" or an old number. Codex workers without a name show up too.
+- A chat that falls silent while others still talk connects again by itself. A message you stopped no longer looks sent, and one unreadable project folder no longer hides the others.
+- When a project becomes private, saved file and branch names disappear at once, and its words go only to the AI you allowed.
+- **Stop** works right after Send and during a long reply. It leaves the next message in the queue. In the terminal, two answers typed in quick succession both get through.
+- After a restart, the chat can tell a new message from an older one. Garbled text or a clock change no longer stalls the chat.
+- Codex keeps its handover note if the database is busy. You can bring Claude back even if settings changed. The Claude-only rule follows a project under all its names.
+- You can ask a quick question even when the controller is offline. A failed start leaves a chat you can archive.
+- On the Decisions page, a quick retry no longer sends a question twice. Undo keeps your words and language.
+- Translation follows the privacy rules of the chat that asked, even in briefs and morning reports. It checks for lost English names and a missing “not”.
+- A copied tab keeps its own draft. Attachments survive a lost connection, and an upload for an old chat stays out of a new one.
+- Dictation keeps the last words if your phone locks after you press Stop or Send. It keeps spaces in commands and picks up edits made while you speak.
+- On phones that cannot save WebP, photos use JPEG. Small and very large PNGs have previews again. You can close a picture or a mini chat and get back to your work.
+
+**Better**
+
+- The top bar keeps free GPU memory and low quota in view. Text stands out on bright wallpapers. Cards wrap, and you can read the full goal and latest report in a brief.
+- Keyboard focus stays in place when lists refresh. Screen readers announce new messages and counts. The workspace switcher still signals news when faces are hidden.
+- The number on Tasks counts the agents at work, the same as below each workspace, and each agent stands beside its task. General rules come first. Session cards show the length of each chat and any compactions the Hub saw.
+- Reports cover the right day. Usage goes to the right project. Quotas and suggestions to switch AIs use the time of the reading, even after a clock change.
+- The dashboard flags missing sensors and failed services. Git skips unreadable folders and hides branch names for Claude-only projects. A plain terminal pane no longer looks like a disconnected agent.
+- Setup checks that services can run each AI. Without systemd it shows the command to start a chat by hand. The sign-in page keeps project names private.
+
+**Correction** The update of 25 December 2026 added 178 tests. Its commit message said 260 by mistake.
+
 ## 25 December 2026: chats in a bad network
 
 **Repaired**

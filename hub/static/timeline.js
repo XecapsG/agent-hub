@@ -9,20 +9,56 @@ const shortFormat=formats.time;
 const dateFormat=formats.second;
 const dayFormat=formats.day;
 // The minute is enough. The day appears once it is over, and the second is in the tooltip.
-const clock=date=>(date.toDateString()===new Date().toDateString()?shortFormat:dayFormat).format(date);
+const today=()=>new Date(Date.now()).toDateString();
+const clock=date=>(date.toDateString()===today()?shortFormat:dayFormat).format(date);
+const calendars=new Set();
+let dayTimer=0, lastDay=today();
+function sweep(){
+  clearTimeout(dayTimer);dayTimer=0;
+  if(document.hidden)return;
+  const now=today();
+  if(now!==lastDay){
+    lastDay=now;
+    for(const refresh of calendars)refresh(now);
+  }
+  arm();
+}
+function arm(){
+  clearTimeout(dayTimer);
+  dayTimer=0;
+  if(document.hidden || !calendars.size)return;
+  const next=new Date(Date.now());
+  next.setHours(24,0,1,0);
+  dayTimer=setTimeout(sweep,Math.min(60000,Math.max(1000,next.getTime()-Date.now())));
+}
+document.addEventListener?.("visibilitychange",()=>{if(document.hidden){clearTimeout(dayTimer);dayTimer=0;}else sweep();});
+if(typeof window!=="undefined")for(const kind of ["focus","online"])window.addEventListener?.(kind,sweep);
 // What the Hub itself wrote, and its frame around a decision or a new project, in the language of the page. What people and AIs wrote stays.
 const told=({role,by,text})=>english?text:by==="hub"?say(text):
   role==="owner"&&/^\[(DECISION|QUESTION BACK|NEW PROJECT)\]/.test(text)?text.split("\n").map(say).join("\n"):text;
 // `about` is the chat. `translated`: a page in Chinese shows its answers in Chinese by itself, otherwise only with the button of one answer.
 export function timeline(log, older, open, speaker, thumbs, about="", translated=true){
   const turns = new Map(), work = pieces(log,about,translated);
-  setInterval(()=>{for(const {rows} of turns.values())for(const {stamp,note} of rows.values())if(stamp&&!note)stamp.textContent=clock(new Date(stamp.dateTime));},60000);
   // Where another session took the chat over. It has read the brief, not what stands above.
   const line=document.createElement("p");
-  let since=null;
+  let since=null, day=today(), busy=false;
   line.className="new-session";
+  const sessionLine=()=>since?tr`New session since ${clock(new Date(since))}. It knows the brief, not the messages above.`:"";
+  function refreshStamps(now=today()){
+    if(day===now || !log.isConnected)return;
+    day=now;
+    for(const {rows} of turns.values())for(const {stamp,note} of rows.values()){
+      if(!stamp||note)continue;
+      const text=clock(new Date(stamp.dateTime));
+      if(stamp.textContent!==text)stamp.textContent=text;
+    }
+    if(since){const text=sessionLine();if(line.textContent!==text)line.textContent=text;}
+  }
+  calendars.add(refreshStamps);
+  if(!dayTimer)arm();
   function arrange(held){
-    line.textContent=since?tr`New session since ${clock(new Date(since))}. It knows the brief, not the messages above.`:"";
+    const text=sessionLine();
+    if(line.textContent!==text)line.textContent=text;
     work.arrange(turns,held,since&&{line,since});
     if(!since)line.remove();
   }
@@ -32,7 +68,7 @@ export function timeline(log, older, open, speaker, thumbs, about="", translated
     steady(arrange);
   }
   const nearEnd = () => log.scrollHeight-log.scrollTop-log.clientHeight < 80;
-  const scroll = () => {log.scrollTop=log.scrollHeight;};
+  const scroll = () => {refreshStamps();log.scrollTop=log.scrollHeight;};
   // Whoever reads at the end stays at the end. Everyone else keeps the line they are reading, whatever folds above it.
   function steady(change, end=nearEnd()){
     const top=log.getBoundingClientRect().top, tall=log.scrollHeight;
@@ -133,6 +169,8 @@ export function timeline(log, older, open, speaker, thumbs, about="", translated
     }else if(!row.body.textContent.startsWith(message.text))row.body.replaceChildren(words(message.text));
   }
   function page(data,prepend=false){
+    // After a long sleep there may be a gap. Start again at the new cursor so earlier pages can fill it.
+    if(!prepend&&turns.size&&data.turns.length&&!data.turns.some(t=>turns.has(t.id)))clear();
     const initial=!turns.size;
     steady(held=>fill(data,prepend,held),initial || !prepend && nearEnd());
     if(initial)scroll();
@@ -189,8 +227,11 @@ export function timeline(log, older, open, speaker, thumbs, about="", translated
   }
   // Whether the session works right now. Known only while the page is connected.
   function working(value){
+    value=!!value;
+    if(value===busy)return;
+    busy=value;
     work.working(value);
-    steady(arrange);
+    if(turns.size)steady(arrange);
   }
   function accepted(id,text){
     const turn=group(id);

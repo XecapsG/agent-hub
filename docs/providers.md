@@ -6,7 +6,7 @@
 |---|---|---|---|---|---|---|
 | Claude | **runs chats** and helps | `claude` | [Claude Code](https://code.claude.com/docs/en/setup) | `claude auth login` | `claude auth status` | from its own sessions |
 | Codex | helps, can stand in for Claude | `codex` | [Codex](https://github.com/openai/codex) | `codex login --device-auth` | its app-server, or `codex login status` | from its app-server |
-| Gemini | helps | `agy` | [Antigravity](https://antigravity.google/docs/getting-started) | `agy login --no-browser` | `agy login --status` | `agy usage --json` |
+| Gemini | helps | `agy` | [Antigravity](https://antigravity.google/docs/getting-started) | `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy login --no-browser` | `agy login --status` | `agy usage --json` |
 | Grok | helps | `grok` | [Grok Build](https://docs.x.ai/build/overview) | `grok login --device-auth` | cannot be asked | typed in by you |
 | DeepSeek | helps, paid by use | `opencode`, optional | [OpenCode](https://opencode.ai/docs/) | `bin/hub setup deepseek` | asks for the balance | the balance |
 

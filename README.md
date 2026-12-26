@@ -233,7 +233,7 @@ The Hub brings no AI and sells none. It uses the accounts that you sign in to on
 |---|---|---|
 | Claude | **runs the chats**, so connect it first | `claude auth login` |
 | Codex | helps, and can stand in for Claude | `codex login --device-auth` |
-| Gemini | helps | `agy login --no-browser` |
+| Gemini | helps | `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy login --no-browser` |
 | Grok | helps | `grok login --device-auth` |
 | DeepSeek | helps, paid by use | `bin/hub setup deepseek` |
 

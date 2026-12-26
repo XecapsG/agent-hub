@@ -51,8 +51,8 @@ function readings(data){
     if(hidden(key))continue;
     for(const w of account.windows){
       const over=w.reset && w.reset<=data.now;
-      if(key==="grok-xai" && over){
-        html.push('<article class="card quota" data-tone="old"><div class="row"><h3>'+esc(say(data.accounts[key]))+'</h3><span class="meta">'+esc(say(w.label))+'</span></div><div class="row"><b>—</b></div><small>'+tr`past its reset time, no new reading yet`+"</small><small>"+GROK+"</small>"+GROK_BUTTON+"</article>");
+      if(over){
+        html.push('<article class="card quota" data-tone="old"><div class="row"><h3>'+esc(say(data.accounts[key]||key))+'</h3><span class="meta">'+esc(say(w.label))+'</span></div><div class="row"><b>—</b></div><small>'+tr`past its reset time, no new reading yet`+"</small>"+(key==="grok-xai"?"<small>"+GROK+"</small>"+GROK_BUTTON:"")+"</article>");
         continue;
       }
       const stale=isOld(w);
@@ -65,7 +65,7 @@ function readings(data){
   }
   const b=data.balance;
   if(!hidden("deepseek"))html.push('<article class="card quota" data-tone="'+(isOld(b)?"old":"ok")+'"'+(b?" "+holds(b):"")+'><div class="row"><h3>'+esc(data.accounts.deepseek)+'</h3><span class="meta">'+tr`Pay as you go`+'</span></div><div class="row"><b>'+(b?[b,...b.others||[]].map(m=>esc(m.sign)+m.total.toFixed(2)).join(" + "):"—")+"</b>"+(b?'<span>'+tr`balance`+old()+'</span>':"")+"</div>"+(b?source(b.at):("<small>"+tr`balance not connected yet`+"</small>"))+"</article>");
-  return '<section><div class="section-head"><h2>'+tr`Account quota`+"</h2><small>"+tr`From the providers`+" · "+tr`per account`+"</small></div>"+(html.length?'<div class="grid quota-grid">'+html.join("")+'</div>':empty(tr`No account quota that can be verified`))+"</section>";
+  return '<div class="section-head"><h2>'+tr`Account quota`+"</h2><small>"+tr`From the providers`+" · "+tr`per account`+"</small></div>"+(html.length?'<div class="grid quota-grid">'+html.join("")+'</div>':empty(tr`No account quota that can be verified`));
 }
 
 function grokForm(refresh){
@@ -171,10 +171,11 @@ function columns(p,c){
     ${sums.map((n,i)=>`<div class="use-slot" data-i="${i}"><div class="use-column" data-height="${n/top}">${list.map(x=>x.columns[i]?`<span data-fill="${fillOf(x.space)}" data-grow="${x.columns[i]}"></span>`:"").join("")}</div>
       ${(count-1-i)%every===0?`<small>${name(i)}</small>`:""}</div>`).join("")}</div></div><p class="use-spoken" aria-live="polite"></p></div>`;
 }
+const advice=(data,p,c)=>story(data,p,c).map(s=>`<p${s.tone?` data-tone="${s.tone}"`:""}>${s.tone==="warn"?('<span role="img" aria-label="'+tr`Note`+'">⚠</span> '):""}${esc(s.text)}</p>`).join("");
 function card(data,p,c){
   return `<article class="card use-card" data-channel="${c.maker}"><div class="use-title"><h3>${short[c.maker]}</h3><b>${brief(c.value)}</b><small>${c.split?tr`tokens of new input, cache writes and output`:tr`tokens, not recorded separately`}</small>
     ${c.again?`<small class="push">${tr`plus ${brief(c.again)} read again`}</small>`:""}</div>
-    <div class="use-story">${story(data,p,c).map(s=>`<p${s.tone?` data-tone="${s.tone}"`:""}>${s.tone==="warn"?('<span role="img" aria-label="'+tr`Note`+'">⚠</span> '):""}${esc(s.text)}</p>`).join("")}</div>
+    <div class="use-story">${advice(data,p,c)}</div>
     <div class="use-pictures"><div>${bars(c)}</div>${columns(p,c)}</div></article>`;
 }
 // Lengths and colours come from data. The page's rules allow no style in the markup, so they are set here.
@@ -190,40 +191,83 @@ function measure(root){
 // One box for all pictures. It repeats what the rows and the table say, next to the pointer.
 function hints(root,p){
   const tip=root.querySelector(".use-tip");
-  let on=null;
-  const show=(at,title,lines,end)=>{
+  let on=null,owner=null,open=null,anchor=null;
+  const hide=()=>{
+    open?.abort();open=null;owner=null;anchor=null;
+    if(tip.matches(":popover-open"))tip.hidePopover();
+    on?.classList.remove("on");on=null;
+  };
+  const show=(by,at,title,lines,end)=>{
+    owner=by;
     tip.innerHTML=`<b>${esc(title)}</b>${lines.map(([space,n,name])=>`<span>${dot(space)}<b>${brief(n)}</b>${esc(name)}</span>`).join("")}${end.map(t=>`<small>${esc(t)}</small>`).join("")}`;
     measure(tip);
     if(!tip.matches(":popover-open"))tip.showPopover();
     const box=at.getBoundingClientRect(),own=tip.getBoundingClientRect();
+    anchor={at,top:box.top,left:box.left};
+    if(!open){
+      // Touch lifts fire pointerleave and leave focus behind, so keep the box until scroll or a tap outside.
+      // Ignore unrelated scroll containers and the queued scroll event from focusing an element into view.
+      open=new AbortController();
+      const {signal}=open;
+      addEventListener("scroll",e=>{
+        if(e.target!==window&&e.target!==document&&!e.target?.contains?.(root)&&!e.target?.contains?.(anchor.at))return;
+        const now=anchor.at.getBoundingClientRect();
+        if(Math.abs(now.top-anchor.top)>1||Math.abs(now.left-anchor.left)>1)hide();
+      },{capture:true,passive:true,signal});
+      addEventListener("resize",hide,{passive:true,signal});
+      document.addEventListener("pointerdown",e=>{if(!tip.isConnected||!root.contains(e.target)||!e.target.closest?.(".use-row,.use-slot"))hide();},{capture:true,signal});
+      document.addEventListener("pointercancel",hide,{capture:true,signal});
+      document.addEventListener("keydown",e=>{if(e.key==="Escape")hide();},{signal});
+    }
     tip.style.left=Math.max(8,Math.min(innerWidth-own.width-8,box.left+box.width/2-own.width/2))+"px";
     tip.style.top=(box.top-own.height-8>70?box.top-own.height-8:Math.min(innerHeight-own.height-8,box.bottom+8))+"px";
   };
-  const hide=()=>{tip.hidePopover();on?.classList.remove("on");on=null;};
+  const leave=by=>e=>{if(e.pointerType==="mouse"&&owner===by)hide();};
+  const blur=by=>()=>{if(owner===by)hide();};
   for(const c of p.channels){
     const area=root.querySelector(`[data-channel="${c.maker}"]`),plot=area.querySelector(".use-plot"),list=layers(c),last=p.marks.length-2;
     for(const row of area.querySelectorAll(".use-row")){
       const x=c.projects.find(v=>v.name===row.dataset.name);
-      row.onpointerenter=row.onfocus=()=>show(row.querySelector(".use-bar"),x.title,[],[...about(c,x),exact(x.value)+" Token"]);
-      row.onpointerleave=row.onblur=hide;
+      let dismissed=false;
+      const reveal=()=>{
+        dismissed=false;
+        on?.classList.remove("on");on=null;
+        show(row,row.querySelector(".use-bar"),x.title,[],[...about(c,x),exact(x.value)+" Token"]);
+      };
+      row.onpointerenter=e=>{if(e.pointerType!=="touch")reveal();};
+      row.onpointerdown=e=>{
+        if(e.pointerType==="touch"&&owner===row){dismissed=true;hide();}
+        else reveal();
+      };
+      row.onfocus=()=>{if(!dismissed||row.matches(":focus-visible"))reveal();};
+      row.onpointerleave=leave(row);
+      row.onblur=()=>{dismissed=false;if(owner===row)hide();};
     }
     if(!plot)continue;
     const pick=i=>{
-      hide();on=plot.querySelector(`[data-i="${i}"]`);on.classList.add("on");
+      on?.classList.remove("on");on=plot.querySelector(`[data-i="${i}"]`);on.classList.add("on");
       const lines=list.filter(x=>x.columns[i]).map(x=>[x.space,x.columns[i],x.title]).reverse();
-      show(on.firstElementChild,slot(p,i),lines,lines.length?lines.length>1?[tr`${brief(lines.reduce((n,x)=>n+x[1],0))} in all`]:[]:[tr`no usage`]);
+      show(plot,on.firstElementChild,slot(p,i),lines,lines.length?lines.length>1?[tr`${brief(lines.reduce((n,x)=>n+x[1],0))} in all`]:[]:[tr`no usage`]);
       area.querySelector(".use-spoken").textContent=tr`${slot(p,i)}: ${lines.map(x=>x[2]+" "+brief(x[1])).join(tr`, `)||tr`no usage`}`;
     };
-    plot.onpointermove=plot.onpointerdown=e=>{const s=e.target.closest(".use-slot");if(s&&s!==on)pick(Number(s.dataset.i));};
-    plot.onpointerleave=plot.onblur=hide;
-    plot.onfocus=()=>{if(!on&&plot.matches(":focus-visible"))pick(last);};
+    plot.onpointerdown=e=>{
+      const s=e.target.closest(".use-slot");
+      if(!s)return;
+      if(e.pointerType==="touch"&&s===on)hide();
+      else if(s!==on||!tip.matches(":popover-open"))pick(Number(s.dataset.i));
+    };
+    plot.onpointermove=e=>{if(e.pointerType!=="touch")plot.onpointerdown(e);};
+    plot.onpointerleave=leave(plot);
+    plot.onblur=blur(plot);
+    plot.onfocus=()=>{if(owner===plot&&on)pick(Number(on.dataset.i));else if(owner!==plot&&plot.matches(":focus-visible"))pick(last);};
     plot.onkeydown=e=>{
       const move={ArrowLeft:-1,ArrowRight:1}[e.key];
       if(e.key==="Escape")hide();
       if(!move)return;
-      e.preventDefault();pick(on?Math.max(0,Math.min(last,Number(on.dataset.i)+move)):last);
+      e.preventDefault();pick(owner===plot&&on?Math.max(0,Math.min(last,Number(on.dataset.i)+move)):last);
     };
   }
+  return hide;
 }
 
 // ---- exact numbers and where they come from
@@ -231,7 +275,7 @@ function hints(root,p){
 function tables(data,p){
   return p.channels.map(c=>{
     const s=data.sources[c.maker],list=layers(c);
-    const kinds=c.maker!=="claude"?[]:Object.entries(data.models||{}).map(([name,rows])=>[name,...[1,2,3].map(i=>rows.filter(r=>r[0]>=p.from).reduce((n,r)=>n+r[i],0))])
+    const kinds=c.maker!=="claude"?[]:Object.entries((p.key==="1h"&&data.modelMinutes?data.modelMinutes:data.models)||{}).map(([name,rows])=>[name,...[1,2,3].map(i=>rows.filter(r=>r[0]>=p.from).reduce((n,r)=>n+r[i],0))])
       .filter(r=>r[1]).sort((a,b)=>b[1]-b[2]-a[1]+a[2]).map(([name,all,again,calls])=>[esc(name||tr`not named`),exact(all-again),exact(again),exact(calls)]);
     const none='<span class="meta">'+tr`not recorded separately`+"</span>";
     return `<h3>${short[c.maker]}</h3>`+table([tr`Project`,c.split?tr`New input and output`:tr`Total`,tr`Share`,tr`Read again`,tr`Answers`,tr`Average context per answer`],
@@ -257,29 +301,50 @@ function origin(data){
 export function usagePage(data,refresh){
   const root=document.createElement("div");
   root.className="usage-page";
-  const context='<section><div class="section-head"><h2>'+tr`How much the server’s controller can read at once`+'</h2><a href="#rules">'+tr`See details ↗`+'</a></div><div class="usage-context" data-context="host">'+tr`Waiting for an update`+"</div><small>"+tr`In tokens. This is how much was read last time. How much quota is left stands at the top.`+"</small></section>";
+  const context='<section><div class="section-head"><h2>'+tr`How much the server’s controller can read at once`+'</h2><a href="#rules/context">'+tr`See details ↗`+'</a></div><div class="usage-context" data-context="host">'+tr`Waiting for an update`+"</div><small>"+tr`In tokens. This is how much was read last time. How much quota is left stands at the top.`+"</small></section>";
   requestAnimationFrame(paintSessions);
   if(!data.at){
     root.innerHTML=context+empty(tr`Taking the first usage reading. This updates by itself soon.`);
     return root;
   }
   // What the owner opens this page for comes first: how much of each account is left, then who used it.
-  root.innerHTML=(prompts(data.prompts)+readings(data)+'<section><div class="section-head"><h2>'+tr`Which project uses the most`+'</h2>\n    <div class="usage-toolbar" role="group" aria-label="'+tr`Time range`+'">'+Object.entries(ranges).map(([k,s])=>`<button type="button" data-period="${k}">${s}</button>`).join("")+'</div></div>\n    <div class="use-body"></div></section>'+context);
+  root.innerHTML=(prompts(data.prompts)+'<section class="readings">'+readings(data)+'</section><section><div class="section-head"><h2>'+tr`Which project uses the most`+'</h2>\n    <div class="usage-toolbar" role="group" aria-label="'+tr`Time range`+'">'+Object.entries(ranges).map(([k,s])=>`<button type="button" data-period="${k}">${s}</button>`).join("")+'</div></div>\n    <div class="use-body"></div></section>'+context);
   const body=root.querySelector(".use-body");
+  let clear,active,latest=data;
   function draw(){
+    clear?.();
     const p=period(data,state.period);
+    active=p;
     root.querySelectorAll("[data-period]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.period===state.period)));
     const fold=(name,title,html)=>`<details class="panel" data-fold="${name}"${state.open.has(name)?" open":""}><summary>${title}</summary>${html}</details>`;
-    body.innerHTML=`<p class="use-lead">${esc(lead(p))}</p>${p.channels.map(c=>card(data,p,c)).join("")}
+    body.innerHTML=`<p class="use-lead">${esc(lead(p))}</p>${p.channels.map(c=>card(latest,p,c)).join("")}
       ${p.unknown.length?`<p class="use-idle">${tr`No records per project yet: ${p.unknown.map(k=>short[k]).join(tr`, `)}`}</p>`:""}
       ${p.channels.length?fold("table",tr`Exact numbers`,tables(data,p)):""}${fold("origin",tr`Where these numbers come from`,origin(data))}<div class="use-tip" popover="manual"></div>`;
-    measure(body);hints(body,p);
+    measure(body);clear=hints(root,p);
     for(const d of body.querySelectorAll("[data-fold]"))d.ontoggle=()=>state.open[d.open?"add":"delete"](d.dataset.fold);
     const record=body.querySelector(".record");
     if(record)record.onclick=()=>manualForm(data,refresh);
   }
   root.querySelectorAll("[data-period]").forEach(b=>b.onclick=()=>{state.period=b.dataset.period;draw();});
-  for(const b of root.querySelectorAll(".grok-reading"))b.onclick=()=>grokForm(refresh);
+  // An old number can stand until the window ends, even if the page stays open offline.
+  const bind=()=>{for(const b of root.querySelectorAll(".grok-reading"))b.onclick=()=>grokForm(refresh);};
+  bind();
+  const resets=Object.values(data.limits).flatMap(a=>a.windows.map(w=>w.reset)).filter(t=>t>data.now);
+  if(resets.length){
+    let next=Math.min(...resets);
+    const timer=setInterval(()=>{
+      if(!root.isConnected)return clearInterval(timer);
+      const now=Date.now()/1000;
+      if(now<next)return;
+      latest={...data,now};
+      root.querySelector(".readings").innerHTML=readings(latest);
+      // Refresh the forecast without disturbing a chart, a tooltip or the period the owner chose.
+      for(const c of active.channels)body.querySelector(`[data-channel="${c.maker}"] .use-story`).innerHTML=advice(latest,active,c);
+      bind();
+      next=Math.min(...resets.filter(t=>t>now));
+      if(!Number.isFinite(next))clearInterval(timer);
+    },5000);
+  }
   draw();
   return root;
 }

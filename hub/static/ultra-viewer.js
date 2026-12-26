@@ -96,29 +96,38 @@ function modelView(canvas,bytes,scope){
   });
   const center=hi.map((v,i)=>(lo[i]+v)/2),extent=Math.max(...hi.map((v,i)=>v-lo[i]));
   if(!Number.isFinite(extent)||extent<=0)throw Error();
-  let yaw=0,pitch=0,scale=1.6;
+  let yaw=0,pitch=0,scale=1.6,at=null;
   function paint(){
     gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
     gl.uniform4f(gl.getUniformLocation(program,"bounds"),...center,scale/extent);
     gl.uniform2f(gl.getUniformLocation(program,"angles"),yaw,pitch);
     draw.forEach(fn=>fn());
   }
-  canvas.onpointerdown=e=>canvas.setPointerCapture(e.pointerId);
+  canvas.onpointerdown=e=>{if(!e.isPrimary||e.button)return;canvas.setPointerCapture(e.pointerId);at={id:e.pointerId,x:e.clientX,y:e.clientY};};
   canvas.onpointermove=e=>{
-    if(canvas.hasPointerCapture(e.pointerId)){yaw+=e.movementX*.01;pitch+=e.movementY*.01;paint();}
+    if(at&&e.pointerId===at.id&&canvas.hasPointerCapture(e.pointerId)){
+      yaw+=(e.clientX-at.x)*.01;pitch+=(e.clientY-at.y)*.01;at.x=e.clientX;at.y=e.clientY;paint();
+    }
   };
+  canvas.onpointerup=canvas.onpointercancel=canvas.onlostpointercapture=e=>{if(e.pointerId===at?.id)at=null;};
   canvas.onwheel=e=>{e.preventDefault();scale=Math.min(4,Math.max(.4,scale-e.deltaY*.001));paint();};
   paint();
 }
 export function viewer(t,key,post,review){
   const dialog=document.querySelector("#viewer"),history=t.history.filter(i=>!i.conflict);
   let index=history.findIndex(i=>i.pin===key),slot=0;
-  if(index<0){dialog.textContent=tr`The versions do not match, so there is no preview.`;dialog.showModal();return;}
-  let comparison=Math.max(0,index-1);
   function close(){
-    dispose(dialog);dialog.replaceChildren();
+    dispose(dialog);dialog.replaceChildren();dialog.onclick=null;
   }
+  dialog.onclick=null;
   dialog.onclose=close;
+  if(index<0){
+    dialog.innerHTML=`<div class="row wrap"><span class="fill">${tr`The versions do not match, so there is no preview.`}</span><button id="dismiss">${tr`Close`}</button></div>`;
+    dialog.querySelector("#dismiss").onclick=()=>dialog.close();
+    dialog.onclick=e=>{if(e.target===dialog)dialog.close();};
+    dialog.showModal();return;
+  }
+  let comparison=Math.max(0,index-1);
   function render(mode){
     const live=lifetime(dialog),item=history[index],older=history[comparison];
     const canReview=review&&item.pin===t.delivery?.pin;

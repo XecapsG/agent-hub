@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import time
 
+from . import machine
 from .store import Problem, require
 from .targets import TARGETS, agent, bridged, shown
 
@@ -80,12 +81,22 @@ def heartbeat():
         print("heartbeat skipped:", exc.sqlite_errorname, file=sys.stderr, flush=True)
 
 
-def observe(store, space, used, applied, busy=None, now=None):
+def reset_time(now=None):
+    """Keep a window reset separate from the end of a turn, which can prove delivery."""
+    return (now, None) if now is not None else (time.time(), machine.up())
+
+
+def observe(store, space, used, applied, busy=None, now=None, *, reset=None):
     """Numbers a live controller seat reported about itself. No text, no session id."""
     if space not in TARGETS or any(v is not None and (type(v) is not int or v < 0) for v in (used, applied)):
         raise Problem(400, "invalid observation")
     with heartbeat():
-        store.cache_put("context/live/"+space, now or time.time(), {"used": used, "size": applied, "busy": busy})
+        value = {"used": used, "size": applied, "busy": busy}
+        if busy is False:
+            value["reset"], value["reset_up"] = reset or reset_time(now)
+        store.cache_put("context/live/"+space, now or time.time(), value)
+        return True
+    return False
 
 
 def touch(store, space, now=None):
@@ -96,7 +107,8 @@ def touch(store, space, now=None):
 
 def idle(store, space):
     with store.db(True) as db:
-        db.execute("UPDATE cache SET value=json_set(value,'$.busy',json('false')) WHERE name=?", ("context/live/"+space,))
+        db.execute("UPDATE cache SET value=json_remove(json_set(value,'$.busy',json('false'),'$.reset',?,'$.reset_up',?),"
+                   "'$.turned_up','$.ended_up','$.answered_up') WHERE name=?", (*reset_time(), "context/live/"+space))
 
 
 def live(store, space, now=None):

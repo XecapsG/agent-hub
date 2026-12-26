@@ -7,6 +7,8 @@ import sqlite3
 import stat
 from concurrent.futures import ThreadPoolExecutor
 
+from . import machine
+
 
 def read_json(path):
     info = path.lstat()
@@ -26,7 +28,7 @@ def file_state(path):
 def restrict_sqlite_writes():
     # Landlock applies to this dedicated reader thread only. SQLite will open
     # an existing WAL index read-only when its read-write open is denied.
-    if platform.machine() not in ("x86_64", "aarch64"):
+    if machine.WINDOWS or platform.machine() not in ("x86_64", "aarch64"):
         raise OSError("Unsupported Landlock syscall architecture")
     libc = ctypes.CDLL(None, use_errno=True)
     create_ruleset, restrict_self = 444, 446
@@ -86,9 +88,14 @@ def read_rows(path, sql, params=(), columns=None):
     if before[0] is None:
         raise FileNotFoundError(path)
     if not any(sidecar and sidecar[1] for sidecar in before[1:]):
-        result = query(uri+"&immutable=1")
-        if state() == before:
-            return result
+        try:
+            result = query(uri+"&immutable=1")
+            if state() == before:
+                return result
+        except sqlite3.Error as exc:
+            code = (getattr(exc, "sqlite_errorcode", 0) or 0) & 255
+            if state() == before and code not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_IOERR):
+                raise
 
     with ThreadPoolExecutor(max_workers=1) as reader:
         return reader.submit(active_read).result()

@@ -7,6 +7,7 @@ import subprocess
 import time
 
 from .transport import connect
+from hub import machine
 from hub.names import RUN, SLUG
 from .context_stats import digest
 from .windows import resume_params
@@ -25,11 +26,13 @@ class Unavailable(Exception):
 
 def claude_holds():
     """Whether Claude has the host chat. Only a server where Codex once had it has a pointer to that session, and there a file says who has it now."""
-    return OPUS_SEAT.exists() or not POINTER.exists()
+    return not machine.SYSTEMD or OPUS_SEAT.exists() or not POINTER.exists()
 
 
 def duty():
     # systemd can still report the shared tmux server active after Codex left.
+    if not machine.SYSTEMD:
+        raise Unavailable("The Codex host seat needs Linux and systemd.")
     if OPUS_SEAT.exists():
         raise Unavailable("The controller of this server is Claude now. Use the page or Claude Code.")
     services = subprocess.run(
@@ -54,7 +57,7 @@ def check(meta, thread, target="host"):
 
 
 def current(client, thread, target="host", timing=None):
-    ids = client.call("thread/loaded/list", {"limit": 100})["data"]
+    ids = targets.loaded(client)
     if thread not in ids:
         raise Unavailable("The session on duty is not connected. No new session was opened.")
     info = client.call("thread/read", {"threadId": thread, "includeTurns": False})["thread"]
@@ -109,7 +112,7 @@ def reply(client, thread, turn):
     raise TimeoutError
 
 
-def exchange(request, *, observer_factory=None, recover=None, read_pin=None):
+def exchange(request, *, observer_factory=None, recover=None, read_pin=None, stdin=None):
     attempted = False
     action = request.get("action")
     try:
@@ -151,7 +154,7 @@ def exchange(request, *, observer_factory=None, recover=None, read_pin=None):
                     observer = observer_factory(target, thread) if observer_factory else None
                     yield from feed.follow(client, thread, lambda m,t: check(m,t,target), registered,
                                            interactive=request.get("interactive",False),
-                                           mode=request.get("mode",""), observer=observer, target=target)
+                                           mode=request.get("mode",""), observer=observer, target=target, stdin=stdin)
                 elif action == "stop":
                     # The daemon ends this turn only. One that has begun since then has another number.
                     if (inspect(client, thread, target, catalog=False, verified=verified.get(thread))["activeTurn"] != request["expectedTurn"]

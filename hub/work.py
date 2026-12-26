@@ -20,12 +20,13 @@ HANDLE = re.compile(r"[a-zA-Z0-9_-]{1,30}(?::[a-zA-Z0-9_-]{1,36})?")
 LIMITS = {"active": 12, "blocked": 6, "review": 2, "done": 1}
 
 
-def plain(value, size=80):
+def plain(value, size=80, strip_id=True):
     if not isinstance(value, str):
         return ""
     line = value[:1000].strip().split("\n", 1)[0]
     line = re.sub(r"\[([^\]\n]+)\]\([^()\n]+\)", r"\1", line)
-    line = re.sub(r"^[A-Z][A-Z0-9_-]+\s*·\s*", "", line)
+    if strip_id:
+        line = re.sub(r"^[A-Z][A-Z0-9_-]+\s*·\s*", "", line)
     if PRIVATE.search(line) or "`" in line or re.search(r"[a-zA-Z0-9]+\s*=|[{}<>]", line):
         return ""
     return line if len(line) <= size else line[:size-1].rstrip()+"…"

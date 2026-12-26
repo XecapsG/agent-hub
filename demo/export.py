@@ -16,7 +16,7 @@ import subprocess
 import sys
 import tempfile
 
-from hub import providers
+from hub import machine, providers
 from . import record
 
 ROOT = Path(__file__).resolve().parent.parent

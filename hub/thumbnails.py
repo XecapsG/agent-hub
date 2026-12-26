@@ -79,8 +79,10 @@ def resize(data, size=512):
     return MAGIC+chunk(b"IHDR", header)+chunk(b"IDAT", zlib.compress(rows, 2))+chunk(b"IEND", b"")
 
 
-def host_preview(data):
+def host_preview(data, size=512):
     """Use the host image thumbnailer, with anonymous in-memory files only."""
+    if machine.WINDOWS:
+        raise ValueError("Host previews need Linux")
     source = os.memfd_create("source")
     try:
         output = os.memfd_create("preview")
@@ -88,16 +90,16 @@ def host_preview(data):
             if os.write(source, data) != len(data):
                 raise ValueError()
             os.lseek(source, 0, os.SEEK_SET)
-            subprocess.run(["/usr/bin/gdk-pixbuf-thumbnailer", "-s", "512",
+            subprocess.run(["/usr/bin/gdk-pixbuf-thumbnailer", "-s", str(size),
                             f"/proc/self/fd/{source}", f"/proc/self/fd/{output}"],
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            pass_fds=(source, output), timeout=12, check=True,
                            env={"LANG": "C", "PATH": "/usr/bin", "HOME": "/nonexistent"})
             preview = os.pread(output, 2*1024*1024, 0)
             # Re-encode the thumbnail. Drop metadata and enforce the same size limits.
-            if not preview.startswith(MAGIC) or max(struct.unpack(">II", preview[16:24])) > 512:
+            if not preview.startswith(MAGIC) or max(struct.unpack(">II", preview[16:24])) > size:
                 raise ValueError()
-            return resize(preview)
+            return resize(preview, size)
         finally:
             os.close(output)
     finally:
@@ -106,12 +108,14 @@ def host_preview(data):
 
 def png_preview(data):
     """The host thumbnailer averages the pixels and is ten times faster. resize() picks single pixels and needs no program."""
-    w, h = struct.unpack(">II", data[16:24])
-    if data[12:16] != b"IHDR" or not 0 < w <= 8192 or not 0 < h <= 8192 or w*h > 12_000_000:
+    if len(data) < 29 or not data.startswith(MAGIC) or data[12:16] != b"IHDR":
         raise ValueError()
-    if max(w, h) > 512:
+    w, h, depth, kind, compression, filtering, interlace = struct.unpack(">IIBBBBB", data[16:29])
+    if not 0 < w <= 8192 or not 0 < h <= 8192 or w*h > 12_000_000 or compression or filtering:
+        raise ValueError()
+    if max(w, h) > 512 or kind not in (0, 2, 4, 6) or depth not in (8, 16) or interlace:
         try:
-            return host_preview(data)
+            return host_preview(data, min(512, max(w, h)))
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
     return resize(data)

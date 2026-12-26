@@ -4,11 +4,16 @@ import os
 import re
 import sqlite3
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 from . import machine
+from . import names, repos, targets
 from .readonly import read_rows
+from .shut import cover
 from .system import command, fresh, read_text, timestamp
+
+SEAT = re.compile(names.SEAT+r"@([a-z0-9-]+)\.service")
 
 
 def project_for(cwd, projects):
@@ -53,6 +58,8 @@ def cgroup_unit(path):
 def processes(projects, now, proc=Path("/proc")):
     groups = {p["name"]: [] for p in projects}
     unmatched = []
+    if machine.WINDOWS and proc == Path("/proc"):
+        return groups, unmatched, False
     uptime = read_text(proc/"uptime").split()
     boot = now-float(uptime[0]) if uptime else None
     hz = machine.TICK
@@ -92,7 +99,7 @@ def processes(projects, now, proc=Path("/proc")):
                     remote = arg.partition("=")[2] or (argv[i+1] if i+1 < len(argv) and not argv[i+1].startswith("-") else "")
                     break
             pid = int(path.name)
-            row = {"pid": pid, "kind": kind, "cwd": cwd, "start": start, "at": now, "remote": remote,
+            row = {"pid": pid, "kind": kind, "cwd": os.fsencode(cwd).decode("utf-8", "replace"), "start": start, "at": now, "remote": remote,
                    "_lineage": lineage(pid), "_unit": cgroup_unit(path/"cgroup"),
                    "_wrapper": Path(argv[0]).name in ("node", "nodejs", "bun")}
             project = project_for(cwd, projects)
@@ -115,14 +122,17 @@ def processes(projects, now, proc=Path("/proc")):
 
 def tmux(projects, now, run):
     rows = {p["name"]: [] for p in projects}
+    if machine.WINDOWS and run is command:
+        return rows
     panes = run(["tmux", "list-panes", "-a", "-F",
                  "#{session_name} #{pane_id} #{pane_current_path} #{pane_pid}"])
     # A pane is an agent session only if it was started with an agent CLI. Panes running
     # other programs (e.g. a vite preview server) are listed but never reported as disconnected.
     starts = {}
-    for line in (run(["tmux", "list-panes", "-a", "-F", "#{pane_id} #{pane_start_command}"]) or "").splitlines():
+    commands = run(["tmux", "list-panes", "-a", "-F", "#{pane_id} #{pane_start_command}"])
+    for line in (commands or "").splitlines():
         pane_id, _, start = line.partition(" ")
-        starts[pane_id] = bool(re.search(r"(^|[\s/\"'])(claude|codex|agy|gemini)(\s|$)", start))
+        starts[pane_id] = bool(re.search(r"(^|[\s/\"'(;&|])(claude|codex|agy|gemini)(?:\\?[\"']|[\s;&|)]|$)", start))
     # Last time each pane's window printed anything; an idle agent TUI prints nothing.
     output = {}
     for line in (run(["tmux", "list-panes", "-a", "-F", "#{pane_id} #{window_activity}"]) or "").splitlines():
@@ -130,6 +140,10 @@ def tmux(projects, now, run):
         if stamp.isdigit():
             output[pane_id] = int(stamp)
     seen = set()
+    # Without a server there are no panes. Only one that runs and does not answer leaves them unknown.
+    if panes is None and not machine.WINDOWS and run(["pgrep", "-x", "-u", str(os.getuid()), "tmux: server"]):
+        for project in projects:
+            project["panes_ok"] = False
     for line in (panes or "").splitlines():
         # Pane IDs and PIDs delimit names and absolute paths that can contain spaces.
         match = re.fullmatch(r"(.+?)\s+(%[0-9]+)\s+(/.*?)\s+([0-9]+)", line)
@@ -140,7 +154,7 @@ def tmux(projects, now, run):
         if project and pane not in seen:
             seen.add(pane)
             rows[project].append({"session": session, "pane": pane, "cwd": cwd, "pid": int(pid), "at": now,
-                                  "agent": starts.get(pane, True), "output_at": output.get(pane)})
+                                  "agent": starts.get(pane) if commands is None else starts.get(pane, True), "output_at": output.get(pane)})
     return rows
 
 
@@ -154,7 +168,7 @@ def claude_sessions(projects, base):
         return {name: {"count": None, "latest": None} for name in rows}
     for directory in dirs:
         matches = [(key, name) for key, name in encoded if directory.name == key or directory.name.startswith(key+"-")]
-        if not matches or directory.is_symlink():
+        if not matches or machine.led_away(directory):
             continue
         key, project = matches[0]
         if len(matches) > 1 and matches[1][0] == key:
@@ -162,7 +176,7 @@ def claude_sessions(projects, base):
         row = rows[project]
         try:
             for f in directory.glob("*.jsonl"):
-                if not f.is_symlink() and f.is_file():
+                if not machine.led_away(f) and f.is_file():
                     at = f.stat().st_mtime
                     row["count"] += 1
                     row["latest"] = at if row["latest"] is None else max(at, row["latest"])
@@ -207,10 +221,11 @@ def gemini_sessions(projects, home):
         ok = True
         for ident, uris, modified in found:
             try:
-                first = (json.loads(uris) or [None])[0] if uris else None
-            except (ValueError, TypeError):
-                first = None
-            cwd = unquote(urlparse(first).path) if isinstance(first, str) and first.startswith("file://") else None
+                paths = json.loads(uris) if uris else None
+                first = paths[0] if isinstance(paths, list) and paths else None
+                cwd = url2pathname(urlparse(first).path) if isinstance(first, str) and first.startswith("file://") else None
+            except (ValueError, TypeError, RecursionError):
+                cwd = None
             at = timestamp(modified)
             old = seen.get(ident)
             seen[ident] = (cwd or (old and old[0]), max(filter(None, (at, old and old[1])), default=None))
@@ -228,13 +243,16 @@ def gemini_sessions(projects, home):
     except OSError:
         folders = []
     for folder in folders:
-        project = project_for(read_text(folder/".project_root").strip(), projects)
-        if not project or folder.is_symlink():
-            continue
-        row = rows[project]
+        root, chats = folder/".project_root", folder/"chats"
         try:
-            for f in (folder/"chats").glob("*.json*"):
-                if not f.is_symlink() and f.is_file():
+            if machine.led_away(folder) or machine.led_away(root) or machine.led_away(chats) or not root.is_file():
+                continue
+            project = project_for(read_text(root).strip(), projects)
+            if not project:
+                continue
+            row = rows[project]
+            for f in chats.glob("*.json*"):
+                if not machine.led_away(f) and f.is_file():
                     at = f.stat().st_mtime
                     row["count"] += 1
                     row["latest"] = max(at, row["latest"] or at)
@@ -252,26 +270,48 @@ def unit_matches(path, working, exec_start):
                      exec_start.replace(r"\x20", " ")) is not None
 
 
-def git_info(path, now, run):
-    if not (Path(path)/".git").exists():
+def cached_git(path, row, now):
+    """Reuse the background pass, including its own reading time. Apply today's privacy rules."""
+    if row is None and not repos.present(path):
         return {"state": "Not a repository", "at": now}
-    prefix = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-C", path]
-    branch = run(prefix + ["symbolic-ref", "--short", "-q", "HEAD"])
-    log = run(prefix + ["log", "-1", "--format=%ct%x00%s"])
-    status = run(prefix + ["status", "--porcelain=v1", "-z", "--untracked-files=all"])
+    if row is None or row.get("error"):
+        return {"state": "Unknown", "branch": None, "commit": None, "subject": None, "dirty": None, "at": (row or {}).get("at", now)}
+    last = row.get("last") or {}
+    private = targets.private(row["name"]) or (Path(path).name != row["name"] and targets.private(Path(path).name))
+    branch = "Detached HEAD" if row["detached"] else row["branch"]
+    return {"state": "No commits yet" if row["empty"] else "Has commits", "at": row["at"],
+            "branch": None if private else branch, "subject": None if private else last.get("subject") or None,
+            "commit": last.get("at", row.get("commit_at")), "dirty": row["changed"]+row["new"]+row["deleted"]}
+
+
+def git_info(path, now, run=None):
+    if not repos.present(path):
+        return {"state": "Not a repository", "at": now}
+    unknown = {"state": "Unknown", "branch": None, "commit": None, "subject": None, "dirty": None, "at": now}
+    if not repos.own(path) or (repos.run(path, "rev-parse", "--is-inside-work-tree") or b"").strip() != b"true":
+        return unknown
+    private = targets.private(Path(path).name)
+    log = repos.run(path, "log", "-1", "--format=%ct" if private else "--format=%ct%x00%s")
+    branch = None if private and log else repos.run(path, "symbolic-ref", "--short", "-q", "HEAD")
+    calm = repos.unfiltered(path)
+    status = None if calm is None else repos.run(path, "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=dirty", more=calm)
+    if not repos.present(path) or not repos.own(path):
+        return unknown
     count = None
     if status is not None:
-        records = iter(status.split("\x00"))
+        records = iter(status.split(b"\x00"))
         count = 0
         for record in records:
             if record:
                 count += 1
-                if "R" in record[:2] or "C" in record[:2]:
+                if b"R" in record[:2] or b"C" in record[:2]:
                     next(records, None)
-    when, _, subject = (log or "").strip().partition("\x00")
-    return {"state": "Has commits" if log else "No commits yet" if branch and status is not None else "Unknown",
-            "branch": branch.strip() if branch else ("Detached HEAD" if log else None),
-            "commit": timestamp(when), "subject": subject, "dirty": count, "at": now}
+    when, _, subject = (log.decode("utf-8", "replace").strip() if log else "").partition("\x00")
+    head = branch.decode("utf-8", "replace").strip() if branch else ""
+    return {"state": "Has commits" if log else "No commits yet" if head and status is not None else "Unknown",
+            "branch": None if private else (cover(head)[0] if head else ("Detached HEAD" if log else None)),
+            "commit": timestamp(when), "subject": None if private or not log else (cover(subject)[0] or None),
+            "dirty": count, "at": now}
 
 
 def state(project, now, seconds):
@@ -287,6 +327,8 @@ def state(project, now, seconds):
     signal = project["activity"]
     if signal is not None:
         return ("Recently active" if fresh(signal, now, seconds) else "Unknown"), signal
+    if project.get("panes_ok") is False or any(p.get("agent", True) is None for p in project["panes"]):
+        return "Unknown", at
     known = any(project[k]["count"] is not None for k in ("claude", "codex", "gemini"))
     return ("Idle" if known else "Unknown"), at
 
@@ -298,6 +340,10 @@ def session_state(project, container, now, seconds):
         return "Unknown"
     if container["agent_pids"]:
         return "Running"
+    if container.get("agent", True) is None:
+        return "Unknown"
+    if container.get("agent") is False:
+        return "Not an agent pane"
     if "name" in container and "agent_container" not in container:
         return "Unknown"  # Cached before units were classified.
     if container["pid"] is None and project["processes"]:
@@ -305,29 +351,70 @@ def session_state(project, container, now, seconds):
     return "Disconnected"
 
 
-def collect_projects(projects, associations, now, home, run=command, proc=Path("/proc")):
+def collect_projects(projects, associations, now, home, run=command, proc=Path("/proc"), git=None):
     groups, unmatched, proc_ok = processes(projects, now, proc)
     panes = tmux(projects, now, run)
     claude = claude_sessions(projects, home/".claude/projects")
     codex = codex_threads(projects, home/".codex/state_5.sqlite")
     gemini = gemini_sessions(projects, home)
+    cached = {r["name"]: r for r in git["rows"]} if git is not None else None
+    by_folder = {Path(p["path"]): p["name"] for p in projects}
+
+    seats = targets.TARGETS.table()
+
+    def seat_project(ident):
+        target = seats.get(ident)
+        if not target:
+            return None
+        folder = target.folder.resolve()
+        if folder in by_folder:
+            return by_folder[folder]
+        if target.parent and (parent := seats.get(target.parent)):
+            return by_folder.get(parent.folder.resolve())
+        return None
+
+    host = seats.get("host")
+    acting = host.folder.resolve()/".work/acting" if host else None
+    if acting is not None:
+        # Codex stand-in runs under <hub>/.work/acting/<target>-<id>/files, which project_for() maps to the hub folder.
+        for source_name, rows in [*groups.items(), (None, unmatched)]:
+            kept = []
+            for r in rows:
+                dest = source_name
+                if r["cwd"] and (seat := SEAT.fullmatch(r["_unit"] or "")):
+                    cwd = Path(r["cwd"])
+                    if cwd.is_relative_to(acting) and (rel := cwd.relative_to(acting).parts) and re.fullmatch(seat[1]+r"-[0-9]+", rel[0]):
+                        dest = seat_project(seat[1])
+                if dest == source_name:
+                    kept.append(r)
+                else:
+                    (groups[dest] if dest is not None else unmatched).append(r)
+            rows[:] = kept
     members = {}
     for rows in [*groups.values(), unmatched]:
         for r in rows:
             if r["_unit"]:
                 members.setdefault(r["_unit"], set()).add(r["pid"])
+    owned = {r["pid"] for rows in groups.values() for r in rows}
     for p in projects:
         name = p["name"]
         local = groups[name]
         local_pids = {r["pid"] for r in local}
+        other_pids = owned - local_pids
         units = []
         for unit, (working, exec_start, pid) in associations.items():
             unit_pids = members.get(unit, set())
-            if not (local_pids & unit_pids or unit_matches(p["path"], working, exec_start)):
-                continue
-            agent_command = re.search(r"(?<![a-z0-9])(?:claude|codex|agy|gemini)(?![a-z0-9])", exec_start, re.I)
-            agent_container = bool(unit_pids or agent_command)
-            matched = set(unit_pids)
+            if seat := SEAT.fullmatch(unit):
+                if seat_project(seat[1]) != name:
+                    continue
+                agent_container = True
+                matched = unit_pids - other_pids
+            else:
+                if not (local_pids & unit_pids or unit_matches(p["path"], working, exec_start)):
+                    continue
+                agent_command = re.search(r"(?<![a-z0-9])(?:claude|codex|agy|gemini)(?![a-z0-9])", exec_start, re.I)
+                matched = (local_pids & unit_pids) if (unit_pids & other_pids) else set(unit_pids)
+                agent_container = bool(matched or agent_command)
             if agent_container:
                 matched.update(r["pid"] for r in local if not r["_unit"] and pid in r["_lineage"])
             units.append({"name": unit, "pid": pid, "at": now, "agent_container": agent_container,
@@ -336,7 +423,7 @@ def collect_projects(projects, associations, now, home, run=command, proc=Path("
             pane["agent_pids"] = [r["pid"] for r in local if pane["pid"] in r["_lineage"]]
         p.update(at=now, processes=groups[name], proc_ok=proc_ok, panes=panes[name], claude=claude[name],
                  codex=codex[name], gemini=gemini[name], units=units,
-                 git=git_info(p["path"], now, run))
+                 git=git_info(p["path"], now) if cached is None else cached_git(p["path"], cached.get(name), now))
         times = [v for v in (p["claude"]["latest"], p["codex"]["latest"], p["gemini"]["latest"]) if v is not None]
         p["activity"] = max(times, default=None)
     for rows in [*groups.values(), unmatched]:

@@ -1,4 +1,5 @@
 .work/
+packets/
 data/
 __pycache__/
 art/

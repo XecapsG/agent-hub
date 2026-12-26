@@ -33,7 +33,7 @@ export const holds=q=>`data-until="${q.old?0:Number(q.until)}"${isOld(q)?" data-
 export const stale=()=>`<i class="stale"> · ${tr`old reading`}</i>`;
 export const reading=(q,html)=>`<span ${holds(q)}>${html}${stale()}</span>`;
 // What the computer measures itself comes every few seconds. After three minutes it says nothing about now.
-export const sampled=at=>({until:at?at+180:0});
+export const sampled=(at,limit=180)=>({until:at&&at<=Date.now()/1000+30?at+limit:0});
 export function statePill(state,at,limit){
   return '<span class="pill" data-original="'+esc(state)+'" data-state="'+esc(state)+'" data-signal="'+esc(at)+'" data-limit="'+esc(limit)+'">'+esc(say(state))+'</span>';
 }
@@ -66,6 +66,18 @@ export const meta = s => '<small>'+esc(s)+'</small>';
 export const opt = (v,label=v,selected=false) => '<option value="'+esc(v)+'"'+(selected?' selected':'')+'>'+esc(label)+'</option>';
 // `cls` "stacked": on a phone each row becomes a small list, because the table is too wide to be read there.
 export const table = (heads,rows,msg,cls="") => rows.length ? '<div class="table-scroll '+cls+'"><table><thead><tr>'+heads.map(h=>'<th>'+esc(h)+'</th>').join("")+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map((v,i)=>cls?'<td data-name="'+esc(heads[i])+'"><div>'+v+'</div></td>':'<td>'+v+'</td>').join("")+'</tr>').join("")+'</tbody></table></div>' : empty(msg);
+// A horizontal strip fades at each end that goes on, and brings its chosen button into sight.
+const markEdge=bar=>{
+  const left=bar.scrollLeft>1,right=bar.scrollLeft+bar.clientWidth<bar.scrollWidth-1;
+  bar.dataset.fade=left&&right?"both":left?"left":right?"right":"";
+};
+const stripWatch=globalThis.ResizeObserver?new ResizeObserver(all=>{for(const {target} of all)markEdge(target);}):null;
+export function scrollStrip(bar){
+  if(!bar)return;
+  bar.addEventListener("scroll",()=>markEdge(bar),{passive:true});
+  stripWatch?.observe(bar);
+  requestAnimationFrame(()=>{bar.querySelector("[aria-pressed=true]")?.scrollIntoView({block:"nearest",inline:"nearest"});markEdge(bar);});
+}
 export function hubLink(url){
   try { const u=new URL(url); if(["http:","https:"].includes(u.protocol)) return '<a href="'+esc(u.href)+'" rel="noreferrer">'+tr`Project workbench ↗`+"</a>"; } catch {}
   return "";
@@ -83,7 +95,12 @@ export async function answer(request,failed=tr`Could not load`){
   if(sent)ahead=(Date.now()-sent)/1000;
   // A server that restarts, or the way to it, may send half an answer or an empty page.
   const value=await response.json().catch(err=>{if(err.name==="AbortError")throw err;if(response.ok||response.status>=500)throw away();return {};});
-  if(!response.ok){const e=new Error(say(value.error)||failed);e.status=response.status;throw e;}
+  if(!response.ok){
+    const e=new Error(say(value.error)||failed);e.status=response.status;
+    if(typeof value.uncertain==="boolean")e.uncertain=value.uncertain;
+    if(typeof value.recorded==="boolean")e.recorded=value.recorded;
+    throw e;
+  }
   return value;
 }
 export async function api(path, method="GET", data, headers={}){

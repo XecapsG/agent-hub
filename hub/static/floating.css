@@ -69,7 +69,7 @@ header .tools #update:disabled {color:var(--soft);background:var(--fill-2);curso
 @media(max-width:1399px) {#update .up-long {display:none} #update .up-short {display:inline}}
 @media(max-width:730px) {header .tools #update {padding-inline:8px}}
 @media(min-width:731px) {#desktopRow .dt-phone {display:none}}
-@media(max-width:730px) {#desktopRow a {display:none}}
+@media(max-width:730px) {#desktopRow:not(.android) a {display:none}}
 #toFloating {flex:none;white-space:nowrap}
 #toFloating .i {width:17px;height:17px}
 .say-this {flex:none;font-size:var(--t-2);padding:4px 11px;min-height:30px;white-space:nowrap}
@@ -119,9 +119,9 @@ header .tools #update:disabled {color:var(--soft);background:var(--fill-2);curso
 #floating .bubble.agent+.bubble.agent {margin-top:0}
 #floating .bubble.agent+.bubble.agent>small,#floating .chat-turn:has(>.bubble.agent:last-child)+.chat-turn>.bubble.agent:first-child>small {display:none}
 #floating #latest {right:16px;top:8px}
-#floating .chat-away {max-width:calc(100% - 20px);margin:0 10px 6px;padding:5px 12px}
-#floating .chat-tip {display:flex;gap:8px;align-items:baseline;align-self:flex-start;max-width:calc(100% - 20px);margin:0 10px 6px;padding:5px 12px;border-radius:var(--r-2);background:var(--box);font-size:var(--t-2);line-height:1.5}
-#floating .chat-tip:not(:has(:not([hidden]):not(:empty))) {display:none}
+#floating .chat-away:not(:empty) {max-width:calc(100% - 20px);margin:0 10px 6px;padding:5px 12px}
+#floating .chat-tip {position:relative;display:flex;gap:8px;align-items:baseline;align-self:flex-start;max-width:calc(100% - 20px);margin:0 10px 6px;padding:5px 12px;border-radius:var(--r-2);background:var(--box);font-size:var(--t-2);line-height:1.5}
+#floating .chat-tip:not(:has(:not([hidden]):not(:empty))) {height:0;margin:0;padding:0;overflow:hidden;background:none;box-shadow:none;pointer-events:none}
 #floating .chat-tip small {margin:0;font-size:inherit;color:var(--soft)}
 #floating .chat-tip .voice-time {flex:none;white-space:nowrap;color:#ffbe8b}
 #floating .composer {display:block;flex:none;max-height:62%;overflow:auto;margin:0 10px 10px;padding:5px;border:0;border-radius:var(--r-pane);background:var(--drop);box-shadow:var(--rim)}

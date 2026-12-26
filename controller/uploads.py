@@ -6,6 +6,7 @@ unpacked, and a browser can never choose a path.
 """
 import hashlib
 import os
+from pathlib import Path
 import re
 import secrets
 import shutil
@@ -13,6 +14,7 @@ import time
 import unicodedata
 
 from hub import machine
+from hub.files import opened
 from hub.store import Problem, require
 from . import media
 
@@ -23,18 +25,23 @@ COUNT = 10
 UNSENT = 7*86400
 HEAD = "Attachments (saved on the server, read them there):\n"
 HEADS = (HEAD,)
+# Windows opens a device instead of a file of this name, whatever ending it has, and reads a colon as a hidden part of another file.
+DEVICE = re.compile(r"(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(COM|LPT)[0-9\u00b9\u00b2\u00b3]) *(\.|$)", re.IGNORECASE)
 
 
 def clean(name):
     """One plain path component that keeps the extension."""
     name = unicodedata.normalize("NFC", name)
-    name = machine.savable("".join(c if c.isprintable() and c not in '/\\' else "_" for c in name).strip().lstrip("."))
+    name = "".join(c if c.isprintable() and c not in '/\\:*?"<>|' else "_" for c in name).strip(" .")
     stem, dot, suffix = name.rpartition(".")
     if not dot or not re.fullmatch(r"\w{1,12}", suffix):
         stem, suffix = name, ""
     while len(stem.encode()) > 160:
         stem = stem[:-1]
-    return (stem.strip() or "file")+("."+suffix if suffix else "")
+    stem = stem.strip(" .") or "file"
+    if DEVICE.match(stem):
+        stem = "_"+stem
+    return stem+("."+suffix if suffix else "")
 
 
 def folder(store):
@@ -117,14 +124,15 @@ def of(db, message):
 def shown(store, row):
     """This file as the page lists it. It never sees where the file lies."""
     info = {"name": row["name"], "size": row["size"], "upload": True}
-    if "."+row["name"].rpartition(".")[2].lower() not in media.RASTER:
+    _, dot, ext = row["name"].rpartition(".")
+    if not dot or "."+ext.lower() not in media.RASTER:
         return info
     try:
-        with path(store, row).open("rb") as f:
+        with opened(folder(store), Path(row["id"])/row["name"]) as f:
             return media.measured({**info, "image": True}, f.read(media.HEAD))
     except FileNotFoundError:
         return {**info, "image": True, "gone": True}
-    except OSError:
+    except (OSError, ValueError):
         return {**info, "image": True}
 
 
@@ -132,7 +140,12 @@ def content(store, row):
     """A bounded copy for the owner's own preview. Markup is only ever shown as text."""
     if row["size"] > media.MAX_FILE:
         raise Problem(413, "The file is on the server. It is over 8 MB, so it does not open on this page.")
-    data = path(store, row).read_bytes()
+    with opened(folder(store), Path(row["id"])/row["name"], media.MAX_FILE) as f:
+        data = f.read(media.MAX_FILE+1)
+    if len(data) > media.MAX_FILE:
+        raise Problem(413, "The file is on the server. It is over 8 MB, so it does not open on this page.")
+    if hashlib.sha256(data).hexdigest() != row["sha256"]:
+        raise ValueError("upload changed")
     kind = media.mime(data)
     if not kind:
         kind = "application/octet-stream"

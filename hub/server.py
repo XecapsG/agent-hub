@@ -8,6 +8,7 @@ import socket
 import socketserver
 import sqlite3
 import stat
+import struct
 import sys
 import traceback
 from functools import lru_cache
@@ -64,21 +65,22 @@ NAMED = ("ultra.html", "app.webmanifest")
 
 def named(content, store):
     """The files that carry the name of this Hub, with the names from config/hub.json. `store` has what the owner
-    switched on, see hub/plugins.py. The pages for strangers go without: None."""
+    switched on, see hub/plugins.py. The pages for strangers go without: None. False: the settings alone count."""
     title = targets.BUILT_IN["host"].title
     whole = title if title == BRAND else BRAND+" "+title
-    if SETTINGS["page"] in ("en", "zh"):
-        # The language for a browser that has not chosen one, see boot.js.
-        content = content.replace(b' data-hub="%SLUG%"', b' data-hub="%SLUG%" data-language="'+SETTINGS["page"].encode()+b'"', 1)
-    if prompts := plugins.language(store, "prompts"):
-        # What is said or typed in Chinese can go out as an English prompt, see prompts.js.
-        content = content.replace(b' data-hub="%SLUG%"', b' data-hub="%SLUG%" data-prompts="'+prompts.encode()+b'"', 1)
-    if plugins.language(store, "shown"):
-        # A page in Chinese shows what the AIs wrote in Chinese too, see shown.js.
-        content = content.replace(b' data-hub="%SLUG%"', b' data-hub="%SLUG%" data-shown="zh"', 1)
-    if SETTINGS["as_is"]:
-        # Projects whose people keep their own language: nothing of them is translated, neither way.
-        content = content.replace(b' data-hub="%SLUG%"', b' data-hub="%SLUG%" data-as-is="'+" ".join(SETTINGS["as_is"]).encode()+b'"', 1)
+    if store is not None:
+        if SETTINGS["page"] in ("en", "zh"):
+            # The language for a browser that has not chosen one, see boot.js.
+            content = content.replace(b' data-hub="%SLUG%"', b' data-hub="%SLUG%" data-language="'+SETTINGS["page"].encode()+b'"', 1)
+        if prompts := plugins.language(store, "prompts"):
+            # What is said or typed in Chinese can go out as an English prompt, see prompts.js.
+            content = content.replace(b' data-hub="%SLUG%"', b' data-hub="%SLUG%" data-prompts="'+prompts.encode()+b'"', 1)
+        if plugins.language(store, "shown"):
+            # A page in Chinese shows what the AIs wrote in Chinese too, see shown.js.
+            content = content.replace(b' data-hub="%SLUG%"', b' data-hub="%SLUG%" data-shown="zh"', 1)
+        if SETTINGS["as_is"]:
+            # Projects whose people keep their own language: nothing of them is translated, neither way.
+            content = content.replace(b' data-hub="%SLUG%"', b' data-hub="%SLUG%" data-as-is="'+" ".join(SETTINGS["as_is"]).encode()+b'"', 1)
     return content.replace(b"%HUB%", whole.encode()).replace(b"%BRAND%", BRAND.encode()).replace(b"%SLUG%", SLUG.encode())
 
 
@@ -169,7 +171,7 @@ def api(store, cfg, actor, method, path, body):
         return alignment.route(store, cfg, method, path)
     if path.startswith("/api/overview"):
         from . import overview
-        return overview.route(store, cfg, method, path)
+        return overview.route(store, cfg, method, path, body.get("have"))
     if path == "/api/pet" and method == "GET":
         return client.status(store)
     if path == "/api/client" and method == "GET":
@@ -373,6 +375,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def who(self):
         """The login of whoever asks. Anybody but an owner is refused."""
+        if machine.SOCKETS and getattr(self.connection, "family", None) == socket.AF_UNIX:
+            try:
+                uid = struct.unpack("i2I", self.connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+            except OSError:
+                uid = -1
+            if uid not in (0, os.getuid()):
+                raise Problem(403, "No access")
         return authorize(self.headers, self.command, self.server.cfg["owners"])
 
     def parse_request(self):
@@ -493,11 +502,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.stream(file, mime)
                 return
             if self.command == "GET" and path in client.FILES:
-                name, mime = client.FILES[path]
                 try:
-                    self.stream((client.folder(self.server.store)/name).open("rb"), mime)
-                except FileNotFoundError:
+                    file, mime = client.download(self.server.store, path)
+                except OSError:
                     raise Problem(404, "The installer is not here yet.") from None
+                self.stream(file, mime)
                 return
             if self.command == "GET" and path == "/api/health/sessions":
                 query = parse_qsl(urlsplit(self.path).query, keep_blank_values=True, max_num_fields=5)
@@ -565,7 +574,7 @@ def serve(store, cfg, tcp=None, directory=None, unix_handler=Handler, local=None
         machine.hold(fd)
         if os.fstat(fd).st_uid != os.getuid():
             raise ValueError("The folder of the socket belongs to somebody else")
-        os.fchmod(fd, 0o711)
+        os.fchmod(fd, 0o700)
         path = directory/"hub.sock"
         if path.is_symlink():
             raise ValueError("The path of the socket is a symbolic link")
@@ -579,14 +588,13 @@ def serve(store, cfg, tcp=None, directory=None, unix_handler=Handler, local=None
                     path.unlink()
                 else:
                     raise ValueError("The socket is in use")
-        # Bind privately before relaxing the socket permissions.
+        # Only the owner and root use this socket.
         mask = os.umask(0o177)
         try:
             server = UnixServer(str(path), unix_handler)
         finally:
             os.umask(mask)
         try:
-            path.chmod(0o660)
             run(server)
         finally:
             server.server_close()

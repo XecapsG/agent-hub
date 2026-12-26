@@ -38,11 +38,18 @@ def connect(*, experimental=False):
             yield client
 
 
+class Refused(OSError):
+    """Codex answered with an error: what was asked did not happen."""
+
+
 class Client:
+    patience = None  # Seconds one call may take, if the usual few are not enough.
+
     def __init__(self, sock, reader):
         self.sock = sock
         self.reader = reader
         self.serial = 0
+        self.deadline = None
         self.capture = False
         self.pending = deque(maxlen=1024)
 
@@ -69,6 +76,14 @@ class Client:
     def send(self, obj):
         self.frame(1, json.dumps(obj, ensure_ascii=False).encode())
 
+    def limit_wait(self):
+        """One call has one deadline, including pongs and partial frames."""
+        if self.deadline is not None:
+            left = self.deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError
+            self.sock.settimeout(left)
+
     def frame(self, opcode, data):
         n = len(data)
         if n < 126:
@@ -81,11 +96,13 @@ class Client:
         masked = bytearray(data)
         for i, key in enumerate(mask):
             masked[i::4] = data[i::4].translate(bytes(n ^ key for n in range(256)))
+        self.limit_wait()
         self.sock.sendall(bytes([128 | opcode]) + size + mask + masked)
 
     def read(self, length):
         data = bytearray()
         while len(data) < length:
+            self.limit_wait()
             chunk = self.reader.read(length - len(data))
             if not chunk:
                 raise OSError("disconnected")
@@ -95,11 +112,16 @@ class Client:
     def next_event(self, timeout):
         if self.pending:
             return self.pending.popleft()
-        if select.select([self.sock], [], [], timeout)[0]:
-            return self.receive()
-        return None
+        deadline = time.monotonic() + timeout
+        while True:
+            if not select.select([self.sock], [], [], max(0, deadline - time.monotonic()))[0]:
+                return None
+            if (event := self.receive(wait=False)) is not None:
+                return event
+            if time.monotonic() >= deadline:
+                return None
 
-    def receive(self):
+    def receive(self, wait=True):
         data = bytearray()
         first = True
         while True:
@@ -113,6 +135,8 @@ class Client:
                 payload = self.read(size)
                 if opcode == 9:
                     self.frame(10, payload)
+                if first and not wait:
+                    return None
                 continue
             if opcode != (1 if first else 0):
                 raise OSError("expected text")
@@ -130,14 +154,20 @@ class Client:
 
     def call(self, method, params):
         self.serial += 1
-        self.send({"method": method, "id": self.serial, "params": params})
-        deadline = time.monotonic() + 8
-        while time.monotonic() < deadline:
-            msg = self.receive()
-            if msg.get("id") == self.serial and "method" not in msg:
-                if "error" in msg or not isinstance(msg.get("result"), dict):
-                    raise OSError("request rejected")
-                return msg["result"]
-            if self.capture and "method" in msg:
-                self.pending.append(msg)
-        raise TimeoutError
+        previous = self.sock.gettimeout()
+        self.deadline = time.monotonic() + (self.patience or 8)
+        try:
+            self.send({"method": method, "id": self.serial, "params": params})
+            while True:
+                msg = self.receive()
+                if msg.get("id") == self.serial and "method" not in msg:
+                    if isinstance(msg.get("error"), dict) and "result" not in msg:
+                        raise Refused("request rejected")
+                    if "error" in msg or not isinstance(msg.get("result"), dict):
+                        raise ValueError("invalid response")
+                    return msg["result"]
+                if self.capture and "method" in msg:
+                    self.pending.append(msg)
+        finally:
+            self.deadline = None
+            self.sock.settimeout(previous)
