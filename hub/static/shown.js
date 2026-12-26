@@ -172,7 +172,7 @@ async function fetched(about,kind,take){
   });
   trimTexts();
   const some=new Set(take);
-  paint(placed().filter(el=>some.has(placeOf(el)?.one)));
+  paint(placed().filter(el=>some.has(placeOf(el)?.one)),true);
   if(take.some(one=>one.wanted&&one.chinese))document.dispatchEvent(new Event("translated"));
 }
 
@@ -181,8 +181,11 @@ async function fetched(about,kind,take){
 // Whoever reads keeps the line they are reading, also inside of a long answer that is written anew. At the end of a chat it is the end.
 const LINES="p,li,tr,h2,h3,h4,pre,dd,article,button";
 function still(box,change){
+  // At the top, follow the end only if the whole chat fits.
+  if(box?.clientHeight&&box.matches(".dialogue")&&box.scrollHeight-box.scrollTop-box.clientHeight<(box.scrollTop?80:1)){
+    change();box.scrollTop=box.scrollHeight;return;
+  }
   if(!box?.scrollTop)return change();
-  if(box.matches(".dialogue")&&box.scrollHeight-box.scrollTop-box.clientHeight<80){change();box.scrollTop=box.scrollHeight;return;}
   const {top,bottom}=box.getBoundingClientRect(),all=[...box.querySelectorAll(LINES)].filter(n=>!n.querySelector(LINES)).map(n=>[n,n.getBoundingClientRect()]);
   // The first one that begins in sight, or a long one that fills the sight.
   const [line,was]=all.find(([,r])=>r.top>=top&&r.top<bottom)||all.find(([,r])=>r.bottom>top+1)||[];
@@ -195,26 +198,26 @@ function still(box,change){
   const is=now.getBoundingClientRect(),gone=Math.max(0,top-was.top);
   box.scrollTop+=is.top-was.top-gone*(1-is.height/(was.height||1));
 }
-function paint(all){
-  const boxes=new Map();
-  for(const el of all){
+function paint(all,received=false){
+  // Revealing the original-text button can move the next answer too.
+  const changed=new Set(all.map(el=>placeOf(el)?.item).filter(Boolean));
+  const buttons=changed.size?[...document.querySelectorAll("[data-turn]")].filter(b=>changed.has(b.dataset.turn)):[];
+  const dom=buttons.length?placed():[],boxes=new Map();
+  for(const el of all.concat(buttons)){
     const box=el.closest(".dialogue,.workspace,#flow");
     if(!boxes.has(box))boxes.set(box,[]);
     boxes.get(box).push(el);
   }
   for(const [box,some] of boxes)still(box,()=>{
     for(const el of some){
+      if(el.dataset.turn){label(el,ofItem(el.dataset.turn,dom));continue;}
       const p=placeOf(el);
-      if(!p)continue;
+      // A failed request still updates the button. Keep the original and any selection.
+      if(!p||received&&!there(p))continue;
       if(p.draw)p.draw(there(p)?p.one.chinese:p.text);else el.textContent=words(p);
       if(there(p))near?.unobserve(el);
     }
   });
-  const changed=new Set(all.map(el=>placeOf(el)?.item).filter(Boolean));
-  if(changed.size){
-    const dom=placed();
-    for(const button of document.querySelectorAll("[data-turn]"))if(changed.has(button.dataset.turn))label(button,ofItem(button.dataset.turn,dom));
-  }
 }
 // A long chat asks only for what is near the part in sight. What arrived while the chat was away is drawn when it comes back.
 const near=chineseView?new IntersectionObserver(rows=>{
