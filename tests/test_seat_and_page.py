@@ -64,7 +64,13 @@ class SeatIndexTests(unittest.TestCase):
         with real_db() as db:
             for sql in msg_queries:
                 plan = [r["detail"] for r in db.execute("EXPLAIN QUERY PLAN "+sql).fetchall()]
-                self.assertTrue(any(f"INDEX {name}" in line for name in ("seat_history", "seat_by_time", "seat_waiting") for line in plan), (sql, plan))
+                if "m.role='agent' AND m.final=1" in sql:
+                    self.assertTrue(any("INDEX seat_final (seat=?" in line for line in plan), (sql, plan))
+                elif "m.after_id" in sql:
+                    self.assertTrue(any("INDEX seat_receipt (seat=? AND delivered>?" in line for line in plan), (sql, plan))
+                    self.assertTrue(any("INDEX seat_turn (seat=? AND" in line for line in plan), (sql, plan))
+                else:
+                    self.assertTrue(any(f"INDEX {name}" in line for name in ("seat_history", "seat_by_time", "seat_waiting") for line in plan), (sql, plan))
                 self.assertFalse(any(line.startswith("SCAN ") for line in plan), (sql, plan))
                 if "role='agent' AND at>" in sql:
                     self.assertTrue(any("seat_by_time" in line for line in plan), (sql, plan))

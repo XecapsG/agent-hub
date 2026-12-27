@@ -242,6 +242,22 @@ class Model(unittest.TestCase):
         self.assertTrue(d.log.cancel(d.log.add("owner", "Later")))
         self.assertEqual(d.log.state()["activeTurn"], f"m{number}")
 
+    def test_old_desk_receipt_across_an_answer(self):
+        log = seat.Log(self.store)
+        with patch.object(time, "time", return_value=1000):
+            note = log.add("owner", "During")
+            order = log.add("owner", "Next")
+            log.add("agent", "Previous answer")
+        # Old desks mark delivery without an answer id. A note read during the turn ends with it.
+        self.db.execute("UPDATE seat_messages SET delivered=1001,steered=(id=?) WHERE role='owner'", (note,))
+        with patch.object(time, "time", return_value=1002):
+            self.assertEqual(log.state()["activeTurn"], f"m{order}")
+            self.assertTrue(log.unanswered())
+            self.assertEqual(desk.handover.unanswered(log, 1002), "> Next")
+            self.restart()
+            self.assertFalse(log.unanswered())
+            self.assertIsNone(log.state()["activeTurn"])
+
     def test_restart_after_crossed_answer(self):
         self.restart()
         d = self.d
@@ -381,6 +397,67 @@ class Model(unittest.TestCase):
         d.report()
         d.report()
         self.assertEqual(d.log.state()["state"], "idle")
+
+    def test_restart_keeps_the_next_unconfirmed_message_stoppable(self):
+        self.restart()
+        log = self.d.log
+        log.arrived(log.add("owner", "First"))
+        next_id = log.add("owner", "Next")
+        log.claim()
+        self.restart()
+        self.assertEqual(self.d.log.state()["activeTurn"], f"m{next_id}")
+
+    def test_a_forgotten_message_does_not_hide_a_fresh_one(self):
+        log = seat.Log(self.store)
+        log.arrived(log.add("owner", "Never answered"))
+        self.db.execute("UPDATE seat_messages SET at=at-?", (seat.WAIT+60,))
+        self.assertEqual(log.state()["state"], "idle")
+        fresh = log.add("owner", "Next")
+        self.assertEqual((log.state()["state"], log.state()["activeTurn"]), ("active", f"m{fresh}"))
+
+    def test_restart_between_replay_and_receipt(self):
+        log = seat.Log(self.store)
+        number = log.add("owner", "Already answered")
+        log.claim()
+        hook.add(self.db, "host", "agent", desk.ANSWERED, time.time(), True, f"answered/{number}", "hub")
+        again = seat.Log(self.store)
+        self.assertFalse(again.open() or again.unanswered() or again.handed() or again.cancel(number) or again.claim())
+        self.assertIsNone(again.state()["activeTurn"])
+
+    def test_orders_across_an_answer(self):
+        # The same prompt can be sent before the last answer and taken on either side of it.
+        for delta in (0, .016, -1):
+            for order in ("sha", "shax", "sxha", "shxa", "sxhaf", "shas", "shasu", "shasc", "shap", "shastf"):
+                with self.subTest(delta=delta, order=order), patch.object(time, "time", lambda: now):
+                    self.db.execute("DELETE FROM seat_messages")
+                    log = seat.Log(self.store)
+                    now = 1000
+                    for up, event in enumerate(order, 1):
+                        if event == "s":
+                            latest = log.add("owner", "Work")
+                        elif event == "h":
+                            first = log.claim()["id"]
+                        elif event == "a":
+                            log.arrived(first)
+                        elif event == "u":
+                            log.add("owner", "Daily")
+                            self.db.execute("UPDATE seat_messages SET author='hub' WHERE text='Daily'")
+                        elif event == "c":
+                            self.assertTrue(log.cancel(latest))
+                        elif event == "t":
+                            log.submitted(log.claim()["id"], now, True, up)
+                        elif event == "p":
+                            hook.add(self.db, "host", "agent", desk.STOPPED, now, True, author="hub")
+                        else:
+                            log.add("agent", "Done")
+                            hook.arrived(self.db, "host", True, now, up)
+                        now += delta
+                    cut = order[-1] not in "xfp"
+                    self.assertEqual(log.state()["activeTurn"], f"m{first}" if cut else None)
+                    self.assertEqual(desk.handover.unanswered(log, max(1000, now)), "> Work" if cut else "")
+                    self.restart()
+                    self.restart()
+                    self.assertEqual(sum(row["text"].endswith(desk.RESTARTED) for row in log.rows("1", (), "ASC", 10)), int(cut))
 
     def test_orders(self):
         paths = [""]

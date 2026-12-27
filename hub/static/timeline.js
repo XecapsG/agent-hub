@@ -33,9 +33,8 @@ if(typeof window!=="undefined")for(const kind of ["focus","online"])window.addEv
 // What the Hub itself wrote, and its frame around a decision or a new project, in the language of the page. What people and AIs wrote stays.
 const told=({role,by,text})=>english?text:by==="hub"?say(text):
   role==="owner"&&/^\[(DECISION|QUESTION BACK|NEW PROJECT)\]/.test(text)?text.split("\n").map(say).join("\n"):text;
-// `about` is the chat. `translated`: a page in Chinese shows its answers in Chinese by itself, otherwise only with the button of one answer.
-export function timeline(log, older, open, speaker, thumbs, about="", translated=true){
-  const turns = new Map(), work = pieces(log,about,translated);
+export function timeline(log, older, open, speaker, thumbs, about=""){
+  const turns = new Map(), work = pieces(log,about);
   // Where another session took the chat over. It has read the brief, not what stands above.
   const line=document.createElement("p"),welcome=log.querySelector(".welcome");
   let since=null, day=today(), busy=false;
@@ -146,7 +145,7 @@ export function timeline(log, older, open, speaker, thumbs, about="", translated
         row.other?.remove();
         row.other=null;
         if(role==="agent" && message.by!=="hub"){
-          whenShown(row.body,message.text,about,write,{item,base:translated});
+          whenShown(row.body,message.text,about,write,{item});
           row.body.insertAdjacentHTML("afterend",other(item));
           row.other=row.el.querySelector(".other");
         }else write(role==="owner"?ownFirst(message.text,message.said):message.text);

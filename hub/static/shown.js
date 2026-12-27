@@ -17,7 +17,7 @@ export const asIs=about=>alone.has(about)||alone.has(targets.find(t=>t.id===abou
 const MOST=40,SIZE=60000,ROOM=8000,PAUSE=50,TOGETHER=3,TRIES=2,LATER=15000;
 const MAX_TEXTS=2000,MAX_SEARCH=1000,MAX_PLACES=1500,MAX_ITEMS=500,MAX_CHARS=4000000;
 const texts=new Map();   // Every text once: {about,kind,text,chinese,asked,fails,size}.
-const places=new Map(),known=new Map();  // Where toRead() stands: id -> {key,one,text,item,cut,base,size}. Its id is the data-sn of the element.
+const places=new Map(),known=new Map();  // Where toRead() stands: id -> {key,one,text,item,size}. Its id is the data-sn of the element.
 const items=new Map(),turned=new Set(),bound=new WeakMap(),railSearch={};
 let queue=[],timer=0,running=0,placeId=0,placeTimer=0,textChars=0,placeChars=0;
 
@@ -31,7 +31,6 @@ function foreign(text){
 }
 // Keep leading code indentation until the server has taken the code out.
 const clean=text=>/^(?:\s*\n)?(?: {4}| {0,3}\t)/.test(text)?String(text).trimEnd():String(text).trim();
-const short=(text,cut)=>cut&&text.length>cut?text.slice(0,cut)+"…":text;
 
 function trimTexts(keep){
   if(texts.size<=MAX_TEXTS&&textChars<=MAX_CHARS)return;
@@ -84,10 +83,10 @@ function trimPlaces(){
   }
 }
 // The number of a place, or nothing where the text stays as it is.
-function place(text,about,{kind="text",item="",cut=0,base=true}){
+function place(text,about,{kind="text",item=""}){
   const one=entry(text,about,kind);
   if(!one)return undefined;
-  const raw=String(text),saved=raw===one.text?one.text:raw,key=[about,kind,item,cut,base,saved].join("\n");
+  const raw=String(text),saved=raw===one.text?one.text:raw,key=[about,kind,item,saved].join("\n");
   const existing=known.get(key);
   if(existing){
     // The text cache can evict a translation while its place is still on screen.
@@ -102,7 +101,7 @@ function place(text,about,{kind="text",item="",cut=0,base=true}){
     return existing;
   }
   const id=String(++placeId);
-  const p={key,one,text:saved,item,cut,base,size:key.length};
+  const p={key,one,text:saved,item,size:key.length};
   places.set(id,p);known.set(key,id);
   placeChars+=p.size;
   if(item)rememberItem(item,id);
@@ -119,9 +118,8 @@ function ofItem(item,dom){
   }
   return [...found];
 }
-// `base`: whether this place shows Chinese by itself. The button turns it round.
-const wants=p=>p.base!==turned.has(p.item),there=p=>wants(p)&&p.one.chinese!==undefined;
-const words=p=>short(there(p)?p.one.chinese:p.one.kind==="gist"?"":p.text,p.cut);
+const wants=p=>!turned.has(p.item),there=p=>wants(p)&&p.one.chinese!==undefined;
+const words=p=>there(p)?p.one.chinese:p.one.kind==="gist"?"":p.text;
 
 // ---- asking
 
@@ -227,11 +225,11 @@ const near=chineseView?new IntersectionObserver(rows=>{
 },{rootMargin:"900px 0px",scrollMargin:"900px 0px"}):null;
 
 // `now` is for what has no place of its own on the screen, such as a line of a menu.
-export function whenShown(el,text,about,draw,{now=false,kind="text",item="",cut=0,base=true}={}){
+export function whenShown(el,text,about,draw,{now=false,kind="text",item=""}={}){
   const one=entry(text,about,kind);
   near?.unobserve(el);
   if(!one){delete el.dataset.sn;bound.delete(el);return draw(text);}
-  const raw=String(text),p={one,text:raw===one.text?one.text:raw,item,cut,base,draw};
+  const raw=String(text),p={one,text:raw===one.text?one.text:raw,item,draw};
   bound.set(el,p);
   el.dataset.sn="el";
   if(item)rememberItem(item,new WeakRef(el));
@@ -239,10 +237,10 @@ export function whenShown(el,text,about,draw,{now=false,kind="text",item="",cut=
   if(there(p))return;
   if(now)ask(p.one);else near.observe(el);
 }
-// how: {item, cut: only so many characters, kind: "gist" for a short summary, which is empty until it is there}
+// how: {item, kind: "gist" for a short summary, which is empty until it is there}
 export function toRead(text,about,how={}){
   const n=place(text,about,how),p=places.get(n);
-  if(!p)return how.kind==="gist"?"":esc(short(String(text??""),how.cut));
+  if(!p)return how.kind==="gist"?"":esc(String(text??""));
   if(wants(p))ask(p.one);
   return `<span data-sn="${n}">${esc(words(p))}</span>`;
 }
@@ -282,7 +280,7 @@ export function alsoCalled(text,about,query,search=railSearch){
 
 function label(button,mine){
   const on=mine.some(there);
-  button.hidden=!mine.some(p=>!p.base||p.one.chinese!==undefined&&p.one.chinese!==p.text);
+  button.hidden=!mine.some(p=>p.one.chinese!==undefined&&p.one.chinese!==p.text);
   button.textContent=on?tr`Original`:mine.some(p=>wants(p)&&p.one.asked)?tr`Translating…`:tr`Chinese`;
 }
 export function other(item){
@@ -300,8 +298,6 @@ if(chineseView)document.addEventListener("click",e=>{
   if(!button)return;
   const item=button.dataset.turn,mine=ofItem(item);
   if(!mine.length)return;
-  // A second try for what could not be translated before.
-  if(!mine.some(there)&&turned.has(item)&&mine.some(p=>!p.base)&&!mine.some(p=>p.one.asked))turned.delete(item);
   if(turned.has(item))turned.delete(item);
   else{
     turned.add(item);

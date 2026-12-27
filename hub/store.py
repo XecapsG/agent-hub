@@ -286,13 +286,17 @@ class Store:
             # owner's words before the page put them into English. Only the owner sees them, and `hub todo read`. `author`: who wrote it, claude, codex or hub.
             # An owner row of the hub is a note of its program to the controller. Empty in older rows, which are all from Claude.
             add_columns("seat_messages", seat="TEXT NOT NULL DEFAULT 'host'", ref="TEXT", handed="REAL",
-                        handed_up="REAL", steered="INTEGER", author="TEXT", said="TEXT", stopped="REAL")
+                        handed_up="REAL", steered="INTEGER", author="TEXT", said="TEXT", stopped="REAL", after_id="INTEGER")
             add_columns("reports", links="TEXT NOT NULL DEFAULT '[]'")
             add_columns("asks", runs="TEXT NOT NULL DEFAULT '[]'", said="TEXT NOT NULL DEFAULT ''")
             add_columns("ask_notes", said="TEXT NOT NULL DEFAULT ''")
             # Every seat asks for its next message once a second.
             db.execute("CREATE INDEX IF NOT EXISTS seat_waiting ON seat_messages(seat,id) WHERE role='owner' AND delivered IS NULL")
             db.execute("CREATE INDEX IF NOT EXISTS seat_owner ON seat_messages(seat,id) WHERE role='owner' AND author IS NULL")
+            db.execute("CREATE INDEX IF NOT EXISTS seat_final ON seat_messages(seat,id) WHERE role='agent' AND final=1")
+            db.execute("CREATE INDEX IF NOT EXISTS seat_turn ON seat_messages(seat,max(id,ifnull(after_id,0))) "
+                       "WHERE role='owner' AND delivered IS NOT NULL AND stopped IS NULL")
+            db.execute("CREATE INDEX IF NOT EXISTS seat_receipt ON seat_messages(seat,delivered) WHERE role='owner' AND after_id IS NULL AND delivered IS NOT NULL")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS seat_refs ON seat_messages(seat,ref) WHERE ref IS NOT NULL")
             db.execute("CREATE INDEX IF NOT EXISTS seat_history ON seat_messages(seat,id,role,final,at,stopped)")
             db.execute("CREATE INDEX IF NOT EXISTS seat_steered ON seat_messages(seat,delivered) WHERE role='owner' AND steered=1")

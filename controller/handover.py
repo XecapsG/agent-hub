@@ -56,19 +56,7 @@ def messages(log, where, args, limit, width):
 
 def unanswered(log, before, brief=None):
     """Owner messages the former controller had taken but not finished when it was stopped."""
-    from .desk import STOPPED
-    # Only a confirmed owner Stop closes work without an answer. Other Hub notes, failures and the brief do not.
-    last = log.rows("m.role='agent' AND m.final=1 AND m.at<? AND ((m.author='hub' AND m.text=?) OR "
-                    "(coalesce(m.author,'')!='hub' AND coalesce(m.ref,'') NOT LIKE 'shift/%' AND instr(m.text,?)=0))",
-                    (before, STOPPED, hook.BROKEN), "DESC", 2)
-    # Older briefs lack a shift reference. Only the last such row can be the brief.
-    if brief and last and last[0]["author"] == "codex" and last[0]["text"] == brief:
-        last = last[1:]
-    # What was written during an answer and handed over only after it belongs to the next turn. That answer is not about it.
-    # Typed into a running turn it counts as arrived at the end of that turn, so there the time says nothing.
-    rows = log.rows("m.role='owner' AND coalesce(m.author,'')!='hub' AND (m.id>? OR m.delivered>? AND NOT coalesce(m.steered,0)) AND m.delivered IS NOT NULL AND m.at<? "
-                    "AND NOT EXISTS (SELECT 1 FROM seat_messages a WHERE a.seat=m.seat AND a.ref='answered/'||m.id AND a.at<?)",
-                    (last[0]["id"], last[0]["at"], before, before) if last else (0, 0, before, before), "ASC", 51)
+    rows = seat.turn(log, before, brief)
     # Keep the same text budget across many short orders in one turn.
     texts = [words(row) for row in rows[:50]]
     width = WORDS if sum(min(len(t), WORDS) for t in texts) <= 5*WORDS else 5*WORDS//len(texts)

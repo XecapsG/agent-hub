@@ -1,4 +1,5 @@
 """Long runs with a private test database."""
+from contextlib import closing
 import io
 import sqlite3
 from pathlib import Path
@@ -151,6 +152,15 @@ class Night(unittest.TestCase):
         with self.assertRaises(sqlite3.DatabaseError):
             self.store.backup(keep=1)
         self.assertEqual(list(kept.parent.iterdir()), [kept])
+
+    def test_existing_copy_must_have_no_device_tables(self):
+        today = self.store.backup()
+        for table in ("devices", "device_code", "device_home"):
+            with self.subTest(table=table), closing(sqlite3.connect(today)) as db:
+                db.execute(f"CREATE TABLE {table}(id INTEGER)")
+                with self.assertRaises(sqlite3.DatabaseError):
+                    self.store.backup()
+                db.execute(f"DROP TABLE {table}")
 
     def test_backup_rejects_orphan_picture(self):
         with self.store.db() as db:

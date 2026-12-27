@@ -632,6 +632,13 @@ if(process.argv[3]==="edit"){
   box.value="new";box.oninput?.();tongues[1].onclick();
   if(warning.textContent)throw Error("old warning on a new code");
 }
+if(process.argv[3]==="other-tab"){
+  box.value="TEST-LINK-0001";
+  const pending=form.onsubmit({preventDefault(){}});
+  answer.json=async()=>({known:true});
+  reply({status:403,json:async()=>({error:"expired"})});
+  await pending;
+}
 if(process.argv[3]==="late"){
   box.value="first";
   const pending=form.onsubmit({preventDefault(){}});
@@ -673,6 +680,10 @@ class PageTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_edit_clears_the_old_code_warning(self):
         self.assertEqual(self.opened("", "edit")["code"], "new")
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_another_tab_used_the_code_while_signing_in(self):
+        self.assertEqual(self.opened("#chat/first", "other-tab")["went"], ["/ultra#chat/first"])
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_late_reply_keeps_the_new_link(self):

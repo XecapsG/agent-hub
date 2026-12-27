@@ -272,13 +272,10 @@ class Desk:
                 self.returned()
 
     def introduce(self):
-        if not self.first:
-            return False
         ident = str(uuid.uuid5(uuid.UUID(self.sid), "first"))
         self.write(self.first, (), ident)
         self.waiting[ident], self.sent, self.preamble = FIRST, time.monotonic(), FIRST
         self.intro, self.first = self.first, ""
-        return True
 
     def return_note(self, row):
         note = handover.returning(self.store, self.target, row)
@@ -298,7 +295,7 @@ class Desk:
         return True
 
     def interrupted(self):
-        if self.log.unanswered() and not self.log.open():
+        if self.log.unanswered():
             self.tell(RESTARTED, author="hub")
 
     def brief(self):

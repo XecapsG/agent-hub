@@ -262,7 +262,7 @@ class HeavyTests(unittest.TestCase):
     def test_the_page_can_tell_whose_jobs_run_and_wait(self):
         from hub.resources import queue
         env, folder = {**self.env, "HEAVY_SLOTS": "1", "HEAVY_MOST": "1"}, Path(self.env["HEAVY_DIR"])
-        proc, begin = self.proc(folder), time.time()
+        proc, begin = self.proc(folder), time.time_ns() / 1e9
         first = subprocess.Popen([TOOL, "sleep", "60"], env=env)
         self.addCleanup(first.wait)
         self.addCleanup(first.kill)
@@ -274,7 +274,9 @@ class HeavyTests(unittest.TestCase):
             time.sleep(.02)
         # The job took over the process of the tool, so its number is the one the caller knows.
         self.assertEqual([[pid for pid, _ in line[k]] for k in ("running", "waiting")], [[first.pid], [second.pid]])
-        self.assertTrue(all(begin-1 <= at <= time.time() for k in line for _, at in line[k]))
+        # The shell and filesystem can stamp a job between two ticks of time.time().
+        end = time.time_ns() / 1e9
+        self.assertTrue(all(begin-1 <= at <= end for k in line for _, at in line[k]))
         first.kill()
         self.assertEqual(second.wait(20), 0)
         second.stderr.close()
