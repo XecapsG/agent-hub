@@ -58,7 +58,8 @@ def fingerprint(path, started=None):
             return None
         value = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
         # A replacement between import and this reading cannot prove a match.
-        return None if started and path.stat().st_ctime > started else value
+        info = path.stat()  # On Windows the first of the two is the time of creation.
+        return None if started and max(info.st_ctime, info.st_mtime) > started else value
     except OSError:
         return None
 
@@ -67,7 +68,7 @@ def loaded(started, files):
     for module in sys.modules.copy().values():
         path = getattr(module, "__file__", None)
         if isinstance(path, (str, Path)) and Path(path).is_relative_to(ROOT):
-            name = str(Path(path).relative_to(ROOT))
+            name = Path(path).relative_to(ROOT).as_posix()
             if source(name) and name not in files:
                 files[name] = fingerprint(Path(path), started)
     return {"pid": os.getpid(), "files": files}

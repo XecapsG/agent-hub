@@ -3,6 +3,7 @@ import contextlib
 from datetime import datetime, timezone
 import io
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -146,7 +147,7 @@ class UseBy(unittest.TestCase):
         console.log(JSON.stringify([post,wishText(g,99),wishText(g,100)]));
         """
         out = subprocess.check_output([shutil.which("node"), "--input-type=module"], input=script,
-                                      text=True, env={"TZ":"Asia/Tokyo"})
+                                      text=True, env={**os.environ, "TZ": "Asia/Tokyo"})
         post, fresh, old = json.loads(out)
         self.assertEqual(post, dict(useBy="codex", deadline=int(datetime(2027,1,15,7,tzinfo=timezone.utc).timestamp()),
                                     reserve=12, reset=self.reset, seen=None))
