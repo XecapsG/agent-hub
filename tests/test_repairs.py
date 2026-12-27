@@ -267,6 +267,7 @@ class RepairTests(unittest.TestCase):
                 "status": status, "statusUpdatedAt": int(updated*1000), "procStart": str(pid)}))
         targets = {"host": SimpleNamespace(id="host", kind="controller", parent=None, title="Host", folder=project)}
         with (patch.object(health.machine, "WINDOWS", False),  # Simulate the Linux session list.
+              patch.object(health.machine, "up", return_value=1e9),  # Windows has no clock of Linux.
               patch.object(health, "alive", return_value=True),
               patch.object(health, "born", return_value=None),
               patch.object(health, "TARGETS", targets),

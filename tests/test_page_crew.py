@@ -44,10 +44,13 @@ const sample=at=>server({hardware:{monitor:{latest:{at},history:[]},boots:[],mem
 const disk=storage({storage:{disks:[{path:"/",pct:null}],devices:[]},projects:[]});
 const parts=[{name:"slower",bytes:30,daily:2,at:now,folders:[]},{name:"faster",bytes:20,daily:4,at:now,folders:[{name:"<unsafe>",bytes:9}]}];
 const split=storage({storage:{disks:[{path:"/",pct:60,total:100,free:40,used:60,parts,days:5,daily:8,at:now}],devices:[]},projects:[]});
+parts[0].day=9;
+parts[0].changes=[{name:"out/<run>",bytes:10,day:9,week:-4}];
+const growth=storage({storage:{disks:[{path:"/",total:100,used:60,parts,at:now}],devices:[]},projects:[]});
 const project={name:"map",title:"Map",at:now,git:{},proc_ok:false,panes_ok:false,processes:[],panes:[],units:[],claude:{},codex:{threads:[]}};
 const detail=projects({projects:[project],unmatched:[]},"map").html;
 const use=gpus=>projects({hardware:{gpus},projects:[],unmatched:[],resources:{at:now,threads:2,projects:{map:{cpu:0,gpu:0,rss:10,count:1,top:[]}}}}).html;
-console.log(JSON.stringify({bare:use([]),card:use([{}]),old:sample(now-61),fresh:sample(now-59),ahead:isOld(sampled(now+31)),disk,detail,split,almost,unknown}));
+console.log(JSON.stringify({bare:use([]),card:use([{}]),old:sample(now-61),fresh:sample(now-59),ahead:isOld(sampled(now+31)),disk,detail,split,growth,almost,unknown}));
 """)
         self.assertNotIn("GPU", got["bare"])
         self.assertIn("GPU", got["card"])
@@ -61,6 +64,9 @@ console.log(JSON.stringify({bare:use([]),card:use([{}]),old:sample(now-61),fresh
         self.assertIn("<rect", got["split"])
         self.assertLess(got["split"].index("faster"), got["split"].index("slower"))
         self.assertIn("&lt;unsafe&gt;", got["split"])
+        for word in ("Since yesterday", "In seven days", "Missing day", "out/&lt;run&gt;", "+9 B", "−4 B"):
+            self.assertIn(word, got["growth"])
+        self.assertLess(got["growth"].index("slower"), got["growth"].index("faster"))
         self.assertGreaterEqual(got["detail"].count("Cannot be read right now"), 3)
 
     def test_incomplete_or_unknown_work_never_claims_nobody_is_working(self):
@@ -231,7 +237,7 @@ globalThis.document={
 const payload={at:NOW,working:1,agents:3,spaces:[{space:"pixel",counts:{working:1}}],helpers:{
   past:{running:0,total:1,rows:[{title:"Earlier",since:NOW-84000,ended:NOW-82800,tasks:[]}]},
   paint:{running:2,total:2,rows:[
-    {title:"Helper one",since:NOW-30,sign:NOW-5,ended:null,tasks:[{id:"P6",title:"Hero"}]},
+    {model:"Sonnet 5.6",effort:"high",title:"Helper one",since:NOW-30,sign:NOW-5,ended:null,tasks:[{id:"P6",title:"Hero"}]},
     {title:"Helper two",since:NOW-30,sign:NOW-5,ended:null,tasks:[{id:"P6",title:"Hero"},{id:"P7",title:"Map"}]}
   ]},
   pixel:{running:1,total:1,rows:[
@@ -260,6 +266,9 @@ process.stdout.write(JSON.stringify({agent,controller,lost,late,boundary,old,pas
 """,
         )
         self.assertEqual((out["lost"], out["late"], out["old"]), ([0, True, 3], [0, True, 3], [1, False, "–"]))
+        self.assertIn("Sonnet 5.6", re.sub("<[^>]*>", "", out["agent"]))
+        self.assertNotIn("model not reported", re.sub("<[^>]*>", "", out["agent"]))
+        self.assertIn("model not reported", out["agent"])
         self.assertIn("last 24 hours", out["past"])
         self.assertEqual(out["boundary"], [1, False, "–"])
         self.assertEqual(re.findall(r'data-go="([^"]+)"', out["agent"]), ["task/pixel/P6", "tasks/pixel"])

@@ -179,6 +179,10 @@ def api(store, cfg, actor, method, path, body):
         if method == "GET":
             return usage.report(store, quarters=not body.get("short"))
         if method == "POST":
+            if "useBy" in body:
+                return usage.use_by(store, body)
+            if "share" in body:
+                return usage.set_share(store, body)
             return usage.limit_by_hand(store,body) if "account" in body else usage.manual(store,body)
     if path == "/api/engine":
         require(method == "POST" and set(body) - {"seen"} == {"space", "model", "effort"} and
@@ -238,8 +242,12 @@ def api(store, cfg, actor, method, path, body):
         from .load import view
         return view(store)
     if method == "GET" and path == "/api/git":
-        from .repos import view
-        return view(store)
+        from .git_lines import listing
+        return listing(store, cfg)
+    change = re.fullmatch(r"/api/git/([0-9a-f]{24})(?:/([0-9a-f]{24}))?", path)
+    if method == "GET" and change:
+        from .git_lines import detail
+        return detail(store, cfg, *change.groups())
     if method == "GET" and path == "/api/mcp":
         from .mcp import view
         return view(store, cfg)

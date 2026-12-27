@@ -23,7 +23,9 @@ async function layout(p,selector){
   },selector,{timeout:3000});
  }catch(e){throw Error('Layout of '+selector+': '+e.message);}
 }
+// After a message the button comes back with the next reading, which takes longer on a busy computer.
 async function send(button,posted){
+ await until('Send stays off',()=>button.isEnabled(),15000);
  await button.click({timeout:3000});
  await until('No send request',posted);
 }

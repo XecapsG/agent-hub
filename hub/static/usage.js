@@ -34,6 +34,17 @@ function pace(w,now,account){
   const gap=w.used-passed;
   return '<small class="pace current">'+tr`${roundPercent(passed)}% of the week has passed. ${gap>8?tr`Going fast, hand out less work`:gap<-8?tr`Going slowly, room for more work`:tr`On pace`}`+"</small>";
 }
+function wishText(g,now){
+  const target=tr`By ${when(g.deadline)}, leave ${g.reserve}%`;
+  if(!(g.until>now))return target+" · "+tr`Waiting for a fresh reading`;
+  const n=x=>x==null?"—":Number(x.toFixed(1));
+  const line=g.status==="done"?tr`Reserve reached`:g.status==="waiting"?tr`Waiting for 3 hours of readings`:
+    g.status==="slow"?tr`Too slow. ${n(g.points3/3)} an hour, need ${n(g.needed)}`:
+    g.status==="fast"?(g.empty?tr`Too fast. Empty at ${when(g.empty)}`:tr`Too fast. Reserve reached at ${when(g.reach)}`):tr`On pace`;
+  return target+"<br>"+tr`Used ${n(g.points3)} / ${n(g.points24)} points in 3 / 24 hours`+"<br>"+
+    (g.status==="slow"?"":tr`Need ${n(g.needed)} points an hour`+" · ")+line;
+}
+
 // First on the page: what speaking to the AIs costs before they have read a word.
 function prompts(q){
   if(!q)return "";
@@ -51,23 +62,90 @@ function readings(data){
   if(!data.limits["grok-xai"]&&!hidden("grok"))html.push('<article class="card quota" data-tone="old"><div class="row"><h3>'+esc(say(data.accounts["grok-xai"]))+'</h3></div><div class="row"><b>—</b></div><small>'+tr`No reading yet`+"</small><small>"+GROK+"</small>"+GROK_BUTTON+"</article>");
   for(const [key,account] of Object.entries(data.limits)){
     if(hidden(key))continue;
+    const wish=account.wish?.deadline>data.now?account.wish:null;
+    const chosen=account.windows.find(row=>"editUntil" in row)??account.windows[0];
     for(const w of account.windows){
       const over=w.reset && w.reset<=data.now;
       if(over){
         html.push('<article class="card quota" data-tone="old"><div class="row"><h3>'+esc(say(data.accounts[key]||key))+'</h3><span class="meta">'+esc(say(w.label))+'</span></div><div class="row"><b>—</b></div><small>'+tr`past its reset time, no new reading yet`+"</small>"+(key==="grok-xai"?"<small>"+GROK+"</small>"+GROK_BUTTON:"")+"</article>");
         continue;
       }
+      const goal=wish&&chosen===w?'<small class="pace">'+wishText(wish,data.now)+"</small>":pace(w,data.now,account);
+      const edit=w.editUntil>data.now?'<button type="button" data-wish="'+esc(key)+'">'+tr`Set quota target`+"</button>":"";
       const stale=isOld(w);
       const tone=stale?"old":w.used>=90?"high":w.used>=70?"medium":"ok";
       const name=say(data.accounts[key]||key);
       const estimated=Object.entries(w.estimated||{}).sort((a,b)=>b[1]-a[1]);
       const approx=estimated.length?"<details><summary>"+tr`Estimated quota used by project`+"</summary><small>"+tr`Since ${when(w.baseAt)} the account has used ${(w.used-w.baseUsed).toFixed(2)} more percentage points. They are shared out by the tokens of each project in that time. Differences between models, other devices and a change of account are not counted.`+"</small>"+estimated.map(([k,v])=>"<p>"+tr`${esc(k)} about ${v>0&&v<.01?tr`under 0.01`:v.toFixed(2)} percentage ${many(v>0&&v<.01?tr`under 0.01`:v.toFixed(2),"point","points")}`+"</p>").join("")+"</details>":"";
-      html.push('<article class="card quota" data-tone="'+tone+'" '+holds(w)+'><div class="row"><h3>'+esc(name)+'</h3><span class="meta">'+esc(say(w.label))+'</span></div><div class="row"><b>'+quotaLeft(w.used)+"%</b><span>"+tr`left`+old()+'</span><span class="push">'+tr`${w.used}% used`+'</span></div><progress aria-label="'+tr`Quota left`+'" max="100" value="'+(100-w.used)+'"></progress><small>'+(w.reset?"<span class=\"current\">"+tr`resets in ${span(w.reset-data.now)}`+" · "+when(w.reset)+"</span><span class=\"stale\">"+tr`resets ${when(w.reset)}`+"</span>":tr`reset time unknown`)+"</small>"+pace(w,data.now,account)+(account.manual?("<small>"+tr`Entered by hand. The program cannot read it`+"</small>"):"")+source(w.observedAt??account.at)+(key==="grok-xai"?'<small>'+GROK+'</small>'+(account.manual||stale?GROK_BUTTON:""):"")+approx+"</article>");
+      html.push('<article class="card quota" data-tone="'+tone+'" '+holds(w)+'><div class="row"><h3>'+esc(name)+'</h3><span class="meta">'+esc(say(w.label))+'</span></div><div class="row"><b>'+quotaLeft(w.used)+"%</b><span>"+tr`left`+old()+'</span><span class="push">'+tr`${w.used}% used`+'</span></div><progress aria-label="'+tr`Quota left`+'" max="100" value="'+(100-w.used)+'"></progress><small>'+(w.reset?"<span class=\"current\">"+tr`resets in ${span(w.reset-data.now)}`+" · "+when(w.reset)+"</span><span class=\"stale\">"+tr`resets ${when(w.reset)}`+"</span>":tr`reset time unknown`)+"</small>"+goal+weeklyShares(data,key,w,edit)+(account.manual?("<small>"+tr`Entered by hand. The program cannot read it`+"</small>"):"")+source(w.observedAt??account.at)+(key==="grok-xai"?'<small>'+GROK+'</small>'+(account.manual||stale?GROK_BUTTON:""):"")+approx+"</article>");
     }
   }
   const b=data.balance;
   if(!hidden("deepseek"))html.push('<article class="card quota" data-tone="'+(isOld(b)?"old":"ok")+'"'+(b?" "+holds(b):"")+'><div class="row"><h3>'+esc(data.accounts.deepseek)+'</h3><span class="meta">'+tr`Pay as you go`+'</span></div><div class="row"><b>'+(b?[b,...b.others||[]].map(m=>esc(m.sign)+m.total.toFixed(2)).join(" + "):"—")+"</b>"+(b?'<span>'+tr`balance`+old()+'</span>':"")+"</div>"+(b?source(b.at):("<small>"+tr`balance not connected yet`+"</small>"))+"</article>");
   return '<div class="section-head"><h2>'+tr`Account quota`+"</h2><small>"+tr`From the providers`+" · "+tr`per account`+"</small></div>"+(html.length?'<div class="grid quota-grid">'+html.join("")+'</div>':empty(tr`No account quota that can be verified`));
+}
+
+function weeklyShares(data,key,w,edit){
+  if(!w.shares||!data.projects?.length)return edit;
+  const rows=Object.entries(w.shares).map(([project,limit])=>{
+    const space=data.spaces?.[project],name=esc(space?.title||project);
+    const used=data.now<w.until?w.points?.[project]:null;
+    const label=used==null?tr`${name} has ${limit} ${many(limit,"point","points")}`:used>limit?
+      tr`${name} used about ${used} ${many(used,"point","points")}, over its share of ${limit}.`:tr`${name} used about ${used} of ${limit} ${many(limit,"point","points")}`;
+    return `<small>${label}</small><span class="use-track weekly-track" aria-hidden="true">${used?bar(used/100,space?.id||""):""}<i class="share-mark" data-mark="${limit}"></i></span>`;
+  });
+  return `<div class="row">${edit}<button type="button" class="share-edit" data-key="${esc(key)}" data-end="${w.reset}">${tr`Set weekly share`}</button></div>`+
+    (rows.length?`<small>${tr`Estimated from tokens. The full week is 100 points.`}</small>`+rows.join(""):"");
+}
+
+function wishForm(key,account,refresh){
+  const w=account.windows.find(row=>row.editUntil),g=account.wish?.deadline>serverNow()/1000?account.wish:null;
+  const local=d=>new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16);
+  const dialog=document.createElement("dialog");
+  dialog.className="rule-editor";
+  dialog.innerHTML=`<form class="stack"><h2>${tr`Set quota target`}</h2>
+    <label>${tr`Use by (local time)`}<input name="deadline" type="datetime-local" required max="${local(new Date(w.reset*1000))}"></label>
+    <label>${tr`Reserve (%)`}<input name="reserve" type="number" required min="0" max="100" value="${g?.reserve??10}"></label>
+    <div role="alert"></div><div class="row"><button type="button">${tr`Cancel`}</button><button class="primary">${tr`Save target`}</button></div></form>`;
+  const form=dialog.querySelector("form"),{deadline,reserve}=form.elements;
+  if(g)deadline.value=local(new Date(g.deadline*1000));
+  quotaDialog(dialog,form,refresh,()=>{
+    const date=new Date(deadline.value);
+    if(!Number.isFinite(date.getTime())||local(date)!==deadline.value)throw Error(tr`Choose a valid local time`);
+    return {useBy:key,deadline:date.getTime()/1000,reserve:Number(reserve.value),reset:w.reset,seen:w.seen};
+  });
+}
+
+function shareForm(data,button,refresh){
+  const provider=button.dataset.key,reset=Number(button.dataset.end);
+  const {shares}=data.limits[provider].windows.find(w=>w.shares&&w.reset===reset);
+  const dialog=document.createElement("dialog");
+  dialog.className="rule-editor";
+  dialog.innerHTML=`<form class="stack"><h2>${esc(say(data.accounts[provider]))} · ${tr`Set weekly share`}</h2>
+    <label>${tr`Project`}<select name="project">${data.projects.map(p=>opt(p,data.spaces?.[p]?.title||p)).join("")}</select></label>
+    <label>${tr`Points (0 to 100, leave blank to clear)`}<input name="points" type="number" min="0" max="100"></label>
+    <div role="alert"></div><div class="row"><button type="button">${tr`Cancel`}</button><button class="primary">${tr`Save share`}</button></div></form>`;
+  const form=dialog.querySelector("form"),{project,points}=form.elements;
+  const previous=()=>Object.hasOwn(shares,project.value)?shares[project.value]:null;
+  project.onchange=()=>{points.value=previous()??"";};
+  project.onchange();
+  quotaDialog(dialog,form,refresh,()=>({provider,reset,project:project.value,previous:previous(),share:points.value===""?null:Number(points.value)}));
+}
+
+function quotaDialog(dialog,form,refresh,body){
+  dialog.onclose=()=>dialog.remove();
+  form.querySelector("button").onclick=()=>dialog.close();
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const save=form.querySelector(".primary");
+    save.disabled=true;
+    try{
+      await api("usage","POST",body());
+      dialog.close();await refresh();
+    }catch(error){form.querySelector('[role="alert"]').textContent=error.message;save.disabled=false;}
+  };
+  document.body.append(dialog);
+  dialog.showModal();
 }
 
 function grokForm(refresh){
@@ -142,12 +220,13 @@ function manualForm(data,refresh){
 
 const dot=space=>`<i class="use-dot" data-fill="${fillOf(space)}"></i>`;
 const about=(c,x)=>[tr`${brief(x.value)}, ${percent(x.value,c.value)} of all`,...(x.again?[tr`${brief(x.again)} read again`]:[]),...(x.calls&&x.context?[tr`${brief(x.calls)} ${many(brief(x.calls),"answer","answers")}, ${brief(x.context/x.calls)} of context read each time on average`]:[])];
+const bar=(fraction,space)=>`<span class="use-bar" data-width="${fraction}" data-fill="${fillOf(space)}"></span>`;
 function bars(c){
   const used=c.projects.filter(x=>x.value);
   return `<div class="use-bars${c.split?" split":""}" role="list">
     <div class="use-head" aria-hidden="true"><span>${tr`Project`}</span><span></span><span>${c.split?tr`New input and output`:tr`Total`}</span><span>${tr`Share`}</span>${c.split?("<span>"+tr`Read again`+"</span>"):""}</div>
     ${used.map(x=>`<div class="use-row" role="listitem" tabindex="0" data-name="${esc(x.name)}" aria-label="${esc(tr`${x.title}: ${about(c,x).join(tr`, `)}`)}">
-      <span class="use-name">${dot(x.space)}${esc(x.title)}</span><span class="use-track"><span class="use-bar" data-width="${x.value/used[0].value}" data-fill="${fillOf(x.space)}"></span></span>
+      <span class="use-name">${dot(x.space)}${esc(x.title)}</span><span class="use-track">${bar(x.value/used[0].value,x.space)}</span>
       <b>${brief(x.value)}</b><span class="use-share">${percent(x.value,c.value)}</span>${c.split?`<span class="use-again"><small>${tr`Read again`} </small>${x.again?brief(x.again):"—"}</span>`:""}</div>`).join("")}</div>`;
 }
 // Bottom up in a fixed order. Projects without a workspace share the grey one at the top.
@@ -189,6 +268,7 @@ function card(data,p,c){
 // Lengths and colours come from data. The page's rules allow no style in the markup, so they are set here.
 function measure(root){
   const set=(name,change)=>{for(const e of root.querySelectorAll(`[data-${name}]`))change(e.style,e.dataset[name]);};
+  set("mark",(s,v)=>s.left=v+"%");
   set("width",(s,v)=>s.width=100*v+"%");
   set("fill",(s,v)=>s.backgroundColor=v);
   set("grow",(s,v)=>s.flexGrow=v);
@@ -337,11 +417,16 @@ export function usagePage(data,refresh){
   }
   root.querySelectorAll("[data-period]").forEach(b=>b.onclick=()=>{state.period=b.dataset.period;draw();});
   // An old number can stand until the window ends, even if the page stays open offline.
-  const bind=()=>{for(const b of root.querySelectorAll(".grok-reading"))b.onclick=()=>grokForm(refresh);};
+  const bind=()=>{
+    for(const b of root.querySelectorAll(".grok-reading"))b.onclick=()=>grokForm(refresh);
+    for(const b of root.querySelectorAll("[data-wish]"))b.onclick=()=>wishForm(b.dataset.wish,latest.limits[b.dataset.wish],refresh);
+    for(const b of root.querySelectorAll(".share-edit"))b.onclick=()=>shareForm(latest,b,refresh);
+    if(root.querySelector(".share-edit"))measure(root.querySelector(".readings"));
+  };
   bind();
   // The weekly estimate can expire long before the account resets.
   const resets=Object.values(data.limits).flatMap(a=>[
-    ...a.windows.map(w=>w.reset),forecast(a,data.now)?.lasts?a.at+FORECAST_AGE+1:0
+    a.wish?.deadline,a.wish?.until,...a.windows.flatMap(w=>[w.reset,w.editUntil,w.points?w.until:0]),forecast(a,data.now)?.lasts?a.at+FORECAST_AGE+1:0
   ]).filter(t=>t>data.now);
   if(resets.length){
     let next=Math.min(...resets);

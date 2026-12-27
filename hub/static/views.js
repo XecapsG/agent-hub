@@ -186,8 +186,11 @@ export function projects(data,selected){
     if(chosen)document.querySelector("#detail")?.scrollIntoView({block:"start"});
   }};
 }
+const byGrowth=(a,b)=>(b.day??-Infinity)-(a.day??-Infinity)||(b.week??-Infinity)-(a.week??-Infinity)||
+  (b.daily??-Infinity)-(a.daily??-Infinity)||b.bytes-a.bytes;
+const change=(n,empty=tr`Missing day`)=>n==null?empty:(n>0?"+":"")+bytes(n);
 function diskCard(d){
-  const parts=[...(d.parts||[])].sort((a,b)=>(b.daily??-Infinity)-(a.daily??-Infinity)||b.bytes-a.bytes);
+  const parts=[...(d.parts||[])].sort(byGrowth);
   const colors=["#438dd4","#299c79","#aa78cf","#de8f40","#cb5478","#499ca8"];
   const daily=n=>labelValue(tr`Daily growth`,bytes(n)+(d.rate_at?" · "+source(d.rate_at):""));
   const scale=d.total?100/d.total:0;
@@ -200,7 +203,8 @@ function diskCard(d){
     offset+=width;
     const dot='<svg width="12" height="12" aria-hidden="true"><rect width="12" height="12" fill="'+color+'"/></svg>';
     return '<details><summary>'+dot+' '+esc(p.name)+' · '+bytes(p.bytes)+' · '+tr`Daily growth`+' '+bytes(p.daily)+' · '+source(p.at)+'</summary>'+
-      table([tr`Largest top-level folders`,tr`Size`],p.folders.map(f=>[esc(f.name),bytes(f.bytes)]),tr`No top-level folders to show`,"stacked")+'</details>';
+      table([tr`Folder`,tr`Size`,tr`Since yesterday`,tr`In seven days`],[p,...(p.changes||p.folders)].map(f=>
+        [esc(f.name),bytes(f.bytes),...["day","week"].map(k=>change(f[k],f===p?undefined:"—"))]),"","stacked")+'</details>';
   }).join("");
   const rest=d.used-parts.reduce((n,p)=>n+p.bytes,0);
   return card('<h3>'+esc(d.path)+'</h3><div class="metric">'+val(d.pct===100&&d.free>0?">99":d.pct,"%")+'</div>'+
@@ -215,17 +219,23 @@ export function storage(data){
   if(!data.storage)return empty(tr`Waiting for the first storage reading`,"empty_data");
   const st=data.storage;
   const disks=st.disks.map(diskCard);
-  const ps=data.projects.filter(p=>p.storage_visible).sort((a,b)=>(b.size?.bytes||0)-(a.size?.bytes||0)).map(p=>{
+  const gains=new Map();
+  for(const d of st.disks)for(const p of d.parts||[]){
+    if(p.day!=null)gains.set(p.name,Math.max(p.day,gains.get(p.name)??-Infinity));
+  }
+  const ps=data.projects.filter(p=>p.storage_visible).sort((a,b)=>(gains.get(b.name)??-Infinity)-(gains.get(a.name)??-Infinity)||
+    (b.size?.bytes||0)-(a.size?.bytes||0)).map(p=>{
     const s=p.size,folders=[];
     const sizes=st.disks.map(d=>{
-      const part=d.parts?.find(row=>row.name===p.name),sample=d.path==="/"?s:part;
-      for(const f of sample?.folders||[])folders.push({...f,path:d.path});
-      const amount=d.path==="/"?size(p):sample?bytes(sample.bytes)+" · "+source(sample.at):tr`no reading`;
-      return labelValue(d.path,amount+(part?" · "+tr`Daily growth`+" "+bytes(part.daily):""));
+      const part=d.parts?.find(row=>row.name===p.name),sample=part||(d.path==="/"?s:null);
+      for(const f of part?.changes||sample?.folders||[])folders.push({...f,path:d.path});
+      const amount=d.path==="/"?size({...p,size:sample}):sample?bytes(sample.bytes)+" · "+source(sample.at):tr`no reading`;
+      return labelValue(d.path,amount+(part?" · "+tr`Daily growth`+" "+bytes(part.daily)+
+        "<br>"+tr`Since yesterday`+" "+change(part.day)+" · "+tr`In seven days`+" "+change(part.week):""));
     });
     return card('<h3>'+projectLink(p)+'</h3>'+sizes.join("")+
-      labelValue("/ · "+tr`Growth since last week`,s?.growth==null?tr`Nothing to compare with yet`:bytes(s.growth)+" · "+tr`compared with ${source(s.base_at)}`)+
-      table([tr`Largest top-level folders`,tr`Size`],folders.sort((a,b)=>b.bytes-a.bytes).slice(0,3).map(f=>[esc(f.path+" · "+f.name),bytes(f.bytes)]),tr`No top-level folders to show`,"stacked"));
+      table([tr`Folder`,tr`Size`,tr`Since yesterday`,tr`In seven days`],folders.sort(byGrowth).slice(0,3).map(f=>
+        [esc(f.path+" · "+f.name),bytes(f.bytes),change(f.day,"—"),change(f.week,"—")]),tr`No folders to show`,"stacked"));
   });
   const full=st.disks.some(d=>d.warning||d.pct>=85);
   return section(tr`Disk space`,grid(disks),chibi("whale",full?"full":"idle",full?tr`A disk is almost full`:!st.disks.length||st.disks.some(d=>d.pct==null)?tr`unknown`:tr`Storage is fine`,false))+section(tr`Drives and partitions`,table([tr`Device`,tr`Model`,tr`Capacity`,tr`Read`],st.devices.map(d=>[esc(d.name),esc(d.model)||tr`unknown`,bytes(d.size),source(st.at)]),tr`No data about drives and partitions`,"stacked"))+

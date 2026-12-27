@@ -3,7 +3,7 @@ import json
 import re
 import time
 
-from . import collaboration as tasks, deliveries, pictures
+from . import collaboration as tasks, deliveries, groups, pictures
 from .extras import extra
 from .names import room
 from .store import Problem, dump, require
@@ -141,6 +141,8 @@ def index(store, cfg, actor, space, offset=0, stamp=None, action=None, now=None,
     result = {"space": space, "stamp": revision, "rows": cards[offset:offset+PAGE],
               "total": len(cards), "next": offset+PAGE if offset+PAGE < len(cards) else None}
     if not offset:
+        if group := groups.view(store, space):
+            result["group"] = group
         if have == revision:
             result.update(rows=[], next=None, same=True)
         result.update(at=now, prefs=prefs, pending=pending, management=management,

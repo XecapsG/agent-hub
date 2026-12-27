@@ -559,6 +559,21 @@ function rail(){
   const others=folders.reduce((sum,g)=>sum+g[2].length,0)+settled;
   const shown=!!query||unfolded.has("tasks"),deep=!query&&shown&&unfolded.has("more");
   const line=(key,name,count,on,cls="")=>`<button class="side-action folder ${cls}" data-fold="${key}" aria-expanded="${on}">${icon(key==="tasks"?"list":"layers")}${name}<span class="push">${count}</span>${icon(on?"down":"right")}</button>`;
+  function groupSection(g){
+    const expanded=unfolded.has(space+"group");
+    const heading=line("group",tr`Group`,g.at?ago(g.at):"",expanded);
+    if(!expanded)return heading;
+    if(g.error)return heading+'<p class="pending-note">'+(g.error==="private"?tr`This repository is private or missing.`:g.error==="loading"?tr`Loading`:tr`Cannot be read right now`)+"</p>";
+    if(!g.rows.length)return heading+'<p class="pending-note">'+tr`No open issues or pull requests`+"</p>";
+    const checks={failed:tr`Checks failed`,passed:tr`Checks passed`,pending:tr`Checks pending`,none:tr`No checks`,unknown:tr`Checks unknown`};
+    return heading+g.rows.map(r=>{
+      const facts=[r.mine&&tr`Waiting for you`,r.draft&&tr`Draft`,checks[r.checks],
+        r.names.length?(r.checks?tr`In review`+" · ":"")+r.names.map(esc).join(", "):!r.checks&&tr`Unassigned`,
+        data.at-r.at>3*86400&&tr`Over 3 days`,ago(r.at)];
+      return `<a class="room" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer"><span class="fill">
+        <b class="fade">${r.checks?tr`Pull request`:tr`Tasks`} #${r.number} · <bdi>${esc(r.title)}</bdi></b><small>${facts.filter(Boolean).join(" · ")}</small></span></a>`;
+    }).join("");
+  }
   const notes=(offline[space]?`<p class="gold">${tr`Task board disconnected`} · ${tr`last read ${when(data?.at)}`}</p>`:"")+
     (data?.pending||[]).map(r=>`<p class="pending-note">${esc([r.id,r.requestedModel].filter(Boolean).join(" · "))} · ${r.delivery==="sent"?(tr`Sent`+" · "+tr`to be logged`):tr`May not have arrived`}</p>`).join("");
   const consults=local.map(t=>room("consult/"+space+"/"+t.id,t.title,t.model+" · "+t.status,t.model,t.updated)).join("");
@@ -569,7 +584,7 @@ function rail(){
   const missing=query&&scopes.some(s=>!store[s]&&!offline[s]);
   const none=missing?tr`Loading`:scopes.some(s=>offline[s])?tr`Task board disconnected`:tr`Nothing found`;
   fill(list,(query?'<div class="cap">'+(hits?tr`Search results`+" · "+hits:none)+"</div>"+talks.join("")+shortcuts+consults+recent.map(item).join(""):
-    shortcuts+consults+(space==="host"&&!others&&!local.length?"":line("tasks",tr`Tasks`,data||offline[space]?(active?tr`${active} in progress`:tr`None in progress`):tr`Loading`,shown,"task-box")+
+    shortcuts+consults+(data?.group?groupSection(data.group):"")+(space==="host"&&!others&&!local.length?"":line("tasks",tr`Tasks`,data||offline[space]?(active?tr`${active} in progress`:tr`None in progress`):tr`Loading`,shown,"task-box")+
       (shown?notes+recent.map(item).join("")+(others?line("more",tr`Other tasks`,others,deep):"")+
         (deep?folders.map(([key,name,group])=>line(key,name,group.length,unfolded.has(space+key),"deep")+(unfolded.has(space+key)?group.map(item).join(""):"")).join("")+'<button class="side-action" id="organize">'+icon("settings")+tr`Tidy-up settings`+"</button>":""):""))+
     (query?"":[["files",tr`Files`,"page"],["mcp",tr`MCP tools`,"layers"]].filter(([k])=>space!=="host"||!data?.prefs.tools.includes(k)).map(([k,name,sign])=>jump(space==="host"?k:k+"/"+space,icon(sign)+name,"side-action")).join(""))));
@@ -1057,6 +1072,7 @@ const former=path=>scopes.find(s=>pages[s].old===path);
 function normalize(){
   const [key,a,b]=location.hash.slice(1).split("/");
   if(key==="chat"||!key)return chatPath(scopes.includes(a)||agents.has(a)?a:"host");
+  if(key==="quota")return "usage";
   // Addresses of the page of a project that this one has replaced.
   const old=former("/studio"),names=pages[old]?.names||{};
   if(key==="reviews"&&old){

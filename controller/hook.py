@@ -34,7 +34,9 @@ IDENT = re.compile(r"[A-Za-z0-9_-]{1,64}")
 # Turns Claude Code starts by itself. The owner did not type these.
 AUTOMATIC = re.compile(r"\s*<(task-notification|agent-message|cross-session-message|system-reminder|"
                        r"teammate-message|local-command|command-)")
-# What controller/terminal.py types after Codex stood in. It is no message of the owner.
+# Notes typed by the Hub, never the owner.
+CONTINUE = "[HUB] Your quota is back. Go on with the work that was cut off."
+QUOTA = "quota/wait/"
 NOTE = "[HUB] Shift {}: "
 NOTED = re.compile(r"\s*\[HUB\] Shift \d+: ")
 # A long text typed by controller/terminal.py arrives as a paste, in a tag.
@@ -273,6 +275,25 @@ def refusal(db, now, note, live):
                "SET at=excluded.at,value=excluded.value WHERE ? OR cache.at<=excluded.at", (now, json.dumps(note), live))
 
 
+def remember(db, target, now, session):
+    """Only a turn with a new owner message can ask once. The Hub's own follow-up cannot ask again."""
+    from hub import shifts
+    if not shifts.SETTINGS["resume_after_quota"]:
+        return
+    last = db.execute("SELECT id FROM seat_messages WHERE seat=? AND role='agent' AND final=1 ORDER BY id DESC LIMIT 2",
+                      (target,)).fetchall()
+    owner = db.execute("SELECT id,author,stopped,at FROM seat_messages WHERE seat=? AND role='owner' ORDER BY id DESC LIMIT 1",
+                       (target,)).fetchone()
+    previous = last[1][0] if len(last) > 1 else 0
+    if not last or not owner or owner[1] or owner[2] or owner[3] > now or not previous < owner[0] < last[0][0]:
+        return
+    shift = db.execute("SELECT max(id) FROM shifts WHERE seat=?", (target,)).fetchone()[0] or 0
+    # Count open time from the first reading after this failure.
+    db.execute("UPDATE cache SET value='null' WHERE name='usage/claude-open' AND at<=?", (now,))
+    db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)",
+               (QUOTA+target, now, json.dumps([owner[0], last[0][0], shift, session])))
+
+
 def handle(db, target, event, now=None, ref=None, up=None):
     """Store one event. `ref` names an event that was kept, so that storing it twice changes nothing."""
     # A supplied event time without a boot clock is historical. Never date it at replay.
@@ -294,7 +315,7 @@ def handle(db, target, event, now=None, ref=None, up=None):
         rest = db.execute("SELECT json_extract(value,'$.turned') FROM cache WHERE name=? AND NOT json_extract(value,'$.busy')",
                           ("context/live/"+target,)).fetchone()
         busy(db, target, True, now, up, live)
-        if NOTED.match(typed):
+        if NOTED.match(typed) or typed.strip() == CONTINUE:
             return None
         if typed.lstrip().startswith(MARKS):
             if rest and rest[0]:
@@ -307,6 +328,8 @@ def handle(db, target, event, now=None, ref=None, up=None):
             add(db, target, "agent", event["text"], now, False, event["ref"], event.get("author", "claude"))
         if event["final"]:
             db.execute("UPDATE seat_messages SET final=1 WHERE seat=? AND ref=?", (target, event["ref"]))
+            if event.get("quota"):
+                remember(db, target, now, event.get("session_id"))
     elif name == "MessageDisplay":
         text = piece(db, target, event, now)
         if text is None:
@@ -340,6 +363,8 @@ def handle(db, target, event, now=None, ref=None, up=None):
         arrived(db, target, True, now, up, live)
         told(db, target, now, True, up, live)
         busy(db, target, False, now, up, live)
+        if name == "StopFailure" and event.get("error") == "rate_limit":
+            remember(db, target, now, event.get("session_id"))
     elif name == "Cut":
         cut(db, target, now)
     elif name == "SessionStart" and event.get("source") == "compact":

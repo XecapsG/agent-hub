@@ -204,6 +204,36 @@ class RepeatedSendTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("node"), "needs node")
 class ChatPageTests(unittest.TestCase):
+    def test_ready_session_in_chat(self):
+        for language, width in (("zh", 390), ("en", 390), ("zh", 1440), ("en", 1440)):
+            out = self.run_chat("""
+import {setup} from "./harness.mjs";
+const env=setup(JSON.parse(process.argv[2]));
+document.documentElement.lang="LANG";
+globalThis.innerWidth=WIDTH;
+const requests=[];
+globalThis.fetch=async(url,options)=>{
+  if(url.endsWith("/new-session"))requests.push(JSON.parse(options.body));
+  return env.json({binding:"one",state:"idle",ticket:"t",models:{}});
+};
+const {startChats,chat}=await import("./chat.js");
+startChats();await env.flush();
+const box=chat("host").querySelector(".chat-away");
+box.append=(...nodes)=>box.children=nodes;
+box.replaceChildren=()=>box.children=[];
+const watch=env.watches.at(-1);
+watch.push({sessionReady:"one"});
+watch.push({sessionReady:"one"});
+await env.flush();
+const [label,button]=box.children;
+await button.onclick();
+console.log(JSON.stringify([label.trim(),button.textContent,requests,box.children.length]));
+""".replace("LANG", language).replace("WIDTH", str(width)))
+            labels = ["Ready for a new session", "Start the new session"]
+            if language == "zh" and (STATIC/"english.js").exists():
+                labels = ["Ready for a new session", "Start the new session"]
+            self.assertEqual(out, [*labels, [{"target": "host", "ready": "one"}], 0])
+
     def test_long_watch_renews_at_the_end_and_keeps_earlier_reachable(self):
         with patch.dict(STUBS, {
             "timeline.js": (STATIC/"timeline.js").read_text(),

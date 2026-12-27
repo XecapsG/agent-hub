@@ -330,6 +330,7 @@ class PageTests(unittest.TestCase):
           projects:{host:"Agent Hub",pixel:"Pixel Game",journal:"Journal App"},
           agents:new Map([["paint",{id:"paint",parent:"pixel",title:"Art: Helper"}]])
         });
+        more[1].open=true;more[1].ontoggle();
         console.log(JSON.stringify({rootHtml:root.innerHTML,permanent:parts[0].lastElementChild.innerHTML,workers:parts[1].lastElementChild.innerHTML,ended:more[1].lastElementChild.innerHTML}));
         """
         files = {

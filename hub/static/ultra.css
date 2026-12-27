@@ -267,6 +267,7 @@ dialog form>.primary{justify-self:end}
  #actions button{font-size:var(--t-1);padding:7px 8px}
  dialog{padding:0 16px 16px}
  .dialog-head{padding-top:10px}
+ .rule-editor form>h2:first-child{padding-top:16px}
 }
 @media(max-width:605px){
  .tools .wide,#refresh,.brand>span{display:none}
@@ -1055,6 +1056,7 @@ header .brand {margin:0;align-items:initial}
 #view .composer .attachment-tray:empty {display:none}
 .chat-away {align-self:flex-start;max-width:min(100% - 2*var(--pad),var(--column));margin:6px var(--pad) 0;padding:6px 13px;border-radius:var(--r-2);
   background:var(--ground);box-shadow:var(--feather);color:var(--gold);font-size:var(--t-2);line-height:1.5}
+.chat-away .say-this.say-this {border-radius:99px;margin-left:8px;padding:5px 14px;box-shadow:var(--rim);color:var(--ink)}
 .chat-away:empty {height:0;margin:0;padding:0;overflow:hidden;background:none;box-shadow:none;pointer-events:none}
 #view .chat-tip {position:relative;display:flex;gap:8px;align-items:baseline;align-self:flex-start;max-width:min(100% - 2*var(--pad),var(--column));
   margin:6px var(--pad) 0;padding:6px 13px;border-radius:var(--r-2);background:var(--ground);box-shadow:var(--feather);font-size:var(--t-1);line-height:1.5}
@@ -1499,6 +1501,9 @@ html[lang=en] #rail .room>.fill:has(time)>.row:has(>.fresh) b {padding-right:48p
 .use-dot {flex:none;width:10px;height:10px;border-radius:50%}
 .use-share,.use-again {color:var(--muted);font-size:var(--t-2)}
 .use-again small {display:none}
+.weekly-track {position:relative;height:10px;background:var(--line)}
+.weekly-track .use-bar {height:100%;min-width:0}
+.share-mark {position:absolute;top:-2px;bottom:-2px;border-left:2px solid currentColor;transform:translateX(-1px)}
 .use-bar {display:block;height:22px;min-width:3px;border-radius:0 4px 4px 0}
 .use-row:is(:hover,:focus-visible) .use-bar {filter:brightness(1.16)}
 /* When: columns with one line per round number behind them. */

@@ -187,6 +187,9 @@ def become():
         sys.modules[name] = None
     # The host subprocess implementation still needs SIGKILL for timeouts.
     subprocess.signal = SimpleNamespace(**vars(signal))
+    # Python asks Windows itself for the free space of a disk.
+    shutil.disk_usage = lambda path, look=os.statvfs, answer=type(shutil.disk_usage("/")): (lambda d: answer(
+        d.f_blocks*d.f_frsize, (d.f_blocks-d.f_bfree)*d.f_frsize, d.f_bavail*d.f_frsize))(look(path))
     for module, names in MISSING.items():
         for name in names.split():
             if hasattr(module, name):

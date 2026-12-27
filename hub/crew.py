@@ -15,14 +15,14 @@ import sqlite3
 import time
 import tomllib
 
-from . import health, load, machine
+from . import health, load, machine, todos
 from .engines import MODELS
 from .extras import coded
 from .files import directory, opened
 from .projects import cgroup_unit
 from .providers import PROVIDERS
 from .readonly import read_rows
-from .signs import TIMEOUT, Signs
+from .signs import GRACE, TIMEOUT, Signs
 from .system import command, read_text
 from .targets import TARGETS
 from .work import HANDLE, JOBS, plain
@@ -235,6 +235,32 @@ class Reading(list):
         self.partial, self.other = partial, Counter()
 
 
+def packet(space, cwd):
+    """A direct task folder supplies a label only, never evidence of board ownership."""
+    target = TARGETS.get(space)
+    path = Path(cwd)
+    if target and path.parent == target.folder/"packets" and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,47}", path.name):
+        return path.name
+
+
+def assignments(home, now):
+    """Only the exact controller format may supply a worker name and ticket."""
+    spaces = {t.title: t.id for t in TARGETS.values() if t.kind == "controller"}
+    if not spaces:
+        return
+    begin = " OR ".join("name>=? AND name<?" for _ in spaces)
+    found = read_rows(home/".codex/state_5.sqlite", "SELECT id,name,model,reasoning_effort,updated_at FROM threads WHERE archived=0 "
+                      f"AND source='vscode' AND updated_at>? AND ({begin})", (now-health.KEEP, *(v for t in spaces for v in (t+BETWEEN, t+BETWEEN[:-1]+"!"))), BARE)
+    for ident, name, model, effort, updated in found:
+        parts = name.split(BETWEEN)
+        if len(parts) == 3 and parts[0] in spaces and SEAT.fullmatch(parts[1]) and TICKET.fullmatch(parts[2]):
+            space, seat, task = spaces[parts[0]], parts[1], parts[2]
+            # windows.standby puts a folder label in the last slot until a host ticket is assigned.
+            if space == "host" and seat == "codex:worker" and not todos.IDENT.fullmatch(task):
+                seat, task = "codex:"+task, None
+            yield ident, space, seat, task, model, effort, updated
+
+
 def threads(home, now):
     """Codex threads that work on a ticket right now: a turn is open and something was entered in the last ten minutes.
 
@@ -242,11 +268,8 @@ def threads(home, now):
     may repeat what the owner wrote. Only names that begin with a workspace are asked for, and one that does not have
     exactly the form above is dropped here. A thread that nobody has named shows as well, without a name: only its folder
     says where it belongs. Other open turns may be personal. Count them without reading their titles."""
-    spaces, rows = {t.title: t.id for t in TARGETS.values() if t.kind == "controller"}, Reading()
-    if not spaces:
-        return rows
-    begin = " OR ".join("name>=? AND name<?" for _ in spaces)
-    named, other = [], {}
+    rows = Reading()
+    named, other = {}, set()
     try:
         # Threads of the app server alone. Any other kind has a process of its own or belongs to one.
         folders = {str(t.folder): t.id for t in TARGETS.values() if t.kind == "controller"}
@@ -254,25 +277,26 @@ def threads(home, now):
                          "FROM threads WHERE archived=0 AND source='vscode' AND updated_at>?", (now-health.KEEP,), BARE)
         for ident, cwd, model, effort, updated, unnamed in bare:
             if unnamed and cwd in folders:
-                named.append((ident, folders[cwd], None, None, model, effort, updated))
+                named[ident] = folders[cwd], None, None, model, effort, updated
             elif isinstance(cwd, str) and (space := health.place(cwd)):
-                other[ident] = (ident, space, None, None, None, None, updated)
+                label = packet(space, cwd) if unnamed else None
+                named[ident] = space, label, None, model, effort, updated
+                if not label:
+                    other.add(ident)
     except (OSError, sqlite3.Error, TypeError, KeyError):
         rows.partial = True
     try:
-        found = read_rows(home/".codex/state_5.sqlite", "SELECT id,name,model,reasoning_effort,updated_at FROM threads WHERE archived=0 "
-                          f"AND source='vscode' AND updated_at>? AND ({begin})", (now-health.KEEP, *(v for t in spaces for v in (t+BETWEEN, t+BETWEEN[:-1]+"!"))), BARE)
-        for ident, name, model, effort, updated in found:
-            title, seat, ticket = parts if len(parts := name.split(BETWEEN)) == 3 else ("", "", "")
-            if title in spaces and SEAT.fullmatch(seat) and TICKET.fullmatch(ticket):
-                named.append((ident, spaces[title], seat, ticket, model, effort, updated))
-                other.pop(ident, None)
+        # The controller may have named a bare thread between the two reads.
+        for ident, *assignment in assignments(home, now):
+            if ident in named and named[ident][0] != assignment[0]:
+                continue  # Like Sessions, trust the workspace folder over an old label.
+            named[ident] = assignment
+            other.discard(ident)
     except (OSError, sqlite3.Error, TypeError, AttributeError):
         rows.partial = True
-    named.extend(other.values())
     try:
-        turns = health.history(home, [n[0] for n in named], strict=True)
-        for ident, space, seat, ticket, model, effort, updated in named:
+        turns = health.history(home, list(named), strict=True)
+        for ident, (space, seat, ticket, model, effort, updated) in named.items():
             began = turns.get(ident, {}).get("busy")
             if not began:
                 continue  # Only open.
@@ -328,6 +352,7 @@ def look(proc=Path("/proc"), home=None, run=command, sessions=None, chats=pins):
         if name and task and row["busy"] is not False:
             row.update(busy=True, thread=True)  # A run for one task: it works until it ends, see overview.signs().
         if session:
+            row["process"] = (space, health.reference("claude", session["session"]), p["pid"], session.get("started"))
             row["sign"] = max(filter(None, (load.written(home, session["cwd"], session["session"]), session["changed"])))
             row["turn"] = session["changed"] if session["busy"] else None  # Since then it has been busy.
         if p["ai"] == "codex" and not p["own"]:
@@ -337,6 +362,8 @@ def look(proc=Path("/proc"), home=None, run=command, sessions=None, chats=pins):
             row.update({k: v for k, v in begun(home, p["thread"]).items() if v and not row[k]})
         if p["thread"]:
             resumed[health.reference("codex", p["thread"])] = row
+        if not (name or task or chat) and (label := packet(space, p["cwd"])):
+            row.update(name=label, packet=True)
         rows.append(row)
     rows += jobs(services)
     batch = threads(home, time.time())
@@ -344,8 +371,11 @@ def look(proc=Path("/proc"), home=None, run=command, sessions=None, chats=pins):
     for turn in batch:
         if worker := resumed.get(turn["key"]):
             worker.update(busy=True, sign=turn["sign"])
-            if turn["space"] == worker["space"] and turn["task"] and not worker["task"]:
-                worker.update(task=turn["task"], thread=True)
+            if turn["space"] == worker["space"] and worker["task"] in (None, turn["task"]):
+                if turn["name"] and (not worker["name"] or worker.get("packet")):
+                    worker.update(name=turn["name"], thread=True)
+                if turn["task"]:
+                    worker.update(task=turn["task"], thread=True)
         else:
             rows.append(turn)
     batch[:] = rows
@@ -367,6 +397,13 @@ class Crew(Signs):
             pass
         finally:
             self.last = at, rows
+
+    def settings(self):
+        """Reuse a recent process reading without starting a scan for the session list."""
+        at, rows = self.last
+        if machine.up()-at >= GRACE:
+            return {}
+        return {r["process"]: r for r in rows if r.get("process") and not r["chat"]}
 
     def current(self):
         rows = super().current()
@@ -512,13 +549,20 @@ def join(space, found, board, tasks, help, now):
             if p["busy"] is not False:
                 add({**p, "name": target.title})
         else:
+            if p.get("packet") or p.get("thread"):
+                add(p)  # A folder label is not the owner of a board task.
+                continue
             mine = [t for t in working if name and t["owner"] == name]
             for task in mine:
                 add(p, task)
             if not mine:
                 add(p, **does, **({"several": unsure[name]} if name and unsure[name] else {}))
-    for number, h in enumerate(h for h in help if h["ended"] is None):
-        worker = {"key": f"help-{number}", "ai": "claude", "name": h["title"], "since": h["since"], "sign": h["sign"], "busy": True,
+    # The page anchors its scroll position to this key. New helpers enter at the front.
+    starts = Counter()
+    for h in (h for h in help if h["ended"] is None):
+        start = f"help-{h.get('seat', space)}-{h['since']}"
+        starts[start] += 1
+        worker = {"key": f"{start}-{starts[start]}", "ai": "claude", "name": h["title"], "since": h["since"], "sign": h["sign"], "busy": True,
                   "model": h.get("model"), "effort": h.get("effort"), "usual": h.get("usual"), "seat": h.get("seat")}
         if not helping(h, now):
             worker["busy"] = None
@@ -546,7 +590,8 @@ def join(space, found, board, tasks, help, now):
             r["idle"] = True
         elif r.get("busy") is None and ("task" not in r or r.get("helper")):
             r["unknown"] = True
-    rows.sort(key=lambda r: ("idle" in r, "told" in r, -(r.get("since") or 0), r["key"], r.get("task", "")))
+    rows.sort(key=lambda r: ("idle" in r, not (r.get("helper") and r.get("unknown")), "told" in r,
+                             -(r.get("since") or 0), r["key"], r.get("task", "")))
     people = {r["key"]: r for r in rows}.values()
     # Only a record on the board: perhaps an AI whose program is not looked for, perhaps somebody who has just finished.
     told = sum("told" in r for r in people)

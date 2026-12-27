@@ -78,7 +78,7 @@ def commits(log):
     return found[:10]
 
 
-def changes(status, hides):
+def changes(status, hides, sources=None):
     """Counts by kind and the names of the files, minus those that hub/shut.py hides."""
     kinds = {"changed": 0, "new": 0, "deleted": 0}
     names, hidden = [], 0
@@ -88,8 +88,11 @@ def changes(status, hides):
             continue
         record = os.fsdecode(record)
         code, name = record[:2], record[3:]
+        old = None
         if "R" in code or "C" in code:
-            next(records, None)  # The old name of a rename or copy.
+            old = os.fsdecode(next(records, b""))
+            if sources is not None:
+                sources[name] = old
         if "U" in code or code in ("AA", "DD"):
             kinds["changed"] += 1  # Unmerged. Neither side has won yet.
         elif "D" in code:
@@ -98,7 +101,7 @@ def changes(status, hides):
             kinds["new"] += 1
         else:
             kinds["changed"] += 1
-        if hides(name):
+        if hides(name) or old is not None and hides(old):
             hidden += 1
         else:
             names.append(os.fsencode(name).decode("utf-8", "replace"))
@@ -188,7 +191,7 @@ def unfiltered(path):
     return {"GIT_CONFIG_COUNT": str(len(rows)), **{f"GIT_CONFIG_{part}_{i}": row[n] for i, row in enumerate(rows) for n, part in enumerate(("KEY", "VALUE"))}}
 
 
-def read(path, now):
+def read(path, now, sources=None):
     """One project, or None when it is no repository. Never shows an author, a remote or the content of a file."""
     if not present(path):
         return None
@@ -198,7 +201,7 @@ def read(path, now):
     if rules is None or not own(path):
         return {"at": now, "error": True}
     branch_out = run(path, "rev-parse", "--abbrev-ref", "HEAD")
-    log_out = run(path, "log", "-z", "-10", "--format=%h%x00%ct%x00%s")
+    log_out = run(path, "log", "-z", "-10", "--format=%H%x00%ct%x00%s")
     if log_out is None and branch_out:  # An unborn HEAD has neither a branch result nor a log.
         return {"at": now, "error": True}
     calm = unfiltered(path)
@@ -209,7 +212,7 @@ def read(path, now):
     up_out = run(path, "rev-list", "--left-right", "--count", "HEAD...@{upstream}")
     if not own(path):  # Or that was exchanged meanwhile.
         return {"at": now, "error": True}
-    kinds, names, hidden = changes(status_out, rules.hides)
+    kinds, names, hidden = changes(status_out, rules.hides, sources)
     found = commits(log_out)
     branch = cover(branch_out.decode("utf-8", "replace").strip())[0] if branch_out else ""
     ahead = behind = None

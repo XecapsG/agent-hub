@@ -138,6 +138,8 @@ def run(argv, root):
     ask.add_argument("--option", action="append", default=[], metavar="TEXT", help="Two to five short answers, or none for a free answer")
     ask.add_argument("--recommend", type=int, metavar="N", help="Number of the option you recommend, from 1")
     ask.add_argument("--why", default="", help=f"Why it matters, at most {limit(300)}")
+    ask.add_argument("--complete", action="store_true", help="Confirm this card alone is clear after a wording warning")
+    ask.add_argument("--on", dest="machine", default="", metavar="COMPUTER", help="Where to type the commands")
     ask.add_argument("--run", action="append", default=[], metavar="COMMAND",
                      help="A command that the owner has to type in a terminal, one line. The card shows it with a copy button. Up to five times")
     ask.add_argument("--waiting", default="", metavar="TEXT", help="What stands still until the answer. Leave it out when nothing does")
@@ -154,6 +156,9 @@ def run(argv, root):
     ask.add_argument("--answered", nargs=2, metavar=("ID", "WORDS"), help="The owner answered in the chat: close it with their words")
     session = subs.add_parser("session", help="A session that a project runs itself and shows below its controller: docs/session-bridge.md")
     session = session.add_subparsers(dest="verb", required=True)
+    ready = session.add_parser("ready", help="Name the handover file for a new session")
+    ready.add_argument("target")
+    ready.add_argument("file")
     verbs = {verb: session.add_parser(verb, help=about) for verb, about in (
         ("open", "Show it, or change its title and words"), ("next", "Wait for the owner's next message and print it as JSON. Exit code 3: none came"),
         ("say", "Show an answer or a progress note"), ("state", "After ten minutes of silence idle and busy become unknown. Offline stays offline"),
@@ -176,10 +181,14 @@ def run(argv, root):
     usage_command = subs.add_parser("usage")
     usage_command.add_argument("--all", action="store_true", help="Include history, estimates and all counters beyond limits and 24-hour project totals")
     usage_command.add_argument("--refresh",action="store_true")
+    usage_command.add_argument("--use-by", nargs=2, metavar=("AI", "TIME"), help="Quota target, e.g. codex 2027-03-14T16:00+08:00")
+    usage_command.add_argument("--reserve", type=int, help="Percent to keep with --use-by (default 10)")
+    usage_command.add_argument("--share", nargs=3, metavar=("ACCOUNT", "PROJECT", "POINTS"),
+                               help="Set this week's share (0 to 100 points, or clear)")
     usage_command.add_argument("--grok",nargs=2,metavar=("USED","RESET"),help="What /usage shows inside grok-xai: percent used, and the reset as 2026-12-23T20:04Z")
     usage_command.add_argument("--read-at",metavar="TIME",help="When --grok was read, as 2026-12-22T06:50Z. Default: now")
-    plugin = subs.add_parser("plugin", help="List what can be switched on, or switch it: plugin language on|off. Open pages show it once they are loaded again")
-    plugin.add_argument("id", nargs="?", choices=("language",))
+    plugin = subs.add_parser("plugin", help="List what can be switched on, or switch it: plugin {language,group} on|off. Open pages show it once they are loaded again")
+    plugin.add_argument("id", nargs="?", choices=("language", "group"))
     plugin.add_argument("state", nargs="?", choices=("on", "off"))
     note = subs.add_parser("brief", help="Read or renew a workspace's brief. Without a workspace: what is new on the host")
     note.add_argument("space", metavar="WORKSPACE", nargs="?")
@@ -253,6 +262,11 @@ def run(argv, root):
             return 0
         if args.cmd == "usage":
             from . import metering,usage
+            require(args.use_by or args.reserve is None, "Give --use-by with --reserve.")
+            if args.share:
+                key, project, value = args.share
+                require(not args.grok and (value == "clear" or value.isascii() and value.isdigit() and len(value)<=3))
+                usage.set_share(store, dict(provider=key, project=project, share=None if value=="clear" else int(value)), cli=True)
             if args.refresh:
                 metering.collect(store,cfg)
             if args.grok:
@@ -264,6 +278,12 @@ def run(argv, root):
                 reset=usage.stamp(args.grok[1], require_zone=True)
                 require(reset and (at or not args.read_at), "Include Z or a UTC offset in each time, like 2027-03-14T09:00Z.")
                 usage.limit_by_hand(store,{"account":"grok-xai","used":used,"reset":reset},at)
+            if args.use_by:
+                key, end = args.use_by
+                end = usage.stamp(end, require_zone=True)
+                require(end, "Give a date and time with Z or a UTC offset.")
+                usage.use_by(store, dict(useBy="grok-xai" if key=="grok" else key, deadline=end,
+                                         reserve=10 if args.reserve is None else args.reserve))
             result=usage.report(store, short=not args.all)
         elif args.cmd == "context":
             if len(args.choice) == 3:
@@ -303,7 +323,7 @@ def run(argv, root):
                       asks.withdraw(store, args.space, args.withdraw) if args.withdraw is not None else
                       asks.add(store, cfg, actor, args.space, args.question, args.option, args.recommend, args.why,
                                args.task, args.picture, args.until, args.meanwhile, args.waiting, args.costs, args.public,
-                               args.run))
+                               args.run, complete=args.complete, machine=args.machine))
             if args.list and not args.all:
                 for group in result.values():
                     for row in group:
@@ -327,6 +347,9 @@ def run(argv, root):
             if args.verb in ("add", "start", "wait", "done", "drop", "note") and not args.all:
                 for task in result:
                     del task["title"]
+        elif args.cmd == "session" and args.verb == "ready":
+            from controller import renewal
+            result = renewal.ready(store, args.target, args.file)
         elif args.cmd == "session":
             from controller import bridge
             result = bridge.run(store, cfg, actor, args)
@@ -348,8 +371,9 @@ def run(argv, root):
             from . import plugins
             require(bool(args.id) == bool(args.state), "Give the plugin and on or off: hub plugin language on")
             if args.id:
-                plugins.save(store, actor, {"id": args.id, "parts": dict.fromkeys(plugins.VALUES, args.state == "on")})
+                plugins.save(store, actor, {"id": args.id, "parts": dict.fromkeys(["read"] if args.id == "group" else plugins.VALUES, args.state == "on")}, cli=True)
             result = [{**row, **{key: english(row[key]) for key in ("name", "about")}} for row in plugins.view(store)["plugins"]]
+            result.append({"id": "group", "name": "Group", "about": "Read public GitHub issues and pull requests.", "parts": {"read": plugins.group(store)}})
         elif args.cmd == "wallpapers":
             from . import look
             result = {"deleted": look.deleted(store, cfg["owners"])}

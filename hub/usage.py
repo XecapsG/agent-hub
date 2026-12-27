@@ -1,7 +1,7 @@
 """Sample cumulative counters, never treating a thread timestamp as its usage period."""
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import json
@@ -220,6 +220,8 @@ def save_sample(store, readings, limits, projects, at, grok_build=None, *, start
                     data["limits"][provider]["observed"]=True
             if (not windows or seen>at+30 or at-seen>=1800) and provider in data["limits"]:
                 data["limits"][provider]["unavailable"]=True
+            if provider in data["limits"]:
+                record_pace(db, provider, data["limits"][provider], at)
         if grok_build is not None:
             save_slots(db,"grok",grok_build["rows"])
             db.execute("INSERT OR REPLACE INTO cache(name,at,value) VALUES('usage/grok-build',?,?)",
@@ -348,10 +350,215 @@ def spaces():
             for t in shown() if t.kind=="controller"}
 
 
+def longest(key, account):
+    rows = [w for w in account["windows"] if key != "gemini" or window_key(w)[0] == "gemini"]
+    return max(rows, key=lambda w: minutes if isinstance(minutes := window_key(w)[1], int) else 0, default=None)
+
+
+def pace_state(db, key):
+    row = db.execute("SELECT value FROM cache WHERE name=?", ("pace/"+key,)).fetchone()
+    return json.loads(row[0]) if row else {}
+
+
+def utc(at):
+    return datetime.fromtimestamp(at, timezone.utc).strftime("%a %Y-%m-%d %H:%M UTC")
+
+
+def wish_view(state, key, account, now):
+    end = state.get("deadline", 0)
+    if now >= end or now < state.get("version", 0)-30:
+        return None
+    reserve = state["reserve"]
+    result = dict(deadline=end, reserve=reserve, by=utc(end), status="old", sentence="Waiting for a fresh reading")
+    w = longest(key, account)
+    if not w or window_key(w)[1] != state["minutes"] or not w.get("reset"):
+        return result
+    at = w.get("observedAt", account["at"])
+    until = min(lasts(key, account, w), at+1800)
+    if not at-30 <= now < until or [at, w["used"]] != state["points"][-1]:
+        return result
+
+    def change(hours):
+        start = at-hours*3600
+        near, used = min(state["points"], key=lambda p: abs(p[0]-start))
+        if state["points"][0][0] <= start and abs(near-start) <= INTERVAL:
+            return round(w["used"]-used, 4)
+
+    left = 100-w["used"]
+    need = max(0, left-reserve)*3600/(end-now)
+    recent = change(3)
+    result.update(points3=recent, points24=change(24), needed=round(need, 4), until=until)
+    status, sentence = "pace", "On pace"
+    if not need:
+        status, sentence = "done", "Reserve reached"
+    elif recent is None:
+        status, sentence = "waiting", "Waiting for 3 hours of readings"
+    elif recent/3 < need*.8:
+        status, sentence = "slow", f"Too slow: {recent/3:.3g} an hour, need {need:.3g}"
+    elif recent/3 > need*1.2:
+        empty = int(now+left*10800/recent)
+        result["reach"] = int(now+(left-reserve)*10800/recent)
+        status, sentence = "fast", "Too fast: reserve at "+utc(result["reach"])
+        if now < empty < end:
+            result["empty"] = empty
+            sentence = "Too fast: empty at "+utc(empty)
+    return dict(result, status=status, sentence=sentence)
+
+
+def record_pace(db, key, account, now):
+    """Keep one day of five-minute percentage readings, separate from token counts."""
+    state = pace_state(db, key)
+    w = longest(key, account)
+    reset = stamp(w.get("reset")) if w else None
+    at = w.get("observedAt", account["at"]) if w else 0
+    minutes = window_key(w)[1] if w else None
+    changed = state and state["reset"] > now and state["minutes"] != minutes
+    shorter = changed and (not isinstance(minutes, int) or
+                           isinstance(state["minutes"], int) and minutes < state["minutes"])
+    if (shorter or not reset or reset <= now or not now-1800 < at <= now+30 or
+            account.get("unavailable") and not account.get("manual")):
+        if state.pop("off", None):
+            db.execute("UPDATE cache SET value=? WHERE name=?", (dump(state), "pace/"+key))
+        return
+    if changed:
+        state = {}
+    if state:
+        last, used = state["points"][-1]
+        if at < last <= now+30:
+            return
+        drift = 120 if key == "claude" and minutes == 10080 else 0
+        if state["reset"] <= now or at < last or abs(reset-state["reset"]) > drift or w["used"] < used:
+            state = {}
+    if not state:
+        state = dict(reset=reset, minutes=minutes, points=[])
+    points = state["points"]
+    if points and at-points[-1][0] >= 1800:
+        state.pop("off", None)
+    if points and at == points[-1][0] and w["used"] == points[-1][1]:
+        return
+    if points and points[-1][0]//INTERVAL == at//INTERVAL:
+        points.pop()
+    points.append([at, w["used"]])
+    # Keep the last poll before the day boundary to prove a full day elapsed,
+    # even when the nearest poll fell just after it.
+    while len(points) > 1 and points[1][0] <= at-86400:
+        points.pop(0)
+    goal = wish_view(state, key, account, now)
+    if goal and goal["status"] in ("slow", "fast") and not state.get("sent"):
+        if state.get("off") != goal["status"]:
+            state.update(off=goal["status"], since=max(at, state["version"]))
+        if at-state["since"] >= 21600:
+            digest = f"pace/{key}/{state['reset']}/{goal['deadline']}/{goal['reserve']}"
+            db.execute("INSERT OR IGNORE INTO reports(space,title,summary,tasks,link,at,actor,digest) VALUES(?,?,?,?,?,?,?,?)",
+                       ("host", key+" quota", goal["sentence"]+". Target: "+goal["by"]+".", "[]", "usage", now, "hub", digest))
+            state["sent"] = True
+    else:
+        state.pop("off", None)
+    db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", ("pace/"+key, at, dump(state)))
+
+
+def use_by(store, body):
+    key, end, reserve = body["useBy"], body.get("deadline"), body.get("reserve", 10)
+    require(set(body) <= {"useBy", "deadline", "reserve", "reset", "seen"} and
+            key in ("codex", "claude", "gemini", "grok-xai") and valid(end) and end < 253402300800 and valid(reserve) and reserve <= 100)
+    with store.db(True) as db:
+        now = time.time()
+        account = cached(db, now=now)["limits"].get(key)
+        w = account and longest(key, account)
+        require(w and w.get("reset") and now < end <= w["reset"] and
+                now < lasts(key, account, w) and now-w.get("observedAt", account["at"]) < 1800,
+                "Choose a future time by the next reset with a fresh reading.")
+        record_pace(db, key, account, now)
+        state = pace_state(db, key)
+        require(state and state["minutes"] == window_key(w)[1] and body.get("reset", w["reset"]) == w["reset"]
+                and ("seen" not in body or body["seen"] == state.get("version")), "Quota changed. Reload the page.")
+        if (end, reserve) != (state.get("deadline"), state.get("reserve")):
+            state.pop("off", None)
+            state.update(deadline=end, reserve=reserve, sent=False, version=now)
+            db.execute("UPDATE cache SET value=? WHERE name=?", (dump(state), "pace/"+key))
+    return {"saved": True}
+
+
+def wishes(db, data, now, page=False):
+    for key, account in data["limits"].items():
+        state = pace_state(db, key)
+        if goal := wish_view(state, key, account, now):
+            account["wish"] = goal
+        if page and (w := longest(key, account)) and w.get("reset") and key in ("codex","claude","gemini","grok-xai"):
+            if not state or state["reset"] <= now or state["minutes"] == window_key(w)[1]:
+                w["editUntil"] = min(lasts(key, account, w), w.get("observedAt", account["at"])+1800)
+                w["seen"] = state.get("version")
+
+
+def weekly(key, w, now):
+    family, minutes = window_key(w)
+    return (minutes == 10080 and now < (w.get("reset") or 0) <= now+604800
+            and (key != "gemini" or family == "gemini")
+            and ("grok" if key == "grok-xai" else key) not in PAID["hide"])
+
+
+def share_name(db, key, end):
+    # Claude rounds the same weekly reset differently across readings. Keep edits on one record.
+    if key == "claude":
+        row = db.execute("""SELECT name FROM cache WHERE name GLOB 'shares/claude/*'
+            AND abs(CAST(substr(name,15) AS INTEGER)-?)<=120 ORDER BY at DESC LIMIT 1""", (end,)).fetchone()
+        if row:
+            return row[0]
+    return f"shares/{key}/{end}"
+
+
+def shares(db, key, end):
+    row = db.execute("SELECT value FROM cache WHERE name=?", (share_name(db, key, end),)).fetchone()
+    return json.loads(row[0]) if row else {}
+
+
+def set_share(store, body, *, cli=False):
+    fields = {"provider", "project", "share"}
+    require(set(body) == (fields if cli else fields | {"reset", "previous"}))
+    key, project, value = body["provider"], body["project"], body["share"]
+    require(isinstance(key, str) and (value is None or valid(value) and value <= 100))
+    with store.db(True) as db:
+        now = time.time()
+        data = cached(db, now=now)
+        require(project in data.get("projects", []) and project != UNKNOWN, "Please choose an existing project")
+        windows = data["limits"].get(key, {}).get("windows", [])
+        end = next((w["reset"] for w in windows if weekly(key, w, now)), None)
+        require(end, "No quota reading for this week.")
+        current = shares(db, key, end)
+        if not cli and (body["reset"] != end or body["previous"] != current.get(project)):
+            raise Problem(409, "The share changed. Refresh and check it.")
+        if value is None:
+            current.pop(project, None)
+        else:
+            current[project] = value
+        db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", (share_name(db, key, end), now, dump(current)))
+    return {"saved": True}
+
+
+def points(db, key, w, src, at, now):
+    # Split only a current account reading. Include unassigned use in the denominator.
+    end = w["reset"]
+    if at > now+30 or w["until"] <= now or src.get("missing") or src.get("filling") or src.get("unavailable"):
+        return {}
+    if at-src.get("at", at) >= 1800:
+        return {}
+    if key in ("claude", "grok-xai"):
+        # Slots are stamped at the start and can grow after the account reading.
+        rows = db.execute("""SELECT project, SUM(fresh+IFNULL(cache_write,0)+output)
+            FROM usage_slots WHERE provider=? AND at>=? AND at<=? GROUP BY project""",
+            ("grok" if key == "grok-xai" else key, end-604800, at-INTERVAL))
+        totals = dict(rows)
+    else:
+        totals = increments(db, end-604800, key, at).get(key, {})
+    total = sum(totals.values())
+    return {p: round(w["used"]*totals[p]/total, 2) for p in w["shares"] if total and p in totals}
+
+
 def report(store,now=None,*,short=False,quarters=False):
     now=now if now is not None else time.time()
     with store.db() as db:
         data=cached(db,now=now)
+        wishes(db, data, now, not short)
         sources=data["sources"]
         recorded(db,sources,data.get("at"),short)
         periods={}
@@ -380,6 +587,14 @@ def report(store,now=None,*,short=False,quarters=False):
                 if family:
                     w["family"] = family
                 w["until"]=lasts(key,account,w)
+                if weekly(key, w, now):
+                    allocated = shares(db, key, w["reset"])
+                    if allocated or not short:
+                        w["shares"] = allocated
+                    if allocated and not short:
+                        src = sources.get("grok" if key == "grok-xai" else key, {})
+                        if estimate := points(db, key, w, src, w.get("observedAt", account["at"]), now):
+                            w["points"] = estimate
                 if short:
                     w.pop("baseAt",None)
                     w.pop("baseUsed",None)
@@ -488,6 +703,7 @@ def limit_by_hand(store, body, at=None, now=None):
         # Known only for that moment: the page shows its age beside it.
         data["limits"]["grok-xai"]={"at":at,"manual":True,"unavailable":True,"windows":[
             {"label":"7 days","minutes":10080,"used":percentage(used),"reset":reset,"baseAt":at,"baseUsed":percentage(used)}]}
+        record_pace(db, "grok-xai", data["limits"]["grok-xai"], now)
         db.execute("INSERT INTO cache(name,at,value) VALUES('usage',?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value",(at,dump(data)))
     return {"saved":True}
 
@@ -602,7 +818,35 @@ def observe_claude(store, windows, now=None):
         row = db.execute("SELECT at,value FROM cache WHERE name='usage/claude'").fetchone()
         updated = write(row["at"], json.loads(row["value"])) if row else rows
         if updated:
+            record_pace(db, "claude", {"windows": updated, "at": now}, now)
+            # Keep the start of an unbroken run and the previous sample time. A busy account may report every few seconds.
+            before, run = store.cache("usage/claude-open")
+            opened = None
+            if {w.get("minutes") for w in updated} == {300, 10080} and all(
+                    "observedAt" not in w and w["used"] < 100 and (w.get("reset") or 0) > now for w in updated):
+                if run and row and before == row["at"] and 0 < now-before < 600:
+                    opened = [run[0], before]
+                else:
+                    opened = [now, now]
+            db.execute("INSERT OR REPLACE INTO cache VALUES('usage/claude-open',?,?)", (now, dump(opened)))
             db.execute("INSERT OR REPLACE INTO cache VALUES('usage/claude',?,?)", (now, dump(updated)))
+
+
+def claude_back(store, since, now):
+    """Two fresh readings after the refusal and at least half a minute of open quota."""
+    from .shifts import until
+    refused, why = store.cache("claude/refused")
+    if why:
+        if why.get("why") != "quota":
+            return False
+        since = max(since, refused, until(why.get("reset")) or 0)
+    at, run = store.cache("usage/claude-open")
+    if not run or not since < run[1] < at <= now or now-run[1] >= 600 or at-max(run[0], since) < 30:
+        return False
+    with store.db() as db:
+        account = cached(db, now=now)["limits"].get("claude", {})
+    return (account.get("at") == at and not account.get("manual") and not account.get("unavailable")
+            and len(account["windows"]) == 2 and all((w["reset"] or 0) > now and w["used"] < 100 for w in account["windows"]))
 
 
 def claude_limits(store, now=None):
@@ -634,11 +878,18 @@ def spent(store, now=None):
     return found
 
 
-def quota(store, now=None):
+def quota(store, now=None, space=None):
     """One line per account for the top bar: what is left of the longest window and when it renews."""
     now = now or time.time()
     with store.db() as db:
         data = cached(db, now=now)
+        wishes(db, data, now)
+        if space:
+            project = next((p for p, v in spaces().items() if v["id"] == space), None)
+            for key, account in data["limits"].items():
+                for w in account["windows"]:
+                    if weekly(key, w, now):
+                        w["share"] = shares(db, key, w["reset"]).get(project)
         day = increments(db, now-86400, "deepseek", now+30).get("deepseek", {})
     result = {}
     total = sum(data["sources"].get("deepseek", {}).get("totals", {}).values())
@@ -651,10 +902,11 @@ def quota(store, now=None):
     for key, account in data["limits"].items():
         if ("grok" if key == "grok-xai" else key) in PAID["hide"]:
             continue
-        rows = [w for w in account["windows"] if key != "gemini" or window_key(w)[0] == "gemini"]
-        week = max(rows, key=lambda w: minutes if isinstance(minutes := window_key(w)[1], int) else 0, default=None)
+        week = longest(key, account)
         if week:
             until = lasts(key, account, week)
             result["grok" if key == "grok-xai" else key] = {"left": remaining(week["used"]), "reset": week["reset"], "at": week.get("observedAt", account["at"]), "old": until <= now, "until": until,
+                                                            **({"wish": account["wish"]} if "wish" in account else {}),
+                                                            **({"share": week["share"]} if week.get("share") is not None else {}),
                                                             **({"manual": True} if account.get("manual") else {})}
     return result

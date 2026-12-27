@@ -22,3 +22,11 @@
   .repo-commit time {grid-column:2}
   .repo-commits {gap:8px}
 }
+.repo,.repo [data-change] {min-width:0;max-width:100%}
+.repo [data-change]>summary {cursor:pointer;overflow-wrap:anywhere;padding:6px 0}
+.repo-files>[open] {flex-basis:100%}
+.repo-commits>details>summary {display:flex}
+.repo-commit {flex:1;min-width:0}
+.repo-result pre {max-width:100%;overflow:auto;max-height:55vh;white-space:pre;tab-size:4;font-size:var(--t-2);line-height:1.55}
+.repo-add {background:color-mix(in srgb,#16ab63 20%,transparent)}
+.repo-del {background:color-mix(in srgb,var(--red) 20%,transparent)}

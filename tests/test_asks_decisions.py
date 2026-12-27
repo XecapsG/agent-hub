@@ -477,6 +477,87 @@ class AsksServerTests(unittest.TestCase):
         self.enterContext(targets.TARGETS.attached(self.store, self.home))
         self.cfg = {"project_root": str(self.home), "home": str(self.home)}
 
+    def test_context_on_the_card(self):
+        args = self.store, self.cfg, "test", "host"
+        with self.assertRaisesRegex(Problem, "choice"):
+            asks.add(*args, "What now?", ["As above", "Stop"], why="Time is short.")
+        for options in (["A", "B"], ["The first one", "The second one"]):
+            with self.assertRaisesRegex(Problem, "choice"):
+                asks.add(*args, "Which draft?", options)
+        with self.assertRaisesRegex(Problem, "address"):
+            asks.add(*args, "Agree with the plan in report 135?")
+        with self.assertRaisesRegex(Problem, "--run"):
+            asks.add(*args, "Ready?", why="Please run this command from chat.")
+        asks.add(*args, "Which route?", ["Option A", "Option B"], why="Option A goes east. Option B goes west.")
+        asks.add(*args, "Should I open the file for you?")
+        asks.add(*args, "Open the page https://example.com/a?name=b?")
+        with self.assertRaisesRegex(Problem, "address"):
+            asks.add(*args, "Ready?", why="Open the settings at #settings/missing.")
+        with self.assertRaisesRegex(Problem, "address"):
+            asks.add(*args, "Done?", waits="Please open the file.")
+
+    def test_complete_cards(self):
+        # Each line pairs a card to return with one to keep. A bar separates options.
+        pairs = """
+Run the command from chat?;Keep the Command palette?
+Can you paste this into the terminal?;Use Command + K?
+Please run this script on the server;Run the nightly checks again?
+Can you open the page?;Open the page https://example.com/jobs?
+Check the file before we ship?;Check the file /srv/build/list.txt?
+Read the report first?;Read the report at https://example.com/r/2?
+Change the setting below?;Change the setting at #settings/cloud?
+Please review the attached report;Should I write a report?
+Can you visit the project page?;Should we redesign the project page?
+Open the settings and confirm;Open settings at #settings
+Please edit the config file;Edit the file ~/app/config.ini?
+Check the report in chat?;Did the report arrive?
+Which layout?|As above|Other;Which layout?|Grid|List
+Which route?|Option A|Option B;Which route?|Via Paris|Via Rome
+Which plan?|See chat|Wait;Which plan?|Save $5|Wait
+Ship now? Delete backups?;Ship now or wait?
+Which day? Which size?;Which day works for you?
+Can we ship and should we raise the price?;Can we ship and monitor it?
+Reply by 2020-01-01 12:00;Reply by 2099-01-01 12:00
+Approve before 2021-05-05?;Keep the build from 2021-05-05?
+Deadline 2022-06-02 14:30;Did the job finish at 2022-06-02 14:30?
+\u8bf7\u8fd0\u884c\u8fd9\u6761\u547d\u4ee4;\u4fdd\u7559\u5feb\u6377\u952e\u5417\uff1f
+\u5728\u7ec8\u7aef\u91cc\u8bd5\u8bd5\uff1f;\u4eca\u665a\u518d\u6d4b\u4e00\u6b21\u5417\uff1f
+\u8bf7\u6267\u884c\u8fd9\u4e2a\u811a\u672c;\u6211\u6765\u5199\u811a\u672c\u5417\uff1f
+\u8bf7\u6253\u5f00\u9875\u9762;\u8bf7\u6253\u5f00\u9875\u9762 https://example.com/a
+\u770b\u4e00\u4e0b\u8fd9\u4e2a\u6587\u4ef6\uff1f;\u770b\u4e00\u4e0b\u6587\u4ef6 /srv/demo/a.txt
+\u8bf7\u5148\u8bfb\u62a5\u544a;\u8bf7\u8bfb\u62a5\u544a https://example.com/r
+\u6539\u4e00\u4e0b\u8fd9\u4e2a\u8bbe\u7f6e\uff1f;\u6539\u4e00\u4e0b\u8bbe\u7f6e #settings/cloud
+\u8bf7\u67e5\u770b\u9644\u4ef6\u91cc\u7684\u62a5\u544a;\u8981\u6211\u5199\u62a5\u544a\u5417\uff1f
+\u80fd\u6253\u5f00\u9879\u76ee\u9875\u9762\u5417\uff1f;\u91cd\u65b0\u8bbe\u8ba1\u9879\u76ee\u9875\u9762\u5417\uff1f
+\u6253\u5f00\u8bbe\u7f6e\u786e\u8ba4\u4e00\u4e0b;\u6253\u5f00\u8bbe\u7f6e #settings
+\u8bf7\u7f16\u8f91\u914d\u7f6e\u6587\u4ef6;\u8bf7\u7f16\u8f91\u6587\u4ef6 ~/app/a.ini
+\u770b\u770b\u804a\u5929\u91cc\u7684\u62a5\u544a\uff1f;\u62a5\u544a\u6536\u5230\u4e86\u5417\uff1f
+\u9009\u54ea\u7248\uff1f|\u540c\u4e0a|\u5176\u4ed6;\u9009\u54ea\u7248\uff1f|\u84dd\u8272|\u7ea2\u8272
+\u8d70\u54ea\u6761\u8def\uff1f|\u65b9\u6848\u4e00|\u65b9\u6848\u4e8c;\u8d70\u54ea\u6761\u8def\uff1f|\u4e1c\u95e8|\u897f\u95e8
+\u7528\u54ea\u4e2a\uff1f|\u89c1\u4e0a\u6587|\u7b49\u4e00\u7b49;\u7528\u54ea\u4e2a\uff1f|\u7701\u4e94\u5143|\u7b49\u4e00\u7b49
+\u73b0\u5728\u53d1\u5e03\u5417\uff1f\u5220\u5907\u4efd\u5417\uff1f;\u73b0\u5728\u53d1\u5e03\u8fd8\u662f\u7b49\u4e00\u7b49\uff1f
+\u54ea\u5929\uff1f\u591a\u5927\uff1f;\u54ea\u5929\u65b9\u4fbf\uff1f
+\u8981\u53d1\u5e03\u5417\uff0c\u8fd8\u8981\u6da8\u4ef7\u5417\uff1f;\u8981\u53d1\u5e03\u5e76\u76d1\u63a7\u5417\uff1f
+\u8bf7\u57282020-01-01 12:00\u524d\u56de\u7b54;\u8bf7\u57282099-01-01 12:00\u524d\u56de\u7b54
+2021-05-05\u524d\u6279\u51c6\u5417\uff1f;\u4fdd\u75592021-05-05\u7684\u7248\u672c\u5417\uff1f
+\u622a\u6b62\u52302022-06-02 14:30;\u4efb\u52a1\u57282022-06-02 14:30\u7ed3\u675f\u4e86\u5417\uff1f
+"""
+        self.assertEqual(len(pairs.strip().splitlines()), 42)
+        mistakes = [[], []]
+        for pair in pairs.strip().splitlines():
+            for good, card in enumerate(pair.split(";")):
+                question, *options = card.split("|")
+                try:
+                    number = asks.add(self.store, self.cfg, "test", "host", question, options)["id"]
+                except Problem as error:
+                    if good or "--" not in str(error):
+                        mistakes[good].append((card, str(error)))
+                else:
+                    asks.withdraw(self.store, "host", number)
+                    if not good:
+                        mistakes[good].append(card)
+        self.assertEqual(list(map(len, mistakes)), [0, 0], mistakes)
+
     def test_offline_answer_stays_visible_after_recent_history_fills(self):
         with self.store.db(True) as db:
             db.executemany("INSERT INTO asks(seat,question,options,tasks,at,actor,decider,decided) "
@@ -745,6 +826,22 @@ class AsksServerTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("node"), "needs node")
 class AsksPageTests(unittest.TestCase):
+    def test_command_copy_on_named_computer(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc,now,flush}=setup(),run="printf 'a  <b> & '".padEnd(300,"x"),copies=[];
+Object.defineProperty(globalThis,"navigator",{value:{clipboard:{writeText:s=>copies.push(s)}}});
+globalThis.__API=async()=>({asked:[{id:1,space:"host",question:"Ready?",options:[],runs:[run],
+  machine:"build-box",notes:[],tasks:[],at:now()}],boards:[],unread:[],decided:[],hold:20});
+const {asksPage}=await import("./asks.js");
+const body=doc.createElement("div");doc.body.append(body);
+await asksPage(body,{projects:{host:"Hub"},name:s=>s,agent:()=>"",native:()=>0,count(){}});
+const box=body.querySelector(".dc-runs");
+box.querySelector("button").click();await flush();
+console.log(JSON.stringify([copies.length,copies[0]===run,box.textContent.includes("build-box")]));
+''')
+        self.assertEqual(out, [1, True, True])
+
     def test_card_destinations(self):
         out = self.run_node(r'''
 import {setup} from "./dom.js";

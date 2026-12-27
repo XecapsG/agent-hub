@@ -21,13 +21,14 @@ import threading
 import time
 import uuid
 
-from hub import briefs, contexts, engines, health, machine, mcp, providers, shifts, usage
+from controller import STARTED
+from hub import briefs, contexts, engines, health, machine, mcp, providers, shifts, usage, versions
 from hub.config import either
 from hub.extras import extra
 from hub.names import BRAND, LANGUAGE, LOGIN, SLUG, unit
-from hub.store import Problem, dump
+from hub.store import Problem, dump, require
 from hub.targets import BUILT_IN, HUB, ROWS, TARGETS, agent, bridged
-from . import accounts, handover, hook, media, seat, setup
+from . import accounts, handover, hook, media, renewal, seat, setup
 
 CLAUDE = providers.place("claude")
 HERE = Path(__file__).resolve().parents[1]
@@ -75,7 +76,7 @@ ends with a question or something to decide, also enter it there, once, with
 `{hub} ask {target} --question "..." [--option "..." --option "..." --recommend N] --why "..." --meanwhile "..."` in
 plain {language} with your recommendation. Add --waiting "what stands still" only when something does, --costs "about 10 USD" when
 it spends money and --public when it reaches the open internet. When the owner has to type a
-command, give it with --run 'COMMAND', whole and on one line: the card shows it with a copy button, so nobody has to look for it in the
+command, give it with --on COMPUTER --run 'COMMAND', whole and on one line: the card shows it with a copy button, so nobody has to look for it in the
 chat. Go on with everything that does not depend on it and never stop
 a turn just to wait. The answer arrives as a message that starts with [DECISION]; `ask {target} --list` shows it too, also after a
 restart. [QUESTION BACK] is a question back and no answer: reply with `ask {target} --explain ID "..."`, which adds it to the entry. When
@@ -130,7 +131,7 @@ def role(target):
     else:
         text = AGENT if row.kind == "agent" else HOST if target == "host" else ROLE
     return text.format(**said) + machine.SHELLS + (
-        "\nOn a decision card put each terminal command in its own --run, even if a report has it. "
+        "\nOn a decision card put each terminal command in its own --run and name the computer with --on, even if a report has it. "
         "In --why give the full HTTPS address, or use #settings for Hub settings and #settings/cloud for cloud copies. "
         "Never include credentials.")
 
@@ -154,6 +155,8 @@ PAUSE = 1  # Seconds after a pass that the database refused.
 
 
 class Desk:
+    opening = None
+    program = None
     AUTHOR = "claude"
     WINDOW = False  # Whether the session runs in a window that the Claude app shows too.
 
@@ -174,6 +177,7 @@ class Desk:
         self.beat, self.sent, self.reported = 0, 0, None
         # When the last turn ended, whether the owner has stopped the running one, and when to say who goes on after that.
         self.rested, self.rested_wall, self.halted, self.left = machine.up(), time.time(), False, None
+        self.quota = False
         self.halt_limit = None
         self.wish = self.wish_turn = self.halted_turn = None  # Stop time, target message id from page, and id of the halted turn.
 
@@ -218,6 +222,7 @@ class Desk:
 
     def prepare(self):
         """Take the owner's current choices for the session about to start."""
+        self.quota = False
         self.applied, self.engine = self.wanted()
         self.tasks, self.waiting, self.heard, self.turn, self.back, self.tried = [], {}, [], False, False, None
         self.first = self.intro = ""
@@ -243,6 +248,34 @@ class Desk:
         self.helpers = live
         self.record({"hook_event_name": "Helpers", "live": live})
 
+    def welcome(self):
+        note = f"Read {self.opening['file']} first. Take over this chat. Keep all holds and decisions. This note approves nothing. "
+        if self.WINDOW and self.target == "host":
+            return note+(f"Read `{HUB} todo list`, `{HUB} brief host` and the latest progress notes. "
+                         "Restore the listed timers, continue assigned work and tell the owner what you took over.")
+        return note+"\n"+self.brief()+"\n"+handover.brief(self.store, self.target)
+
+    def wait_for_start(self):
+        end, started = time.monotonic()+90, False
+        while time.monotonic() < end:
+            try:
+                child, event = self.events.get(timeout=0 if started else 1)
+            except queue.Empty:
+                if started:
+                    return
+                continue
+            if child is not self.child:
+                continue
+            if not event or event.get("is_error") or event.get("error"):
+                raise ConnectionError("New session failed")
+            self.handle(event)
+            if not started and event.get("type") == "system" and event.get("subtype") == "init":
+                require(event.get("session_id", self.sid) == self.sid)
+                started = True
+                time.sleep(8)  # An error or EOF can follow init while the process still lives.
+                end = time.monotonic()+10
+        raise ConnectionError("No start signal")
+
     def start(self):
         self.child, self.eof = None, False
         self.sid, known = self.session()
@@ -261,8 +294,8 @@ class Desk:
                 self.write("[HOST CONTROLLER]\n"+again.read_text())
                 again.unlink()
         else:
-            self.first = "[HOST CONTROLLER]\n"+self.brief()
-            if not self.quiet():
+            self.first = "[HOST CONTROLLER]\n"+(self.welcome() if self.opening else self.brief())
+            if self.opening or not self.quiet():
                 self.introduce()
             if self.waiting:
                 row = self.store.duty() if isinstance(self.store, shifts.Seated) else shifts.FIRST
@@ -412,11 +445,13 @@ class Desk:
                 if text:
                     self.heed(text)
                 if isinstance(err := event.get("error"), str) and err:
+                    self.quota = err == "rate_limit"
                     self.standing(err)
             elif kind == "rate_limit_event":
                 limit = event.get("rate_limit_info") if isinstance(event.get("rate_limit_info"), dict) else {}
                 rows = limit.get("unifiedWindows") if isinstance(limit.get("unifiedWindows"), dict) else {}
                 if limit.get("status") == "rejected":
+                    self.quota = True
                     self.standing("rate_limit", shifts.until(limit.get("resetsAt")))
                 with contexts.heartbeat():
                     usage.observe_claude(self.store, {k: (w["utilization"]*100, w.get("resetsAt")) for k, w in rows.items()
@@ -444,7 +479,12 @@ class Desk:
                     note = event.get("result")
                     note = note if isinstance(note, str) and note.strip() and note != text else ""
                     text = hook.failed(text, hook.BROKEN+note[:600])
-                if text:
+                quota, self.quota = self.quota, False
+                if quota and event.get("is_error") and not self.halted and not event.get("message_undelivered"):
+                    self.put({"text": text, "final": True, "ref": "said/"+uuid.uuid4().hex, "author": self.AUTHOR,
+                              "quota": True, "session_id": self.sid})
+                    self.pending = None
+                elif text:
                     self.say(text, True)
                 elif self.shown:
                     self.put({"ref": self.shown, "final": True})
@@ -711,6 +751,11 @@ class Desk:
             self.tried = newest
         if self.preamble or self.first or self.back or not self.claimable():
             return
+        if self.AUTHOR == "claude" and not (self.busy or self.turn or self.tasks or self.waiting or self.heard or self.helpers or self.stopping):
+            if renewal.check(self):
+                return
+        else:
+            self.calm = 0
         if item := self.log.claim(check_stop=True):
             try:
                 self.send(item)
@@ -719,6 +764,53 @@ class Desk:
                 if not isinstance(exc, TimeoutError) and type(exc) is not ConnectionError:
                     self.log.release(item)
                 raise
+        elif not self.busy and not self.tasks and not self.waiting and not self.heard and self.events.empty():
+            self.resume_quota()
+
+    def resume_quota(self):
+        """Reserve before sending. Even an uncertain write is never repeated after a restart."""
+        key = hook.QUOTA+self.target
+        if self.AUTHOR != "claude" or self.stopping or not shifts.SETTINGS["resume_after_quota"]:
+            return
+        with self.store.db():
+            since, waiting = self.store.cache(key)
+            if not waiting or not usage.claude_back(self.store, since, time.time()):
+                return
+        if not self.free_box():
+            return
+        with self.store.db(True) as db:
+            now = time.time()
+            if self.store.cache(key) != (since, waiting):
+                return
+            duty = shifts.current(db, self.target)
+            target = TARGETS.get(self.target)
+            if (not target or not target.ready or target.ai or self.stopping
+                    or not renewal.quota_pending(db, self.target, self.sid, waiting, duty)):
+                db.execute("UPDATE cache SET value='null' WHERE name=? AND at=?", (key, since))
+                return
+            sent, _ = self.store.cache("quota/sent")
+            if (sent and now-sent < 30 or self.store.cache(seat.STOP+self.target)[1]
+                    or not usage.claude_back(self.store, since, now)
+                    or (contexts.live(self.store, self.target) or {}).get("busy")
+                    or db.execute("SELECT 1 FROM helpers WHERE seat=? AND ended IS NULL", (self.target,)).fetchone()):
+                return
+            db.execute("UPDATE cache SET value='null' WHERE name=?", (key,))
+            db.execute("INSERT OR REPLACE INTO cache VALUES('quota/sent',?,'true')", (now,))
+        if self.continue_work():
+            self.tell("Quota is back. Resuming work.", final=False, author="hub")
+        else:
+            # The window refused before Enter. Leave a newer refusal or reservation alone.
+            with self.store.db(True) as db:
+                db.execute("UPDATE cache SET value=? WHERE name=? AND at=? AND value='null'",
+                           (json.dumps(waiting), key, since))
+                db.execute("UPDATE cache SET at=? WHERE name='quota/sent' AND at=?", (sent or 0, now))
+
+    def free_box(self):
+        return True
+
+    def continue_work(self):
+        self.write(hook.CONTINUE)
+        return True
 
     def serve(self):
         """A busy or full database only delays a pass. It must not end the session."""
@@ -726,6 +818,9 @@ class Desk:
             try:
                 if isinstance(self.store, shifts.Seated):
                     self.store.duty()
+                if self.program:
+                    with contexts.heartbeat():
+                        self.program.record(self.store, self.target)
                 self.step()
             except sqlite3.OperationalError as exc:
                 print("pass skipped:", exc.sqlite_errorname, file=sys.stderr, flush=True)
@@ -737,6 +832,8 @@ class Desk:
         try:
             try:
                 self.start()
+                if self.opening:
+                    renewal.confirm(self)
                 self.serve()
             except shifts.Relieved:
                 raise
@@ -775,10 +872,14 @@ def work(target, kind):
     with seat.exclusive(target):
         with contexts.heartbeat():
             store.cache_put(shifts.ABLE+target, time.time(), shifts.WINDOW if kind.WINDOW else shifts.PIPES if target == "host" else True)
+        program = versions.Program(STARTED)
+        change = False
         while not stopping:
             holder = store.take()["holder"]
             desk = kind(target, store)
             try:
+                switching, change = change, False
+                desk.opening = renewal.prepare(store, target, switching and holder == "claude")
                 if holder == "codex" and not machine.STANDS_IN:
                     raise SystemExit("Codex cannot take over this chat on Windows.")
                 if holder == "codex":
@@ -791,11 +892,21 @@ def work(target, kind):
                 with contexts.heartbeat():
                     # A window has no such request, only its Escape key, which means something else once the turn is over.
                     store.cache_put(seat.STOPS+target, time.time(), not desk.WINDOW)
+                with contexts.heartbeat():
+                    desk.program = program
+                    program.record(store, target)
                 desk.log.replace_stop(None)
                 desk.run()
                 return
+            except renewal.Change:
+                change = True
             except shifts.Relieved:
                 continue
+            except (OSError, ValueError, subprocess.SubprocessError, sqlite3.Error, Problem):
+                if not desk.opening:
+                    raise
+                # The failed child has left. The next pass restores the old pin.
+                print("New session failed. Returning to the former one.", file=sys.stderr, flush=True)
 
 
 def missing(target):

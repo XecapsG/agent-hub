@@ -360,6 +360,27 @@ async function watch(){
       if(data.state || data.syncedAt || data.contextStats || data.duty)observeSession(target,data);
       if(data.duty||data.agent)identify();
       if("newSince" in data)feed.began(data.newSince);
+      if(!ai && "sessionReady" in data){
+        const box=$(".chat-away"),ready=data.sessionReady||"";
+        if(box.dataset.ready!==ready){
+          box.dataset.ready=ready;
+          box.replaceChildren();
+          if(ready){
+            const start=document.createElement("button");
+            start.type="button";start.className="say-this";
+            start.textContent=tr`Start the new session`;
+            start.onclick=async()=>{
+              start.disabled=true;
+              try{
+                const res=await post("new-session",{ready});
+                if(!res.ok)throw new Error(say((await res.json()).error));
+                if(box.dataset.ready===ready)box.replaceChildren();
+              }catch(error){hint(error.message);start.disabled=false;}
+            };
+            box.append(tr`Ready for a new session`+" ",start);
+          }
+        }
+      }
       if("canStop" in data)canStop=data.canStop;
       if(data.state)state(data.state,data.activeTurn);
       if(data.notice)hint(say(data.notice));

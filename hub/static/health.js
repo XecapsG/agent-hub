@@ -59,7 +59,17 @@ export async function healthPage({projects,agents}){
     <p class="empty" hidden>${tr`No running sessions found.`}</p>
     <details class="hs-more" hidden><summary></summary><div class="hs-list"></div></details><details class="hs-more" hidden><summary></summary><div class="hs-list"></div></details>`;
   const pick=root.querySelector(".hs-pick"),parts=root.querySelectorAll(".hs-part"),empty=root.querySelector(".empty"),[blank,gone]=root.querySelectorAll(".hs-more");
-  const fold=(box,name,rows)=>{box.hidden=!rows.length;box.firstElementChild.textContent=`${name} · ${rows.length}`;box.lastElementChild.innerHTML=rows.join("");};
+  const folded=new Map();
+  const fold=(box,name,rows)=>{
+    box.hidden=!rows.length;
+    box.firstElementChild.textContent=`${name} · ${rows.length}`;
+    const paint=()=>{
+      const html=box.open?rows.sort((a,b)=>(b.sign||0)-(a.sign||0)).map(row).join(""):"";
+      if(folded.get(box)!==html){box.lastElementChild.innerHTML=html;folded.set(box,html);}
+    };
+    box.ontoggle=paint;
+    paint();
+  };
   const warning=root.querySelector(".hs-warning");
   let data=await api("health/sessions"),drawn="",failed=false;
   if(data.lacks)empty.textContent=say(data.lacks);
@@ -67,16 +77,18 @@ export async function healthPage({projects,agents}){
   const task=s=>`<button type="button" class="hs-task" data-go="task/${esc(s.space)}/${esc(s.task)}">${esc(s.task)}</button>`;
   function row(s){
     const part=contextPercent(s),why=reason(s,data.limits,data.limits?.unit),level=levels[levelOf(s)];
+    const program=s.program,old=program?.state==="older"||program?.state==="older than this check";
+    const note=old?(program.started?tr`This chat’s program has run since ${formats.day.format(program.started*1000)}. Repairs take effect after a restart.`:tr`This chat’s program predates this check. Repairs take effect after a restart.`):"";
     return `<article class="hs-row panel" data-space="${esc(s.space)}" data-role="${esc(s.role)}" data-level="${esc(levelOf(s)||"unknown")}">
       ${face(s.model||s.provider||"",s.task?`task/${s.space}/${s.task}`:s.chat||s.role==="controller"?"chat/"+(s.chat||s.space):"")}
-      <div class="hs-who"><b>${s.task===s.name?task(s):!stays(s)&&s.name?.includes(":")?esc(who(s.name)):toRead(say(s.name),s.space)}<i class="hs-role">${esc(roles[s.role]||"")}</i></b><small>${[where(s)!==s.name&&where(s),nice(s),states[s.state]||tr`Status unknown`].filter(Boolean).join(" · ")}${s.task&&s.task!==s.name?" · "+task(s):""}</small></div>
+      <div class="hs-who"><b>${s.task===s.name?task(s):!stays(s)&&s.name?.includes(":")?esc(who(s.name)):toRead(say(s.name),s.space)}<i class="hs-role">${esc(roles[s.role]||"")}</i></b><small>${[where(s)!==s.name&&where(s),nice(s),s.effort?esc(s.effort):tr`Effort:`+" "+tr`not stated`,states[s.state]||tr`Status unknown`].filter(Boolean).join(" · ")}${s.task&&s.task!==s.name?" · "+task(s):""}</small></div>
       <dl><div><dt>${tr`Running since`}</dt><dd>${s.started==null?unknown:`<time title="${esc(when(s.started))}">${esc(formats.day.format(s.started*1000))}</time>`}</dd></div>
         <div><dt>${tr`Worked`}</dt><dd>${s.worked==null?unknown:least(s,hours(s.worked))}</dd></div>
         <div title="${(s.compacted||[]).map(at=>esc(when(at))).join("\n")}"><dt>${tr`Compacted`}</dt><dd>${s.compactions==null?unknown:least(s,tr`${s.compactions} ${many(s.compactions,"time","times")}`)}</dd></div>
         <div><dt>${tr`Context`}</dt><dd>${part==null?s.used==null?unknown:tokens(s.used):`<meter min="0" max="1" value="${Math.min(1,part/100)}"></meter>${roundPercent(part)}%`}</dd></div>
         <div><dt>${tr`Last active`}</dt><dd>${s.sign==null?unknown:ago(s.sign)}</dd></div></dl>
       <div class="hs-end"><i class="hs-level" title="${level?"":tr`Not enough records, which does not mean all is well`}">${level||tr`Not known yet`}</i>${stays(s)&&s.state!=="gone"&&["fresh","watch"].includes(s.level)&&projects[s.space]?relieve(s):""}</div>
-      ${why?`<p>${esc(why)}</p>`:""}</article>`;
+      ${why?`<p>${esc(why)}</p>`:""}${note?`<small class="hs-program">${esc(note)}</small>`:""}</article>`;
   }
   function showWarning(){
     root.querySelector(".hs-cloud").hidden=!data.cloud_late;
@@ -93,21 +105,20 @@ export async function healthPage({projects,agents}){
     // Sessions without a single number would bury the others.
     const bare=s=>s.worked==null&&s.compactions==null&&s.used==null&&!s.chat;
     const open=data.sessions.filter(s=>s.state!=="gone"),live=open.filter(s=>!bare(s)),of=level=>live.filter(s=>levelOf(s)===level);
-    const newest=rows=>rows.sort((a,b)=>(b.sign||0)-(a.sign||0)).map(row);
+    fold(blank,tr`Seen, but without numbers`,open.filter(bare));
+    fold(gone,tr`Ended in the last day`,data.sessions.filter(s=>s.state==="gone"));
+    empty.hidden=!!open.length;
     if(chosen.level&&!of(chosen.level).length)chosen.level="";
     const order=orders[chosen.order][1],by=(a,b)=>order(a)-order(b);
     const choice=(level,name,n)=>`<button type="button" data-level="${level}" aria-pressed="${chosen.level===level}"${n?"":" disabled"}>${name}<i>${n}</i></button>`;
     const rows=(chosen.level?of(chosen.level):live).sort(by),part=on=>rows.filter(s=>stays(s)===on).map(row);
     const html=[choice("",tr`All`,live.length)+choice("fresh",levels.fresh,of("fresh").length)+choice("watch",levels.watch,of("watch").length),
-      [part(true),part(false)],
-      newest(open.filter(bare)),newest(data.sessions.filter(s=>s.state==="gone"))];
+      [part(true),part(false)]];
     for(const b of root.querySelectorAll("[data-order]"))b.setAttribute("aria-pressed",b.dataset.order===chosen.order);
     if(drawn===JSON.stringify(html))return;
     drawn=JSON.stringify(html);
     pick.innerHTML=html[0];
     html[1].forEach((cards,n)=>{parts[n].hidden=!cards.length;parts[n].querySelector("h2 i").textContent=cards.length;parts[n].lastElementChild.innerHTML=cards.join("");});
-    empty.hidden=!!open.length;
-    fold(blank,tr`Seen, but without numbers`,html[2]);fold(gone,tr`Ended in the last day`,html[3]);
   }
   root.addEventListener("click",e=>{
     const level=e.target.closest("button[data-level]"),order=e.target.closest("[data-order]");

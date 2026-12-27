@@ -30,6 +30,81 @@ class DeskPermissionTests(unittest.TestCase):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.store = Store(self.folder/"hub.sqlite3")
 
+    def cutoff(self, target="host"):
+        d = desk.Desk(target, self.store)
+        d.sid = "sample"
+        d.write = unittest.mock.Mock()
+        with self.store.db(True) as db:
+            hook.handle(db, target, {"hook_event_name": "UserPromptSubmit", "prompt": "Work"}, 1000)
+            hook.handle(db, target, {"hook_event_name": "StopFailure", "error": "rate_limit", "session_id": d.sid}, 1010)
+        return d
+
+    def readings(self):
+        for at in (1100, 1150):
+            desk.usage.observe_claude(self.store, {"five_hour": (at/100, 4000), "seven_day": (9, 6000)}, at)
+
+    def test_quota_waits_for_explicit_reset_and_new_readings(self):
+        d = self.cutoff()
+        desk.shifts.refused(self.store, "rate_limit", reset=1200, now=1011)
+        self.readings()
+        for at in (1160, 1200, 1210, 1240):
+            if at > 1200:
+                desk.usage.observe_claude(self.store, {"five_hour": (at/100, 4000), "seven_day": (9, 6000)}, at)
+            with patch("time.time", return_value=at):
+                d.resume_quota()
+            self.assertEqual(d.write.call_count, int(at == 1240))
+
+    def test_quota_needs_thirty_seconds_after_the_first_new_reading(self):
+        for at in (990, 1100, 1101, 1130):
+            if at == 1100:
+                d = self.cutoff()
+            desk.usage.observe_claude(self.store, {"five_hour": (at/100, 4000), "seven_day": (9, 6000)}, at)
+            if at >= 1100:
+                with patch("time.time", return_value=at):
+                    d.resume_quota()
+                self.assertEqual(d.write.call_count, int(at == 1130))
+
+    def test_quota_does_not_wait_for_a_quiet_account(self):
+        d = self.cutoff()
+        for at in range(1100, 1170, 10):
+            desk.usage.observe_claude(self.store, {"five_hour": (at/100, 4000), "seven_day": (9, 6000)}, at)
+            with patch("time.time", return_value=at):
+                d.resume_quota()
+        d.write.assert_called_once_with(hook.CONTINUE)
+
+    def test_quota_does_not_follow_an_owner_or_shift(self):
+        d = self.cutoff()
+        self.readings()
+        with patch("time.time", return_value=1160):
+            with patch.dict(desk.shifts.SETTINGS, resume_after_quota=False):
+                d.resume_quota()
+            with self.store.db(True) as db:
+                desk.shifts.begin(db, "host", "codex", "owner", "owner")
+            d.resume_quota()
+            with self.store.db(True) as db:
+                desk.shifts.begin(db, "host", "claude", "owner", "owner")
+            d.resume_quota()
+            d.write.assert_not_called()
+
+    def test_an_owner_message_cancels_quota_return(self):
+        d = self.cutoff()
+        self.readings()
+        d.log.add("owner", "Stop")
+        with patch("time.time", return_value=1160):
+            d.resume_quota()
+        d.write.assert_not_called()
+
+    def test_quota_readings_must_be_fresh_and_both_present(self):
+        d = self.cutoff()
+        self.readings()
+        for now in (1149, 1800):
+            with patch("time.time", return_value=now):
+                d.resume_quota()
+        desk.usage.observe_claude(self.store, {"five_hour": (20, 4000)}, 1200)
+        with patch("time.time", return_value=1210):
+            d.resume_quota()
+        d.write.assert_not_called()
+
     def test_restart_after_long_outage(self):
         d = desk.Desk("host", self.store)
         with patch("time.time", return_value=1000):

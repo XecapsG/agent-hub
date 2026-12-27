@@ -3,6 +3,10 @@
 A version counts once its service has run for a while from committed files. That says nothing about how the page looks, so
 Ask before you leave a version that answers.
 """
+import hashlib
+import os
+import re
+import sys
 from pathlib import Path
 import subprocess
 import time
@@ -42,3 +46,82 @@ class Proof:
         part.write_text("\n".join([*rows, f"{self.commit} {time.time():.0f}"])+"\n")
         part.replace(self.file)
         self.commit = None
+
+
+# Only the Python files loaded by this seat. A page edit cannot change them.
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def fingerprint(path, started=None):
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        value = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+        # A replacement between import and this reading cannot prove a match.
+        return None if started and path.stat().st_ctime > started else value
+    except OSError:
+        return None
+
+
+def loaded(started, files):
+    for module in sys.modules.copy().values():
+        path = getattr(module, "__file__", None)
+        if isinstance(path, (str, Path)) and Path(path).is_relative_to(ROOT):
+            name = str(Path(path).relative_to(ROOT))
+            if source(name) and name not in files:
+                files[name] = fingerprint(Path(path), started)
+    return {"pid": os.getpid(), "files": files}
+
+
+class Program:
+    """Keep the first reading across duty changes, including modules imported during a turn."""
+    def __init__(self, started):
+        self.started = self.before = started
+        self.modules, self.saved, self.files = -1, -1, {}
+
+    def record(self, store, target):
+        before, self.before = self.before, time.time()
+        if self.modules != len(sys.modules):
+            self.modules = len(sys.modules)
+            self.note = loaded(before, self.files)
+        if self.saved != len(self.files):
+            store.cache_put("program/"+target, self.started, self.note)
+            self.saved = len(self.files)
+
+
+def source(name):
+    return re.fullmatch(r"(hub|controller|private)/\w+\.py", name)
+
+
+def compare(store, running):
+    from .names import unit
+    from .targets import ROWS, TARGETS
+    result, disk = {}, {}
+    for chat in TARGETS:
+        if unit(chat) not in running:
+            continue
+        pid, since = running[unit(chat)]
+        at, note = store.cache("program/"+chat)
+        if not note or note["pid"] != pid or since and at < since:
+            result[chat] = {"state": "older than this check", "started": since}
+            continue
+        files = note["files"]
+        for name in files:
+            if source(name) and name not in disk:
+                disk[name] = fingerprint(ROOT/name)
+        changed = [name for name, old in files.items() if old and old != disk.get(name)]
+        count = len(changed)
+        state = "older" if count else "same" if files and all(files.values()) else "unknown"
+        result[chat] = {"state": state, "started": since or at, "changed": count}
+        if changed:
+            # Keep every difference for the CLI. Only suggest a restart for the seat or its project.
+            space = ROWS.get(chat, {}).get("parent") or chat
+            code = ROWS.get(space, {}).get("code", "")
+            if not any(name.startswith("controller/") or name == f"private/{code}.py" for name in changed):
+                result[chat]["shared_only"] = True
+    return result
+
+
+def programs(store, now):
+    at, rows = store.cache("programs")
+    return rows if at and -30 <= now-at < 120 else {}

@@ -82,7 +82,7 @@ COINS = {"dollar": (r"\$(?=\s?\d)|\bdollars?\b|(?<![a-z_])USD(?![a-z_])|\u7f8e[\
 CAME = re.compile(r"\u4e0d[\u8981\u4f1a\u80fd\u53ef\u8bb8]|\u6ca1\u6709|\u52ff|\u7981\u6b62")  # What came in: a Chinese text says \u4e0d\u7a33\u5b9a for "flaky" as well.
 DENIED = {"zh": (re.compile(r"(?<![\u5dee\u8981])\u4e0d(?![\u8fc7\u540c\u65ad\u5c11\u4e45\u4ec5\u4f46\u7ba1\u7136\u9519\u6b62\u5bf9\u8d85\u591a]|[\u8981\u80fd\u53ef]\u8d85\u8fc7)|\u6ca1(?!\u95ee\u9898|\u4e8b)|(?<![\u7279\u5206\u7ea7\u533a\u4e2a\u7c7b])\u522b(?![\u7684\u4eba\u5904\u540d\u5885])|\u52ff|\u7981\u6b62|\u672a(?!\u6765)"), re.compile(r"[\u4e0d\u6ca1\u522b\u52ff\u672a\u65e0\u975e\u514d\u505c\u5426]|\u7981\u6b62|\u62d2\u7edd|\u53d6\u6d88|\u53ea|\u5931\u8d25|\u7b97\u4e86")),
           "en": (re.compile(r"\b(?:not|never|cannot|nothing|nobody|none)\b|\bno (?=[a-z]+ (?:was|were|is|are)\b)|n['’]t\b", re.I),
-                 re.compile(r"\b(?:no|not|never|none|nothing|nobody|neither|nor|without|cannot|unable|fail\w*|avoid|stop|skip|leave|alone|hold|instead|rather|only|hard|wrong|un(?!der|it|ion|ique|til\b)\w+|in(?:correct|valid|complete|active)\w*|before|yet|cancel|forget|other than|dis(?:able|connect|agree)\w*|miss\w*|rid|too \w+ to)\b|n['’]t\b", re.I))}
+                 re.compile(r"\b(?:no|not|never|none|nothing|nobody|neither|nor|without|cannot|forbidden|unable|fail\w*|avoid|stop|skip|leave|alone|hold|instead|rather|only|hard|wrong|un(?!der|it|ion|ique|til\b)\w+|in(?:correct|valid|complete|active)\w*|before|yet|cancel|forget|other than|dis(?:able|connect|agree)\w*|miss\w*|rid|too \w+ to)\b|n['’]t\b", re.I))}
 # "Do not stop" is one denial, even though "stop" alone can mean no.
 STOPS = {"en": re.compile(r"(\b(?:not|never|cannot)|n['’]t) +(?:stop|skip|avoid|cancel|disable|leave|hold)\b", re.I),
          "zh": re.compile(r"(\u4e0d\u8981?|\u522b|\u52ff|\u7981\u6b62)(?:\u505c|\u53d6\u6d88)")}
@@ -202,6 +202,43 @@ def measures(text):
     return Counter((Decimal(m[1]), m.lastindex) for m in UNIT.finditer(text))
 
 
+# Only compare explicit opposites. A summary may leave out a fact, or give
+# one of several results. Match negative phrases before the verb inside.
+OPPOSITES = (
+    (r"did not fail|passed|succeeded|successful", r"did not pass|failed|unsuccessful|not successful",
+     r"\u6ca1(?:\u6709)?\u5931\u8d25|\u672a\u5931\u8d25|\u901a\u8fc7(?=\u4e86|\u68c0\u67e5|\u6d4b\u8bd5|[\u3002\uff0c\uff01]|$)|\u6210\u529f", r"(?:\u672a|\u6ca1(?:\u6709)?|\u4e0d)(?:\u901a\u8fc7|\u6210\u529f)|\u5931\u8d25"),
+    (r"approved|granted", r"rejected|denied|not (?:been )?(?:approved|granted)", r"\u6279\u51c6|\u6388\u6743", r"\u62d2\u7edd|\u672a\u6279\u51c6|\u672a\u6388\u6743"),
+    (r"may(?! not| \d)|can|allowed", r"must not|may not|cannot|forbidden|not allowed", r"\u53ef\u4ee5|\u5141\u8bb8", r"\u4e0d\u5f97|\u4e0d\u80fd|\u7981\u6b62|\u4e0d\u5141\u8bb8|\u4e0d\u53ef\u4ee5"),
+    (r"must(?! not)", r"may(?! not| \d)|need not", r"\u5fc5\u987b", r"\u53ef\u4ee5|\u4e0d\u5fc5"),
+    (r"keep|kept", r"(?<!not )(?<!never )delete(?:d)?", r"\u4fdd\u7559", r"(?<![\u672a\u522b\u52ff\u7981])(?<!\u4e0d\u8981)(?<!\u4e0d\u5f97)(?<!\u6ca1\u6709)\u5220\u9664"),
+    (r"enabled", r"disabled|not enabled", r"\u542f\u7528", r"\u7981\u7528|\u672a\u542f\u7528"),
+    (r"rose", r"fell", r"\u4e0a\u5347", r"\u4e0b\u964d"),
+    *((rf"before (?:the )?{en}", rf"after (?:the )?{en}", zh+r"\u4e4b?\u524d", zh+r"\u4e4b?\u540e")
+      for en, zh in (("deployment", r"\u90e8\u7f72"), ("restart", r"\u91cd\u542f"), ("update", r"\u66f4\u65b0"), ("noon", r"\u4e2d\u5348"))),
+)
+
+
+def sides(yes, no):
+    return re.compile(f"({yes})|({no})", re.I)
+
+
+CONTRASTS = [(sides(rf"\b(?:{a})\b", rf"\b(?:{b})\b"), sides(c, d)) for a, b, c, d in OPPOSITES]
+LIMIT_EN = re.compile(r"(?<!no )(?<!not )\b(?:(above|over|more than|at least)|(below|under|less than|fewer than|at most))\s*(\d+(?:\.\d+)?)", re.I)
+LIMIT_ZH = re.compile(r"(?<!\u4e0d)(?:(\u9ad8\u4e8e|\u5927\u4e8e|\u591a\u4e8e|\u81f3\u5c11)|(\u4f4e\u4e8e|\u5c0f\u4e8e|\u5c11\u4e8e|\u6700\u591a))\s*(\d+(?:\.\d+)?)")
+
+
+def opposite(zh, en):
+    for left, right in CONTRASTS:
+        found = {m.lastindex for m in right.finditer(zh)}
+        if len(found) == 1:
+            source = {m.lastindex for m in left.finditer(en)}
+            if source and source.isdisjoint(found):
+                return True
+    a = {(m[3], bool(m[1])) for m in LIMIT_ZH.finditer(zh)}
+    b = {(m[3], bool(m[1])) for m in LIMIT_EN.finditer(en)}
+    return bool({n for n, _ in a-b} & {n for n, _ in b-a})
+
+
 def changed(zh, en, to_english):
     """Clear changes that must not survive as a fallback. Both texts still have marks for code."""
     if MARK.findall(zh) != MARK.findall(en):
@@ -232,6 +269,8 @@ def changed(zh, en, to_english):
                 return True
         elif re.search(english, en, re.I) and not re.search(chinese+"|"+also_zh, zh):
             return True
+    if opposite(zh, en):
+        return True
     a, b = measures(zh), measures(en)
     return bool({n for n, _ in a-b} & {n for n, _ in b-a})
 

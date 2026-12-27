@@ -16,6 +16,30 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class HookTests(unittest.TestCase):
+    def test_interrupted_turn_confirms_queued_input_even_before_the_mark(self):
+        from controller import seat
+        log = seat.Log(self.store, "host")
+        self.store.cache_put("context/live/host", 10, {"busy": True})
+        first, second = [log.add("owner", text) for text in ("One", "Two")]
+        log.claim()
+        log.submitted(first, 11, True, 2)
+        log.claim()
+        with self.store.db(True) as db:
+            hook.handle(db, "host", {"hook_event_name": "Interrupt"}, 12, up=3)
+            hook.handle(db, "host", {"hook_event_name": "UserPromptSubmit", "prompt": "Next"}, 13, up=4)
+        log.submitted(second, 11, True, 2)
+        self.assertEqual(log.handed(), [])
+
+    def test_store_drains_the_queue_before_new_work(self):
+        folder = self.root/"queue"
+        folder.mkdir()
+        event = {"hook_event_name": "Said", "ref": "one", "text": "First", "final": True}
+        (folder/"1.json").write_text(json.dumps([1, event]))
+        with patch.object(hook, "spool", return_value=folder):
+            hook.store(self.store.path, "host", dict(event, ref="two", text="Next"))
+        with self.store.db() as db:
+            self.assertEqual([r[0] for r in db.execute("SELECT text FROM seat_messages ORDER BY id")], ["First", "Next"])
+
     def test_failed_spool_write_leaves_no_fragment(self):
         folder = self.root/"queue"
         folder.mkdir()
@@ -49,11 +73,15 @@ class HookTests(unittest.TestCase):
             hook.handle(db, "host", dict(event, index="2", delta="end", final=True), 1)
             hook.handle(db, "host", dict(event, index="0", delta="start "), 2)
             self.assertFalse(db.execute("SELECT 1 FROM seat_messages").fetchone())
+            hook.handle(db, "host", dict(event, index="0", delta="start "), 3)
+            self.assertEqual(db.execute("SELECT at FROM seat_parts WHERE position=0").fetchone()[0], 2)
             hook.handle(db, "host", dict(event, index="1", delta="and "), 3)
-            hook.handle(db, "host", {"hook_event_name": "Stop", "prompt_id": "a", "last_assistant_message": "start and end"}, 4)
+            self.assertEqual(db.execute("SELECT text FROM seat_messages").fetchone()[0], "start and end")
+            hook.handle(db, "host", {"hook_event_name": "Stop", "prompt_id": "a", "last_assistant_message": "start  and end"}, 4)
             for i in (0, 2):
                 hook.handle(db, "host", dict(event, message_id="two", index=i, delta=str(i)), 5)
             hook.cut(db, "host", 6)
+            self.assertFalse(db.execute("SELECT 1 FROM seat_parts").fetchone())
             rows = db.execute("SELECT text,final FROM seat_messages ORDER BY id")
             self.assertEqual(list(map(tuple, rows)), [("start and end", 1), ("0", 0)])
 

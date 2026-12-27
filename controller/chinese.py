@@ -21,7 +21,7 @@ from hub.names import RUN, SETTINGS
 from hub.store import Problem, require
 from hub.targets import TARGETS, shown as chats
 from . import deepseek
-from .english import FENCE, HAN, INLINE_CODE, MARK, MODELS, MONTHS, NAMES, ROOT, SPARE, TERMS, added, alone, as_is, changed, claude_translation, coins, figures, indented, names, negatives, request, turned_round
+from .english import FENCE, HAN, INLINE_CODE, MARK, MODELS, MONTHS, NAMES, ROOT, SPARE, TERMS, added, alone, as_is, changed, claude_translation, coins, figures, indented, measures, names, negatives, opposite, request, turned_round
 
 TEXTS, SIZE, PIECE, SHORT, BUNDLE, BRIEF = 40, 60000, 2500, 300, 25, 130  # Texts in one request, their characters, a part, what counts as a title, titles in one call, a summary.
 AHEAD, ROOM = 8, 8000  # One background round: as small as a request of shown.js, so visible pages never wait behind forty texts.
@@ -179,6 +179,22 @@ def doubted(marked, answer):
     return "\n\n".join(words+("\n\n" if "\n" in row else "\n")+row if doubtful(row, words) else words for row, words in zip(rows, answers))
 
 
+# In a summary a whole action may disappear, but its denial cannot
+# disappear on its own. Compare completed actions and direct orders.
+ACTIONS = [
+    (re.compile(rf"\b(?:was |were |been )(not )?{verb}\b", re.I), re.compile(rf"(?:\u5df2(?:\u7ecf)?|(\u672a|\u6ca1\u6709)){word}"))
+    for verb, word in (("deleted", r"\u5220\u9664"), ("removed", r"\u79fb\u9664"), ("restarted", r"\u91cd\u542f"))
+] + [(re.compile(r"^(do not |never )?delete\b", re.I), re.compile(r"^(\u4e0d\u8981|\u522b|\u8bf7\u52ff)?\u5220\u9664"))]
+
+
+def reversed_action(report, summary):
+    for en, zh in ACTIONS:
+        said = {bool(m[1]) for m in zh.finditer(summary)}
+        if len(said) == 1 and {bool(m[1]) for m in en.finditer(report)} == ({True, False}-said):
+            return True
+    return False
+
+
 def judged(kind, marked, answer):
     """None when it is no translation, else the text and whether nothing is missing in it."""
     answer = GAP.sub(lambda m: m[1] or "", answer.strip())
@@ -194,6 +210,9 @@ def judged(kind, marked, answer):
             positive = Counter(v if v is not None else n for n, v in figures(text))-negative
             return positive, negative
 
+        units = set(measures(bare))
+        if opposite(summary, bare) or reversed_action(bare, summary) or {n for n, _ in set(measures(summary))-units} & {n for n, _ in units}:
+            return None
         own, losses = amounts(bare)
         positive, minus = amounts(summary)
         if strange(marked, answer) or minus-losses or set(positive)-set(own)-words:

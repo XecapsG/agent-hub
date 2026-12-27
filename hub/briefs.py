@@ -217,7 +217,7 @@ def view(store, cfg, space, now=None, *, running=0):
     return {"space": space, "title": TARGETS[space].title, "at": now, "brief": brief, "versions": versions(store, space),
             "lines": lines, "since": news, "behind": behind(brief, news, now), "questions": part(questions, store, cfg, space), "answers": answers(store, space)[:SHOWN],
             "work": busy, "reports": told,
-            "quota": part(usage.quota, store, now), "git": part(vcs, store, space), "session": part(session, store, space, now)}
+            "quota": part(usage.quota, store, now, space), "git": part(vcs, store, space), "session": part(session, store, space, now)}
 
 
 # One Markdown file for a successor.
@@ -318,6 +318,12 @@ def markdown(data):
                 rows.append(f"- {name}: quota reset on {when(a['reset'])}, no reading since")
             else:
                 rows.append(f"- {name}: {a['left']}% left, resets {when(a['reset'])}{read(a, 'entered by hand' if a.get('manual') else 'read')}")
+                if "share" in a:
+                    rows[-1] += f", weekly share {a['share']} points"
+            if goal := a.get("wish"):
+                points = f"{goal.get('points3') if goal.get('points3') is not None else '—'} / {goal.get('points24') if goal.get('points24') is not None else '—'}"
+                rate = f" Need {goal['needed']:.3g} points/h. Used {points} points in 3 / 24 h." if "needed" in goal else ""
+                rows.append(f"  Keep {goal['reserve']}% by {goal['by']}.{rate} {goal['sentence']}.")
         money = (q.get("deepseek") or {}).get("balance")
         return rows+([f"- deepseek: balance {' + '.join(m['sign']+format(m['total'], '.2f') for m in (money, *money.get('others', ())))}{read(money)}"] if money else []) or ["Unknown."]
 

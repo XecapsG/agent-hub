@@ -70,7 +70,6 @@ const signs=kind=>t=>[t.started&&ago(t.started,"start"),running[t.open],!t.silen
 const about={working:signs("sign"),quiet:signs("was"),done:t=>[ago(t.at,"done")]};
 
 // Agents helping now: who a controller has opened in its own session. On its card, and below it in the left list.
-const SETTLED=1800;
 const HELPERS=document.documentElement.dataset.hub+"-helpers",folds=new Set((()=>{try{return JSON.parse(localStorage.getItem(HELPERS))||[];}catch{return [];}})());
 const help=seat=>fresh()?summary.helpers?.[seat]:null;
 const helpHead=h=>h.running?[tr`Agents helping now`,h.running]:[tr`Agents that helped in the last 24 hours`,h.total];
@@ -84,9 +83,10 @@ function helper(seat,r,time){
   return first?go(others.length?"tasks/"+space:`task/${space}/${first.id}`,html,"ov-helper"):`<div class="ov-helper">${html}</div>`;
 }
 const omitted=n=>n>0?`<p class="ov-rest">${tr`${n} more ${many(n,"agent","agents")} omitted`}</p>`:"";
+const activeHelpers=h=>h.rows.filter(r=>!r.ended).sort((a,b)=>(helpState(a)[0]==="working")-(helpState(b)[0]==="working"));
 function helperRows(seat,h,time,all){
-  const old=h.rows.filter(r=>r.ended&&seconds()-r.ended>SETTLED),now=h.rows.filter(r=>!old.includes(r));
-  return (now.map(r=>helper(seat,r,time)).join("")+(old.length?`<button type="button" class="ov-older" data-older="${esc(seat)}" aria-expanded="${all}">${all?tr`Show less`:tr`${old.length} that ended earlier`}</button>`:"")+(all?old.map(r=>helper(seat,r,time)).join(""):""))+omitted(h.total-h.rows.length)+'<p class="ov-rest">'+tr`They only answer to the controller, so you cannot talk to them here. Tell the controller instead.`+"</p>";
+  const old=h.rows.filter(r=>r.ended),now=activeHelpers(h);
+  return (now.map(r=>helper(seat,r,time)).join("")+(now.length&&old.length?`<button type="button" class="ov-older" data-older="${esc(seat)}" aria-expanded="${all}">${all?tr`Show less`:tr`${old.length} that ended earlier`}</button>`:"")+(all||!now.length?old.map(r=>helper(seat,r,time)).join(""):""))+omitted(h.total-h.rows.length)+'<p class="ov-rest">'+tr`They only answer to the controller, so you cannot talk to them here. Tell the controller instead.`+"</p>";
 }
 // In the left list each one that works is a small card: who, how it goes, and below that its task. The rest is in the tooltip.
 // Whoever has gone quiet stands first. The finished ones lie behind one line.
@@ -97,15 +97,16 @@ function aide(seat,r){
   const plain=text=>inChinese(text,seat)||text,more=[plain(name)+" · "+helpState(r)[1],...tasks.map(t=>plain(t.title)),!r.ended&&[model(r),tr`Effort:`+" "+(efforts[r.effort]||tr`not stated`)].join(" · "),[after.begin(past(r.since)),r.ended?after.end(past(r.ended)):r.sign?after.sign(past(r.sign)):tr`no recorded activity`].join(tr`, `)].filter(Boolean).join("\n");
   const html=`<span class="aide-who"><i class="live" data-live="${state}"></i><b class="fade">${toRead(name,seat)}</b><span class="aide-state">${esc(word)}</span></span>${
     tasks.length?`<small><span class="fade">${toRead(tasks[0].title,seat)}</span>${tasks.length>1?`<span>${tr`${tasks.length} ${many(tasks.length,"task","tasks")}`}</span>`:""}</small>`:""}`;
+  const settings=r.ended||!(r.model||r.effort)?"":`<small>${esc(model(r))} · ${efforts[r.effort]||tr`not stated`}</small>`;
   const start=`class="aide" data-state="${state}" title="${esc(more)}"`;
-  return tasks.length?`<button type="button" ${start} data-go="${esc(tasks.length>1?"tasks/"+space:`task/${space}/${tasks[0].id}`)}">${html}</button>`:`<div ${start}>${html}</div>`;
+  return tasks.length?`<button type="button" ${start} data-go="${esc(tasks.length>1?"tasks/"+space:`task/${space}/${tasks[0].id}`)}">${html}${settings}</button>`:`<div ${start}>${html}${settings}</div>`;
 }
 export const helping=seat=>help(seat)?.running||0;
 export const showHelpers=seat=>folds.delete(seat);
 export function helpersBox(seat,icon){
   const h=help(seat);
   if(!h)return "";
-  const now=h.rows.filter(r=>!r.ended).sort((a,b)=>(helpState(a)[0]==="working")-(helpState(b)[0]==="working")),gone=h.total-h.running;
+  const now=activeHelpers(h),gone=h.total-h.running;
   const on=!folds.has(seat),all=opened.has("older/"+seat);
   const line=(what,name,count,open,cls)=>`<button type="button" class="side-action folder ${cls}" ${what}="${esc(seat)}" aria-expanded="${open}" title="${tr`They only answer to the controller, so you cannot talk to them here. Tell the controller instead.`}">${name}<span class="push">${count}</span>${icon(open?"down":"right")}</button>`;
   const ended=gone?line("data-older",now.length?tr`Ended`:icon("agent")+tr`Agents that helped in the last 24 hours`,gone,all,now.length?"aide-ended":"ov-helpers")+

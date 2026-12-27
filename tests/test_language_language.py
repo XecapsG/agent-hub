@@ -93,7 +93,7 @@ class LanguageTests(unittest.TestCase):
         why = "\u8bf7\u8fd0\u884c\u4ee5\u4e0b\u547d\u4ee4"  # Please run the following command.
         with self.assertRaisesRegex(Problem, "--run"):
             asks.add(*args, why=why)
-        asks.add(*args, why=why, runs=["ls"])
+        asks.add(*args, why=why, runs=["ls"], machine="build-box")
 
     def test_choice_is_not_a_page_label(self):
         choice = "\u5173\u95ed"  # Close

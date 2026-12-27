@@ -32,6 +32,20 @@ IMITATE = str(ROOT/"tests/like_windows.py")
 IMITATION = [sys.executable, "-B", "-X", "utf8", IMITATE]
 
 
+class Groups(unittest.TestCase):
+    @unittest.skipUnless((ROOT/".github/workflows/windows.yml").is_file(), "only where the run on GitHub is described")
+    def test_every_public_test_file_runs_on_windows(self):
+        import annotate
+        jobs = re.search(r"\n +tests: \[(.*?)\]", (ROOT/".github/workflows/windows.yml").read_text(), re.S)[1]
+        named = {word for job in jobs.split(",") for name in job.split() for word in annotate.GROUPS.get(name, [name])}
+        if (ROOT/"tools/public_copy.py").is_file():
+            from tools import public_copy
+            files = {Path(name).stem for name in public_copy.TAKE if re.fullmatch(r"tests/test_\w+\.py", name)}
+        else:
+            files = {path.stem for path in (ROOT/"tests").glob("test_*.py")}
+        self.assertEqual({name.removeprefix("test_") for name in files}-named, set())
+
+
 class Boundary(unittest.TestCase):
     @unittest.skipIf(machine.WINDOWS, "Git Bash is exercised by the Windows service tests")
     def test_git_bash_dispatch_before_linux_probe(self):
