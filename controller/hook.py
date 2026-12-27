@@ -20,6 +20,7 @@ if ROOT not in sys.path:
 
 USERS, SHM = Path("/run/user"), Path("/dev/shm")
 CLOCK = getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC)
+LAST_FINAL = "(SELECT ifnull(max(id),0) FROM seat_messages WHERE seat=? AND role='agent' AND final=1)"
 MARK = "[WEB PAGE] "
 MARKS = (MARK.strip(),)
 TYPED = "shift/typed/"  # Then the id of a seat.
@@ -119,7 +120,7 @@ def began(db, target, text, rest, now):
     for ident, words in db.execute(recent+"IS NULL UNION ALL "+recent+">=?", (target, target, rest-.01)).fetchall():
         # What controller/terminal.py typed: the mark, the words, then maybe pictures or a note. Several may come as one text.
         if re.search(mark+" ?"+re.escape(" ".join(words.split()))+rf"( ?Pictures:| \(System note| ?{mark}| ?</|$)", said):
-            db.execute("UPDATE seat_messages SET steered=0,delivered=? WHERE id=?", (now, ident))
+            db.execute(f"UPDATE seat_messages SET steered=0,delivered=?,after_id={LAST_FINAL} WHERE id=?", (now, target, ident))
 
 
 def expect(db, target, shift, at, steered=False, up=None):

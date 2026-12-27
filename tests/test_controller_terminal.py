@@ -30,6 +30,20 @@ def box(*lines):
 
 
 class DecisionsTests(unittest.TestCase):
+    def test_a_server_event_precedes_a_buffered_answer(self):
+        reader = Mock()
+        req = decisions.Requests("th", lambda: "th", stdin=reader)
+        client = Mock()
+        client.next_event.return_value = {"method": "serverRequest/resolved"}
+        for pending, ready in ((True, True), (False, True), (False, False)):
+            client.pending = pending
+            reader.ready.return_value = ready
+            with patch.object(select, "select", return_value=([client.sock], [], [])) as poll:
+                self.assertEqual(req.next(client, "turn"), client.next_event.return_value)
+                self.assertEqual(poll.called, not pending)
+        reader.take.assert_not_called()
+        client.send.assert_not_called()
+
     def test_buffered_stdin_does_not_strand_second_answer(self):
         req = decisions.Requests("th", lambda: "th")
         first = req.add({"id": 1, "method": "item/commandExecution/requestApproval",

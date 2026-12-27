@@ -221,9 +221,9 @@ class DeskTests(unittest.TestCase):
              patch.object(s, "proof"), patch.object(s, "call", return_value={}), \
              patch.object(s, "keep", return_value=True), patch.object(s, "check_account"), patch.object(s, "check_connectors"), patch.object(s, "open", return_value=[]), patch.object(s, "begin"):
             s.start()
-        self.assertEqual((codex_kw.get("encoding"), codex_kw.get("errors")), ("utf-8", "replace"))
-        self.assertEqual(s.events.get(timeout=5), (s.child, {"type": "result", "is_error": False}))
-        self.assertEqual(s.events.get(timeout=5), (s.child, None))
+            self.assertEqual((codex_kw.get("encoding"), codex_kw.get("errors")), ("utf-8", "replace"))
+            self.assertEqual(s.events.get(timeout=5), (s.child, {"type": "result", "is_error": False}))
+            self.assertEqual(s.events.get(timeout=5), (s.child, None))
 
     def test_full_disk_does_not_leave_empty_pin_file(self):
         real_open = io.open
@@ -662,6 +662,22 @@ class DeskTests(unittest.TestCase):
                 self.assertIsNotNone(db.execute("SELECT stopped FROM seat_messages WHERE id=?", (m1,)).fetchone()["stopped"])
                 self.assertIsNone(db.execute("SELECT stopped FROM seat_messages WHERE id=?", (m2,)).fetchone()["stopped"])
 
+    def test_undelivered_first_brief_retries_once_before_owner_words(self):
+        d = desk.Desk("host", self.store)
+        d.sid = str(uuid.uuid4())
+        d.prepare()
+        d.child = FakeChild()
+        d.first = "Brief"
+        number = d.log.add("owner", "Wait for the brief")
+        d.step(0)
+        for _ in range(2):
+            d.events.put((d.child, {"type": "result", "message_undelivered": True}))
+            d.step(0)
+        sent = [json.loads(line) for line in d.child.stdin.getvalue().splitlines()]
+        self.assertEqual([m["message"]["content"][0]["text"] for m in sent], ["Brief", "Brief"])
+        self.assertEqual(sent[0]["uuid"], sent[1]["uuid"])
+        self.assertEqual(d.tried, number)
+
     def test_undelivered_return_handover_retries_and_precedes_later_messages(self):
         def make_return(name):
             path = self.tmp/name
@@ -846,6 +862,7 @@ class DeskTests(unittest.TestCase):
             d.step(0)
             lines = [json.loads(line) for line in d.child.stdin.getvalue().splitlines()]
             self.assertEqual(len(lines), 1)
+            self.assertTrue(lines[0]["message"]["content"][0]["text"].startswith("[HOST CONTROLLER]"))
             first_uid = next(iter(d.waiting))
             self.assertEqual((d.waiting, d.preamble), ({first_uid: desk.FIRST}, desk.FIRST))
             d.events.put((d.child, {"type": "system", "subtype": "init"}))

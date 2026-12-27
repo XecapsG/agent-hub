@@ -37,7 +37,7 @@ function place(box,wanted,at){
   for(const el of wanted)if(el===at)at=at.nextSibling;else box.insertBefore(el,at);
 }
 
-export function pieces(log,about,translated){
+export function pieces(log,about){
   let folds=new Set(),busy=false,running=null,timer=0,due=0,pending=[];
   function arm(){
     clearTimeout(timer);timer=0;due=0;
@@ -100,7 +100,7 @@ export function pieces(log,about,translated){
     for(const note of notes)note.fold=f;
     place(f.body,notes.map(t=>t.block),f.body.firstChild);
     say(f.name,who+(state==="busy"?tr`Busy`:tr`Steps`+" · "+tr`${notes.length} ${many(notes.length,"step","steps")}${quiet?" · "+lasted(till-from):""}`));
-    if(f.last!==(quiet?"":last))whenShown(f.now,f.last=quiet?"":last,about,text=>{say(f.now,flat(text));f.now.title=flat(text);},{base:translated});
+    if(f.last!==(quiet?"":last))whenShown(f.now,f.last=quiet?"":last,about,text=>{say(f.now,flat(text));f.now.title=flat(text);});
     say(f.tag,more?tr`goes on below ↓`:{busy:tr`Progress, not an answer`,left:tr`No answer yet`,done:""}[state]);
     // Someone who reads in the middle of the notes keeps them open.
     if(answer&&!f.answered&&f.el!==held)f.el.open=false;

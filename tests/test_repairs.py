@@ -102,7 +102,11 @@ class RepairTests(unittest.TestCase):
             self.assertTrue(sqls, label)
             for sql in sqls:
                 details = " | ".join(plan(self.store, sql))
-                self.assertIn("INDEX seat_history", details, f"{label}: {details}")
+                if label == "state":
+                    index = "seat_final" if "m.final=1" in sql else "seat_waiting" if "delivered IS NULL" in sql else "seat_turn"
+                    self.assertIn(f"INDEX {index} (seat=?", details, label)
+                else:
+                    self.assertIn("INDEX seat_history", details, label)
                 self.assertNotIn("SCAN seat_messages", details, f"{label}: {details}")
 
         for seat_map in ({"host": SimpleNamespace(id="host", kind="controller"), "quiet": SimpleNamespace(id="quiet", kind="controller")},
@@ -494,10 +498,13 @@ must(evictedSpan.textContent==="First card title to evict","evicted span safely 
 must(liveSpan.textContent==="\u8bd1:First card title to evict","live span updated by renew");
 domSn.length=0;
 
+const longTitle="Read all the words ".repeat(40)+"at the end";
+must(toRead(longTitle,"host").includes(longTitle),"the whole title stays visible before translation");
+
 // 4. Detached whenShown chat panels survive heavy eviction and keep their Original/Chinese toggle.
 const chatEl=makeEl(),chatBtn=makeEl({turn:"chat/host/1"});
 let drawn="";
-whenShown(chatEl,"Detached chat panel answer","host",text=>{drawn=text;},{item:"chat/host/1",base:true});
+whenShown(chatEl,"Detached chat panel answer","host",text=>{drawn=text;},{item:"chat/host/1"});
 must(drawn==="Detached chat panel answer"&&other("chat/host/1").includes('data-turn="chat/host/1"')&&observed.has(chatEl),"detached chat panel registered");
 for(let i=0;i<1600;i++)toRead("Noise title "+i,"host",{item:"noise/"+i});
 await flush();

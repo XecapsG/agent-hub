@@ -365,6 +365,35 @@ console.log(JSON.stringify([pair.map(x=>x.request),busy,calls]));
         self.assertEqual(out, [["1", "1"], True, [["a", "message", "1", "a"],
                          ["a", "lookup", "1", None], ["a", "lookup", "1", None], ["b", "message", "2", "b"]]])
 
+    def test_live_question_keeps_draft_but_waits_for_a_click(self):
+        self.assertEqual(test_pages.PageBehaviourTests.decisions(self, '''
+const questions=[{title:"Next?",options:[{label:"Wait"},{label:"Review"}],free:true}];
+d.update({questionDrafts:questions});
+document.querySelector("select").value="1";
+document.querySelector("input").value="Keep my note";
+add("new",{kind:"input",questions});
+console.log(JSON.stringify([document.querySelectorAll("select").map(s=>s.value),
+  document.querySelector("input").value,posts]));
+'''), [["1"], "Keep my note", []])
+
+    def test_slow_stop_unlocks_without_sending_again(self):
+        out = self.run_js(("stop.js", "lang.js"), {}, r'''
+import {setup} from "./dom.js";
+const env=setup(),gate=env.defer(),button={},sent=[];
+const {stopButton}=await import("./stop.js");
+const controls=()=>update("a",true,false);
+const update=stopButton(button,{take:()=>"t",post:(_,body)=>{sent.push(body);return gate.promise;},
+  check(){},controls,hint(){}});
+controls();
+const pending=button.onclick(),locked=button.disabled;
+env.runTimers(t=>t.ms===10000);
+const unlocked=!button.disabled;
+gate.resolve({ok:true,json:async()=>({stopped:true})});
+await pending;
+console.log(JSON.stringify([locked,unlocked,sent]));
+''')
+        self.assertEqual(out, [True, True, [{"ticket": "t", "expectedTurn": "a"}]])
+
     def test_stop_poll_before_refusal(self):
         out = self.run_js(("stop.js", "lang.js"), {}, r'''
 import {setup} from "./dom.js";

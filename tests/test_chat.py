@@ -41,7 +41,7 @@ export function picker(form,panel,hint,controls,transfer){
   return {
     update(){},has:()=>state.has,undecided:()=>false,loading:()=>!!state.loading,forget(){},
     list:()=>state.list,look:()=>({raw:false,edge:512}),pending:()=>false,settled:async()=>"",
-    canReload:()=>!state.pending,whole:()=>true,references:()=>[],values:()=>state.values,files:()=>state.files,
+    canReload:()=>!state.pending,whole:()=>!state.incomplete,references:()=>[],values:()=>state.values,files:()=>state.files,
     accepted(){state.has=false;state.values=[];state.files=[];state.list=[];controls();}
   };
 }""",
@@ -558,6 +558,12 @@ finish(true);await pending;
     def test_composing_shortcut_does_not_send(self):
         self.assertEqual(self.send_case("""
 text.onkeydown({key:"Enter",ctrlKey:true,isComposing:true,preventDefault(){}});
+"""), [[], "first"])
+
+    def test_incomplete_attachment_keeps_the_words_and_blocks_send(self):
+        self.assertEqual(self.send_case("""
+globalThis.__pickers[panel.dataset.chat].incomplete=true;
+await form.onsubmit();
 """), [[], "first"])
 
     def test_busy_database_retries_same_send(self):
