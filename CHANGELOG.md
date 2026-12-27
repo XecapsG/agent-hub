@@ -6,6 +6,25 @@ The newest comes first, dates in UTC. Before updating, follow [the setup guide](
 `systemctl --user restart agents-hub` and restart each chat you stopped, for example `systemctl --user restart agents-seat@host`
 ("agents" is `slug` in your settings). Your chats, questions, pictures and settings stay: Git does not touch `data/` and `config/hub.json`.
 
+## 27 December 2026: new sessions, quota goals and a full disk
+
+**New**
+
+- **A new session for a tired chat:** after ten shortened contexts the controller writes a handover and runs `bin/hub session ready`. The chat then shows "Start the new session". Nothing changes without your tap, the old conversation is kept, and it comes back if the new one does not start.
+- **Quota goals:** say by when a quota should be used up and how much to keep. The page tells you whether the pace fits. You can also give each project a share of the week.
+- **When a quota is back,** a chat that was cut off by it goes on by itself, once.
+- **Storage** shows which folder grew since yesterday and in seven days.
+- **Git:** tap a file to see its changed lines. Closed files stay closed, and what looks like a secret is covered.
+- **Group,** off at first (`bin/hub plugin group on`): open issues and pull requests of a public GitHub repository, read only. See [working together](docs/groups.md).
+- A command on a decision card names the computer it is for. Incomplete questions go back to their writer.
+- **Many agents at once:** shorter rows, model and effort where they are known, the quiet ones first, the ended ones folded.
+- The Sessions page says when a chat still runs older code.
+
+**Repaired**
+
+- **Full disk:** a message, a draft and an upload survive it, you are told what is wrong, and you hear of it before it happens.
+- Short reports and translations: the check now catches more sentences that turn a result round.
+
 ## 26 December 2026, night: search, Stop, travel and a year of data
 
 **New**

@@ -4,7 +4,7 @@ Nothing here opens a conversation. The sources are:
 - Claude Code's own list of running sessions, ~/.claude/sessions/<pid>.json: folder, start, busy or idle and since when.
 - The seats, which count their compactions themselves (controller/desk.py, controller/hook.py).
 - controller/pulse.py, a hook that another project may give to the workers it starts.
-- Codex's table of threads: start, last sign and model. Its history: times of the turns and which entries are compactions.
+- Codex's table of threads: start, last sign, validated assignment, model and effort. Its history: times of the turns and which entries are compactions.
   That file also holds the conversations, so only the columns in NUMBERS can be read, never a text column.
 A value none of them tells is None. It means unknown and is never guessed.
 """
@@ -131,9 +131,11 @@ def unique(rows):
 def claude(home, pins, known=()):
     """The running sessions with the place each has in the Hub. `pins` names the session of each chat, `known` the
     references whose start is on record already."""
+    from . import crew
     found = running(home)
     if found is None:
         return None
+    settings = crew.workers.settings()
     chats = {ident: chat for chat, ident in pins.items() if ident}
     titles, rows = windows() if any(i["tmux"] for i in found) else {}, []
     for item in found:
@@ -142,11 +144,14 @@ def claude(home, pins, known=()):
         if not space:
             continue
         name, task = (TARGETS[chat].title, None) if chat else worker(space, item, titles)
-        role = TARGETS[chat].kind if chat else "reviewer" if re.search(r"(?i)review|\dR$", name or "") else "worker"
         ref = reference("claude", item["session"])
+        process = {} if chat else settings.get((space, ref, item["pid"], item["started"]), {})
+        if not (name or task):
+            name, task = process.get("name"), process.get("task")
+        role = TARGETS[chat].kind if chat else "reviewer" if re.search(r"(?i)review|\dR$", name or "") else "worker"
         made = None if ref in known else born(home/".claude/projects"/re.sub(r"[^A-Za-z0-9]", "-", item["cwd"]), item["session"])
-        rows.append({**item, "ref": ref, "space": space, "chat": chat, "name": name or "Claude session",
-                     "role": role, "provider": "claude", "model": None, "task": task,
+        rows.append({**item, "ref": ref, "space": space, "chat": chat, "name": name or crew.packet(space, item["cwd"]) or "Claude session",
+                     "role": role, "provider": "claude", "model": process.get("model"), "effort": process.get("effort"), "task": task,
                      "started": min(made or item["started"], item["started"]), "process": item["started"]})
     return unique(rows)
 
@@ -187,20 +192,37 @@ def codex_model(value):
 
 def codex(home, now, known=None, *, strict=False):
     """Codex threads with a sign in the last day. `known` holds the last sign on record of each: no news, no second look."""
+    from . import crew
     rows, idents = [], {}
+    path = home/".codex/state_5.sqlite"
+    query = "SELECT id,cwd,created_at,updated_at,model{} FROM threads WHERE archived=0 AND updated_at>? AND "+SOURCES
     try:
-        found = read_rows(home/".codex/state_5.sqlite", "SELECT id,cwd,created_at,updated_at,model FROM threads "
-                          "WHERE archived=0 AND updated_at>? AND "+SOURCES, (now-KEEP,))
+        try:
+            found = read_rows(path, query.format(",reasoning_effort"), (now-KEEP,))
+        except sqlite3.OperationalError as error:
+            if "no such column: reasoning_effort" not in str(error):
+                raise
+            found = read_rows(path, query.format(""), (now-KEEP,))
     except (OSError, sqlite3.Error):
         return None if strict else rows
-    for ident, cwd, created, updated, model in found:
+    try:
+        labels = {i: (space, seat, task) for i, space, seat, task, *_ in crew.assignments(home, now)}
+    except (OSError, sqlite3.Error, AttributeError):
+        labels = {}  # Older versions have no name column.
+    for ident, cwd, created, updated, model, *settings in found:
         space, ref = place(cwd) if isinstance(cwd, str) else None, reference("codex", ident)
+        named, name, task = labels.get(ident, (None, None, None))
+        if space and named and space != named:
+            name = task = None
+        space = space or named
         if space:
             if (known or {}).get(ref) != updated:
                 idents[ident] = ref
-            rows.append({"ref": ref, "space": space, "chat": None, "name": "Codex session", "role": "worker",
+            label = name or (crew.packet(space, cwd) if isinstance(cwd, str) else None)
+            rows.append({"ref": ref, "space": space, "chat": None, "name": label or "Codex session", "role": "worker",
                          "provider": "codex", "model": codex_model(model),
-                         "task": None, "started": created, "changed": updated})
+                         "effort": settings[0] if settings and settings[0] in crew.EFFORTS else None,
+                         "task": task, "started": created, "changed": updated})
     counts = {idents[ident]: numbers for ident, numbers in history(home, list(idents)).items()}
     attempted = set(idents.values())
     return [{**row, "counts": counts.get(row["ref"]), "checked": row["ref"] in attempted} for row in rows]
@@ -266,6 +288,8 @@ def record(hub, seen, threads, now):
             else:
                 values = advance(row, {**item, "now": now}, last)
             values.update({k: item[k] for k in ("space", "chat", "name", "role", "model", "task", "changed")})
+            if "effort" in item:
+                values["effort"] = item.get("effort")
             values["started"] = min(filter(None, (item["started"], row and row["started"])), default=None)
             new = {k: v for k, v in values.items() if row is None or row[k] != v}
             # Only the seat's own process knows its model. Do not wipe it.
@@ -413,7 +437,11 @@ def sessions(hub, now=None, **wanted):
                "since": max(filter(None, (r["since"], r["counted"])), default=None),
                "sign": r["ended"] or (at if claude and busy else r["changed"])}
         if r["chat"] and r["ended"] is None:
-            row["model"] = (hub.cache("engine/live/"+r["chat"])[1] or [None])[0]  # What the seat says it runs.
+            engine = hub.cache("engine/live/"+r["chat"])[1] or [None]
+            row["model"] = engine[0]
+            r["effort"] = engine[1] if len(engine) > 1 else None
+        if r["effort"]:
+            row["effort"] = r["effort"]
         row["level"], row["reasons"] = judge(row)
         row["tired"] = None if row["level"] is None else row["level"] == "fresh"
         if all(row[k] == v for k, v in wanted.items()):
@@ -434,7 +462,13 @@ def route(hub, query):
         if value not in (CHOICES[key] or TARGETS):
             raise Problem(400, "The filter is not valid")
         wanted[key] = None if value == "unknown" else value
+    from .versions import programs
     result = sessions(hub, **wanted)
+    checked = programs(hub, time.time())
+    for row in result["sessions"]:
+        program = checked.get(row["chat"])
+        if row["state"] != "gone" and program and not program.get("shared_only"):
+            row["program"] = program
     from . import cloud
     result.update(cloud.warning(hub))
     status = second_copy(hub, time.time())

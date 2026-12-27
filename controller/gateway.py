@@ -24,7 +24,7 @@ from hub.names import HOST, ORIGIN
 from hub.server import Handler
 from hub import asks, collaboration, plugins, prompting, shifts, thumbnails, wallpapers
 from hub.extras import extra
-from hub.store import Problem, locked, require
+from hub.store import DISK_FULL, Problem, disk_full, locked, require
 from hub.targets import BUILT_IN, TARGETS, agent, bridged
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -403,8 +403,8 @@ class OwnerHandler(Handler):
             self.reply(exc.status, {"error": str(exc)})
         except ValueError:
             self.reply(400, {"error": "Invalid input"})
-        except (OSError, sqlite3.Error):
-            self.reply(503, {"error": "The file was not saved. Please try again."})
+        except (OSError, sqlite3.Error) as exc:
+            self.reply(503, {"error": DISK_FULL if disk_full(exc) else "The file was not saved. Please try again."})
 
     def wallpaper(self):
         """One picture for the gallery, made ready by the page. It is larger than any other request in JSON, so it has a limit of its own."""
@@ -510,7 +510,7 @@ class OwnerHandler(Handler):
     def answer_post(self):
         if self.path not in ("/controller/consult", "/controller/task", "/controller/status", "/controller/send", "/controller/stop", "/controller/history",
                              "/controller/watch", "/controller/voice", "/controller/answer", "/controller/asset", "/controller/accounts",
-                             "/controller/project", "/controller/decide", "/controller/shift", "/controller/lane", "/controller/shown", "/controller/plugins"):
+                             "/controller/new-session", "/controller/project", "/controller/decide", "/controller/shift", "/controller/lane", "/controller/shown", "/controller/plugins"):
             return super().do_POST()
         started, end = False, None
         try:
@@ -537,6 +537,12 @@ class OwnerHandler(Handler):
                 return self.reply(200, plugins.save(self.server.store, self.actor, body))
             if self.path == "/controller/shift":
                 return self.reply(200, self.shift(body))
+            if self.path == "/controller/new-session":
+                from . import renewal
+                require(set(body) == {"target", "ready"} and isinstance(body["ready"], str))
+                with self.server.store.db(True) as db:
+                    renewal.request(db, body["target"], body["ready"])
+                return self.reply(200, {"queued": True})
             if self.path == "/controller/project":
                 return self.reply(200, workspaces.route(self.server.store, self.server.cfg, self.actor, body))
             if self.path in ("/controller/task", "/controller/consult"):
@@ -648,6 +654,8 @@ class OwnerHandler(Handler):
             waited, step = locked(exc, self.path), self.path.rsplit("/", 1)[1]
             if started:
                 pass
+            elif step in ("decide", "send", "voice") and disk_full(exc):
+                self.reply(503, {"error": DISK_FULL})
             elif step == "decide":
                 self.reply(423 if waited else 503, {"error": f"{'The server is busy' if waited else 'The database is not available right now'}, so "
                                                              "this step was not saved. Your text is still here. Please click again."})

@@ -110,7 +110,7 @@ export async function asksPage(body,{space,entry="",projects,name,agent,link,pos
       ${item.waits?`<p class="dc-waits"><span class="ta-how">${tr`What is waiting`}</span>${t(item.waits)}</p>`:""}
       ${item.until?`<p class="dc-until" data-late="${late(item)}">${late(item)?tr`Wanted by ${esc(when(item.until))}, which has passed. Nothing was decided for you. It is still waiting.`:tr`Best answered by ${esc(when(item.until))}`}</p>`:""}
       ${item.why?`<p><span class="ta-how">${tr`Why you need to decide`}</span>${t(item.why)}</p>`:""}
-      ${item.runs?.length?`<div class="dc-runs"><span class="ta-how">${tr`Paste into a terminal`}</span>${item.runs.map(run=>`<div><code>${esc(run)}</code><button type="button" class="soft" data-copy>${tr`Copy`}</button></div>`).join("")}</div>`:""}
+      ${item.runs?.length?`<div class="dc-runs"><span class="ta-how">${tr`Paste into a terminal`}${item.machine?" · "+esc(item.machine):""}</span>${item.runs.map(run=>`<div><code>${esc(run)}</code><button type="button" class="soft" data-copy>${tr`Copy`}</button></div>`).join("")}</div>`:""}
       ${ways(item)}
       ${item.meanwhile?`<p><span class="ta-how">${tr`Until you answer`}</span>${t(item.meanwhile)}</p>`:""}
       ${item.notes.map(n=>`<p class="dc-note"><span class="ta-how">${n.owner?tr`You asked`:tr`Note from the controller`} · ${ago(n.at)}</span>${n.owner?esc(ownFirst(n.text,n.said)):t(n.text)}</p>${asTold(n.text,n.said)}`).join("")}

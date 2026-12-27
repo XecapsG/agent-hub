@@ -4,6 +4,7 @@ import fcntl
 from hashlib import sha256
 import json
 import os
+import shutil
 import sqlite3
 import sys
 import threading
@@ -230,6 +231,15 @@ def validate(fields):
     return value
 
 
+CHAT_SPACE = 64 * 1024 * 1024  # Leave room for messages and the SQLite journal.
+DISK_FULL = "The server disk is full. Free some space, then try again."
+
+
+def disk_full(exc):
+    return (isinstance(exc, OSError) and exc.errno == errno.ENOSPC
+            or isinstance(exc, sqlite3.Error) and getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL)
+
+
 def locked(exc, step):
     """Whether the wait for another writer ran out, so that nothing was stored. Logs only which step it was."""
     found = isinstance(exc, sqlite3.OperationalError) and (getattr(exc, "sqlite_errorcode", None) or 0) & 255 == sqlite3.SQLITE_BUSY
@@ -287,8 +297,9 @@ class Store:
             # An owner row of the hub is a note of its program to the controller. Empty in older rows, which are all from Claude.
             add_columns("seat_messages", seat="TEXT NOT NULL DEFAULT 'host'", ref="TEXT", handed="REAL",
                         handed_up="REAL", steered="INTEGER", author="TEXT", said="TEXT", stopped="REAL", after_id="INTEGER")
+            add_columns("session_health", effort="TEXT")
             add_columns("reports", links="TEXT NOT NULL DEFAULT '[]'")
-            add_columns("asks", runs="TEXT NOT NULL DEFAULT '[]'", said="TEXT NOT NULL DEFAULT ''")
+            add_columns("asks", machine="TEXT NOT NULL DEFAULT ''", runs="TEXT NOT NULL DEFAULT '[]'", said="TEXT NOT NULL DEFAULT ''")
             add_columns("ask_notes", said="TEXT NOT NULL DEFAULT ''")
             # Every seat asks for its next message once a second.
             db.execute("CREATE INDEX IF NOT EXISTS seat_waiting ON seat_messages(seat,id) WHERE role='owner' AND delivered IS NULL")
@@ -393,6 +404,8 @@ class Store:
                     part.with_name(part.name+suffix).unlink(missing_ok=True)
 
             clear()
+            if shutil.disk_usage(folder).free < self.path.stat().st_size + CHAT_SPACE:
+                raise OSError(errno.ENOSPC, "Not enough space for a daily copy")
             os.close(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
             try:
                 with closing(sqlite3.connect(part)) as target:
@@ -567,6 +580,9 @@ class Store:
                 "SELECT value FROM cache WHERE name GLOB ? ORDER BY at DESC", ("coord/"+space+"/*",))]
 
     def size_put(self, name, day, at, size, folders):
+        # Even an empty second level was checked. Older rows only covered level one.
+        if folders and "complete" not in folders[0] and len(folders) < 10:
+            folders = [dict(folders[0], complete=[0, 1]), *folders[1:]]
         with self.db(True) as db:
             db.execute("INSERT OR REPLACE INTO sizes VALUES(?,?,?,?,?)", (name, day, at, size, dump(folders)))
 

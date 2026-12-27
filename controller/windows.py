@@ -1,6 +1,7 @@
 """Per-session Codex settings. A capacity receipt never grants work or duty."""
 import argparse
-from fnmatch import fnmatchcase
+from concurrent.futures import ThreadPoolExecutor
+from fnmatch import fnmatchcase, translate
 import json
 import os
 from pathlib import Path
@@ -23,6 +24,7 @@ PROFILE = "closed-worker"
 # Keys, sign-ins and settings of programs. In the project a closed worker sees none of them, whatever folder they lie in.
 KEYS = (".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ed25519*", "id_ecdsa*", "auth.json", "token.txt", "credentials", "credentials.json", "secrets",
         "secrets.json", ".netrc", ".npmrc", ".pypirc", ".pgpass", ".git-credentials", "settings.local.json", ".aws", ".claude", ".codex", ".gemini", ".ssh", "login*.txt")
+LEVELS, PIECE, SEARCHES = 4, 4, 16  # How the search for them is shared out.
 # What else a project closes, written by its controller, such as sealed test sets.
 LIST = "ops/closed-paths.txt"
 SIGNS = set("*?[]{}")  # In a path Codex would read them as a pattern.
@@ -121,14 +123,41 @@ def own_folder(root, folder, names=(), paths=()):
 
 
 def keys(root, folder, more=()):
-    """Where keys lie in the project, by name. A look at a big project takes half a minute."""
+    """Where keys lie in the project, by name. A look at a big project takes half a minute, so many searches share it: the first levels
+    are read here by the same rules, and what lies below them is given out piece by piece."""
+    wanted = re.compile("|".join(translate(name.lower()) for name in (*KEYS, *more)))
     names = [part for name in (*KEYS, *more) for part in ("-o", "-iname", name)][1:]
-    found = subprocess.run(["find", str(root), "-mindepth", "1", "(", "-path", str(folder), "-o", "-name", "node_modules", ")", "-prune", "-o", "(", *names, ")", "-print0", "-prune"],
-                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300, env={**os.environ, "LC_ALL": "C"})
-    # A folder that nobody could look into may hold one. A file that went away during the search does not.
-    if any(not line.endswith(b": No such file or directory") for line in found.stderr.splitlines()) or found.returncode not in (0, 1):
-        raise ValueError("the search for keys did not finish")
-    return [Path(os.fsdecode(path)) for path in found.stdout.split(b"\0") if path]
+    found, level = [], [str(root)]
+    for _ in range(LEVELS):
+        below = []
+        for place in level:
+            try:
+                with os.scandir(place) as entries:
+                    entries = list(entries)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                raise ValueError("the search for keys did not finish") from None
+            for entry in entries:
+                if entry.path == str(folder) or entry.name == "node_modules":
+                    continue
+                if wanted.match(entry.name.lower()):
+                    found.append(entry.path)
+                elif entry.is_dir(follow_symlinks=False):
+                    below.append(entry.path)
+        level = below
+
+    def search(places):
+        return subprocess.run(["find", *places, "-mindepth", "1", "(", "-path", str(folder), "-o", "-name", "node_modules", ")", "-prune", "-o", "(", *names, ")", "-print0", "-prune"],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300, env={**os.environ, "LC_ALL": "C"})
+    with ThreadPoolExecutor(SEARCHES) as pool:
+        done = list(pool.map(search, (level[at:at+PIECE] for at in range(0, len(level), PIECE))))
+    for part in done:
+        # A folder that nobody could look into may hold one. A file that went away during the search does not.
+        if any(not line.endswith(b": No such file or directory") for line in part.stderr.splitlines()) or part.returncode not in (0, 1):
+            raise ValueError("the search for keys did not finish")
+        found += [os.fsdecode(path) for path in part.stdout.split(b"\0") if path]
+    return [Path(path) for path in found]
 
 
 def shut(root, folder, found):

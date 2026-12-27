@@ -84,6 +84,9 @@ def tools(language):
          "inputSchema": {"type": "object", "required": ["question"], "additionalProperties": False, "properties": {
              "question": {"type": "string", "description": f"One line, at most {question} characters"},
              "options": {"type": "array", "items": {"type": "string"}, "description": "Two to five short answers, or leave it out"},
+             "runs": {"type": "array", "items": {"type": "string"}, "description": "Whole commands for the owner to copy (--run)"},
+             "machine": {"type": "string", "description": "Computer for those commands (--on)"},
+             "complete": {"type": "boolean", "description": "Confirm this card alone after a wording warning (--complete)"},
              "recommend": {"type": "integer", "description": "Number of the option you recommend, from 1"},
              "why": {"type": "string", "description": f"Why it matters, at most {why} characters"},
              "meanwhile": {"type": "string", "description": "What goes on without an answer"}}}},
@@ -915,7 +918,8 @@ class StandIn(Desk):
         try:
             if name == "ask_owner":
                 made = asks.add(self.store, load_config(), "codex/acting", self.target, given.get("question", ""), given.get("options") or (),
-                                given.get("recommend"), given.get("why") or "", meanwhile=given.get("meanwhile") or "")
+                                given.get("recommend"), given.get("why") or "", meanwhile=given.get("meanwhile") or "",
+                                runs=given.get("runs", []), machine=given.get("machine", ""), complete=given.get("complete"))
                 text = f"Entered as number {made['id']}. Go on with what does not depend on it."
             elif name == "report_to_owner":
                 reports.add(self.store, load_config(), "codex/acting", TARGETS[self.target].parent or self.target, given.get("title", ""),

@@ -341,6 +341,11 @@ class Cloud(unittest.TestCase):
             d.send = send
             self.assertEqual(d.upload("config", "root", [8,"md"]), "ok")
             self.assertEqual([x[2] for x in calls], [b"", b"tday"])
+            # A status probe alone is no progress. Keep backing off until a block gets through.
+            pause.reset_mock()
+            down[:] = [True, False, True]
+            self.assertEqual(d.upload("config", "root", [8,"md"]), "ok")
+            self.assertEqual([c.args[0] for c in pause.call_args_list], [2, 4])
 
     def test_deletion(self):
         mirror = {"owned":{"old":"1"}, "dropped":{"old":["1",2,"md"]}}
@@ -491,7 +496,7 @@ class Cloud(unittest.TestCase):
         from hub.store import Store
         store = Store(self.root/"hub.sqlite3")
         self.enterContext(patch.object(cloud,"installed",return_value=True))
-        self.enterContext(patch.object(health,"sessions",side_effect=lambda *a,**k:{}))
+        self.enterContext(patch.object(health,"sessions",side_effect=lambda *a,**k:{"sessions":[]}))
         self.assertNotIn("cloud_late",health.route(store,[]))
         self.sign_in()
         cloud.update(good=int(cloud.time.time())-259201)
@@ -1490,6 +1495,25 @@ class CloudChecks(unittest.TestCase):
                 drive.sync({"config":record})
         self.assertNotIn("sample", cloud.read("status"))
 
+    def test_staging_disk_full(self):
+        import errno
+        import sqlite3
+        self.enterContext(patch.object(job, "ROOT", self.root))
+        (self.root/"config").mkdir()
+        (self.root/"config/cloud.json").write_text("{}")
+        cloud.update(enabled=True, connected=True, confirmed=True, epoch="one", good=42)
+        cloud.save("auth", {"ok": True})
+        cloud.save("key", "-".join(["aaaaaaaa"]*8))
+        full = sqlite3.OperationalError()
+        full.sqlite_errorcode = sqlite3.SQLITE_FULL
+        for error in (full, OSError(errno.ENOSPC, "full")):
+            with (self.subTest(error=type(error)), patch.object(job.os, "umask"), patch.object(job, "Drive") as drive,
+                  patch.object(job, "backup", side_effect=error)):
+                self.assertEqual(job.run(), 1)
+                drive.return_value.sync.assert_not_called()
+                self.assertEqual(cloud.status()["good"], 42)
+                self.assertEqual(cloud.status()["error"], "full")
+
     def test_late_job_error_after_disconnect(self):
         self.enterContext(patch.object(job, "ROOT", self.root))
         (self.root/"config").mkdir()
@@ -1812,6 +1836,15 @@ class Sources(unittest.TestCase):
                 job.inventory()
             (self.source/"config").touch()
             self.assertEqual(len(job.inventory()), 5)
+            scan = os.scandir
+            def read(path):
+                if path == self.source/"data/bb":
+                    raise PermissionError
+                return scan(path)
+            (self.source/"data/bb").mkdir()
+            (self.source/"data/bb"/("b"*64)).touch()
+            with patch("os.scandir", read), self.assertRaisesRegex(cloud.Stop, "disk"):
+                job.inventory()
             (self.source/"locks/link").symlink_to(self.source)
             with self.assertRaisesRegex(cloud.Stop, "disk"):
                 job.inventory()

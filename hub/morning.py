@@ -26,7 +26,8 @@ SILENT, BROKEN = "The controller gave no lines. This is what its board says.", "
 HEADS = {**{title: part for part, title in PARTS.items()}, NEWS: "news", OWED: "owed", QUOTA: "quota", "Storage": "storage"}
 # The lines that this program puts around the words of others, by the part in which they stand. text() writes them, rows() reads them.
 STAMP = r"(?P<when>\w+ \d+, [\d:]+|\d{4}-\d\d-\d\dT\d\d:\d\d[+-]\d\d:\d\d)"
-AROUND = {"storage": [("disk", r"(?P<path>.+) has (?P<free>[<>]?[0-9.]+%) free · Days left (?P<days>[0-9.]+|—) · Fastest growth (?P<leader>.+)")],
+AROUND = {"storage": [("growth", r"(?P<project>.+) since yesterday / in seven days · (?P<changes>.+)"),
+                      ("disk", r"(?P<path>.+) has (?P<free>[<>]?[0-9.]+%) free · Days left (?P<days>[0-9.]+|—) · Fastest growth (?P<leader>.+)")],
           "news": [("report", r"(?P<words>.*) \(report (?P<number>\d+)\)")], "waits": [("ask", r"#(?P<number>\d+) (?P<words>.*)")],
           "owed": [("owed", r"(?P<name>.+?): (?P<words>.*) \(promised " + STAMP + r"(?:, question (?P<number>\d+))?\)")],
           "quota": [("week", r"(?P<name>.+): (?:a new week began|quota reset) on (?P<when>.+), no reading since"),
@@ -222,7 +223,7 @@ def text(store, day, now, seen):
         parts.append("\n".join([f"## {name}", *body]))
     late = [f"{TARGETS[r['space']].title if r['space'] in TARGETS else r['space']}: {r['title']} (promised {clock(r['at'])}{', question '+str(r['ask']) if r['ask'] else ''})" for r in owed(store)]
     from .storage import warnings
-    head = bullets("Storage", warnings(store, now))+bullets(OWED, late)+bullets(QUOTA, left)
+    head = bullets("Storage", warnings(store, now, day=day))+bullets(OWED, late)+bullets(QUOTA, left)
     return "\n".join(["\n".join(head).strip(), "", *("\n\n".join(parts).split("\n")), *(["", "Nothing new: "+", ".join(silent)+"."] if silent else [])]).strip()
 
 

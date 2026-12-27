@@ -110,6 +110,45 @@ def deadline(value, now):
     return at
 
 
+# Only flag requests to use something, not a proposal to build it or a history of past work.
+SHELL = re.compile(r"\b(?:paste|type)\b.{0,45}\bterminal\b|\b(?:run|execute) (?:this |the |that )?(?:script\b|line\b|snippet\b|" + COMMAND_WORD + r")|"
+                   r"(?:\u8fd0\u884c|\u6267\u884c)(?:\u8fd9\u4e2a|\u8fd9\u6bb5|\u4ee5\u4e0b)?\u811a\u672c", re.I)
+LOOK = re.compile(r"\b(?:in|from|see) (?:the )?report #?\d+\b|"
+                  r"(?<!should I )(?<!should we )(?<!can I )(?<!let me )\b(?:open|visit|read|check|review|edit|change|go to|look at|see|download)\b.{0,45}"
+                  r"\b(?:page|file|settings?|report|link|dashboard)\b|"
+                  r"(?:\u6253\u5f00|\u67e5\u770b|\u8bbf\u95ee|\u770b\u770b|\u770b\u4e00\u4e0b|\u9605\u8bfb|\u8bfb|\u7f16\u8f91|\u6539\u4e00\u4e0b|\u4fee\u6539|\u4e0b\u8f7d).{0,18}(?:\u9875\u9762|\u7f51\u9875|\u6587\u4ef6|\u8bbe\u7f6e|\u62a5\u544a|\u6c47\u62a5|\u94fe\u63a5)", re.I)
+ADDRESS = re.compile(r"https://[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+(?=[:/?#\s.,!?\u3002\uff1f\uff0c]|$)|"
+                     r"(?<![\w/])#settings(?:/cloud)?(?![\w/-])|(?:^|[\s(`]|[\u4e00-\u9fa5])(?:~?/|[A-Za-z]:\\)[\w.-]+")
+REFERENCE = re.compile(r"as above|see (?:above|below|chat|the (?:chat|report))|same as before|"
+                       r"\u540c\u4e0a|\u89c1\u4e0a\u6587|\u89c1\u4e0b\u6587|\u89c1\u804a\u5929|\u89c1\u62a5\u544a", re.I)
+LABEL = re.compile(r"(?:option |plan )?[a-e1-5]|the (?:first|second|third) one|"
+                   r"\u65b9\u6848[\u4e00\u4e8c\u4e09\u56db\u4e94\u7532\u4e59\u4e19]", re.I)
+DUE = re.compile(r"(?:\b(?:by|before|until|deadline)\b|\u622a\u6b62\u5230?|\u6700\u665a)[:\uff1a ]*(\d{4}-\d\d-\d\d(?: \d\d:\d\d)?)|"
+                 r"(\d{4}-\d\d-\d\d(?: \d\d:\d\d)?)\s*\u524d", re.I)
+
+
+def check_card(question, options, details, runs, now, pictures=()):
+    text = "\n".join((question, *options, *details))
+    if not runs and SHELL.search(text):
+        raise Problem(400, "Include the whole line with --run or confirm with --complete if nothing needs typing.")
+    if not runs and LOOK.search(text) and not ADDRESS.search(text):
+        raise Problem(400, "Give the full address or file path in --why, or use --complete if it is already clear.")
+    labels_only = (options and not pictures and not details[0] and all(LABEL.fullmatch(o) for o in options)
+                   and not all(re.search(r"\b"+re.escape(o)+r"\b", question, re.I) for o in options))
+    if labels_only or any(REFERENCE.fullmatch(option) for option in options):
+        raise Problem(400, "Name each choice here or use --complete if the question explains it.")
+    plain = re.sub(r"https://\S+", "", question)
+    if re.search(r"[?\uff1f]\s*[^?\uff1f\s].*[?\uff1f]|\band (?:should|can|will|do) (?:we|you|I)\b|\u5417[\uff0c,]\u8fd8.*\u5417", plain, re.I):
+        raise Problem(400, "Ask one question at a time or use --complete for a single choice.")
+    for match in DUE.finditer(text):
+        stamp = match[1] or match[2]
+        try:
+            end = datetime.fromisoformat(stamp if " " in stamp else stamp+" 23:59:59").timestamp()
+        except (ValueError, OSError, OverflowError):
+            continue
+        require(end > now, "Update the past deadline or use --complete for a date in the past that still matters.")
+
+
 def mark_chat(db, number, now):
     """Only owner messages after this opening of the question can answer it."""
     last = db.execute("SELECT coalesce(max(id),0) FROM seat_messages").fetchone()[0]
@@ -118,7 +157,7 @@ def mark_chat(db, number, now):
 
 
 def add(store, cfg, actor, seat, question, options=(), recommend=None, why="", tasks=(), pictures=(), until="", meanwhile="",
-        waits="", costs="", public=False, runs=()):
+        waits="", costs="", public=False, runs=(), *, complete=False, machine=""):
     require(seat in TARGETS)
     now = time.time()
     space = workspace(seat)
@@ -129,12 +168,15 @@ def add(store, cfg, actor, seat, question, options=(), recommend=None, why="", t
     options = [line(option, option_size, "the option", True) for option in options]
     require(not options or 2 <= len(options) <= 5 and len(set(options)) == len(options), "Give 2 to 5 different options, or none.")
     require(recommend is None or type(recommend) is int and 1 <= recommend <= len(options), "--recommend is the number of an option, counted from 1.")
-    require(len(runs) <= RUNS, f"Give at most {RUNS} commands.")
+    require(isinstance(runs, (list, tuple)) and len(runs) <= RUNS, f"Give at most {RUNS} commands.")
     runs = [line(run, RUN, "the command", True) for run in runs]
+    machine = line(machine, 48, "the computer")
+    require(bool(runs) == bool(machine), "Give --on COMPUTER with --run to show where to type the command.")
     # The owner had to look for a command that a card only spoke of.
-    require(runs or not COMMAND.search("\n".join((question, *options))) and not INSTRUCTION.search(why),
-            "This question speaks of a command. Put each one on the card with --run 'WHOLE LINE', so that the owner can copy it there. "
-            "If nobody has to type anything, say it without that word.")
+    require(runs or not COMMAND.search("\n".join((question, *options))) and not INSTRUCTION.search("\n".join((why, waits, meanwhile))),
+            "Name the computer with --on COMPUTER and put each command on the card with --run 'WHOLE LINE' so the owner can copy it.")
+    if complete is not True:
+        check_card(question, options, (why, waits, meanwhile), runs, now, pictures)
     until = deadline(until, now)
     named = alignment.named(store, cfg, space, tasks)
     files = reports.gather(cfg, space, pictures)
@@ -145,9 +187,9 @@ def add(store, cfg, actor, seat, question, options=(), recommend=None, why="", t
             raise Problem(409, f"This question is already waiting for the owner as number {same}. It was not sent again.")
         if len(waiting) >= OPEN:
             raise Problem(409, f"{OPEN} questions are already waiting for the owner. Combine or withdraw some first.")
-        number = db.execute("INSERT INTO asks(seat,question,options,recommend,why,meanwhile,waits,costs,public,tasks,until,at,actor,runs) "
-                            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (seat, question, dump(options), recommend, why, meanwhile, waits, costs,
-                                                                 int(public), dump(named), until, now, actor, dump(runs))).lastrowid
+        number = db.execute("INSERT INTO asks(seat,question,options,recommend,why,meanwhile,waits,costs,public,tasks,until,at,actor,runs,machine) "
+                            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (seat, question, dump(options), recommend, why, meanwhile, waits, costs,
+                                                                 int(public), dump(named), until, now, actor, dump(runs), machine)).lastrowid
         mark_chat(db, number, now)
         reports.keep(db, "ask_pictures", number, files)
     return {"id": number, "waiting": len(waiting)+1}
@@ -368,7 +410,7 @@ def overview(store, cfg):
                      db.execute("SELECT name,value FROM cache WHERE name GLOB 'ask-undo/*'")}
         rows = [r for r in db.execute(f"SELECT * FROM asks WHERE board IS NULL AND {WAITING} ORDER BY waits='',id") if r["seat"] in chats]
         later, notes = asides(db, rows, found)
-        asked = [{**{k: r[k] for k in ("id", "seat", "question", "recommend", "why", "meanwhile", "waits", "costs", "until", "at")},
+        asked = [{**{k: r[k] for k in ("id", "seat", "question", "recommend", "why", "meanwhile", "waits", "costs", "until", "at", "machine")},
                   "public": bool(r["public"]), "space": chats[r["seat"]], "options": json.loads(r["options"]), "runs": json.loads(r["runs"]),
                   "tasks": json.loads(r["tasks"]), "pictures": reports.shown(db, "ask_pictures", r["id"]),
                   "revision": revisions.get(str(r["id"]), 0), "later": str(r["id"]) in later, "notes": notes.get(str(r["id"]), [])} for r in rows]

@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import shutil
 import stat
 import sqlite3
 import threading
@@ -10,11 +11,11 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 from . import projects as agents
-from . import repos, resources, work
+from . import repos, resources, versions, work
 from . import system, storage
 from .config import english
 from .markdown import progress
-from .store import dump, require, string
+from .store import CHAT_SPACE, dump, require, string
 from .words import many
 
 
@@ -23,10 +24,11 @@ def collect(cfg, now, git=None):
     projects = system.discover(cfg)
     hardware = system.hardware(cfg, now)
     disks = system.disks(cfg, now)
-    services, associations, units_ok = system.services(cfg, now)
+    running = {}
+    services, associations, units_ok = system.services(cfg, now, running=running)
     queues, spool = system.queues(cfg, now)
     unmatched = agents.collect_projects(projects, associations, now, home, git=git)
-    return {"work": work.collect(cfg, now), "hardware": hardware, "storage": disks, "services": services, "user_units_ok": units_ok,
+    return {"_running": running, "work": work.collect(cfg, now), "hardware": hardware, "storage": disks, "services": services, "user_units_ok": units_ok,
             "queues": queues, "spool": spool, "projects": projects, "unmatched": unmatched}
 
 
@@ -39,6 +41,8 @@ class Sampler:
     def sample(self):
         at = time.time()
         data = self.collect_fn(self.cfg, at, git=repos.view(self.store)) if self.collect_fn is collect else self.collect_fn(self.cfg, at)
+        if "_running" in data:
+            self.store.cache_put("programs", at, versions.compare(self.store, data.pop("_running")))
         with self.store.db(True) as db:
             storage.measure(db, data, at)
             db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", ("overview", at, dump(data)))
@@ -64,7 +68,7 @@ class Sampler:
                     if not os.path.samestat(before, after):
                         result = None
                     elif result and before.st_ctime_ns != after.st_ctime_ns and any(
-                            not stat.S_ISDIR((Path(path)/item["name"]).lstat().st_mode) for item in result[1]):
+                            not stat.S_ISDIR((Path(path)/item["name"].partition("/")[0]).lstat().st_mode) for item in result[1]):
                         # A large folder counted here may already be on the next disk.
                         result = None
                 except OSError:
@@ -108,6 +112,8 @@ class Sampler:
         start()
 
     def preview_pass(self):
+        if shutil.disk_usage(self.store.path).free < CHAT_SPACE:
+            return
         from .reports import share_previews
         from .thumbnails import collect
         collect(self.store, self.cfg, self.stop)
@@ -144,6 +150,10 @@ class Sampler:
         self.repos = self.repos or Watch(self.store, self.cfg)
         self.repos.look()
 
+    def group_pass(self):
+        from .groups import collect
+        collect(self.store)
+
     def health_pass(self):
         from .health import read
         read(self.store)
@@ -156,7 +166,7 @@ class Sampler:
         self.store.loaded_revision = proof.commit  # Proof forgets it after the first good run.
         for fn, interval in ((self.answers_pass, 2), (self.sample, 30), (self.size_pass, 300), (self.usage_pass, INTERVAL),
                              (self.claude_pass, INTERVAL), (self.preview_pass, 300), (self.briefs_pass, 600), (self.morning_pass, 60), (self.shown_pass, 10), (self.backup_pass, 3600),
-                             (self.health_pass, 20), (self.load_pass, resources.EVERY), (self.repos_pass, REPOS_EVERY), (proof.step, 60)):
+                             (self.group_pass, 60), (self.health_pass, 20), (self.load_pass, resources.EVERY), (self.repos_pass, REPOS_EVERY), (proof.step, 60)):
             threading.Thread(target=self.loop, args=(fn, interval), daemon=True).start()
 
 
@@ -281,8 +291,7 @@ def dashboard(store, cfg, now=None, *, boots_seen=0, short=False):
     data["resources"] = load and {k: load[k] for k in ("at", "threads", "projects")}
     sizes = store.sizes(now)
     for disk in data.get("storage", {}).get("disks", ()):
-        for part in disk.get("parts", ()):
-            part["folders"] = storage.visible(part.get("folders", ()))
+        storage.parts(disk, now)
     attempts = store.size_attempts()
     for p in data["projects"]:
         p["activityCode"], p["state_at"] = agents.activity(p, now, seconds)
@@ -292,9 +301,9 @@ def dashboard(store, cfg, now=None, *, boots_seen=0, short=False):
             p["git"] = repos.summary(p["name"], p["git"])
         p["size"] = sizes.get(p["name"])
         if p["size"]:
-            p["size"]["folders"] = storage.visible(p["size"]["folders"])
+            p["size"]["folders"] = storage.visible(p["size"]["folders"], p["name"])
         p["size_attempt"] = attempts.get(p["name"])
-        p["storage_visible"] = not system.sensitive(p["name"])
+        p["storage_visible"] = not storage.ROOT_RULES.hides_name(p["name"])
     data["plans"] = []
     for p in store.plans():
         p["checklist"] = progress(p.pop("body"))
@@ -393,12 +402,20 @@ def health(store):
         return {"at": at, "age_seconds": round(now-at, 1) if at is not None else None,
                 "fresh": system.fresh(at, now, limit)}
     with store.db() as db:
+        workers = [row[0].removeprefix("worker/quota/") for row in db.execute(
+            "SELECT name FROM cache WHERE name GLOB 'worker/quota/*' AND value='true' ORDER BY name")]
         integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
         # Include copies on other disks. Only disk totals end in a slash.
         sizes = dict(db.execute("SELECT project,max(at) FROM sizes WHERE project NOT LIKE '%/' GROUP BY project"))
     attempts = store.size_attempts()
     copy = second_copy(store, now)
-    return {**cloud.warning(store), **({"second_copy": copy} if copy else {}), "integrity": integrity, "overview": freshness(at, 120),
+    programs = {}
+    for chat, row in versions.programs(store, now).items():
+        when = datetime.fromtimestamp(row["started"], timezone.utc).strftime(" since %b %d %H:%M UTC") if row["started"] else ""
+        count = row.get("changed")
+        detail = ("1 file differs" if count == 1 else f"{count} files differ") if count else ""
+        programs[chat] = row["state"]+when+(". "+detail if detail else "")
+    return {"programs": programs, "quota_workers": workers, **cloud.warning(store), **({"second_copy": copy} if copy else {}), "integrity": integrity, "overview": freshness(at, 120),
             "monitor": {**freshness(latest["at"] if latest else None, 60),
                         "fresh": system.monitor_fresh(latest["at"] if latest else None, now)},
             "sizes": {k: {**freshness(sizes.get(k), 28800), **attempts.get(k, {})}

@@ -509,10 +509,12 @@ class Collection(LocalStore):
         self.addCleanup(db.close)
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("CREATE TABLE sample(n)")
-        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        with patch.object(readonly, "restrict_sqlite_writes") as restrict:
+        self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0], 0)
+        looks, look = [], readonly.file_state
+        with patch.object(readonly, "restrict_sqlite_writes") as restrict, \
+                patch.object(readonly, "file_state", lambda file: looks.append((file.name, look(file))) or looks[-1][1]):
             self.assertEqual(readonly.read_rows(path, "SELECT n FROM sample"), [])
-            restrict.assert_not_called()
+            self.assertFalse(restrict.called, looks)  # Failed on 2026-12-27 at 03:03 UTC for an unknown reason: the looks tell more.
         db.execute("INSERT INTO sample VALUES(7)")
         db.commit()
         with patch.object(readonly, "restrict_sqlite_writes") as restrict:

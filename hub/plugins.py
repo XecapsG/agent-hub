@@ -49,9 +49,16 @@ def view(store):
     return {"plugins": [{**row, **about} for row in PLUGINS]}
 
 
-def save(store, actor, body):
-    require(set(body) == {"id", "parts"} and body["id"] in [row["id"] for row in PLUGINS], "There is no such plugin.")
-    require(isinstance(body["parts"], dict) and set(body["parts"]) == set(VALUES) and all(type(on) is bool for on in body["parts"].values()))
+def group(store):
+    """The Group switch is CLI only. Keep the page unchanged until enabled."""
+    with store.db() as db:
+        row = db.execute("SELECT parts FROM plugin_choices WHERE plugin='group' ORDER BY id DESC LIMIT 1").fetchone()
+    return bool(row and json.loads(row[0]).get("read") is True)
+
+
+def save(store, actor, body, *, cli=False):
+    require(set(body) == {"id", "parts"} and (body["id"] in [row["id"] for row in PLUGINS] or cli and body["id"] == "group"), "There is no such plugin.")
+    require(isinstance(body["parts"], dict) and set(body["parts"]) == ({"read"} if body["id"] == "group" else set(VALUES)) and all(type(on) is bool for on in body["parts"].values()))
     with store.db(True) as db:
         db.execute("INSERT INTO plugin_choices(plugin,parts,at,actor) VALUES(?,?,?,?)", (body["id"], json.dumps(body["parts"]), time.time(), actor))
     return view(store)

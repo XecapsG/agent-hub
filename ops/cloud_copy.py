@@ -20,6 +20,7 @@ import zlib
 
 from hub import cloud
 from hub.cloud import ROOT, Stop
+from hub.store import disk_full
 from ops import second_copy as second
 
 DISK = Path("/data/hdd")/(cloud.SLUG+"-copy")
@@ -305,12 +306,11 @@ def restic(*args, cwd=ROOT):
 
 
 def inventory():
+    def fail(error):
+        raise Stop("disk") from error
     result = {}
-    for path in REPO.rglob("*"):
-        mode = path.lstat().st_mode
-        if stat.S_ISDIR(mode):
-            continue
-        if not stat.S_ISREG(mode):
+    for path in (folder/name for folder, _, files in REPO.walk(on_error=fail) for name in files):
+        if not stat.S_ISREG(path.lstat().st_mode):
             raise Stop("disk")
         name = path.relative_to(REPO).as_posix()
         if name.startswith("locks/"):
@@ -740,10 +740,10 @@ def run():
         return 1
     except Stop as error:
         reason = str(error) if str(error) in cloud.ERRORS else "settings"
-    except (second.Stop, sqlite3.Error):
-        reason = "source"
-    except OSError:
-        reason = "disk"
+    except (second.Stop, sqlite3.Error) as exc:
+        reason = "full" if disk_full(exc) else "source"
+    except OSError as exc:
+        reason = "full" if disk_full(exc) else "disk"
     except Exception:
         reason = "settings"
     if reason != "paused":

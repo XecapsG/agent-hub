@@ -7,7 +7,7 @@ import {paintSessions,rulesPage} from "./rules.js";
 import {usagePage} from "./usage.js";
 import {contextsPage} from "./contexts.js";
 import {loadPanel} from "./load.js";
-import {reposPage} from "./repos.js";
+import {reposPage,wireRepos} from "./repos.js";
 import {filesPage} from "./files.js";
 import {mcpPage} from "./mcp.js";
 
@@ -23,7 +23,10 @@ export async function hostView(key,id,reload,toast,propose){
   }
   else if(key==="contexts")root.append(await contextsPage(toast));
   else if(key==="accounts")root.append(await accountsPage());
-  else if(key==="git")root.innerHTML=reposPage(await api("git"));
+  else if(key==="git"){
+    root.innerHTML=reposPage(await api("git"));
+    wireRepos(root,api);
+  }
   else if(key==="files")root.append(await filesPage(id,toast));
   else if(key==="mcp")root.append(await mcpPage(id));
   else if(key==="rules"){

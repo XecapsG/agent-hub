@@ -15,11 +15,12 @@ import subprocess
 import time
 
 from hub import contexts, shifts
+from hub.store import disk_full
 from hub.names import BRAND, SEAT
 from hub.targets import TARGETS
-from . import accounts, hook, media, seat
+from . import accounts, hook, media, renewal, seat
 from .desk import CLAUDE, DENIED, Desk
-from .hook import EVENTS, HELPERS, MARK, MARKS, NOTE
+from .hook import CONTINUE, EVENTS, HELPERS, MARK, MARKS, NOTE
 
 HERE = Path(__file__).resolve().parent
 TMUX = "/usr/bin/tmux"
@@ -134,11 +135,12 @@ class Terminal(Desk):
 
     def start(self):
         sid, known = self.session()
+        self.sid = sid
         self.counted(sid, known)
         self.prepare()
         back = self.returned()
         # What the page shows after a stand-in is the context of Codex.
-        used = None if back else (contexts.live(self.store, self.target) or {}).get("used")
+        used = None if back or not known else (contexts.live(self.store, self.target) or {}).get("used")
         self.clear()
         self.reset = contexts.reset_time()
         self.initial = None if contexts.observe(self.store, self.target, used, self.applied, False, reset=self.reset) else (used,)
@@ -261,6 +263,8 @@ class Terminal(Desk):
         """Type one owner message. Return False, with nothing submitted, unless the box is free."""
         screen = self.screen()
         found = field(screen)
+        if mark in (CONTINUE, NOTE.format(0)) and found != "" and (self.typed != text or found != mark+text):
+            return False
         if found is None:
             # Escape only declines. While Claude works the box stays visible, so this cannot stop a turn.
             if "esc to cancel" in bare(screen).lower():
@@ -278,7 +282,10 @@ class Terminal(Desk):
             self.tmux("load-buffer", "-b", "owner", "-", text=mark+text+("\nPictures: "+paths if paths else ""))
             self.tmux("paste-buffer", "-p", "-r", "-d", "-b", "owner", "-t", "=seat:")
             self.typed = text
-        if not self.until(lambda box: bool(box) and box.startswith((mark.strip(), PASTE))):
+        if mark == CONTINUE:
+            if not self.until(lambda box: box == mark):
+                return False
+        elif not self.until(lambda box: bool(box) and box.startswith((mark.strip(), PASTE))):
             return False
         self.entered, self.entered_up = time.time(), hook.uptime()
         self.enter()
@@ -345,12 +352,23 @@ class Terminal(Desk):
             # Before anything else, so that nothing is done twice.
             self.went(self.announce(now))
             return
+        if not now["busy"] and not self.stopping:
+            if renewal.check(self):
+                return
+        else:
+            self.calm = 0
         item = self.log.claim()
         if not item:
+            if not now["busy"]:
+                self.resume_quota()
             return
         sent, self.entered, self.entered_up = False, None, None
         try:
             sent = self.write(item["text"]+(seat.AGAIN if item["again"] else ""), item["files"], ident=item["id"])
+        except OSError as exc:
+            if self.entered or not disk_full(exc):
+                raise
+            return  # The pictures can wait. Keep the running turn alive.
         finally:
             # After Enter nobody knows. The message keeps its mark and the next session gets it with a note.
             if not self.entered:
@@ -358,6 +376,14 @@ class Terminal(Desk):
         if sent:
             self.log.submitted(item["id"], self.entered, now["busy"], self.entered_up)
         self.went(sent)
+
+    def free_box(self, mark=CONTINUE, text=""):
+        # A slow paste can finish after the first check. Only take our own unchanged note.
+        found = field(self.screen())
+        return found == "" or bool(mark and self.typed == text and found == mark+text)
+
+    def continue_work(self):
+        return self.write("", mark=CONTINUE)
 
     def went(self, sent):
         """After a try to type something. The page hears it once when the window stays occupied."""

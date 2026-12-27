@@ -25,6 +25,7 @@
 [data-level=fine] .hs-level {background:var(--fill-1);color:var(--soft)}
 [data-level=fresh] .hs-level {background:#e0313f;color:#fff}
 [data-level=watch] .hs-level {background:#f3bd8326;color:var(--gold)}
+.hs-program {grid-column:2/-1;color:var(--soft);font-size:var(--t-2)}
 .hs-page .hs-row>p {grid-column:2/-1;margin:0;font-size:var(--t-2);color:var(--gold)}
 .hs-more {margin-top:18px;color:var(--soft)}
 .hs-more .hs-row {opacity:.75}
@@ -36,5 +37,8 @@
   .hs-row {padding:11px 13px;gap:6px 11px}
   .hs-row dd {white-space:normal;overflow-wrap:anywhere}
   .hs-row dl {grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px}
-  .hs-page .hs-row>p {grid-column:1/-1}
+  /* Dozens of workers at once: one line for each number. */
+  .hs-row:is([data-role=worker],[data-role=reviewer]) dl {gap:2px 12px}
+  .hs-row:is([data-role=worker],[data-role=reviewer]) dl>div {display:flex;gap:6px;align-items:baseline}
+  .hs-program,.hs-page .hs-row>p {grid-column:1/-1}
 }

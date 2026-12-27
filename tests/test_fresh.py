@@ -507,6 +507,14 @@ class ReleaseChecks(unittest.TestCase):
         source = ROOT/"tools/public/files/hub/static/lang.js"
         subprocess.run(["node", "--input-type=module", "--check"], input=source.read_bytes(), check=True)
 
+    def test_a_public_guide_has_no_dead_link_and_is_not_the_private_draft(self):
+        from tools import public_copy
+        self.assertEqual(public_copy.PLACE["docs/groups.md"], "docs/public/groups.md")
+        (self.root/"docs").mkdir(exist_ok=True)
+        (self.root/"docs/setup.md").write_text("[here](setup.md#first), [web](https://example.com/x.md), [gone](groups.md)\n")
+        issues = public_copy.check(self.root, re.compile("absent"), [], set())
+        self.assertEqual([i for i in issues if i.startswith("docs/setup.md")], ["docs/setup.md: groups.md is not in the copy"])
+
     def test_public_search_examples_pass_the_language_check(self):
         from tools.public_copy import chinese
         name = "tests/test_pages.py"

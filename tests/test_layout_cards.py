@@ -347,13 +347,13 @@ class LayoutBehaviorTests(unittest.TestCase):
         const nodes={{"#find":{{value:""}},"#hosted":box(),"#list":box(),"#shelves":box(),"#doneList":{{scrollTop:0}},"#archiveList":{{scrollTop:0}},"#strip":box()}};
         const $=sel=>nodes[sel]||null,pushing=false,current="chat/pixel",english=true,HUB="hub",offline={{}},temps=new Map(),agents=new Map(),unfolded=new Set(["tasks"]);
         const projects={{host:"Agent Hub",pixel:"Pixel Game",weather:"Weather Site"}},scopes=["host","pixel","weather"],pages={{host:{{}},pixel:{{}},weather:{{}}}},tools={{host:{{}},pixel:{{}},weather:{{}}}};
-        const fill=(el,html)=>{{el.innerHTML=html;}},hubText=()=>"Claude · Connected",esc=s=>String(s??""),toRead=t=>String(t??""),icon=()=>"",face=()=>"",ago=()=>"",when=()=>"",alsoCalled=t=>t==="Blue-green Müller"?"\u6d77\u6d0b":"";
+        const fill=(el,html)=>{{el.innerHTML=html;}},hubText=()=>"Claude · Connected",toRead=t=>String(t??""),icon=()=>"",face=()=>"",ago=()=>"",when=()=>"",alsoCalled=t=>t==="Blue-green Müller"?"\u6d77\u6d0b":"";
         const chatPath=s=>"chat/"+s,taskPath=t=>"task/"+t.space+"/"+t.id,toolPath=()=>"",jump=()=>"",label=t=>t.state,titleOf=a=>a.title;
         const agentFor=()=>"Claude",newSession=()=>"",statusText=()=>"Connected",liveMark=()=>"",crewLine=()=>"",helpersBox=()=>"",agentsOf=()=>[],agentFace=()=>"",agentText=()=>"",chatFace=()=>"",helping=()=>0,onDesk=()=>false,onShelf=()=>true,pagesOf=()=>[];
         const all=()=>scopes.flatMap(s=>store[s]?.rows||[]),seat=()=>{{}},settings=()=>{{}},keep=()=>{{}},search=()=>{{}},showHelpers=()=>{{}},switcher={{show(){{}}}};
         globalThis.document={{activeElement:null,body:{{dataset:{{}}}},documentElement:{{lang:"en"}}}};
         const {{tr}}=await import("./lang.js");
-        const {{searchFor}}=await import("./ui.js");
+        const {{searchFor,esc}}=await import("./ui.js");
         const store={{
           pixel:{{prefs:{{pins:[],hidden:{{}},tools:[]}},rows:[
             {{id:"P6",space:"pixel",state:"active",startedAt:1700000000,held:false,title:"Level 2",owner:"claude:scenes",at:1700000000}},
@@ -370,6 +370,11 @@ class LayoutBehaviorTests(unittest.TestCase):
         {match[0]}
         rail();
         const pixel={{list:nodes["#list"].innerHTML,strip:nodes["#strip"].innerHTML}};
+        unfolded.add("pixelgroup");
+        store.pixel.at=400000;
+        store.pixel.group={{at:400000,rows:[{{number:1,title:"<img>",url:"https://github.com/sample/kit/pull/1",names:["Sam"],at:1,mine:true,checks:"failed"}}]}};
+        rail();
+        const shared=nodes["#list"].innerHTML;
         space="weather";
         rail();
         const weather={{list:nodes["#list"].innerHTML,strip:nodes["#strip"].innerHTML}};
@@ -381,7 +386,7 @@ class LayoutBehaviorTests(unittest.TestCase):
         }});
         const order=[...find("blue").matchAll(/data-go="task[/][a-z]+[/](T[0-9]+)"/g)].map(m=>m[1]);
         const queries=["T207","\uff03\uff11\uff19\uff16","\u6d77\u6d0b","\u6d77\u6d0b GREEN","MU\u0308LL blue-","v3 pixel","blue missing"];
-        console.log(JSON.stringify({{pixel,weather,loading,order,hits:queries.map(q=>find(q).includes("task/pixel/T207"))}}));
+        console.log(JSON.stringify({{pixel,weather,loading,order,shared,hits:queries.map(q=>find(q).includes("task/pixel/T207"))}}));
         """)
         self.assertEqual([out["hits"],out["order"],"Loading" in out["loading"]],
                          [[True]*6+[False],["T208","T207"],True])
@@ -391,6 +396,10 @@ class LayoutBehaviorTests(unittest.TestCase):
         self.assertIn('aria-label="Tasks · 1 in progress"', out["pixel"]["strip"])
         self.assertIn("<small>1</small>", out["pixel"]["strip"])
         self.assertIn('<span class="push">None in progress</span>', out["weather"]["list"])
+        self.assertNotIn("Group", out["pixel"]["list"])
+        for word in ("Group", "&lt;img&gt;", "Waiting for you", "Checks failed", "Over 3 days", "Sam", "github.com/sample/kit/pull/1"):
+            self.assertIn(word, out["shared"])
+        self.assertNotIn("<img>", out["shared"])
         for task in ("W9", "W10", "W11", "W12"):
             self.assertIn("task/weather/"+task, out["weather"]["list"])
         self.assertIn('aria-label="Tasks · None in progress"', out["weather"]["strip"])

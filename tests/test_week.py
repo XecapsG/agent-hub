@@ -130,7 +130,8 @@ for await(const line of createInterface({input:process.stdin})){
         "DATES": part("reports.js", "const total=counts", "const go="),
         "LATE": part("asks.js", "const waited=", "\n"),
         "READINGS": part("usage.js", "function pace(", "function prompts(")
-                    +part("usage.js", "const quotaLeft=", "\n}").rstrip()+"\n}",
+                    +part("usage.js", "const quotaLeft=", "function shareForm(")
+                    +part("usage.js", "const bar=", "function bars("),
     }.items():
         script = script.replace(name, source)
     (root/"page.js").write_text(script)

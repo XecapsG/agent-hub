@@ -20,7 +20,7 @@ from .names import SLUG
 HOME = Path.home()/".config"/(SLUG+"-hub")
 OAUTH = "https://oauth2.googleapis.com/"
 ERRORS = {"login", "denied", "expired", "google", "file", "kind", "address", "api", "free", "daily", "large", "large_history",
-          "source", "disk", "restic", "verify", "delete", "settings", "key", "restore_key", "paused"}
+          "source", "disk", "full", "restic", "verify", "delete", "settings", "key", "restore_key", "paused"}
 
 
 class Stop(Exception):

@@ -1,5 +1,6 @@
 """Read-only hardware, storage and service collectors."""
 import csv
+import heapq
 import json
 import math
 import os
@@ -261,24 +262,64 @@ def links(value):
 
 
 def size_project(path, run=command):
-    # One traversal gives the same total as du -sx and also the immediate directories.
+    from .shut import shut
+    from .store import dump
     out = run(["nice", "-n", "19", "ionice", "-c", "3", "du", "-x", "-B1",
-               "--max-depth=1", "--null", "--", path], timeout=1800, moving=True)
-    if out is None:
+               "--max-depth=3", "--null", "--", path], timeout=1800, moving=True)
+    if not out:
         return None
-    total = None
-    folders = []
-    for record in out.split("\x00"):
-        size, sep, name = record.partition("\t")
-        if sep and size.isdigit():
-            if name == path:
-                total = int(size)
-            elif Path(name).parent == Path(path) and not sensitive(Path(name).name):
-                folders.append({"name": Path(name).name, "bytes": int(size)})
-    return (total, sorted(folders, key=lambda f: -f["bytes"])[:10]) if total is not None else None
+    # du prints children before their parent, with the project total last.
+    end = out.rfind("\0", 0, -1)+1
+    size, _, root = out[end:-1].partition("\t")
+    if root != path or not size.isdigit():
+        return None
+    total = int(size)
+    rules = shut(path)
+    if rules is None:
+        return None
+    levels = [[], [], []]
+    deep = []
+    branch = None
+    start = 0
+    while start < end:
+        stop = out.index("\0", start)
+        size, _, full = out[start:stop].partition("\t")
+        start = stop+1
+        if not size.isdigit() or not full.startswith(path+"/"):
+            continue
+        name, n = full[len(path)+1:], int(size)
+        depth = name.count("/")
+        if depth > 2:
+            continue
+        heap = deep if depth == 2 else levels[depth]
+        if (len(heap) < 11 or n > heap[0][0]) and "\ufffd" not in name and not rules.hides_name(name):
+            heapq.heappush(heap, (n, name))
+            if len(heap) > 11:
+                heapq.heappop(heap)
+        if depth == 0:
+            if n*2 > total and (n, name) in heap:
+                branch, levels[2] = name, deep
+            deep = []
+    # The extra candidate tells readers when absence might just mean a lower rank.
+    folders, complete = [], []
+    room = 16384-128
+    for depth, heap in enumerate(levels):
+        for n, name in sorted(heap, reverse=True)[:10]:
+            item = {"name": name, "bytes": n}
+            room -= len(dump(item).encode())+2
+            if room < 0:
+                break
+            folders.append(item)
+        if len(heap) <= 10 and room >= 0:
+            complete.append(depth)
+    if folders and (levels[1] or levels[2] or len(levels[0]) >= 10 or branch):
+        folders[0]["complete"] = complete
+        if branch:
+            folders[0]["deep"] = True
+    return total, folders
 
 
-def services(cfg, now, run=command, user_units=None):
+def services(cfg, now, run=command, user_units=None, running=None):
     listed = run(["systemctl", "--user", "list-unit-files", "--state=enabled", "--type=service",
                   "--no-legend", "--no-pager"])
     enabled, linked = [], set()
@@ -309,7 +350,7 @@ def services(cfg, now, run=command, user_units=None):
         for unit in dict.fromkeys(names):
             args = ["systemctl"] + (["--user"] if scope == "user" else [])
             out = run(args + ["show", "--no-pager", "-p",
-                              "Type,Result,ActiveState,SubState,LoadState,UnitFileState,MainPID,WorkingDirectory,ExecStart", "--", unit])
+                              "Type,Result,ActiveState,SubState,LoadState,UnitFileState,MainPID,ExecMainStartTimestamp,WorkingDirectory,ExecStart", "--", unit])
             props = dict(line.split("=", 1) for line in (out or "").splitlines() if "=" in line)
             if scope == "user" and "@" in unit and not (out is None and unit in linked):
                 if not props.get("UnitFileState"):
@@ -321,6 +362,12 @@ def services(cfg, now, run=command, user_units=None):
                          "substate": props.get("SubState", ""), "load": props.get("LoadState", ""), "at": now})
             if scope == "user":
                 pid = props.get("MainPID", "")
+                if running is not None and rows[-1]["state"] == "active" and pid.isdigit() and int(pid):
+                    try:
+                        start = datetime.strptime(props.get("ExecMainStartTimestamp", ""), "%a %Y-%m-%d %H:%M:%S UTC").replace(tzinfo=timezone.utc).timestamp()
+                    except ValueError:
+                        start = None
+                    running[unit] = (int(pid), start)
                 associations[unit] = (props.get("WorkingDirectory", ""), props.get("ExecStart", ""),
                                       int(pid) if pid.isdigit() else None)
     return rows, associations, complete

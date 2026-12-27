@@ -89,13 +89,15 @@ NOBODY = ("config/hub.json names no owners, so nobody can sign in yet. Run bin/h
 def installed():
     """What belongs to the program as a whole and is read once at its start, see hub/names.py: the name, the address, how
     people sign in, the language in which the AIs write to the owner, the workspaces, what folders are called in the usage numbers, and who pays by use: a file with the
-    balance, the workspace it belongs to, what to say about it, and `hide`: AIs ("grok") whose quota is shown nowhere."""
+    balance, the workspace it belongs to, what to say about it, and `hide`: AIs ("grok") whose quota is shown nowhere.
+    Set resume_after_quota to false to leave interrupted chats waiting for the owner."""
     try:
         given = json.loads((FOLDER/"hub.json").read_text())
     except FileNotFoundError:
         given = {}
     return {"brand": given.get("brand", "Agent Hub"), "slug": given.get("slug", "agents"), "address": given.get("address", ""),
             "sign_in": given.get("sign_in"), "project_root": given.get("project_root", ""), "heard": given.get("heard", []), "page": given.get("page", ""), "prompts": given.get("prompts", ""), "shown": given.get("shown", ""), "as_is": given.get("as_is", []), "terms": given.get("terms", ""), "morning": given.get("morning", {}), "language": given.get("language", "English"), "claude_only": given.get("claude_only", []), "rules": given.get("rules", ""),
+            "resume_after_quota": given.get("resume_after_quota", True) is True,
             "workspaces": given.get("workspaces", ALONE), "ledger": given.get("ledger", {}),
             "usage": {"skip": ["backups"], "balance": "", "payer": "", "notes": {}, "hide": [], **given.get("usage", {})}}
 

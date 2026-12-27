@@ -54,6 +54,7 @@ const moment=text=>{
 };
 function morningLine(r,n,seek){
   const words=`<span data-words="${n}"></span>`,number=esc(r.number||"");
+  if(r.kind==="growth")return esc(r.project)+" · "+tr`Since yesterday`+" / "+tr`In seven days`+" · "+esc(r.changes).replaceAll(" / missing day"," / "+tr`Missing day`);
   if(r.kind==="disk")return esc(say(`${r.path} has ${r.free} free · Days left ${r.days} · Fastest growth ${r.leader}`));
   if(r.kind==="ask")return `${go(`briefing/decide/${r.space||""}/${number}`,"#"+number,"rp-to")} ${words}`;
   if(r.kind==="report")return words+" "+(seek?`<button type="button" class="rp-to" data-seek="${number}">${tr`report ${number}`}</button>`:go(`briefing/reports/${r.space||""}/${number}`,tr`report ${number}`,"rp-to"));

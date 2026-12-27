@@ -739,13 +739,14 @@ class PageTests(unittest.TestCase):
 
     def test_host_projects_and_optional_render_queue(self):
         host = extract_function((STATIC/"ultra-host.js").read_text(), "hostView")
-        out = self.run_js(["views.js","ui.js","lang.js"], {
+        out = self.run_js(["views.js","ui.js","lang.js","repos.js"], {
             "drafts.js":"export const formDraft=null;", "shown.js":"export const toRead=String;",
             "targets.js":"export const targets=[];"
         }, """
           import {installGlobals} from "./dom.js";
           installGlobals();
           const {server}=await import("./views.js");
+          const {reposPage,wireRepos}=await import("./repos.js");
           const data={hardware:{mem:{},at:10,monitor:{set:false},boots:[],gpus:[]},queues:[],services:[]};
           const calls=[],usagePage=()=>document.createElement("div"),projects=(_,id)=>({html:id});
           const api=async(path,method,body,headers)=>{if(path==="usage")calls.push(headers);return data;};
@@ -856,6 +857,28 @@ class PageTests(unittest.TestCase):
         self.assertIn("…", out[1])
         self.assertNotIn("…", out[2])
         self.assertEqual(out[2], out[3])
+
+    def test_git_tap(self):
+        out = self.run_js(["repos.js", "lang.js", "ui.js"], {}, r"""
+            import {installGlobals,dispatch,settle} from "./dom.js";
+            const doc=installGlobals(),calls=[];
+            const {reposPage,wireRepos}=await import("./repos.js");
+            const row={title:"Map",files:["<img>"],marks:["one"],commits:[{id:"abcdef01",mark:"two",subject:"Next"}]};
+            doc.body.innerHTML=reposPage({at:1,rest:[],rows:[row]});
+            wireRepos(doc.body,async key=>{
+              calls.push(key);
+              if(key==="git/one")return {state:"unavailable"};
+              return key==="git/two"?{files:["test"],marks:["three"]}:{text:"--- before\n+++ after\n-old\n+<img>\n",left:5,bytes:66};
+            });
+            for(const key of ["one","two","two/three"]){
+              const box=doc.querySelector('[data-change="'+key+'"]');
+              box.open=true;dispatch(box,"toggle");await settle();
+            }
+            console.log(JSON.stringify([calls,doc.querySelectorAll("img").length,doc.querySelector(".repo-add").textContent,
+              doc.querySelector(".repo-del").textContent,doc.body.textContent.includes("66"),
+              doc.querySelector(".repo-result").textContent.includes("repository")]));
+        """)
+        self.assertEqual(out, [["git/one","git/two","git/two/three"],0,"+<img>","-old",True,True])
 
     def test_git_hidden_count_without_filenames(self):
         out = self.run_js(["repos.js", "lang.js", "ui.js"], {}, """
@@ -1318,12 +1341,43 @@ console.log(JSON.stringify(counts));
         """)
         self.assertEqual(out, [None, "0", "72500"])
 
+    def test_unchanged_open_history_keeps_its_buttons(self):
+        out = self.sessions("""
+            const data={at,sessions:[{...seat,state:"gone",task:"P8"}]};
+            const root=await open(data.sessions),gone=root.querySelectorAll(".hs-more")[1];
+            gone.open=true;gone.ontoggle();
+            const task=gone.querySelector(".hs-task");
+            globalThis.fetch=async()=>json(data);await poll();
+            console.log(JSON.stringify(!!task&&gone.querySelector(".hs-task")===task));
+        """)
+        self.assertTrue(out)
+
+    def test_folded_sessions_wait_until_opened(self):
+        out = self.sessions("""
+            const root=await open([{...seat,effort:"xhigh",model:"gpt-6"},...Array(700).fill({...seat,state:"gone"})]);
+            const gone=root.querySelectorAll(".hs-more")[1],count=()=>gone.querySelectorAll("article").length;
+            const before=count();
+            gone.open=true;gone.ontoggle?.();
+            console.log(JSON.stringify([before,count(),root.querySelector("article").textContent.includes("xhigh")]));
+        """)
+        self.assertEqual(out, [0, 700, True])
+
     def test_session_context_matches_brief_at_half_percent(self):
         out = self.sessions("""
             const root=await open([{...seat,used:72500,size:500000,reasons:["used"]}]);
             console.log(JSON.stringify(root.querySelector("article").textContent.match(/[0-9.]+%/g)));
         """)
         self.assertEqual(out, ["15%", "15%"])
+
+    def test_only_older_chats_show_a_program_note(self):
+        out = self.sessions("""
+            const states=["same","older","older than this check","unknown",null];
+            const root=await open(states.map((state,i)=>({...seat,chat:"p"+i,program:state&&{state,started:i===1?at:null}})));
+            console.log(JSON.stringify(root.querySelectorAll(".hs-program").map(n=>n.textContent)));
+        """)
+        self.assertEqual(len(out), 2)
+        self.assertIn("has run since", out[0])
+        self.assertIn("predates this check", out[1])
 
     def test_session_faces_follow_the_controller_chat_only(self):
         out = self.sessions("""
@@ -1347,6 +1401,7 @@ console.log(JSON.stringify(counts));
     def test_only_live_permanent_seats_get_handover_buttons(self):
         out = self.sessions("""
             const root=await open([seat,{...seat,state:"gone"},{...seat,role:"worker",name:"Build"}]);
+            const gone=root.querySelectorAll(".hs-more")[1];gone.open=true;gone.ontoggle();
             console.log(JSON.stringify(root.querySelectorAll("article").map(a=>
               [a.dataset.role,a.dataset.level,a.querySelector("button")?.dataset.chat||""])));
         """)
@@ -1415,14 +1470,20 @@ console.log(JSON.stringify(counts));
             Date.now=()=>now*1000;
             const {usagePage}=await import("./usage.js");
             const account=(used,reset)=>({at:now,windows:[{observedAt:CARRIED,label:"Weekly",minutes:WEEK_MINS,used,reset:now+reset,
+              shares:{Maps:15},points:{Maps:18},editUntil:now+600,
               until:now+reset,baseAt:now-21600,baseUsed:10}]});
             const root=usagePage({now,at:now,providers:{},accounts:{codex:"Codex",claude:"Claude","grok-xai":"Grok"},
               sources:{claude:{at:now,since:1,samples:3,totals:{Maps:17}}},hours:{claude:{Maps:[[1800097200,17]]}},
-              minutes:{},hide:["deepseek"],limits:{codex:account(90,900),claude:account(87,20000),"grok-xai":account(70,1800)}},()=>{});
+              projects:["Maps"],minutes:{},hide:["deepseek"],limits:{codex:account(90,900),claude:account(87,20000),"grok-xai":account(70,1800)}},()=>{});
             doc.body.append(root);
             const rows=TIMES.map(t=>{
               now=1800100000+t;
               for(const fn of timers.values())fn();
+              const mark=root.querySelector(".share-mark");
+              if(t===0 && (mark?.style.left!=="15%" || !root.querySelector(".share-edit") || !root.textContent.includes("used about 18 points, over its share of 15.")))throw Error("missing weekly share");
+              if(t===0 && root.querySelector("[data-wish]")?.parentElement!==root.querySelector(".share-edit").parentElement)throw Error("split quota controls");
+              if(t>=600 && root.querySelector("[data-wish]"))throw Error("expired goal editor");
+              if(t>=20000 && mark)throw Error("expired share");
               return [[...root.querySelectorAll(".quota-grid .quota")].map(q=>q.querySelector("b").textContent),
                 root.querySelector(".use-story").textContent.includes("13%"), root.querySelectorAll(".quota-grid .quota")[1].querySelector("time")?.getAttribute("data-at")];
             });

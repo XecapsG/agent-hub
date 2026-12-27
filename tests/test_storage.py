@@ -245,3 +245,114 @@ class Storage(unittest.TestCase):
             else:
                 self.assertIn("--all", out.getvalue())
                 self.assertLessEqual(len(out.getvalue()), 1500)
+
+    def test_deep_sizes(self):
+        def read(main):
+            rows = [(49, "out/run/images"), (50, "out/run"), (main, "out"),
+                    (12, "tmp/a/b"), (12, "tmp/a"), (12, "tmp"), (15, ".codex"),
+                    (8, "out/.ssh"), (6, "out/private/key"), (100, "")]
+            return system.size_project("/srv/lab", lambda *a, **kw: "".join(
+                f"{size}\t/srv/lab{'/'+name if name else ''}\0" for size, name in rows))[1]
+        self.assertCountEqual([f["name"] for f in read(60)], ["out", "tmp", "out/run", "tmp/a", "out/run/images"])
+        self.assertNotIn("out/run/images", [f["name"] for f in read(50)])
+        self.assertEqual(storage.visible([dict(name=n) for n in ("out/.ssh", "out/.env.x", "private/a", "a/.codex/b")]), [])
+
+    def test_folder_budget(self):
+        import json
+        rows = "".join(f"{i}\t/srv/lab/{i}/{'x'*200}\0{i}\t/srv/lab/{i}\0" for i in range(100))
+        total, folders = system.size_project("/srv/lab", lambda *a, **kw: rows+"5000\t/srv/lab\0")
+        self.assertLessEqual(len(folders), 30)
+        self.assertLessEqual(len(json.dumps(folders, ensure_ascii=False).encode()), 16384)
+        self.assertIn("99/"+"x"*200, [f["name"] for f in folders])
+        # The escaped JSON can be much larger than a valid file name.
+        long = "run"+"\x01"*240
+        rows = "".join(f"{i}\t/srv/lab/out/{long}{i}/{long}\0{i}\t/srv/lab/out/{long}{i}\0" for i in range(12))
+        _, folders = system.size_project("/srv/lab", lambda *a, **kw: rows+"90\t/srv/lab/out\0" "100\t/srv/lab\0")
+        self.assertLessEqual(len(json.dumps(folders, ensure_ascii=False).encode()), 16384)
+        self.assertNotIn(2, folders[0]["complete"])
+
+    def test_changes_by_disk_and_day(self):
+        gb = 10**9
+        for key, sizes in [("lab", (10, 70, 0)), ("/srv/lab", (0, 0, 70))]:
+            for day, size in zip((0, 6, 7), sizes):
+                self.store.size_put(key, f"2027-01-0{day+1}", NOW+day*DAY, size*gb,
+                                    [dict(name="out", bytes=size*gb)] if size else [])
+        now = NOW+7*DAY
+        disks = [dict(path=p, at=now, used=100, total=200, free=100) for p in ("/", "/srv")]
+        data = dict(projects=[dict(name="lab")], storage=dict(disks=disks))
+        with self.store.db(True) as db:
+            storage.measure(db, data, now)
+        self.store.cache_put("overview", now, data)
+        for disk, sign, week in zip(disks, (-1, 1), (-10, 70)):
+            part, = disk["parts"]
+            self.assertEqual(part["day"], sign*70*gb)
+            self.assertEqual(part["week"], week*gb)
+            folder, = part["changes"]
+            self.assertEqual((folder["day"], folder["week"]), (part["day"], part["week"]))
+        report = storage.report(self.store, now, False)
+        for words in ("since yesterday", "in seven days", "-65.19 GiB", "+65.19 GiB"):
+            self.assertIn(words, report)
+        warning, = storage.warnings(self.store, now)
+        self.assertIn("out", warning)
+        self.assertIn("-65.19 GiB", warning)
+        self.assertEqual(morning.rows("**Storage**\n- "+warning)[-1]["kind"], "growth")
+        self.assertIn("missing", storage.report(self.store, now+DAY, True))
+
+    def test_missing_day_and_threshold(self):
+        for day, size in ((0, 1), (5, 5), (7, 45)):
+            self.store.size_put("lab", str(day), NOW+day*DAY, size*10**9, [])
+        part, = self.sample(7, 100)["parts"]
+        self.assertIsNone(part["day"])
+        self.assertEqual(part["week"], 44*10**9)
+        now = NOW+7*DAY
+        for size, count in ((15, 0), (14, 1)):
+            self.store.size_put("lab", "6", now-DAY, size*10**9, [])
+            self.sample(7, 100)
+            self.assertEqual(len(storage.warnings(self.store, now)), count)
+
+    def test_read_rules_once_per_part(self):
+        part = dict(name="lab", at=NOW, folders=[dict(name="out", bytes=1)],
+                    changes=[dict(name="out/run", bytes=1)])
+        with patch.object(storage, "shut", wraps=storage.shut) as rules:
+            storage.refresh(part, NOW)
+            self.assertEqual(rules.call_count, 1)
+
+    def test_last_child_removed(self):
+        for day, children in enumerate(("8\t/srv/lab/out/run\0", "")):
+            rows = children+f"{10-8*day}\t/srv/lab/out\0" "20\t/srv/lab\0"
+            result = system.size_project("/srv/lab", lambda *a, **kw: rows)
+            self.store.size_put("lab", str(day), NOW+day*DAY, *result)
+        part, = self.sample(1, 100)["parts"]
+        lost, = [f for f in part["changes"] if f["name"] == "out/run"]
+        self.assertEqual((lost["bytes"], lost["day"]), (0, -8))
+
+    def test_dropped_rank_is_not_a_deletion(self):
+        for day in range(2):
+            rows = "".join(f"{i}\t/srv/lab/{i}\0" for i in range(1+day, 12+day))
+            result = system.size_project("/srv/lab", lambda *a, **kw: rows+"100\t/srv/lab\0")
+            self.store.size_put("lab", str(day), NOW+day*DAY, *result)
+        part, = self.sample(1, 100)["parts"]
+        for name in ("2", "12"):
+            item, = [f for f in part["changes"] if f["name"] == name]
+            self.assertIsNone(item["day"])
+
+    def test_private_parent_after_restart(self):
+        from hub import closed
+        rules = self.root/"rules.json"
+        rules.write_text('{"lab":{"folders":["out/local"],"files":["blocked"]}}')
+        with patch.object(closed, "LISTS", rules):
+            folders = [dict(name=f"out/{n}/a", bytes=1) for n in ("local", "blocked", ".npmrc")]
+            self.assertEqual(storage.visible(folders, "lab"), [])
+            disk = dict(leader="lab", growth_folder="out/local/a", path="/", free=1, total=20, days=1)
+            self.assertNotIn("out/local", storage.warning(disk))
+            storage.parts(disk, 0)
+            self.assertNotIn("growth_folder", disk)
+
+    def test_private_root_and_unreadable_rules(self):
+        from hub import closed
+        (self.home/"private").mkdir()
+        self.assertNotIn("private", dict(storage.locations(self.cfg)))
+        rules = self.root/"lists.json"
+        rules.write_text("{")
+        with patch.object(closed, "LISTS", rules):
+            self.assertIsNone(system.size_project("/srv/lab", lambda *a, **kw: "12\t/srv/lab\0"))

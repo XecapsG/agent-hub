@@ -64,12 +64,17 @@ class Shut:
         return self.inner[folder]
 
     def hides(self, path):
+        return self.hides_name(path, parents=False) or any(map(self.git, PurePosixPath(path).parents))
+
+    def hides_name(self, path, *, parents=True):
+        """Name rules alone, for saved paths that must never cause a disk lookup."""
         path, small = PurePosixPath(path), closed.plain(path)
         last = len(small)-1
         return (any(system.sensitive(part) for part in (*path.parts, *small)) or any(NAMED.match(part) for part in small) or
                 any(WORDED.match(part) and not (i == last and part.endswith(SOURCE)) for i, part in enumerate(small)) or
                 any(pair in ((".config", "gh"), (".config", "hub"), (".config", "op")) for pair in zip(small, small[1:])) or
-                any(rule.shut(path) for rule in self.entries) or bool(TOKEN.search(str(path))) or any(map(self.git, path.parents)))
+                any(rule.shut(path) for rule in self.entries) or bool(TOKEN.search(str(path))) or
+                (parents and any(rule.named(part) for rule in self.entries for part in small[:-1])))
 
 
 def shut(root):

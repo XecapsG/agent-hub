@@ -24,7 +24,7 @@ import time
 from hub.deliveries import fingerprint
 from hub import contexts, engines, health, shifts
 from hub.names import BRAND, LANGUAGE, LOGIN, RUN, SLUG, unit
-from hub.store import Problem, Store, dump, locked, string
+from hub.store import Problem, disk_full, Store, dump, locked, string
 from hub.targets import BUILT_IN, TARGETS, bridged
 from . import hook, media, setup, uploads
 from .targets import STUDIOS
@@ -491,9 +491,11 @@ class Log:
 
 
     def more(self):
-        with self.store.db():
-            began = health.renewed(self.store, self.target)
-            return {**gauge(self), **engine(self), "newSince": began and int(began*1000),
+        from . import renewal
+        with self.store.db() as db:
+            state = renewal.read(db, self.target)
+            began = state.get("began") if state.get("next") else state.get("began") or health.renewed(self.store, self.target)
+            return {"sessionReady": renewal.offer(db, self.target, state), **gauge(self), **engine(self), "newSince": began and int(began*1000),
                     "canStop": self.store.cache(STOPS+self.target)[1] is True}
 
     def stop(self, turn):
@@ -743,6 +745,8 @@ def serve(log, seat, payload, about=None):
 def failed(exc, payload):
     """The words for a request that could not be answered. Nothing was stored."""
     action = payload.get("action")
+    if "text" in payload and disk_full(exc):
+        return {"error": "Your message was not sent. The server disk is full. Free some space, then try again.", "attempted": False}
     if locked(exc, action or ("send" if "text" in payload else "status")) and "text" in payload:
         return {"error": BUSY, "attempted": False, "locked": True}
     if action == "stop":

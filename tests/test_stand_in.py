@@ -103,6 +103,48 @@ class StandInTests(unittest.TestCase):
             desk.events = ClockQueue(clock, step=step)
         return desk
 
+    def test_opening_and_first_reply_survive_a_busy_start(self):
+        stand = self.make_stand_in(self.seated_codex(state="asked", began=None))
+        stand.limit = time.monotonic()+60
+        with patch.object(handover, "opening", return_value="Read this"), patch.object(stand, "say_to") as send:
+            stand.begin({}, [])
+            send.assert_called_once_with("Read this", f"shift-{stand.row['id']}")
+        stand.later.append({"method": "item/completed", "params": {"item": {"type": "agentMessage", "text": "Here"}}})
+        error = sqlite3.OperationalError()
+        error.sqlite_errorname = "SQLITE_BUSY"
+        with patch.object(stand.store, "note", side_effect=error):
+            stand.catch()
+        self.assertTrue(stand.begun)
+        with patch.object(Desk, "step"):
+            stand.step(0)
+        self.assertEqual(stand.store.duty()["state"], "on")
+        stand.say(stand.pending, False)
+        stand.completed({"id": "start", "status": "completed"})
+        rows = stand.log.rows("m.role='agent'", (), "ASC", 5)
+        self.assertEqual([(r["text"], r["final"]) for r in rows], [(stand_in.BEGUN, 1), ("Here", 1)])
+
+    def test_silent_start_returns_duty(self):
+        stand = self.make_stand_in(self.seated_codex(state="asked", began=None))
+        stand.limit = time.monotonic()-1
+        with patch.object(Desk, "step"), self.assertRaises(shifts.Relieved):
+            stand.step(0)
+        self.assertEqual(stand.store.take()["holder"], "claude")
+
+    def test_unconfirmed_message_after_refusal_stop_and_crash(self):
+        stand = self.make_stand_in(self.seated_codex())
+        number = stand.log.add("owner", "Check files")
+        with patch.object(stand, "call", side_effect=stand_in.Refused("busy")):
+            stand.send(stand.log.claim())
+        self.assertFalse(stand.busy)
+        for stop in (False, True):
+            item = stand.log.claim()
+            self.assertEqual((item["id"], bool(item["again"])), (number, stop))
+            with patch.object(stand, "call", return_value={"turn": {"id": "one"}}):
+                stand.send(item)
+            stand.halted = stop
+            stand.completed({"id": "one", "status": "interrupted"})
+        self.assertIsNone(self.make_stand_in(stand.store).log.claim())
+
     def test_only_the_acting_model_is_offered(self):
         store = self.seated_codex()
         log = seat.Log(store)
@@ -281,6 +323,7 @@ class StandInTests(unittest.TestCase):
         self.assertEqual((desk.waiting, desk.into), ({"two": second}, {"two": "turn"}))
 
     def test_restart_skips_bad_receipt_ids_without_losing_the_next_answer(self):
+        self.assertEqual(stand_in.newest_message([{"clientId": f"message-{2**63-1}"}]), 2**63-1)
         for index, bad in enumerate(({}, [], "message-²", "message-"+"9"*5000, f"message-{2**63}")):
             with self.subTest(index=index):
                 store = self.seated_codex(f"receipt-{index}.sqlite3")
