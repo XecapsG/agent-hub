@@ -1,11 +1,11 @@
 {
-  "Use full paths without spaces or special characters for the Hub and copy.": "备份需要完整路径，不能有空格或特殊字符。",
+  "Invalid backup path. Nothing written. Use full paths without spaces or special characters.": "备份路径无效，未写入。请用不含空格或特殊字符的完整路径。",
   "Daily copy in ": "每天备份到 ",
-  "last good copy {age} h ago": "上次成功在 {age} 小时前",
+  "last good copy {age} h ago": "上次备份成功是 {age} 小时前",
   "no good copy yet": "还没有有效备份",
   ". Check the disk and service. See README.": "，请检查磁盘和服务，详见 README。",
   "Copy records, files and keys daily to {disk} without encryption? Use only a trusted private disk. See README.": "每天把记录、附件和密钥明文备份到 {disk}？只用自己的安全磁盘。详见 README。",
   "Skipped the copy. Check the second disk mount, space, permissions (700), hard links and folder sync. See README.": "已跳过备份。请检查另一块磁盘的挂载、空间、权限 (700)、硬链接和目录同步。详见 README。",
-  "Could not start the daily timer. Check ": "未能启动定时备份。请检查 ",
-  "Kept a different unit at ": "已有不同的服务文件，没有改动 "
+  "Daily timer failed to start. Backup not scheduled. Check timer status.": "定时器未启动，备份未排期。请查看定时器状态。",
+  "Service file conflict. Original kept. Check the backup service settings.": "服务文件冲突，原件已保留。请核对备份服务设置。"
 }

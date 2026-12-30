@@ -253,7 +253,7 @@ class TerminalTests(unittest.TestCase):
                          "[WEB PAGE] hi")
         self.assertEqual(terminal.field(box("\x1b[48;2;2;2;2m❯ [WEB PAGE] hi\x1b[0m")), "[WEB PAGE] hi")
         self.assertEqual(terminal.field(box("\x1b[38;5;2m❯\x1b[0m \x1b[48;5;2mhello\x1b[0m")), "hello")
-        self.assertEqual(terminal.field(box("\x1b[58;5;2m❯\x1b[0m world")), "world")
+        self.assertEqual(terminal.field(box("\x1b[58;5;2m❯\x1b[0m words")), "words")
         self.assertEqual(terminal.field(box("\x1b[2m❯\x1b[22m [WEB PAGE] hi")), "[WEB PAGE] hi")
         self.assertEqual(terminal.field(box("\x1b[2m❯\x1b[0mhi")), "hi")
         self.assertEqual(terminal.field(box("❯ [WEB PAGE] hi\x1b[2m autocomplete\x1b[0m")), "[WEB PAGE] hi")
@@ -295,14 +295,14 @@ class TerminalTests(unittest.TestCase):
         contexts.observe(seated, "host", 123456, 400000, False, now=190)
         screens = iter([
             box("❯ "),
-            box(f"❯ [HUB] Shift {claude_id}: you are on duty"),
+            None,  # Show the full paste, as a prefix is not enough to submit.
             box("❯ ")])
         pasted = []
 
         def fake_run(cmd, **kwargs):
             if cmd[3] == "load-buffer":
                 pasted.append(kwargs.get("input"))
-            return subprocess.CompletedProcess(cmd, 0, stdout=next(screens) if cmd[3] == "capture-pane" else "")
+            return subprocess.CompletedProcess(cmd, 0, stdout=(next(screens) or box("❯ "+pasted[-1])) if cmd[3] == "capture-pane" else "")
 
         term = terminal.Terminal("host", seated, run=fake_run)
         with patch.object(seat, "pin", return_value=self.root / "session"), \

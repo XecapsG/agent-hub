@@ -1,11 +1,34 @@
 #!/bin/sh
+# The folder of the caller names the project when nothing proves who calls: hub/caller.py. The inner call of the relay has it already.
+[ "${HUB_CALL-}" = peer ] || HUB_FROM=$(pwd -P)
+export HUB_FROM
 cd "$(dirname "$0")/.." || exit 1
-[ -r /proc/version ] || { echo "Agent Hub runs on Linux (or Windows with WSL 2), not on macOS." >&2; exit 1; }
+[ -r /proc/version ] || { echo "Linux is missing. Nothing started. Use Linux or WSL 2 on Windows." >&2; exit 1; }
+# Full Codex shells can read bin/ but must call the Hub through a user unit: its database is closed to them.
+# Only the route comes from the environment. The kernel identifies the caller.
+case "${HUB_CALL-}:$1" in
+relay: | relay:demo | relay:setup | relay:serve | relay:login) ;;
+relay:session)
+  # These may read text from standard input, and they do not ask who calls.
+  exec bin/outside "$PWD/bin/hub" "$@" ;;
+relay:*)
+  exec /usr/bin/python3 -IB - "$@" <<'PYTHON'
+import os, socket, subprocess, sys
+# --wait keeps the creator alive. --pipe passes the descriptor unchanged.
+parent, child = socket.socketpair()
+with parent, child:
+    result = subprocess.run(["/usr/bin/systemd-run", "--user", "--wait", "--pipe", "--collect", "-q",
+                             "--expand-environment=no", "--setenv=HUB_CALL=peer", "--setenv=HUB_FROM", os.path.abspath("bin/hub"),
+                             *sys.argv[1:]], stdin=child)
+sys.exit(result.returncode)
+PYTHON
+  ;;
+esac
 # Where a beginner starts. An older Python would only show an error of its own.
 case "$1" in demo | setup | serve | login)
   if ! /usr/bin/python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null; then
-    echo "The Hub needs Python 3.12 or newer at /usr/bin/python3. This computer has there: $(/usr/bin/python3 --version 2>&1 || echo none)" >&2
-    echo "Ubuntu 24.04, Debian 13, Fedora 40 and newer ones bring it. Do not replace the Python of an older system: other programs need it." >&2
+    version=$(/usr/bin/python3 --version 2>/dev/null || echo none)
+    echo "The Hub needs Python 3.12 or newer (found $version). Nothing started. Use a system that includes it." >&2
     exit 1
   fi;;
 esac

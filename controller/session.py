@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CODEX, CLAUDE = (f"{who}-{RUN.name}.service" for who in ("codex", "claude"))
 POINTER = Path.home()/".config"/RUN.name/"codex-thread"
 OPUS_SEAT = Path.home()/f".config/systemd/user/{CLAUDE}.d/90-{SLUG}-opus.conf"
-UNKNOWN = "The connection dropped and it is unclear whether the message was sent. Check in the Codex app before you send it again."
+UNKNOWN = "Disconnected. Delivery unconfirmed. Check the original app."
 
 
 class Unavailable(Exception):
@@ -31,32 +31,32 @@ def claude_holds():
 def duty():
     # systemd can still report the shared tmux server active after Codex left.
     if OPUS_SEAT.exists():
-        raise Unavailable("The host controller is Claude now. Use the page or Claude Code.")
+        raise Unavailable("Host controller changed. Old session not connected. Open the current chat in the Hub.")
     services = subprocess.run(
         ["/usr/bin/systemctl", "--user", "is-active", CODEX, CLAUDE],
         env={"XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}"}, capture_output=True, timeout=3)
     if services.stdout.splitlines() != [b"active", b"inactive"]:
-        raise Unavailable("Could not confirm that only Codex is on duty. Sending is paused.")
+        raise Unavailable("Sole controller unconfirmed. Sending paused. Check the duty record.")
     thread = POINTER.read_text().strip()
     if not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", thread):
-        raise Unavailable("No controller session is registered yet.")
+        raise Unavailable("Controller session not registered. No connection made. Check session registration.")
     return thread
 
 
 def check(meta, thread, target="host"):
     correct = targets.matches(meta, target) if target != "host" else meta.get("cwd") == str(ROOT)
     if not correct or meta.get("id") != thread or meta.get("archived") or meta.get("parentThreadId"):
-        raise Unavailable("The controller’s session is not the one the Hub has on record.")
+        raise Unavailable("Controller session differs from registration. No connection made. Check registration.")
     state = meta["status"]["type"]
     if state not in ("idle", "active"):
-        raise Unavailable("The controller is not ready yet. Please try again later.")
+        raise Unavailable("Controller not ready. No connection made. Try again later.")
     return state
 
 
 def current(client, thread, target="host", timing=None):
     ids = targets.loaded(client)
     if thread not in ids:
-        raise Unavailable("The session on duty is not connected. No new session was opened.")
+        raise Unavailable("Duty session offline. No new session created. Check the controller connection.")
     info = client.call("thread/read", {"threadId": thread, "includeTurns": False})["thread"]
     if timing is not None:
         timing["createdAt"]=info.get("createdAt")
@@ -95,7 +95,7 @@ def reply(client, thread, turn):
             continue
         if method == "turn/completed" and isinstance(p.get("turn"), dict) and p["turn"].get("id") == turn:
             if p["turn"].get("status") != "completed":
-                raise Unavailable("This turn did not finish properly. Please look in the Codex app.")
+                raise Unavailable("Turn interrupted. Reply may be incomplete. Check the original app.")
             yield {"done": True}
             return
         if p.get("turnId") != turn:
@@ -107,7 +107,7 @@ def reply(client, thread, turn):
             if feed.valid_id(item.get("id")) and isinstance(item.get("text"), str):
                 yield {"item": item["id"], "text": item["text"]}
         elif "id" in event:
-            yield {"notice": "The controller needs your confirmation. Please open the Codex app."}
+            yield {"notice": "Controller waiting for confirmation. No answer sent. Check the original app."}
     raise TimeoutError
 
 
@@ -118,31 +118,31 @@ def exchange(request, *, observer_factory=None, recover=None, read_pin=None, std
         target = request.get("target","host")
         host_id = duty() if target == "host" else None
         if host_id and action and request.get("thread") != host_id:
-            raise Unavailable("The controller session has changed. Please refresh.")
+            raise Unavailable("Controller session changed. Action stopped. Reload the chat.")
         with connect() as client:
             pin = read_pin(target) if read_pin else None
             if recover and not action and "text" not in request:
                 recovered = recover(client, target, host_id, ROOT)
                 if pin and pin != recovered:
-                    raise Unavailable("The registered controller has changed. Please check who is on duty.")
+                    raise Unavailable("Controller registration changed. Action stopped. Check the duty record.")
                 pin = recovered
                 if host_id and duty() != host_id:
-                    raise Unavailable("The controller session has changed. Please refresh.")
+                    raise Unavailable("Controller session changed. Action stopped. Reload the chat.")
             verified = {}
             def registered():
                 if target == "host":
                     return duty()
                 candidate = targets.resolve(client,target,verified)
                 if not candidate or (pin and digest(candidate) != pin):
-                    raise Unavailable("This project’s controller is not connected, or its name is not unique. No other session was used.")
+                    raise Unavailable("Controller offline or name shared. Session unchanged. Check the session list.")
                 return candidate
             thread = host_id or registered()
             if pin and digest(thread) != pin:
-                raise Unavailable("The registered controller does not match this session. The connection was stopped.")
+                raise Unavailable("Controller registration differs from session. Connection closed. Check registration.")
             client.media_root = ROOT if target=="host" else targets.STUDIOS[target][0]
             if action:
                 if request["thread"] != thread:
-                    raise Unavailable("The controller session has changed. Please refresh.")
+                    raise Unavailable("Controller session changed. Action stopped. Reload the chat.")
                 if thread in verified:
                     check(verified[thread],thread,target)
                 else:
@@ -169,7 +169,7 @@ def exchange(request, *, observer_factory=None, recover=None, read_pin=None, std
                 yield {**status, "thread": thread, "canStop": True}
                 return
             if request["thread"] != thread:
-                raise Unavailable("The session on duty has changed. Please refresh and check.")
+                raise Unavailable("Controller session changed. Action stopped. Reload the chat.")
             inputs = [{"type":"text","text":request["text"]}] if request["text"].strip() else []
             inputs.extend({"type":"image","url":url} for url in request.get("images",[]))
             params = {"threadId":thread,"input":inputs}
@@ -177,7 +177,7 @@ def exchange(request, *, observer_factory=None, recover=None, read_pin=None, std
             expected = request.get("expectedTurn")
             if expected:
                 if model or effort or status["activeTurn"] != expected or registered() != thread:
-                    raise Unavailable("The task has changed, so your addition was not sent. The draft is kept.")
+                    raise Unavailable("Task changed. Follow-up not sent. Draft kept. Check the current task.")
                 # The daemon atomically checks the precondition at delivery.
                 # Never turn a failed steer into a new task or retry it.
                 attempted = True
@@ -187,19 +187,19 @@ def exchange(request, *, observer_factory=None, recover=None, read_pin=None, std
                 yield {"accepted": True, "turn": expected, "steered": True}
                 return
             if status["state"] != "idle":
-                raise Unavailable("The controller has moved on to the next turn. Please check the draft before you send it.")
+                raise Unavailable("Controller on next turn. Follow-up not sent. Check the draft.")
             if model:
                 if model not in status["models"]:
-                    raise Unavailable("This model is not available. Please refresh and choose again.")
+                    raise Unavailable("Model unavailable. No switch made. Reload the model list.")
                 params["model"] = model
             if effort:
                 if not model or effort not in status["models"][model]["levels"]:
-                    raise Unavailable("This model does not support that reasoning effort.")
+                    raise Unavailable("Effort unsupported by this model. No switch made. Choose another effort.")
                 params["effort"] = effort
             # Subscribe to the already loaded thread without requesting prior turns.
             info = client.call("thread/resume", resume_params(thread, target, "manager"))
             if check(info["thread"], thread, target) != "idle" or registered() != thread:
-                raise Unavailable("Who is on duty has changed. The message was not sent.")
+                raise Unavailable("Controller status changed. Message not sent. Check the current controller.")
             attempted = True
             result = client.call("turn/start", params)
             turn = result["turn"]["id"]
@@ -213,9 +213,9 @@ def exchange(request, *, observer_factory=None, recover=None, read_pin=None, std
         yield {"error": str(exc), "attempted": attempted}
     except (OSError, ValueError, TypeError, KeyError, AttributeError, sqlite3.Error, subprocess.SubprocessError):
         if action == "asset":
-            yield {"error":"The attachment is not available, too large or was moved."}
+            yield {"error":"Attachment moved, too large or unavailable. File skipped. Choose the attachment again."}
             return
         elif action:
-            yield {"error": "Sync dropped. Please connect again."}
+            yield {"error": "Sync interrupted. Latest changes unconfirmed. Reconnect."}
             return
-        yield {"error": UNKNOWN if attempted else "The Codex controller cannot be reached right now. The message was not sent.", "attempted": attempted}
+        yield {"error": UNKNOWN if attempted else "Controller unavailable. Message not sent. Check the controller connection.", "attempted": attempted}

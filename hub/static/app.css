@@ -83,92 +83,21 @@ input,select,textarea {
   outline-offset: 3px;
 }
 
-aside {
-  position: fixed;
-  inset: 0 auto 0 0;
-  width: 200px;
-  border-right: 1px solid var(--line);
-  padding: 2rem 1rem;
-}
-
-.brand {
-  display: flex;
-  align-items: center;
-  gap: .7rem;
-  margin: 0 .55rem 2.8rem;
-}
-
-.brand b {
-  display: block;
-  line-height: 1.1;
-  font-size: 1.55rem;
-  letter-spacing: -.05em;
-}
-
-.mark {
-  display: grid;
-  place-items: center;
-  width: 38px;
-  height: 38px;
-  background: var(--mint);
-  color: #1a1430;
-  border-radius: 9px;
-  font: bold 24px monospace;
-}
-
-.brand small,header small,.source,.meta,small,time {
+header small,.meta,small,time {
   color: var(--muted);
   font-size: .8rem;
 }
 
-.source,time,.metric,.numeric {
+time,.metric {
   font-variant-numeric: tabular-nums;
 }
 
-.source {
-  max-width: 23rem;
-}
-
-.brand small {
-  letter-spacing: .12em;
-}
-
-nav {
-  display: grid;
-  gap: .45rem;
-}
-
-nav a {
-  color: var(--muted);
-  text-decoration: none;
-  padding: .65rem .9rem;
-  border-radius: 5px;
-}
-
-nav a[aria-current=page] {
-  background: rgba(185,167,255,.14);
-  color: var(--mint);
-  box-shadow: inset 3px 0 var(--mint);
-}
-
-main {
-  margin-left: 200px;
-  padding: 2.6rem clamp(1rem,3.5vw,4rem) 5rem;
-  max-width: 1700px;
-}
-
-header,.section-head,.row,.toolbar {
+.section-head,.row,.toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: .7rem;
-}
-
-header {
-  padding-bottom: 1.4rem;
-  border-bottom: 1px solid var(--line);
-  margin-bottom: 1.65rem;
 }
 
 h1,h2,h3,h4,p {
@@ -398,52 +327,18 @@ pre {
   overflow-wrap: anywhere;
 }
 
-.alert,#notice:not(:empty) {
+#notice:not(:empty) {
   color: var(--gold);
   margin-bottom: .8rem;
 }
 
-.hidden,[hidden] {
+[hidden] {
   display: none!important;
 }
 
 @media(max-width:800px) {
-  aside {
-    position: static;
-    width: auto;
-    padding: .75rem 1rem .45rem;
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
-  }
-  .brand {
-    margin: 0 0 .65rem;
-  }
-  .brand>div {
-    display: flex;
-    align-items: baseline;
-    gap: .55rem;
-  }
-  .mark {
-    width: 28px;
-    height: 28px;
-    font-size: 18px;
-  }
   nav {
-    display: flex;
     overflow-x: auto;
-    gap: .3rem;
-  }
-  nav a {
-    white-space: nowrap;
-    font-size: .88rem;
-    padding: .38rem .6rem;
-  }
-  nav a[aria-current=page] {
-    box-shadow: inset 0 -2px var(--mint);
-  }
-  main {
-    margin: 0;
-    padding: 1.3rem 1rem 3rem;
   }
   .section-head {
     align-items: baseline;
@@ -453,35 +348,10 @@ pre {
   }
 }
 
-
 /* ---- The violet night: background, header pictures, characters ---- */
 body {
   background: var(--bg) url(/img/tile_stars.webp) repeat;
   background-size: 512px;
-}
-
-aside {
-  background: linear-gradient(180deg,rgba(29,24,48,.94),rgba(18,16,30,.94));
-  backdrop-filter: blur(6px);
-}
-
-img.mark {
-  width: 46px;
-  height: 46px;
-  background: none;
-  border-radius: 50%;
-  filter: drop-shadow(0 0 10px rgba(196,181,255,.35));
-}
-
-.brand b {
-  background: linear-gradient(90deg,#e9e3ff,var(--mint) 55%,var(--amber));
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-
-nav a:hover {
-  background: rgba(185,167,255,.07);
 }
 
 button.primary,[aria-pressed=true] {
@@ -533,15 +403,6 @@ button.primary:hover {
   transform: translateY(-4px) scale(1.04);
 }
 
-.chibi.hop img {
-  animation: hop .6s ease;
-}
-
-@keyframes hop {
-  30% { transform: translateY(-12px) scale(1.06) rotate(-4deg); }
-  60% { transform: translateY(0) scale(.97) rotate(2deg); }
-}
-
 .section-head .chibi {
   width: 96px;
   height: 96px;
@@ -578,13 +439,11 @@ button.primary:hover {
 
 @media(prefers-reduced-motion:reduce) {
   .chibi img { transition: none; }
-  .chibi.hop img { animation: none; }
 }
 
 @media(max-width:800px) {
   .chibi { width: 68px; height: 68px; }
   .section-head .chibi { width: 76px; height: 76px; }
-  img.mark { width: 32px; height: 32px; }
 }
 
 /* ---- Resources ---- */
@@ -610,18 +469,12 @@ details.detail {
   min-width: 11rem;
 }
 
-
 /* Owner conversation */
 .conversation {
-  display: grid;
   height: 100%;
   grid-template-rows: auto minmax(10rem,1fr) auto;
-  background: rgba(23,20,39,.9);
-  border: 1px solid var(--line);
-  border-radius: 18px;
-  box-shadow: 0 12px 36px #09071444;
 }
-.chat-head,.compose-actions,.choices,.suggestions,#mic {
+.chat-head,.compose-actions,.suggestions,#mic {
   display: flex;
   align-items: center;
   gap: .7rem;
@@ -632,8 +485,6 @@ details.detail {
   border-radius: 18px 18px 0 0;
   background: linear-gradient(110deg,#302745,#221d36);
 }
-.chat-head h2 {font-size:1.1rem}
-.chat-head h2 span {font-weight:400;color:var(--muted)}
 #presence::before {
   content:"";
   display:inline-block;
@@ -645,8 +496,8 @@ details.detail {
 }
 #presence[data-state=ready]::before {background:#83dfc2}
 #presence[data-state=offline]::before {background:var(--red)}
-#check {margin-left:auto; font-size:.86rem; flex:none}
-.dialogue {overflow-y:auto; padding:1.25rem clamp(1rem,4vw,3rem); scrollbar-color:var(--line) transparent}
+#check {flex:none}
+.dialogue {overflow-y:auto; scrollbar-color:var(--line) transparent}
 .welcome {
   min-height:100%;
   display:flex;
@@ -658,82 +509,45 @@ details.detail {
 }
 .welcome p {color:var(--muted);font-size:.94rem}
 .suggestions {margin-top:.55rem;flex-wrap:wrap;justify-content:center}
-.suggestions button {border-radius:2rem;font-size:.85rem;color:var(--mint);background:#241f38}
-.bubble {margin:0 0 1.2rem;overflow-wrap:anywhere}
-.bubble small {display:block;margin-bottom:.4rem}
-.bubble>div {white-space:pre-wrap; line-height:1.75}
+.suggestions button {border-radius:2rem;font-size:.85rem;color:var(--mint)}
+.bubble {overflow-wrap:anywhere}
+.bubble small {display:block}
+.bubble>div {white-space:pre-wrap}
 .bubble p+p {margin-top:.65rem}
-.bubble.owner {width:fit-content;max-width:88%;margin-left:auto}
+.bubble.owner {width:fit-content}
 .bubble.owner small {text-align:right}
 .bubble.owner>div {background:#393052;padding:.65rem 1rem;border-radius:1rem 1rem .2rem 1rem}
 .bubble.agent small {color:var(--mint);font-weight:650}
-.composer {
-  padding:.9rem;
-  margin:0 1.2rem 1.2rem;
-  border:1px solid #534569;
-  border-radius:14px;
-  background:#221e34;
-}
-.composer:focus-within {border-color:var(--mint)}
-.composer textarea {
-  display:block;
-  background:transparent;
-  width:100%;
-  font-size:1.05rem;
-  min-height:4rem;
-  max-height:22dvh;
-  margin:.4rem 0;
-  padding:.45rem .12rem;
-  resize:vertical;
-  border:0;
-  outline:none;
-}
+.composer textarea {display:block}
 .composer textarea::placeholder {color:var(--muted)}
-.choices {flex-wrap:wrap}
 .choices label {display:flex;align-items:center;min-width:0;font-size:.82rem}
 .choices select {padding:.2rem .45rem;max-width:15rem}
 .compose-actions button {border-radius:.7rem}
-.compose-actions .primary {margin-left:auto;min-width:6rem}
-.chat-info:not(:empty) {display:block;color:var(--gold);font-size:.86rem}
-.chat-tip {padding:0 1rem}
+.chat-info:not(:empty) {display:block}
 @media(max-width:800px) {
   .chat-head {padding:.4rem .7rem .4rem 0;gap:.2rem}
-  .chat-head img {width:48px;height:48px}
-  .chat-head h2 {font-size:1rem}
-  #check {font-size:.8rem;padding:.35rem .5rem}
-  .composer {margin:.5rem;padding:.65rem}
+  #check {padding:.35rem .5rem}
   .choices label {display:grid;flex:1;gap:.15rem}
   .choices select {width:100%;max-width:none}
-  .compose-actions small {display:none}
-  .welcome img {width:84px;height:84px}
-  .dialogue {padding:.8rem}
   .suggestions {gap:.4rem}
   .suggestions button {padding:.3rem .55rem}
 }
 
 /* The history and both clients share a single, scrollable timeline. */
 .conversation {position:relative}
-#earlier,#latest {
-  border-radius:2rem;
-  padding:.35rem .9rem;
-  font-size:.84rem;
-  color:var(--mint);
-}
+#earlier,#latest {font-size:.84rem}
 #earlier {display:block;margin:0 auto 1.2rem}
-#latest {position:absolute;right:2rem;top:6rem;box-shadow:0 4px 12px #14121f88}
+#latest {position:absolute}
 .bubble small {font-variant-numeric:tabular-nums}
 .chat-turn {min-width:0}
 .dialogue {overflow-anchor:none}
 #mic {white-space:nowrap}
 @media(max-width:450px){
   .composer .compose-actions {gap:.35rem}
-  .composer .compose-actions .primary {min-width:4rem}
   #mic {font-size:.88rem}
-  #latest {top:4.6rem;right:1.2rem}
 }
 
 /* Requests and a persistent microphone during internal navigation. */
-aside {overflow-y:auto}
 #recording span::before {
   content:"";display:inline-block;width:7px;height:7px;
   border-radius:50%;background:#ff7386;margin-right:.43rem;
@@ -762,16 +576,12 @@ aside {overflow-y:auto}
   box-shadow:0 8px 24px #0b071988;font-size:.9rem;
 }
 #recording button {background:#512b41;color:#ffdbe2}
-body:has(#mic[aria-pressed=true]) #recording {display:none}
-body:has(#recording:not([hidden])):not([data-view=chat]) main {padding-bottom:9rem}
+/* The class comes first: without it the browser would look through the whole page for a microphone after every change. */
+body.recording:has(#mic[aria-pressed=true]) #recording {display:none}
 @media(max-width:800px){
-  #attention {flex:none;font-size:.82rem}
+  #attention {flex:none;font-size:.82rem;position:fixed;top:.8rem;right:.85rem;z-index:5}
   #recording {gap:.45rem;font-size:.8rem;justify-content:space-between}
   #recording button {padding:.4rem}
-}
-@media(max-width:800px){
-  #attention {position:fixed;top:.8rem;right:.85rem;z-index:5}
-  aside:has(#attention:not([hidden])) .brand small {display:none}
 }
 
 .bubble time {font:inherit;color:inherit}
@@ -820,7 +630,6 @@ body:has(#recording:not([hidden])):not([data-view=chat]) main {padding-bottom:9r
 }
 .original {display:inline-flex;align-items:center;gap:.25rem;font-size:.84rem;white-space:nowrap}
 .original input {margin:0;accent-color:var(--mint)}
-@media(max-width:570px){.composer .compose-actions small{display:none}}
 
 .rule-session {display:grid;align-content:start;gap:.35rem;text-decoration:none}
 .window-report {border-block:1px solid var(--line);margin:.35rem 0;padding:.55rem 0;color:var(--muted);font-size:.87rem}
@@ -832,11 +641,7 @@ body:has(#recording:not([hidden])):not([data-view=chat]) main {padding-bottom:9r
 .rule-session .context-stats {white-space:pre-line;line-height:1.6;overflow-wrap:anywhere}
 .rules-page .meta {margin-top:.8rem}
 .rules-page input[type=search] {flex:1;min-width:min(14rem,100%)}
-.rule-entry h3 {font-size:1.12rem;margin:.2rem 0 .6rem}
-.rule-entry p {white-space:pre-wrap;max-width:80ch;margin-bottom:.9rem}
 .rule-entry button {font-size:.86rem}
-.rule-entry [data-status="On trial"] {color:var(--gold)}
-.rule-entry [data-status="Confirmed"] {color:#85efbb}
 .rule-history>div {border-top:1px solid var(--line);padding-top:1rem;margin-top:1rem}
 .rule-editor {width:min(94vw,620px);max-height:90dvh;background:var(--panel-solid);color:var(--text);border:1px solid var(--line);border-radius:14px;padding:1.3rem}
 .rule-editor::backdrop {background:#080614d9}
@@ -854,24 +659,18 @@ body:has(#recording:not([hidden])):not([data-view=chat]) main {padding-bottom:9r
 .command code {flex:1;font-size:.8rem;user-select:all;overflow-wrap:anywhere}
 .command button {font-size:.8rem;flex:none}
 .provider-card [data-connected=true] {color:#85efbb}
-.chat-head #check {margin-left:0}
 .rule-profile fieldset {margin:.6rem 0 0;border:1px solid var(--line);padding:.75rem;border-radius:.6rem}
 .rule-profile .attach-profile {display:flex;align-items:center}
 .rule-profile input[type=checkbox] {accent-color:var(--mint)}
 .rules-page .profile-tags {display:flex;flex-wrap:wrap;gap:.35rem;margin:.5rem 0}
-.studio-rules details {border-top:1px solid var(--line);margin-top:.8rem;padding-top:.8rem}
-.studio-rules summary {font-size:.95rem}
-.studio-rules details p {white-space:pre-wrap;margin:.65rem 0}
-.studio-rules button {font-size:.85rem}
 @media(max-width:520px){
-  .chat-head #check {margin-left:auto}
   .provider-card .command {flex-wrap:wrap}
 }
 
 .usage-page .grid {grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr))}
 .usage-page .quota-grid {grid-template-columns:repeat(auto-fit,minmax(min(100%,285px),1fr))}
 .usage-page .meta {margin:.75rem 0;font-size:.88rem}
-.usage-page .quota {display:flex;flex-direction:column;gap:.55rem;padding:1.1rem}
+.usage-page .quota {display:flex;flex-direction:column}
 .usage-page .quota b {font-size:clamp(1.5rem,2.1vw,2rem);line-height:1.3;letter-spacing:-.04em}
 .usage-page progress {margin-top:auto;height:.65rem}
 .usage-page .quota progress {accent-color:#77dec2}

@@ -3,6 +3,7 @@
 hub/closed.py says what another AI may not read. This adds what does not belong on a page either.
 """
 from fnmatch import translate
+import html
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -12,7 +13,7 @@ from . import closed, system, targets
 # A name at any depth, in small letters: of a file or of a folder on the way to it.
 NAMES = """*.git *.jsonl *.db3 *.sqlite* *.duckdb *.kdb *.keystore *.jks *.ovpn *.age *.p8 *.asc *.gpg .htpasswd transcripts transcript.*
     keys.json storagestate.json *.tfstate* *.tfvars* .my.cnf rclone.conf wg*.conf .dockercfg .mcp.json .*_history *.har *.eml *.mbox chat.json conversations.json *.log
-    *dump*.sql *backup*.sql *.bak.sql *.sql.* *.dump storage_state.json oauth.json session.json .s3cfg .boto my.cnf passwd settings.local.json""".split()
+    users.sql *dump*.sql *backup*.sql *.bak.sql *.sql.* *.dump storage_state.json oauth.json session.json .s3cfg .boto my.cnf passwd settings.local.json""".split()
 # These are words of programmers as well, so a file with source code keeps its name. cover() still looks at what it says.
 WORDS = "*.env* env.* *api_key* *api-key* *apikey* *firebase-adminsdk* *recovery-codes* *recovery_codes* *service-account* *service_account* *oauth*creds* *vault-pass* kubeconfig* *.db.*".split()
 SOURCE = (".c", ".cc", ".cjs", ".cpp", ".css", ".go", ".h", ".hpp", ".html", ".java", ".js", ".jsx", ".mjs", ".py", ".rs", ".svelte", ".ts", ".tsx", ".vue")
@@ -39,6 +40,27 @@ LOGIN = re.compile(r"""(\b(?:npmAuthToken|npmAuthIdent)\b["']?\s*[:=]\s*["']?|(?
 
 def cover(text, cut=False):
     """The text with a mark in the place of everything that looks like a key or a password in an address, and how many there were."""
+    if "&" not in text:
+        return _cover(text, cut)
+    # A reference can change the length of a field. Hide the whole affected
+    # line and leave harmless HTML exactly as the author wrote it.
+    lines = text.split("\n")
+    hidden = 0
+    for i, line in enumerate(lines):
+        if "&" not in line:
+            continue
+        try:
+            plain = html.unescape(line)
+        except ValueError:
+            plain = None
+        if plain is None or (plain != line and (KEY.search(plain) or _cover(plain, cut and i == len(lines)-1)[1])):
+            lines[i] = MARK
+            hidden += 1
+    text, found = _cover("\n".join(lines), cut)
+    return text, found + hidden
+
+
+def _cover(text, cut):
     text, found = TOKEN.subn(MARK, text)
     text, more = LOGIN.subn(lambda m: m[1]+MARK, text)
     found += more

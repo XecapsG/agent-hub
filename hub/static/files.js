@@ -27,17 +27,17 @@ const inside=node=>[...node.folders].sort((a,b)=>byName(a[0],b[0])).map(([name,f
   `<details data-folder="${esc(folder.path)}"${kept.open.has(folder.path)?" open":""}><summary><span>${esc(name)}</span><small>${folder.count}</small></summary><div></div></details>`).join("")+
   node.files.sort((a,b)=>byName(a.name,b.name)).map(file=>fileRow(file,file.name)).join("");
 const why={
-  private:tr`Only Claude may read this project, so its files are not shown here.`,
-  broken:tr`The stand-in settings of this project cannot be read. Please tell the host controller. No files are shown until they are repaired.`,
+  private:tr`Project access restricted. Files hidden. Check project permissions.`,
+  broken:tr`The Hub could not read the project’s file access settings. Tell the host controller. Files stay hidden until this is fixed.`,
   none:tr`Not a Git repository yet`,
-  foreign:tr`Its Git folder lies in another project or elsewhere, so it is not shown here.`,
-  error:tr`This repository cannot be read`,
+  foreign:tr`Repository outside project. Contents hidden. Check its location.`,
+  error:tr`Repository unreadable. Nothing loaded. Check the repository location.`,
   reading:tr`Reading…`,
 };
 const kinds={
-  large:tr`This picture is over 12 MB and does not open here.`,
-  secret:tr`This file holds a private key, so it is not shown.`,
-  other:tr`Neither text nor a picture, so it does not open here.`,
+  large:tr`Image over 12 MB. Not opened. View it in the project.`,
+  secret:tr`File contains a private key. Contents hidden. Check the selected file.`,
+  other:tr`File is neither text nor an image. Not opened. View it in the project.`,
 };
 function gitLine(git){
   if(!git)return "";
@@ -60,7 +60,7 @@ export async function filesPage(focus,toast){
     <div class="fl-body" data-pane="list"><div class="fl-side"><input type="search" aria-label="${tr`Search files`}" placeholder="${tr`Search files`}" autocomplete="off" spellcheck="false">
       <div class="fl-list" role="region" aria-label="${tr`List of files`}" tabindex="-1"></div></div>
       <div class="fl-view" role="region" aria-label="${tr`File`}" tabindex="-1"></div></div>
-    ${rest.length?`<p class="meta fl-rest">${tr`Not a repository: ${esc(rest.map(p=>p.title).join(tr`, `))}`}</p>`:""}`;
+    ${rest.length?`<p class="meta fl-rest">${tr`Folder is not a repository. Nothing loaded. Check the project folder.`} ${esc(rest.map(p=>p.title).join(tr`, `))}</p>`:""}`;
   const $=name=>root.querySelector(name),body=$(".fl-body"),list=$(".fl-list"),pane=$(".fl-view"),search=$("input");
   scrollStrip($(".fl-projects"));
   let data=null,folders=null,turn=0,file=0,chosen=null,before=[0,0];
@@ -93,8 +93,8 @@ export async function filesPage(focus,toast){
       const matches=searchFor(query),found=data.files.filter(f=>matches([f.path]));
       list.innerHTML=(found.slice(0,MOST).map(f=>fileRow(f,f.path)).join("")||empty(tr`No file matches`))+(found.length>MOST?`<p class="meta">${tr`${found.length-MOST} more`}</p>`:"");
     }else{
-      const left=[data.more?tr`${data.more} more`:"",data.hidden?tr`${data.hidden} hidden`+" · "+tr`keys, databases, records of chats and private folders`:""].filter(Boolean).join(" · ");
-      list.innerHTML=(inside(folders)||empty(tr`No files in this repository`))+(left?`<p class="meta">${left}</p>`:"");
+      const left=[data.more?tr`${data.more} more`:"",data.hidden?tr`${data.hidden} hidden`+" · "+tr`keys, databases, chats and private folders`:""].filter(Boolean).join(" · ");
+      list.innerHTML=(inside(folders)||empty(tr`Empty repository`))+(left?`<p class="meta">${left}</p>`:"");
       list.querySelectorAll(":scope>details").forEach(fill);
     }
     marked();
@@ -205,7 +205,7 @@ export async function filesPage(focus,toast){
       list.querySelector(`[data-id="${back}"]`)?.focus({preventScroll:true});
     }else if("copy" in b.dataset){
       try{await navigator.clipboard.writeText(data.files.find(f=>f.id===chosen).path);toast(tr`Path copied`);}
-      catch{toast(tr`Copying did not work. Please select it by hand`);}
+      catch{toast(tr`Copy failed. Original kept. Select the text to copy manually.`);}
     }
   };
   close();

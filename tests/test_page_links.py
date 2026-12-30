@@ -91,11 +91,28 @@ class PageLinks(unittest.TestCase):
         for name in set(ids)-used-labels:
             self.assertTrue(re.search(rf"#{re.escape(name)}(?![\w-])", styles), name)
         icons = scripts.split("const icons = {")[1].split("};")[0]
+        for key, path in re.findall(r'export const (\w+Path)="([Mm][^"]+)";', scripts):
+            icons = icons.replace(":"+key, ':"'+path+'"')
         for icon in re.findall(r'data-icon="(\w+)"', page)+re.findall(r'\bicon\("(\w+)"', scripts):
             self.assertRegex(icons, rf'\b{icon}:"[^"]+"')
         for event in re.findall(r'new (?:Custom)?Event\("(\w+)"', scripts):
             listener = rf'(?:addEventListener|on)\("{event}"|\[[^\]\n]*"{event}"[^\]\n]*\]\)addEventListener'
             self.assertTrue(re.search(listener, scripts), event)
+
+    def test_chat_shell(self):
+        chat = (server.STATIC/"chat.js").read_text()
+        shell = chat.split("panel.innerHTML = `", 1)[1].split("`;", 1)[0]
+        self.assertNotIn("data-studio", set(re.findall(r"data-[\w-]+", chat)))
+        self.assertNotRegex(shell, r'class="(?:chat-head|welcome)"[^>]*>\s*<img')
+        self.assertNotIn("<small>", shell.split('class="compose-actions"', 1)[1])
+        self.assertIn('text.setAttribute("aria-label"', chat)
+        self.assertIn('$(".dialogue").setAttribute("aria-label"', chat)
+
+    def test_shared_icon_paths(self):
+        scripts = "\n".join((server.STATIC/name).read_text() for name in ("ultra.js", "faces.js", "floating.js", "switcher.js"))
+        paths = re.findall(r'"([Mm][0-9][a-zA-Z0-9 .,-]+)"', scripts)
+        self.assertGreater(len(paths), 20)
+        self.assertEqual([p for p in set(paths) if paths.count(p) > 1], [])
 
     def test_gallery(self):
         index = json.loads((server.STATIC/"img/bg/index.json").read_text())

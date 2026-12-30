@@ -9,6 +9,7 @@ from unittest.mock import patch
 from hub import dashboard, morning, storage, system
 from hub.__main__ import main
 from hub.dashboard import Sampler
+from empty_db import fresh_store
 from hub.store import Store
 
 DAY = 86400
@@ -42,7 +43,7 @@ class ForecastTests(unittest.TestCase):
 class Storage(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.store = Store(self.root/"data/hub.sqlite3")
+        self.store = fresh_store(self.root/"data/hub.sqlite3")
         (self.root/"config").mkdir()
         (self.root/"config/hub.json").write_text('{"owners":["a@example.com"],"sign_in":"device","project_root":"/srv/home"}')
         self.home, self.extra = self.root/"home", self.root/"ssd"
@@ -51,6 +52,16 @@ class Storage(unittest.TestCase):
         (self.home/"other").mkdir()
         (self.extra/"other").symlink_to(self.home/"other")
         self.cfg = dict(project_root=str(self.home), projects={}, exclude=[], disks=["/", str(self.extra)])
+
+    def test_cli_does_not_turn_an_unreliable_estimate_into_a_deadline(self):
+        window=dict(span=4*DAY,at=NOW-100,daily=90,spread=10)
+        disk=dict(at=NOW,days=66600,disk_window=window)
+        self.assertNotIn("66600",storage.forecast(disk,NOW))
+        disk["days"]=9.2
+        self.assertEqual(storage.forecast(disk,NOW),"about 9 days at this rate")
+        for change in ({"span":2*DAY},{"at":NOW-2*DAY},{"daily":-1},{"spread":100}):
+            self.assertNotIn("at this rate",storage.forecast(dict(disk,disk_window=window|change),NOW))
+        self.assertNotIn("at this rate",storage.forecast(disk,NOW+180))
 
     def test_size_attempts_skip_unrelated_history(self):
         self.store.cache_put("du/lab", NOW, "done")
@@ -159,10 +170,69 @@ class Storage(unittest.TestCase):
                             lambda args: "header\n100 90 10 90% /\n" if args[0] == "df" else "{}")
         self.assertNotIn("used", data["disks"][0])
 
-    def test_percentage_alert_expires_with_the_sample(self):
-        disk = self.sample(0, 850)
+    def test_only_a_near_date_warns(self):
+        disk = self.sample(0, 950)
+        self.assertFalse(disk["warning"])
+        for i in range(1, 4):
+            disk = self.sample(i, 950+i)
+        self.assertFalse(disk["warning"])  # 47 days, despite less than 5% free.
+        self.assertEqual(disk["full_at"], NOW+50*DAY)
+
+    def test_week_uses_net_disk_growth_and_current_free_space(self):
+        for i, used in enumerate((100, 140, 180, 220, 260, 320, 380, 450)):
+            self.sample(i, used)
+        disk = self.sample(7.25, 500)
+        self.assertEqual(disk["daily"], 50)
+        self.assertEqual(disk["full_at"], NOW+17.25*DAY)
+        self.assertEqual(disk["disk_window"]["at"], NOW+7*DAY)
+        self.assertTrue(disk["warning"])
+        self.assertIn("2027-02-01", storage.report(self.store, NOW+7.25*DAY, True))
+
+    def test_endpoints_can_measure_a_week_but_cannot_forecast(self):
+        self.sample(0, 100)
+        disk = self.sample(7, 800)
+        self.assertEqual(disk["daily"], 100)
+        self.assertTrue(disk["disk_window"]["week"])
+        self.assertIsNone(disk["full_at"])
+        self.assertFalse(disk["warning"])
+
+    def test_short_history_skipping_a_utc_day_cannot_forecast(self):
+        # The first 30 hours cross two UTC midnights.
+        for day, used in ((0.5, 320), (1.75, 420), (2.75, 500), (3.75, 580)):
+            disk = self.sample(day, used)
+        self.assertEqual(disk["daily"], 80)
+        self.assertIsNone(disk["full_at"])
+        self.assertFalse(disk["warning"])
+
+    def test_a_gap_never_adds_an_eighth_day_to_the_average(self):
+        for i in (0, 1, 2, 3, 5, 6, 7, 8):
+            disk = self.sample(i, 10 if i == 0 else 100+50*i)
+        self.assertEqual(disk["disk_window"]["span"], 7*DAY)
+        self.assertEqual(disk["daily"], 50)
+        self.assertFalse(disk["warning"])
+
+    def test_controller_only_gets_one_warning_per_episode(self):
+        def notice(i):
+            issue = dict(key="disk//", level="warning", storage=True, title=f"Disk full in {i} days",
+                         impact="", action="", actor="", evidence="", at=NOW)
+            page = dict(at=NOW, issues=[issue] if i else [], projects=[], plans=[], requests=[])
+            with patch.object(dashboard, "dashboard", return_value=page):
+                return dashboard.brief(self.store, {}, "reader")
+
+        self.assertIn("Disk full", notice(10))
+        self.assertNotIn("Disk full", notice(9))
+        notice(None)
+        self.assertIn("Disk full", notice(8))
+
+    def test_only_a_fresh_forecast_reaches_the_dashboard(self):
+        for i in range(4):
+            disk = self.sample(i-3, 700+i*50)
         data = dict(at=NOW, storage=dict(disks=[disk]), projects=[], plans=[], services=[],
                     hardware=dict(monitor=dict(latest=None, set=False), boots=[]), spool=dict(failed=0))
+        old = dict(disk, days=None, full_at=None, warning=True)
+        data["storage"]["disks"] = [old]
+        self.assertFalse(dashboard.blockers(data, dict(thresholds=dict(disk_warn=85)), NOW))
+        data["storage"]["disks"] = [disk]
         for offset, expected in ((119, 1), (120, 0), (-31, 0)):
             issues = dashboard.blockers(data, dict(thresholds=dict(disk_warn=85)), NOW+offset)
             self.assertEqual(sum(i["key"] == "disk//" for i in issues), expected)
@@ -181,11 +251,25 @@ class Storage(unittest.TestCase):
         disk = self.sample(3, 250)
         self.assertEqual((disk["daily"], disk["rate_at"]), (50, NOW+3*DAY))
 
+    def test_disk_window_dates_only_the_saved_readings(self):
+        for day, used in enumerate((200, 250, 310, 350)):
+            self.sample(day, used)
+        disk = self.sample(3.25, 400)
+        self.assertEqual(disk["disk_window"], dict(at=NOW+3*DAY, span=3*DAY, daily=50, spread=20))
+        self.assertEqual((disk["days"], disk["warning"]), (12, True))
+        # A gap still permits a median, but no date or warning.
+        self.sample(5, 450)
+        disk = self.sample(6, 500)
+        self.assertNotIn("spread", disk["disk_window"])
+        self.assertIsNone(disk["full_at"])
+        self.assertFalse(disk["warning"])
+
     def test_project_forecast_keeps_the_age_of_its_input(self):
         for day in range(4):
             self.store.size_put("lab", f"2027-01-0{day+1}", NOW+day*DAY, day*40, [])
         disk = self.sample(4, 500)
         self.assertEqual((disk["daily"], disk["rate_at"]), (40, NOW+3*DAY))
+        self.assertEqual(disk["disk_window"], dict(at=NOW+4*DAY, span=0))
 
     def test_median(self):
         for i, used in enumerate([200, 250, 600, 650, 500, 550]):
@@ -194,15 +278,31 @@ class Storage(unittest.TestCase):
                 self.assertIsNone(disk.get("days"))
         self.assertEqual(disk.get("daily"), 50)
         self.assertEqual(disk["days"], 9)
-        self.assertFalse(self.sample(6, 300)["warning"])  # Exactly 14 days.
-        self.assertTrue(self.sample(7, 301)["warning"])
+        self.assertFalse(disk["warning"])  # Too variable for a date.
 
-    def test_projects_known_for_longer_give_the_first_forecast(self):
+    def test_strict_threshold_and_one_notice_until_a_real_recovery(self):
+        for i in range(4):
+            disk = self.sample(i, 150+50*i)
+        self.assertFalse(disk["warning"])  # Exactly 14 days.
+        self.assertTrue(self.sample(3.1, 301)["warning"])
+        def publish(i):
+            with self.store.db(True):
+                return storage.warnings(self.store, NOW+i*DAY, day=str(i))
+        self.assertTrue(publish(3.1))
+        self.assertFalse(self.sample(6, 450)["warning"])  # A gap, not a recovery.
+        for i in range(7, 14):
+            self.sample(i, 150+50*i)
+        self.assertEqual(publish(13), [])
+        self.assertFalse(self.sample(13.1, 300)["warning"])
+        self.assertTrue(self.sample(13.2, 301)["warning"])
+        self.assertTrue(publish(13.2))
+
+    def test_project_totals_alone_cannot_warn(self):
         for i in range(4):
             for name, step in (("lab", 40), ("other", 10)):
                 self.store.size_put(name, f"2027-01-0{i+1}", NOW+i*DAY, 100+step*i, [])
         disk = self.sample(3, 500)  # The first reading of the disk itself.
-        self.assertEqual((disk["daily"], disk["days"], disk["leader"], disk["warning"]), (50, 10, "lab", True))
+        self.assertEqual((disk["daily"], disk["days"], disk["leader"], disk["warning"]), (50, None, "lab", False))
 
     def test_warning(self):
         for i in range(4):
@@ -226,7 +326,7 @@ class Storage(unittest.TestCase):
             self.assertEqual([r["leader"] for r in warnings], ["lab"])
         self.assertFalse(self.sample(4, 200)["warning"])
         self.assertFalse(self.sample(14, 900)["warning"])
-        self.assertTrue(self.sample(15, 901)["warning"])
+        self.assertFalse(self.sample(15, 901)["warning"])
 
     def test_cli(self):
         self.enterContext(patch("time.time", return_value=NOW))
@@ -292,9 +392,12 @@ class Storage(unittest.TestCase):
         report = storage.report(self.store, now, False)
         for words in ("since yesterday", "in seven days", "-65.19 GiB", "+65.19 GiB"):
             self.assertIn(words, report)
-        warning, = storage.warnings(self.store, now)
-        self.assertIn("out", warning)
-        self.assertIn("-65.19 GiB", warning)
+        self.assertNotIn("lab/out", report)
+        self.assertIn("hub storage --all", report)
+        self.assertIn("lab/out", storage.report(self.store, now, True))
+        self.assertEqual(storage.warnings(self.store, now), [])
+        # Old growth lines still open in saved reports.
+        warning = "lab since yesterday / in seven days · / +65.19 GiB / missing day"
         self.assertEqual(morning.rows("**Storage**\n- "+warning)[-1]["kind"], "growth")
         self.assertIn("missing", storage.report(self.store, now+DAY, True))
 
@@ -305,10 +408,10 @@ class Storage(unittest.TestCase):
         self.assertIsNone(part["day"])
         self.assertEqual(part["week"], 44*10**9)
         now = NOW+7*DAY
-        for size, count in ((15, 0), (14, 1)):
+        for size in (15, 14):
             self.store.size_put("lab", "6", now-DAY, size*10**9, [])
             self.sample(7, 100)
-            self.assertEqual(len(storage.warnings(self.store, now)), count)
+            self.assertEqual(storage.warnings(self.store, now), [])
 
     def test_read_rules_once_per_part(self):
         part = dict(name="lab", at=NOW, folders=[dict(name="out", bytes=1)],
@@ -339,7 +442,7 @@ class Storage(unittest.TestCase):
     def test_private_parent_after_restart(self):
         from hub import closed
         rules = self.root/"rules.json"
-        rules.write_text('{"lab":{"folders":["out/local"],"files":["blocked"]}}')
+        rules.write_text('{"lab":{"full": {}, "sealed": ["out/local"], "hidden": ["blocked"]}}')
         with patch.object(closed, "LISTS", rules):
             folders = [dict(name=f"out/{n}/a", bytes=1) for n in ("local", "blocked", ".npmrc")]
             self.assertEqual(storage.visible(folders, "lab"), [])

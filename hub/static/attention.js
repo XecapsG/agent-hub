@@ -166,7 +166,7 @@ export function decisions(id,name,way,fill){
           result.textContent=tr`Sent to the Hub. Waiting for the controller to confirm.`;
           return;
         }
-        result.textContent=tr`The request expired or the connection dropped. Please check in the chat it came from.`;
+        result.textContent=tr`Request expired or disconnected. Result unknown. Check the original chat.`;
       }catch{
         if(!current() || item.acknowledged)return;
         result.textContent=tr`The result is unknown. Check in the chat it came from, so it is not sent twice.`;
@@ -214,7 +214,7 @@ export function decisions(id,name,way,fill){
       let writing=false;
       actions.append(button(draft?tr`Put into this controller’s draft`:tr`Send choices`,async()=>{
         if(!current()||writing||item.busy)return;
-        if(fields.some(fn=>fn()===null)){result.textContent=tr`Please answer every question first.`;return;}
+        if(fields.some(fn=>fn()===null)){result.textContent=tr`Answers missing. Nothing submitted. Complete the answers.`;return;}
         // Keep every answer fixed while a different field is translated.
         const controls=box.querySelectorAll("button,input,select");
         writing=true;
@@ -226,7 +226,7 @@ export function decisions(id,name,way,fill){
         const values=fields.map(fn=>fn());
         if(!draft)return submit(values);
         const response=values.map((v,i)=>card.questions[i].title+" "+(typeof v==="number"?card.questions[i].options[v].label:v)).join("\n");
-        if(!fill(response)){result.textContent=tr`Finish dictating first, and check that the draft is not too long.`;return;}
+        if(!fill(response)){result.textContent=tr`Dictation active or draft too long. Nothing submitted. Check the draft.`;return;}
         dialog.close();
         remove(card.key);
       }));
@@ -265,7 +265,7 @@ export function decisions(id,name,way,fill){
       add({kind:"draft",key:"draft",title:tr`Your choices go into the draft. Check it before you send.`,questions:data.questionDrafts});
     }
     if((data.needsInput || data.waitingForOwner) && !entries.size){
-      add({kind:"native",key:"waiting",title:tr`The Hub cannot see the details. Open this controller’s chat in the Codex app.`});
+      add({kind:"native",key:"waiting",title:tr`Action details unavailable. No confirmation yet. Check the controller chat in the original app.`});
     }
   }
   return {update,reset};

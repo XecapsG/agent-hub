@@ -78,10 +78,10 @@ class ReposTests(unittest.TestCase):
     def test_lines_literal_deleted_and_restart(self):
         from hub import files
         path = self.sample()
-        (path/"*.txt").write_text("plain\n")
+        (path/"[k]eep.txt").write_text("plain\n")
         git(path, "add", ".")
         git(path, "commit", "-qm", "add")
-        (path/"*.txt").unlink()
+        (path/"[k]eep.txt").unlink()
         self.scan()
         key = self.get()["rows"][0]["marks"][0]
         self.assertIn("-plain\n", self.get(key)["text"])

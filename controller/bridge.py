@@ -7,28 +7,29 @@ project how to use it.
 An owner message counts as arrived once `say --to` has named it. Until then `next` gives the same one again, so a crash
 of the project's loop loses nothing.
 """
+import json
 from pathlib import Path
 import sqlite3
 import sys
 import time
 
-from hub import contexts, reports
+from hub import bridge_engine, contexts, reports
 from hub.deliveries import fingerprint
 from hub.store import Problem, require, string
 from hub.targets import ABOUT, AIS, IDENT, RESERVED, TARGETS, bridged, plain_name, title_name, workspace
-from . import media, seat, uploads
+from . import bridge_change, media, seat, uploads
 
 STATES = ("idle", "busy", "offline")
 SILENT, BEAT, PATIENCE, LENGTH = 600, 30, 3600, 20000
 NOTHING = 3  # Exit code when no message came.
-BUSY = "The server is busy and this step was not saved. Please try again."
+BUSY = "Server busy. Nothing saved. Try again later."
 
 
 def find(store, ident):
     with store.db() as db:
         row = db.execute("SELECT * FROM bridges WHERE id=? AND closed IS NULL", (ident,)).fetchone()
     if not row or not bridged(ident):
-        raise Problem(404, "There is no such session, or it was closed. Register it first with bin/hub session open.")
+        raise Problem(404, "Session missing or closed. Nothing sent. Check the chat registration.")
     return row
 
 
@@ -78,7 +79,17 @@ class Log(seat.Log):
         return {"state": "idle", "activeTurn": None, "turnStartedAt": None, **now}
 
     def more(self):
-        return {}
+        with self.store.db() as db:
+            row = self.row()
+            s = bridge_change.read(db, row)
+            options = bridge_engine.view(bridge_engine.read(db,row))
+            return {"bridgeEngine": options, "bridgeChange": bridge_change.snapshot(db, row, s),
+                    "newSince": int(s["began"]*1000) if s.get("began") else None}
+
+    def can_claim(self, db):
+        # A poll begun before the handover must not take a message for its successor.
+        state = bridge_change.read(db, self.row())
+        return state["phase"] != "starting" and state.get("began") == getattr(self, "generation", None)
 
     def holds(self, ident):
         try:
@@ -87,7 +98,7 @@ class Log(seat.Log):
             return False
 
     def gone(self):
-        return "This session was closed or connected again. Please refresh."
+        return "Session hidden or reconnected. Nothing changed. Reload the chat."
 
 
 def identity(row):
@@ -115,16 +126,18 @@ def exchange(payload, store=None):
 def open_session(store, actor, parent, ident, title, ai, about=""):
     workspace(parent)
     title, about = title.strip(), about.strip()
-    require(IDENT.fullmatch(ident) and ident not in RESERVED, "The id has lowercase letters, digits and -, at most 24 in all, and may not be a word the page already uses.")
-    require(title_name(title), "Write the name in one line, at most 16 characters, without quotation marks or symbols like < > &.")
-    require(not about or plain_name(about, ABOUT), f"The description is one line of at most {ABOUT} characters.")
-    require(ai in AIS, f"--ai is one of {', '.join(AIS)}.")
-    require(title.casefold() not in {t.title.casefold() for t in TARGETS.values() if t.id != ident}, "There is already a chat with this name. Choose another one.")
+    require(IDENT.fullmatch(ident) and ident not in RESERVED, "Invalid chat name. Not registered. Use up to 24 lowercase letters, digits or hyphens, avoiding page names.")
+    require(title_name(title), "Name not saved. Use one line of at most 16 characters without quotes or special symbols.")
+    require(not about or plain_name(about, ABOUT), f"Description not saved. Use one line of at most {ABOUT} characters.")
+    require(ai in AIS, f"Unknown assistant. Chat not opened. Choose --ai from {', '.join(AIS)}.")
+    require(title.casefold() not in {t.title.casefold() for t in TARGETS.values() if t.id != ident}, "Chat name taken. No new chat opened. Choose another name.")
     now = time.time()
     with store.db(True) as db:
-        old = db.execute("SELECT parent FROM bridges WHERE id=?", (ident,)).fetchone()
+        old = db.execute("SELECT * FROM bridges WHERE id=?", (ident,)).fetchone()
         require(not db.execute("SELECT 1 FROM projects WHERE id=?", (ident,)).fetchone() and (not old or old["parent"] == parent),
-                "Another chat already uses this id. Choose another one.")
+                "Another chat already uses this id. Nothing registered. Choose another id.")
+        if old and old["closed"] is None and old["ai"] != ai:
+            bridge_change.allow_change(db, old)
         # Opening a closed one again starts it anew, with its old messages. An open one goes on.
         db.execute("""INSERT INTO bridges(id,parent,title,about,ai,state,opened,changed,actor) VALUES(?,?,?,?,?,'offline',?,?,?)
                       ON CONFLICT(id) DO UPDATE SET title=excluded.title,about=excluded.about,ai=excluded.ai,changed=excluded.changed,
@@ -137,6 +150,7 @@ def open_session(store, actor, parent, ident, title, ai, about=""):
 def close(store, ident):
     find(store, ident)
     with store.db(True) as db:
+        bridge_change.allow_change(db, find(store, ident))
         db.execute("UPDATE bridges SET closed=?,changed=?,state='offline' WHERE id=?", (time.time(), time.time(), ident))
     return {"id": ident, "closed": True}
 
@@ -145,6 +159,10 @@ def tell(store, ident, state):
     require(state in STATES)
     find(store, ident)
     with store.db(True) as db:
+        current = bridge_change.read(db, find(store, ident))
+        if current["phase"] == "starting":
+            current["reportedIdle"] = state == "idle"
+            db.execute("UPDATE cache SET value=? WHERE name=?", (json.dumps(current),bridge_change.PREFIX+ident))
         db.execute("UPDATE bridges SET state=?,sign=?,changed=? WHERE id=?", (state, time.time(), time.time(), ident))
     return {"id": ident, **link(find(store, ident))}
 
@@ -161,15 +179,19 @@ def hand(log, item):
         path.chmod(0o600)
         files.append(str(path))
     files += [str(uploads.path(log.store, row)) for row in attached]
-    return {"id": item["id"], "at": item["at"], "text": text, "files": files, "again": bool(item["again"]),
+    with log.store.db() as db:
+        engine = bridge_engine.view(bridge_engine.read(db,log.row()))
+    settings = {"settings":{k:engine[k] for k in ("model","effort","revision","waiting")}} if engine else {}
+    return {**settings, "id": item["id"], "at": item["at"], "text": text, "files": files, "again": bool(item["again"]),
             "note": seat.AGAIN.strip() if item["again"] else ""}
 
 
 def take(store, ident, wait=0, pause=time.sleep):
     """The owner's next message, or None when none came in time."""
-    require(0 <= wait <= PATIENCE, f"--wait takes 0 to {PATIENCE} seconds.")
+    require(0 <= wait <= PATIENCE, f"Invalid wait. Nothing read. Set --wait to 0 through {PATIENCE} seconds.")
     log, end, beat = Log(store, ident), time.monotonic()+wait, 0
-    log.row()
+    with store.db() as db:
+        log.generation = bridge_change.read(db, log.row()).get("began")
     while True:
         if time.monotonic() >= beat:
             sign(store, ident, log.opened)
@@ -184,6 +206,9 @@ def take(store, ident, wait=0, pause=time.sleep):
                 raise
         if time.monotonic() >= end:
             return None
+        with store.db() as db:
+            if bridge_change.read(db,log.row()).get("began") != log.generation:
+                return None
         pause(1)
 
 
@@ -192,17 +217,17 @@ def say(store, cfg, ident, text, pictures=(), final=True, to=None, key=""):
     log = Log(store, ident)
     row = log.row()
     text = string(text, 10*LENGTH, True).strip()
-    require(len(text) <= LENGTH, f"The text may have at most {LENGTH} characters. Nothing was saved.")
-    require(not key or plain_name(key, 100), "--key is one line of at most 100 characters. Nothing was saved.")
+    require(len(text) <= LENGTH, f"Text too long. Nothing was saved. Shorten it to at most {LENGTH} characters.")
+    require(not key or plain_name(key, 100), "Invalid retry key. Nothing was saved. Use one line of at most 100 characters for --key.")
 
     def repeated(old):
-        require(old["text"] == text, "This --key was already used for a different text. This one was not saved.")
+        require(old["text"] == text, "This --key was already used for a different text. This one was not saved. Check the first message.")
         return {"id": old["id"], "pictures": old["files"], "already": True}
 
     ref = "say/"+key if key else None
     if ref and (old := log.rows("m.ref=?", (ref,), "ASC", 1)):
         return repeated(old[0])
-    require(to is None or log.rows("m.id=? AND m.role='owner'", (to,), "ASC", 1), "--to is not a message of the owner in this session. Nothing was saved.")
+    require(to is None or log.rows("m.id=? AND m.role='owner'", (to,), "ASC", 1), "No such owner message here. Nothing was saved. Check the --to number.")
     files = reports.load(cfg, row["parent"], pictures)
     number = log.add("agent", text, [f["data"] for f in files], final=final, ref=ref, answers=to, new_only=True)
     if number is None:
@@ -221,11 +246,15 @@ def written(store, cfg, ident, name):
         with open(path if path.is_absolute() else reports.home(cfg, row["parent"])/path, encoding="utf-8") as file:
             return file.read(10*LENGTH+1)
     except UnicodeDecodeError:
-        raise Problem(400, "The text has to be UTF-8.") from None
+        raise Problem(400, "Text unreadable. Nothing sent. Save the file as UTF-8.") from None
 
 
 def run(store, cfg, actor, args):
     try:
+        if args.verb == "settings":
+            return bridge_engine.settings(store,args.id,args.offer,args.model,args.effort,args.applied)
+        if args.verb == "handover":
+            return bridge_change.project(store,cfg,args.id,args.phase,args.request,args.summary,args.file)
         if args.verb == "open":
             return open_session(store, actor, args.parent, args.id, args.title, args.ai, args.about)
         if args.verb == "next":

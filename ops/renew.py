@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Renew one quiet chat after its controller agrees. See docs/controller.md."""
+"""Renew one quiet chat after its controller agrees."""
 from contextlib import closing, nullcontext
 import json
 from pathlib import Path

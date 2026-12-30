@@ -20,25 +20,25 @@ WALLS = {"host": "salt-mirror", "weather": "mountain-break", "journal": "dunes-r
 
 # What demo/page/alone.js and start.js say when the page stands without this server, see record.py.
 ALONE = {
-    "cannot": "This trial page has no server behind it. Try this step in a real installation.",
-    "sent": "The decision has already reached the chat and cannot be undone. To change it, write one more line there.",
-    "settled": "This one has been answered already.",
-    "question": "Write down your question first.",
-    "folder": "Name the folder with 2 to 24 small letters, digits or hyphens. Begin with a letter.",
-    "taken": "This name is taken. Please choose another one.",
-    "missing": "This entry was not found.",
-    "newer": "This entry was changed elsewhere just now. Refresh, then change it.",
-    "empty": "Something is still empty. Fill it in, then save.",
-    "percent": "The share that is used lies between 0 and 100 percent.",
-    "reset": "The reset has to be within the next 8 days.",
-    "sign": "The demo has no sign-in. Try this step in a real installation.",
-    "picture": "There is no small picture here.",
-    "shift": "The AI was changed just now. Look who is on duty.",
-    "part": "This trial page does not have this part.",
-    "starting": "It is still starting. Please wait a few seconds.",
-    "speech": "This trial page does not recognize speech. Please type instead.",
-    "files": "This trial page cannot take files. Please write instead.",
-    "wrong": "Something went wrong on this trial page.",
+    "cannot": "Demo offline. Action skipped. Use the installed Hub.",
+    "sent": "Decision delivered. Nothing withdrawn. Explain any change in the original chat.",
+    "settled": "Item already answered. No overwrite. Check the original answer.",
+    "question": "Question empty. Nothing sent. Enter a question.",
+    "folder": "Invalid folder name. Nothing created. Use 2 to 24 lowercase letters, digits or hyphens, starting with a letter.",
+    "taken": "Name taken. Nothing created. Choose another name.",
+    "missing": "Entry missing. Nothing changed. Reload the list.",
+    "newer": "Item changed elsewhere. No overwrite. Reload to check.",
+    "empty": "Required entry empty. Nothing saved. Complete the form.",
+    "percent": "Invalid usage. Nothing saved. Enter a percentage from 0 to 100.",
+    "reset": "Invalid reset. Nothing saved. Choose a time in the next 8 days.",
+    "sign": "Demo sign-in unavailable. Not signed in. Sign in on the installed Hub.",
+    "picture": "Thumbnail missing. Nothing displayed. View the original image.",
+    "shift": "Duty just changed. No further switch made. Check the current controller.",
+    "part": "Feature missing from demo. Nothing opened. Check the installed Hub.",
+    "starting": "Demo still starting. Page not ready. Wait a few seconds.",
+    "speech": "Trial page lacks speech support. Nothing recorded. Type the message.",
+    "files": "Trial page lacks attachments. Nothing uploaded. Use plain text.",
+    "wrong": "Trial page error. Changes unconfirmed. Check the page.",
     "close": "Got it",
     "again": "Start again",
     "note": "This is a demo with invented projects, chats and numbers. Click and write what you like. Nothing you type leaves this page.",
@@ -61,12 +61,12 @@ class Handler(OwnerHandler):
 
     def who(self):
         if not self.local() or self.command != "GET" and self.headers.get_all("X-Hub", []) != ["1"]:
-            raise Problem(403, "The demo only opens on this computer.")
+            raise Problem(403, "Demo restricted to this computer. Nothing shown. Open it locally.")
         return content.ME
 
     def trust(self):
         if not (page := self.local()) or self.headers.get_all("Origin") != [page]:
-            raise Problem(403, "The demo only opens on this computer.")
+            raise Problem(403, "Demo restricted to this computer. Nothing shown. Open it locally.")
 
     def do_GET(self):
         path = urlsplit(self.path).path
@@ -99,9 +99,9 @@ class Handler(OwnerHandler):
             self.reply(200, {"ok": True})
             return threading.Thread(target=self.server.shutdown).start()
         if self.path == "/controller/wallpaper":
-            return self.reply(403, {"error": "Pictures cannot be uploaded in the demo."})
+            return self.reply(403, {"error": "Wallpaper upload unavailable in demo. Nothing uploaded. Choose a built-in wallpaper."})
         if self.path == "/controller/plugins":
-            return self.reply(409, {"error": "The demo is connected to no AI, so it translates nothing. Try this step in a real installation."})
+            return self.reply(409, {"error": "Translation unavailable in demo. Original kept. Use the original text."})
         if self.path != "/login/devices":
             return super().do_POST()
         # Names can be changed and the others removed. The demo has no sign-in that a new device could use.
@@ -109,12 +109,12 @@ class Handler(OwnerHandler):
             self.trust()
             body = self.body()
             if body.get("op") not in ("name", "remove") or body.get("id") == 1:
-                raise Problem(409, "The demo has no sign-in. Try this step in a real installation.")
+                raise Problem(409, "Demo sign-in unavailable. Not signed in. Sign in on the installed Hub.")
             self.reply(200, door.change(self.server.store, "", 1, body))
         except Problem as exc:
             self.reply(exc.status, {"error": str(exc)})
         except ValueError:
-            self.reply(400, {"error": "Invalid input"})
+            self.reply(400, {"error": "Invalid input. Nothing submitted. Check the form entries."})
 
     body = door.DeviceHandler.body
 

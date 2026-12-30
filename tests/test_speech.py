@@ -48,7 +48,7 @@ class SpeechTests(unittest.TestCase):
         self.assertEqual(self.received, [b"\x01\x02"*800])
 
     def test_repeated_instruction_is_not_speech(self):
-        for echo in (speech.PROMPT, speech.PROMPT[:90], speech.TERMS, "Claude, Opus, Codex, Gemini, Agent, Sonnet, Tailscale."):
+        for echo in (speech.PROMPT, speech.PROMPT[:90], speech.TERMS, "Claude, Opus, Codex, Gemini, Agent, Tailscale."):
             self.assertEqual(speech.spoken(echo), "", echo)
         self.assertEqual(speech.spoken(f"{speech.PROMPT} Put the temperature into the top bar."), "Put the temperature into the top bar.")
         for said in ("Show Claude, Gemini and Codex.", "Take out the words Claude, Opus, Codex, Gemini, Agent and add the temperature.", "GPU"):
@@ -65,6 +65,15 @@ class SpeechTests(unittest.TestCase):
         self.assertEqual(speech.spoken(mixed+"Agent Hub, Claude."), "")
         self.assertEqual(speech.spoken(mixed+speech.TERMS+last+" Put the temperature into the top bar."),
                          "Put the temperature into the top bar.")
+
+    def test_real_lists_and_spelling_requests_are_not_prompt_echoes(self):
+        ending = speech.PROMPT.partition(speech.TERMS)[2]
+        for said in ("Claude, Codex, GitHub, token, CPU, GPU.", "GPU, CPU, GPU, CPU, GPU, CPU.",
+                     "Use Chinese for the panel"+ending):
+            with self.subTest(said=said):
+                self.assertEqual(speech.spoken(said), said)
+        for copies in (1, 2):
+            self.assertEqual(speech.spoken((ending[1:]*copies).strip()), "")
 
     def test_heard_replacements_keep_spaces_before_symbols(self):
         with patch.object(speech, "MEANT", [(re.compile("offers"), "Opus")]):
@@ -131,11 +140,22 @@ class SpeechTests(unittest.TestCase):
                 self.assertEqual(speech.spoken(text), want)
 
     def test_stopped_or_broken_recognizer_is_explained(self):
-        with self.assertRaisesRegex(Problem, "does not respond"):
+        with self.assertRaisesRegex(Problem, "did not respond"):
             speech.transcribe(SOUND)
         self.serve(b"")
-        with self.assertRaisesRegex(Problem, "does not respond"):
+        with self.assertRaisesRegex(Problem, "did not respond"):
             speech.transcribe(SOUND)
+
+    def test_exit_halfway_through_a_word_leaves_no_partial_result(self):
+        with patch.object(speech.socket, "socket") as client:
+            link = client.return_value.__enter__.return_value
+            link.recv.side_effect = [b'{"text":"hel', b"", b'{"text":"hello"}\n']
+            with self.assertRaises(Problem) as caught:
+                speech.transcribe(SOUND)
+            self.assertEqual(caught.exception.status, 503)
+            self.assertEqual(speech.transcribe(SOUND), "hello")
+            first, second = link.sendall.call_args_list
+            self.assertEqual(first, second)
 
     def test_only_short_plain_audio_is_accepted(self):
         self.assertEqual(speech.decode(SOUND), b"\x01\x02"*800)
@@ -157,7 +177,7 @@ class SpeechTests(unittest.TestCase):
                                ("owner", {**body, "audio": 1})):
                 with self.assertRaises(Problem):
                     web.voice(actor, bad)
-            with self.assertRaisesRegex(Problem, "refresh"):
+            with self.assertRaisesRegex(Problem, "Reload"):
                 web.voice("owner", {"ticket": "x", "sdp": "v=0"})
             self.assertEqual(local.call_count, 1)
         self.assertEqual(calls, [{}])
@@ -197,8 +217,8 @@ class SpeechTests(unittest.TestCase):
                     for about, private in (("host", True), ("diary", False)):
                         web.voice("owner", {**body, "about": about})
                         self.assertEqual(turn.call_args.args[:3], ("Good", private, False))
-        self.assertEqual([name for name, *_ in gateway.english.WAYS(True)], ["Claude"])
-        with patch.object(gateway.english.deepseek, "kept", return_value=True):  # Without a key nobody asks there.
+        with patch.dict(gateway.english.SETTINGS, translation_flash_only=False), patch.object(gateway.english.deepseek, "translation_kept", return_value=True):
+            self.assertEqual([name for name, *_ in gateway.english.WAYS(True)], ["Claude"])
             self.assertEqual([name for name, *_ in gateway.english.WAYS(False)], ["DeepSeek Pro", "DeepSeek", "Claude"])
 
     def test_report_is_one_line_of_numbers_and_a_device_name(self):
@@ -236,7 +256,8 @@ const stream=()=>{
   return {getTracks:()=>tracks,getAudioTracks:()=>tracks};
 };
 Object.defineProperty(globalThis,"navigator",{configurable:true,writable:true,value:{
-  userAgent:"",platform:"",maxTouchPoints:0,
+  userAgent:process.argv[2].startsWith("desktop_")?"Windows agents-desktop/1.0 Electron/45.8.2":
+    process.argv[2]==="other_denied"?"Linux Electron/45.8.2":"",platform:"",maxTouchPoints:0,
   mediaDevices:{getUserMedia:async()=>stream(),enumerateDevices:async()=>[]}
 }});
 globalThis.AudioContext=class{
@@ -312,7 +333,7 @@ function session(initial="",{english=false,translate=s=>"EN:"+s}={}){
     const promise=new Promise((res,rej)=>{resolve=res;reject=rej;});
     signal?.addEventListener("abort",()=>reject(new DOMException("aborted","AbortError")));
     const blocks=Buffer.from(body.audio,"base64").length/4096;
-    audio.push({blocks,reply:resolve,resolve:words=>resolve({ok:true,status:200,json:async()=>({text:words})})});
+    audio.push({blocks,reject,reply:resolve,resolve:words=>resolve({ok:true,status:200,json:async()=>({text:words})})});
     return promise;
   };
   const way={post,ticket:()=>"t1",renew:async()=>{},about:"host"};
@@ -324,7 +345,20 @@ function session(initial="",{english=false,translate=s=>"EN:"+s}={}){
 const start=async s=>{await s.voice.start();if(!s.voice.listening())throw new Error("not listening: "+s.hints.join("; "));return nodes.at(-1);};
 const kind=process.argv[2];
 let out;
-if(kind==="mixed_review"){
+if(kind==="lock" || kind==="switch_app"){
+  const events=new EventTarget();
+  document.addEventListener=events.addEventListener.bind(events);
+  const s=session("typed"), node=await start(s);
+  feed(node,4,.2);
+  document.hidden=true;events.dispatchEvent(new Event("visibilitychange"));await flush();
+  const first=s.audio[0];
+  first.reject(kind==="lock"?new DOMException("network","AbortError"):new TypeError());
+  await flush();
+  document.hidden=false;events.dispatchEvent(new Event("visibilitychange"));
+  await advance(700);
+  s.audio.at(-1).resolve("spoken");await flush();
+  out=[s.voice.current(),s.text.value,s.audio.map(p=>p.blocks)];
+}else if(kind==="mixed_review"){
   const s=session(),node=await start(s);
   await speak(node,s,"go ".repeat(16));
   feed(node,6,.2);await flush();
@@ -448,6 +482,78 @@ if(kind==="mixed_review"){
   await advance(250);
   s.audio.at(-1).resolve("go");
   out=[await done,s.text.value,s.report.reason,s.hints.at(-1)];
+}else if(kind==="clauses"){
+  const {reread}=await import("./hearing.js");
+  const {default:assert}=await import("node:assert/strict");
+  const list="\u70b9\u5f00\u5730\u56fe \u6362\u4e2a\u989c\u8272 \u8c03\u6574\u4eae\u5ea6 \u653e\u5927\u56fe\u6807 \u9690\u85cf\u6807\u5c3a \u4fdd\u7559\u539f\u56fe \u589e\u52a0\u7559\u767d \u7f29\u77ed\u6807\u9898 \u52a0\u4e0a\u65e5\u671f \u505c\u7528\u97f3\u6548".split(" ").map(t=>t+"\u3002");
+  const full=list.join(""),counts=[0,0,0,0,0];
+  for(let bits=1;bits<1024;bits++){
+    const rest=list.filter((_,k)=>!(bits&(1<<k))),lost=list.length-rest.length;
+    if(lost>4)continue;
+    counts[lost]++;
+    assert.equal(reread(full,rest.join("")),full);
+    // A correct word on either side of a gap still belongs in the text.
+    const fix=t=>t.replace("\u70b9\u5f00","\u6253\u5f00").replace("\u505c\u7528","\u7981\u7528");
+    const wanted=list.map(t=>rest.includes(t)?fix(t):t).join("");
+    assert.equal(reread(full,fix(rest.join(""))),wanted);
+  }
+  for(const [a,b] of [
+    ["\u4e0d\u8981\u6539\u53d8\u65e5\u671f","\u6539\u53d8\u65e5\u671f"],["\u6ca1\u5f00\u706f","\u5f00\u706f"],["\u522b\u53d1\u5e03","\u53d1\u5e03"],["\u8bf7\u52ff\u66f4\u6539","\u8bf7\u66f4\u6539"],
+    ["Do not send","Do send"],["Don\u2019t delete","Delete"],["Never upload","Upload"],
+    ["No more copies","More copies"],["Do not read and do not write","Do read and do not write"],
+    ["\u8bbe\u4e3a\u4e09\u5341\u79d2","\u8bbe\u4e3a\u5341\u79d2"],["\u4fdd\u7559 12 \u4efd","\u4fdd\u7559 2 \u4efd"],["Set GPU 2 to 2","Set GPU to 2"],
+    ["Save five files","Save files"],["Keep -1.25","Keep 1.25"],["Use API v2.1","Use API v2.2"]
+  ])assert.equal(reread(a+". Save the mapp.",b+". Save the map."),a+". Save the map.");
+  for(const [a,b] of [
+    ["\u55ef\uff0c\u6253\u5f00\u5730\u56fe\u3002","\u6253\u5f00\u5730\u56fe\uff01"],["Uh, open the the map.","Open the map."],
+    ["Read. Save.","Read and save."],["\u68c0\u67e5 GPU\u3002\u4fdd\u5b58\u3002","\u8bf7\u68c0\u67e5 GPU \u7684\u8fd0\u884c\u72b6\u6001\u3002\u522b\u5173\u673a\u3002\u4fdd\u5b58\u3002"]
+  ])assert.equal(reread(a,b),b);
+  assert.equal(reread("\u6253\u5f00\u5730\u56fe\uff0ccheck GPU 2\uff1b\u4fdd\u5b58\u539f\u56fe\u3002","\u6253\u5f00\u5730\u56fe\uff0c\u4fdd\u5b58\u539f\u56fe\uff01"),"\u6253\u5f00\u5730\u56fe\uff0ccheck GPU 2\uff1b\u4fdd\u5b58\u539f\u56fe\u3002");
+  assert.equal(reread("Open the map. Save. Stop.","Start the music. Go home."),null);
+  assert.equal(reread("Open the map. Open the file.","Open the file. Open the file."),null);
+  assert.equal(reread("Open map and close settings and stop.","Open the map and stop."),"Open the map and close settings and stop.");
+  assert.equal(reread("Save 12 labels. Keep 15 copies.","Save 15 labels. Keep 12 copies."),"Save 12 labels. Keep 15 copies.");
+  // Three minutes at one short request per second. Time only the local comparison.
+  const long=Array.from({length:180},(_,i)=>"\u68c0\u67e5 GPU "+i+" \u7684\u72b6\u592a\u3002");
+  const fix=t=>t.replace("\u72b6\u592a","\u72b6\u6001"),before=long.join(""),after=long.filter((_,i)=>i!==90).map(fix).join("");
+  const start=performance.now(),kept=reread(before,after),ms=performance.now()-start;
+  assert.equal(kept,long.map((t,i)=>i===90?t:fix(t)).join(""));
+  out=[counts,ms];
+}else if(kind==="boundaries"){
+  const {reread}=await import("./hearing.js");
+  out=[];
+  for(const [draft,next] of [
+    ["Set delay to .5 seconds.","Set delay to 5 seconds."],
+    ["Keep - 2 degrees.","Keep 2 degrees."],
+    ["Keep 10 %.","Keep 10."],
+    ["Turn off the lights.","Turn on the lights."],
+    ["\u8bf7\u5173\u95ed\u81ea\u52a8\u4fdd\u5b58\u3002","\u8bf7\u6253\u5f00\u81ea\u52a8\u4fdd\u5b58\u3002"]
+  ])out.push(reread(draft+" Save the mapp.",next+" Save the map.")===draft+" Save the map.");
+  for(const [draft,next] of [
+    ["Run the tests and save the log.","Run the test save the log."],
+    ["Open the mapp.\nSave the file.\nClose the window.","Open the map save the file. Close the window."],
+    ["\u6253\u5f00\u5730\u5154\u3002\u4e0d\u8981\u63d0\u4ea4\u3002\u4fdd\u5b58\u3002","\u6253\u5f00\u5730\u56fe\u63d0\u4ea4\u3002\u4fdd\u5b58\u3002"]
+  ])out.push(reread(draft,next)===null);
+}else if(kind==="reread"){
+  const draft=["Open the mapp.","Do not change 12 labels.","Save the repot."];
+  out=[];
+  for(const answer of [
+    "Open the map. Save the report.",
+    "Open the map. Do change 12 labels. Save the report.",
+    "Open the map. Do not change 21 labels. Save the report.",
+    "Open the map. Do not change 12 labels. Zoom in. Save the report.",
+    null
+  ]){
+    const s=session("Typed."),node=await start(s);
+    for(const words of draft)await speak(node,s,words);
+    const done=s.voice.stop();await advance(250);
+    if(answer===null){
+      s.text.value=s.text.value.replace("the mapp","my map");
+      s.text.dispatchEvent(new Event("input"));
+    }
+    s.audio.at(-1).resolve(answer??"Open the map. Save the report.");
+    out.push([await done,s.text.value,s.audio.length]);
+  }
 }else if(kind==="partial_reread"){
   const s=session(),node=await start(s);
   const first="Read the whole report and check the numbers carefully.";
@@ -510,11 +616,22 @@ if(kind==="mixed_review"){
   for(let i=0;i<391;i++)await speak(node,s,"word");
   const done=s.voice.stop();await advance(250);
   out=[await done,s.text.value.split(" ").length,s.audio.length];
-}else if(kind==="denied"){
+}else if(kind==="desktop_hidden"||kind==="browser_hidden"){
+  globalThis.matchMedia=()=>({matches:false});
+  const events=new EventTarget(),input=stream();
+  document.addEventListener=events.addEventListener.bind(events);
+  navigator.mediaDevices.getUserMedia=async()=>input;
+  const s=session("keep");
+  await start(s);
+  document.hidden=true;
+  events.dispatchEvent(new Event("visibilitychange"));
+  out=[input.getTracks()[0].readyState,s.text.value];
+  await s.voice.stop(true);
+}else if(kind==="denied"||kind==="desktop_denied"||kind==="other_denied"){
   navigator.mediaDevices.getUserMedia=async()=>{throw new DOMException("","NotAllowedError");};
   const s=session("keep");
   await s.voice.start();
-  out=[s.voice.current(),s.text.value,!!s.hints.at(-1)];
+  out=[s.voice.current(),s.text.value,s.hints.at(-1)];
 }else if(kind==="late_reply"){
   const s=session(),node=await start(s);
   feed(node,6,.2);await flush();
@@ -538,6 +655,24 @@ if(kind==="mixed_review"){
   const done=s.voice.stop();await advance(250);
   s.audio.at(-1).resolve("Start");await flush();
   out=[await done,s.text.value,track.readyState];
+}else if(kind==="clock_forward"||kind==="clock_back"){
+  let skew=0;
+  Date.now=()=>1700000000000+now+skew;
+  Object.defineProperty(globalThis,"performance",{value:{now:()=>now}});
+  const s=session(),node=await start(s);
+  feed(node,4,.2);
+  const done=s.voice.stop();await advance(250);
+  const forward=kind==="clock_forward";
+  for(let i=0;i<(forward?2:90)&&s.voice.current();i++){
+    s.audio.at(-1).reply({ok:false,status:503,json:async()=>({})});
+    await flush();
+    skew=forward?3600000:-3600000;
+    await advance(700);
+  }
+  if(forward){s.audio.at(-1).resolve("back");await flush();}
+  out=[s.voice.current(),s.text.value,s.report?.outcome,s.report?.seconds];
+  await s.voice.stop(true);
+  out.push(await done);
 }else if(kind==="restart"){
   const s=session(),node=await start(s);
   feed(node,4,.2);
@@ -803,17 +938,26 @@ process.exit(0);
 
 @unittest.skipUnless(shutil.which("node"), "needs node")
 class DictationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Each case loads its own modules in a new Node process. Only the input files are shared.
+        cls.folder = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
+        for name in ("dictation.js", "lang.js", "english.js", "hearing.js", "prompts.js", "shown.js", "ui.js", "clock.js"):
+            if (STATIC/name).exists():  # The published copy is English alone and needs no word list.
+                shutil.copy(STATIC/name, cls.folder)
+        (cls.folder/"targets.js").write_text("export const targets=[];")
+        (cls.folder/"package.json").write_text('{"type":"module"}')
+        (cls.folder/"run.js").write_text(DICTATION)
+
     def run_case(self, kind):
-        with tempfile.TemporaryDirectory() as folder:
-            for name in ("dictation.js", "lang.js", "english.js", "hearing.js", "prompts.js", "shown.js", "ui.js", "clock.js"):
-                if (STATIC/name).exists():  # The published copy is English alone and needs no word list.
-                    shutil.copy(STATIC/name, folder)
-            (Path(folder)/"targets.js").write_text("export const targets=[];")
-            (Path(folder)/"package.json").write_text('{"type":"module"}')
-            (Path(folder)/"run.js").write_text(DICTATION)
-            run = subprocess.run([shutil.which("node"), "run.js", kind], cwd=folder, capture_output=True, text=True, timeout=60)
+        run = subprocess.run([shutil.which("node"), "run.js", kind], cwd=self.folder, capture_output=True, text=True, timeout=60)
         self.assertEqual(run.returncode, 0, run.stderr)
         return json.loads(run.stdout)
+
+    def test_mobile_background_cut_retries_the_final_words(self):
+        for case in ("lock", "switch_app"):
+            with self.subTest(case):
+                self.assertEqual(self.run_case(case), [False, "typed spoken", [4, 4]])
 
     def test_partial_hint_and_loop_report_keep_their_own_priority(self):
         sent, reason, hint = self.run_case("mixed_review")
@@ -838,28 +982,20 @@ class DictationTests(unittest.TestCase):
     def test_idle_after_yes(self):
         current, value, hint, outcome = self.run_case("idle")
         self.assertEqual([current, value, outcome], [False, "yes", "text"])
-        self.assertIn("quiet", hint)
+        self.assertIn("quiet for a while, so recording stopped", hint)
 
     def test_half_final_keeps_preview_for_review(self):
-        sent, value, hint = self.run_case("half")
-        self.assertEqual([sent, value], [False, "read the report and stop there"])
-        self.assertIn("Review", hint)
+        for kind in ("half", "capital", "period"):
+            with self.subTest(kind=kind):
+                sent, value, hint = self.run_case(kind)
+                self.assertEqual([sent, value], [False, "read the report and stop there"])
+                self.assertIn("Review", hint)
 
     def test_edit_across_timed_cut_only_reads_new_audio(self):
         self.assertEqual(self.run_case("edit_split"), [True, "edit the report and stop there. Now.", 7])
 
     def test_split_preview_includes_audio_from_the_next_piece(self):
         self.assertEqual(self.run_case("split_preview"), [True, "Read the report and stop there."])
-
-    def test_capital_and_period_do_not_confirm_missing_words(self):
-        sent, value, hint = self.run_case("capital")
-        self.assertEqual([sent, value], [False, "read the report and stop there"])
-        self.assertIn("Review", hint)
-
-    def test_period_does_not_confirm_missing_words(self):
-        sent, value, hint = self.run_case("period")
-        self.assertEqual([sent, value], [False, "read the report and stop there"])
-        self.assertIn("Review", hint)
 
     def test_fitting_final_replaces_long_preview(self):
         self.assertEqual(self.run_case("fits"), [True, "stop", "Turned into text. The microphone is off."])
@@ -906,7 +1042,21 @@ class DictationTests(unittest.TestCase):
         sent, value, reason, hint = self.run_case("blank_first")
         self.assertEqual([sent, value, reason], [False, "go", 1])
         self.assertNotIn("final", hint)
-        self.assertIn("Review", hint)
+        self.assertIn("Draft may be incomplete. Check the draft.", hint)
+
+    def test_clauses_missing_in_the_second_reading(self):
+        counts, ms = self.run_case("clauses")
+        self.assertEqual(counts, [0, 10, 45, 120, 210])
+        self.assertLess(ms, 50)
+
+    def test_reread_keeps_decimal_signs_and_avoids_duplicate_merged_steps(self):
+        self.assertEqual(self.run_case("boundaries"), [True]*8)
+
+    def test_reread_repairs_the_draft_but_never_an_edit(self):
+        kept = "Typed. Open the map. Do not change 12 labels. Save the report."
+        fuller = kept.replace("Save", "Zoom in. Save")
+        edited = "Typed. Open my map. Do not change 12 labels. Save the repot."
+        self.assertEqual(self.run_case("reread"), [[True, text, 7] for text in (kept, kept, kept, fuller, edited)])
 
     def test_partial_second_read_keeps_complete_first_read(self):
         self.assertEqual(self.run_case("partial_reread"), [True, "Read the whole report and check the numbers carefully. Wait."])
@@ -932,8 +1082,15 @@ class DictationTests(unittest.TestCase):
     def test_ten_minutes_of_short_pieces(self):
         self.assertEqual(self.run_case("ten_minutes"), [True, 391, 782])
 
+    def test_hiding_the_windows_app_releases_the_mic_even_outside_chat(self):
+        self.assertEqual(self.run_case("desktop_hidden"), ["ended", "keep"])
+        self.assertEqual(self.run_case("browser_hidden"), ["live", "keep"])
+
     def test_permission_refused(self):
-        self.assertEqual(self.run_case("denied"), [False, "keep", True])
+        for client, hint in (("denied", "Browser lacks microphone access"), ("other_denied", "Browser lacks microphone access"), ("desktop_denied", "Windows Settings")):
+            current, text, message = self.run_case(client)
+            self.assertEqual((current, text), (False, "keep"))
+            self.assertIn(hint, message)
 
     def test_old_reply_after_restart(self):
         self.assertEqual(self.run_case("late_reply"), "new")
@@ -945,6 +1102,12 @@ class DictationTests(unittest.TestCase):
 
     def test_restart_then_expired_ticket(self):
         self.assertEqual(self.run_case("restart"), [True, "back", [4, 4, 4]])
+
+    def test_restart_after_clock_change_keeps_one_minute_to_retry(self):
+        with self.subTest("forward"):
+            self.assertEqual(self.run_case("clock_forward"), [False, "back", "text", 2, True])
+        with self.subTest("back"):
+            self.assertEqual(self.run_case("clock_back"), [False, "", "recognizer", 60, False])
 
     def test_as_said_wins_while_english_is_on_the_way(self):
         original = "\u4fdd\u5b58"

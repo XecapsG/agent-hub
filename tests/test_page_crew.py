@@ -67,39 +67,48 @@ console.log(JSON.stringify({bare:use([]),card:use([{}]),old:sample(now-61),fresh
         for word in ("Since yesterday", "In seven days", "Missing day", "out/&lt;run&gt;", "+9 B", "−4 B"):
             self.assertIn(word, got["growth"])
         self.assertLess(got["growth"].index("slower"), got["growth"].index("faster"))
-        self.assertGreaterEqual(got["detail"].count("Cannot be read right now"), 3)
+        self.assertGreaterEqual(got["detail"].count("Data unavailable. Content not updated. Reload later."), 3)
 
     def test_incomplete_or_unknown_work_never_claims_nobody_is_working(self):
         source = (STATIC/"overview.js").read_text()
-        code = source[source.index("const efforts="):source.index("// One line in the left list")]
+        code = source[source.index("const efforts="):source.index("function observedHelpers")].replace("export ", "")
         got = self.run_module(("lang.js",), {}, """
 globalThis.document={documentElement:{lang:"en",classList:{remove(){}}}};
 const {tr,say,many,lower,upper}=await import("./lang.js");
 const makers={};
 """ + code + """
-const card={total:0,ais:{},efforts:{}};
-console.log(JSON.stringify([{}, {partial:true}, {other:2}, {unknown:3}, {omitted:4}].map(o=>tally({...card,...o}))));
+const card={total:0,ais:{},efforts:{}},people={working:0,waiting:0,done:0,failed:0,finished:0,free:null};
+console.log(JSON.stringify([{}, {partial:true}, {other:2}, {unknown:3}, {omitted:4}].map(o=>{
+  const s={crew:{...card,...o},people:{...people,unsure:o.unknown||0}};
+  return tally(s)+(tiles(s).includes("<b>?</b>")?" ?":"");
+})));
 """)
         self.assertEqual(got[0], "Nobody is working")
         for i, text in enumerate(got[1:], 1):
             self.assertNotIn("Nobody", text)
+            self.assertTrue(text.endswith(" ?"), text)
             self.assertTrue(text)
             if i > 1:
                 self.assertIn(str(i), text)
 
     def test_quiet_helper_does_not_hide_codex_count(self):
         source = (STATIC/"overview.js").read_text()
-        code = source[source.index("export function crewLine"):source.index("// The start is the only sign")]
+        code = source[source.index("const efforts="):source.index("const total=")].replace("export ", "")
         result = self.run_module(("lang.js",), {}, """
-globalThis.document={documentElement:{lang:"en",classList:{remove(){}}}};
-const {tr}=await import("./lang.js");
-const fresh=()=>true,helping=()=>1,esc=x=>x,tally=()=>"";
-const crew={total:1,unknown:1,rows:[{helper:true,unknown:true},{ai:"codex"}]};
-const summary={spaces:[{space:"maps",crew}]};
-""" + code.replace("export function", "function") + """
-console.log(JSON.stringify(crewLine("maps",()=>"")));
+globalThis.document={documentElement:{lang:"en",dataset:{},classList:{remove(){}}}};
+const {tr,many}=await import("./lang.js"),makers={codex:"Codex"},esc=x=>x,OLD=600,seconds=()=>1000,fresh=()=>true,targets=[],opened=new Set(),staff=null;
+const toRead=x=>x,inChinese=()=>"",past=()=>"5 minutes ago",when=()=>"08:00",who=x=>x,after={begin:x=>x,end:x=>x,sign:x=>x};
+const crew={total:2,unknown:1,rows:[{key:"1",helper:true,seat:"maps",name:"Seen"},{key:"2",helper:true,seat:"maps",name:"Quiet",unknown:true},{key:"3",ai:"codex"}]};
+const helpers={maps:{running:2,working:1,total:2,rows:[{title:"Quiet",since:10,sign:20,ended:null,tasks:[]},{title:"Seen",since:900,sign:990,ended:null,tasks:[]}]}};
+const summary={at:1000,helpers,spaces:[{space:"maps",crew,people:{working:2}}]};
+""" + code + """
+console.log(JSON.stringify([crewLine("maps",()=>""),helpersBox("maps",()=>"")]));
 """)
-        self.assertIn('class="push">1</span>', result)
+        self.assertEqual(result[0], "")  # The list below the controller says it.
+        self.assertIn('class="push">2 people</span>', result[1])
+        counted, rest = result[1].split('class="aide-rest"')
+        self.assertEqual(re.findall(r'<b class="fade">([^<]*)<', counted), ["Codex", "Seen"])
+        self.assertEqual(re.findall(r'<b class="fade">([^<]*)<', rest), ["Quiet"])
 
     def test_search_does_not_report_no_match_when_the_board_failed(self):
         source = (STATIC/"overview.js").read_text()
@@ -108,8 +117,9 @@ console.log(JSON.stringify(crewLine("maps",()=>"")));
         out = self.run_module(("lang.js","ui.js"), {}, """
 globalThis.document={documentElement:{lang:"en",classList:{remove(){}}}};
 const {tr,say}=await import("./lang.js");
-const {searchFor}=await import("./ui.js");
-const space="map",query="x",titles={map:"Map"},summary={spaces:[]},groups=[],esc=x=>x,ago=()=>"";
+const {searchFor}=await import("./ui.js"),other=()=>"",listItem="overview/list";
+const space="map",query="x",titles={map:"Map"},summary={spaces:[]},esc=x=>x,ago=()=>"";
+const midnight=()=>0,lanes=["now","yours","next","parked","done"].map(k=>[k,k]),groupOf=()=>"now",order=()=>0,latest=()=>0,opened=new Set();
 const lists={map:{stamp:"good",tasks:[]}};
 """ + code + """
 const good=drawList();
@@ -129,8 +139,9 @@ console.log(JSON.stringify({good,failure,old:drawList()}));
         out = self.run_module(("lang.js","ui.js"), {}, """
 globalThis.document={documentElement:{lang:"en",classList:{remove(){}}}};
 const {tr,say}=await import("./lang.js");
-const {searchFor}=await import("./ui.js");
-const space="host",query="DISK",summary={spaces:[]},groups=[],titles={},esc=x=>x;
+const {searchFor}=await import("./ui.js"),other=()=>"",listItem="overview/list";
+const space="host",query="DISK",summary={spaces:[]},titles={},esc=x=>x;
+const midnight=()=>0,lanes=["now","yours","next","parked","done"].map(k=>[k,k]),groupOf=()=>"now",order=()=>0,latest=()=>0,opened=new Set();
 const lists={host:{stamp:"ok",items:[{id:"2",title:"One",note:"disk full"},{id:"1",title:"Two",note:"busy"}]}};
 const item=i=>i.title,section=(key,name,rows)=>rows.map(r=>r[1]()),alsoCalled=()=>"",search={};
 """ + code + """
@@ -217,7 +228,7 @@ process.stdout.write(JSON.stringify({closedBtn,openBtn:openBtn.includes('data-to
                 "attention.js": "export const decisionCounts=()=>({});",
                 "faces.js": 'export const face=()=>"";',
                 "floating.js": 'export const sayThis=()=>"";',
-                "reports.js": 'export const reportLinks=()=>"";',
+                "places.js": 'export const reportLinks=()=>"";', "asked.js": 'export const ended=t=>["done","dropped"].includes(t.group),facts=()=>[],outcome=()=>"",forgotten=()=>"";',
                 "rules.js": 'export const controllerStatus=()=>({state:"idle"});',
             },
             """
@@ -256,11 +267,11 @@ events.addEventListener("helpers",()=>redraws++);
 globalThis.fetch=async()=>{throw new Error("offline");};
 const again=async()=>{events.dispatchEvent(new Event("visibilitychange"));await new Promise(done=>setImmediate(done));return [redraws,helpersBox("pixel",()=>"")!=="",nodes["#tasksCount"].textContent];};
 const lost=await again();
-Date.now=()=>(NOW+599)*1000;
+Date.now=()=>(NOW+9)*1000;
 const late=await again();
-Date.now=()=>(NOW+600)*1000;
+Date.now=()=>(NOW+10)*1000;
 const boundary=await again();
-Date.now=()=>(NOW+601)*1000;
+Date.now=()=>(NOW+11)*1000;
 const old=await again();
 process.stdout.write(JSON.stringify({agent,controller,lost,late,boundary,old,past:helpersPast})+"\\n",()=>process.exit(0));
 """,

@@ -123,15 +123,15 @@ class ListTests(Case):
     def test_the_entry_of_the_workspace_counts_and_not_only_the_name_of_the_folder(self):
         path = self.make("Folder_X")
         self.put(path, "deploy/key-notes.txt")
-        self.lists.write_text(json.dumps({"ws": {"folders": ["deploy"], "files": []}}))
+        self.lists.write_text(json.dumps({"ws": {"full": {}, "sealed": ["deploy"]}}))
         with mock.patch.dict(targets.MORE, Folder_X="ws"):
             self.assertEqual(set(self.seen("Folder_X")), {"keep.txt"})
-        self.lists.write_text(json.dumps({"folder-x": {"folders": ["deploy"], "files": []}}))
+        self.lists.write_text(json.dumps({"folder-x": {"full": {}, "sealed": ["deploy"]}}))
         self.assertEqual(set(self.seen("Folder_X")), {"keep.txt"})
 
     def test_a_list_that_cannot_be_read_shows_nothing(self):
         self.make()
-        for text in ('{"one": {"folders": "x", "files": []}}', '{"one": {"folders": [], "files": [], "typo": 1}}', "{", "7", "[]", "null", '{"one": []}', '{"one": null}', '{"one": {"folders": [], "files": [], "also": true}}'):
+        for text in ('{"one": {"folders": "x", "files": []}}', '{"one": {"full": {}, "hidden": [], "typo": 1}}', "{", "7", "[]", "null", '{"one": []}', '{"one": null}', '{"one": {"folders": [], "files": [], "also": true}}'):
             self.lists.write_text(text)
             self.assertEqual((self.seen(), self.last["state"]), ({}, "broken"), text)
             self.assertEqual(set(repos.read(self.home/"one", 1.0)), {"at", "error"}, text)
@@ -198,23 +198,29 @@ class ListTests(Case):
         key = files.mark("one", size=12)
         with mock.patch.object(files, "names", slow), mock.patch.object(files, "PATIENCE", .05):
             start = time.monotonic()
-            for _ in range(4):
-                self.assertEqual({k: files.view(self.store, self.cfg, key)[k] for k in ("state", "reading", "at")}, {"state": "reading", "reading": True, "at": None})
-            self.assertLess(time.monotonic()-start, 2)
-            go.set()
+            try:
+                for _ in range(12):
+                    view = files.view(self.store, self.cfg, key)
+                    self.assertEqual((view["state"], view["reading"], view["at"]), ("reading", True, None))
+                self.assertLess(time.monotonic()-start, 2)
+            finally:
+                go.set()
+            end = time.monotonic()+2
             while files.view(self.store, self.cfg, key)["reading"]:
+                self.assertLess(time.monotonic(), end, "file list never finished")
                 time.sleep(.01)
         self.assertEqual(len(begun), 1)
 
     def test_a_slow_list_is_read_less_often(self):
         row, asked = files.Kept(), []
         look = lambda: asked.append(1) or 1
-        row.get("k", look)
+        # Finish each read before moving the clock and changing the cache.
+        self.assertFalse(row.get("k", look, patience=2)[2])
         at = time.time()
         for took, later, reads in ((0, 9, 1), (0, 11, 2), (3, 29, 2), (3, 31, 3)):
             row.rows["k"], row.took["k"] = (at, 1), took
             with mock.patch.object(files.time, "time", return_value=at+later):
-                row.get("k", look)
+                self.assertFalse(row.get("k", look, patience=2)[2])
             self.assertEqual(len(asked), reads, (took, later))
 
     def test_names_that_are_closed_and_source_files_that_stay(self):
@@ -222,7 +228,7 @@ class ListTests(Case):
         bad = ("prod.env", "x.env.bak", "env.sh", "my_api_key.txt", "APIKEY.json", "keys.json", "google-service-account.json", "service_account.json", "a.p8", "a.asc", "a.gpg",
                "oauth_creds.json", "my-oauth2-creds.json", "storageState.json", "kubeconfig-prod", "terraform.tfstate.backup", "prod.tfvars", ".my.cnf", "rclone.conf", "wg0.conf",
                ".dockercfg", ".docker/config.json", ".config/gh/hosts.yml", ".vault-pass", ".mcp.json", ".bash_history", "app.db.old", "a.har", "a.eml", "a.mbox", "chat.json",
-               "conversations.json", "a.log", "dump.sql", "db-backup-3.sql", "all.sql.gz", "api-key.txt", "storage_state.json", "oauth.json", "session.json",
+               "conversations.json", "a.log", "users.sql", "export/USERS.SQL", "dump.sql", "db-backup-3.sql", "all.sql.gz", "api-key.txt", "storage_state.json", "oauth.json", "session.json",
                "x-firebase-adminsdk-1.json", ".s3cfg", ".boto", "my.cnf", "passwd", "recovery-codes.txt", ".claude/settings.local.json", "logs.log/a.txt", ".yarnrc", ".yarnrc.yml", ".claude.json", ".claude.json.backup", ".bundle/config", "netrc", "_netrc",
                ".terraformrc", ".terraform.d/credentials.tfrc.json", "a.tfvars.json", ".wrangler/config/default.toml", ".dev.vars", ".huggingface/token", "prod.kubeconfig",
                ".config/gcloud/application_default_credentials.json", ".cargo/credentials.toml", ".gem/credentials", ".composer/auth.json", ".m2/settings.xml", "kaggle.json",
@@ -253,7 +259,7 @@ class ListTests(Case):
         path = self.make()
         for name in ("deploy/a.txt", "private/b.txt", "x.log", "c.txt"):
             self.put(path, name)
-        self.lists.write_text(json.dumps({"one": {"folders": ["deploy"], "files": []}}))
+        self.lists.write_text(json.dumps({"one": {"full": {}, "sealed": ["deploy"]}}))
         row = repos.read(path, 1.0)
         self.assertEqual((row["files"], row["hidden"], row["new"]), (["c.txt", "keep.txt"], 3, 5))
 
@@ -413,6 +419,17 @@ class OpenTests(Case):
         self.assertNotEqual(old, new)
         self.refused(old)
 
+    def test_git_ignore_changes_apply_before_the_list_expires(self):
+        path = self.make()
+        self.put(path, "a[1].txt")
+        self.put(path, "a1.txt")
+        found = self.seen()
+        key = files.mark("one", size=12)
+        self.assertEqual(files.content(self.cfg, key, found["a[1].txt"])["text"], "x")
+        self.put(path, ".gitignore", "a[[]1].txt\n")
+        self.refused(found["a[1].txt"])
+        self.assertEqual(files.content(self.cfg, key, found["a1.txt"])["text"], "x")
+
     def test_an_old_list_opens_nothing_by_itself(self):
         path = self.make()
         self.put(path, "a.txt")
@@ -427,6 +444,12 @@ class OpenTests(Case):
         ask = [sys.executable, "-B", "-c", "from hub import files; print(files.mark('one', 'keep.txt'))"]
         made = {subprocess.run(ask, cwd=Path(files.__file__).parents[1], capture_output=True, text=True, check=True).stdout for _ in range(2)}
         self.assertEqual(len(made), 2)
+
+    def test_cover_checks_html_entities_without_rewriting_normal_text(self):
+        ordinary = "A &amp; B\n"
+        sample = "access&#95;token=sample123456789\n"
+        self.assertEqual(shut.cover(ordinary+sample+"End"), (ordinary+shut.MARK+"\nEnd", 1))
+        self.assertEqual(shut.cover(ordinary), (ordinary, 0))
 
     def test_what_looks_like_a_key_is_covered(self):
         path, tail = self.make(), "Ab1"*8
@@ -494,7 +517,7 @@ class OpenTests(Case):
         for name in ("a.txt", "b.txt", "sub/a.txt", "gone.txt"):
             self.refused(found[name])
         # A rule that came since counts at once.
-        self.lists.write_text(json.dumps({"one": {"folders": ["notes"], "files": []}}))
+        self.lists.write_text(json.dumps({"one": {"full": {}, "sealed": ["notes"]}}))
         self.refused(found["notes/a.txt"])
         self.lists.unlink()
         self.assertEqual(files.content(self.cfg, files.mark("one", size=12), found["notes/a.txt"])["text"], "x")

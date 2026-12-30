@@ -12,7 +12,7 @@ The Hub talks to AIs that change files and start programs. Whoever is signed in 
 
 1. In a terminal on the server: `bin/hub login`. It prints a link and a short code, good for ten minutes and once. An interactive terminal also shows a QR code for links up to 106 bytes. A new one ends the one before.
 2. Open the link and press the button. Opening alone does nothing, so the preview of a chat program does not use the link up.
-3. For more devices: Settings → Devices → Add a device on a device that is signed in shows the link and short code, plus a QR code if the link fits.
+3. For more devices: Settings → Access → Devices → Add a device on a device that is signed in shows the link and short code, plus a QR code if the link fits.
 
 The browser then keeps a random key of 256 bits in a cookie that no script can read. The database holds only its hash, the name of the device and when it was first
 and last used. The Hub takes no fingerprint of the computer: another browser, or one whose data was cleared, is a new device. A device stays until you remove it. The
@@ -20,7 +20,7 @@ browser itself forgets the key after 400 days without a visit.
 
 ## A computer is lost
 
-On another device: Settings → Devices → Remove. Confirm with **Click again** within four seconds. Check that the device disappears from the list. Without another device: `bin/hub login --list`, then `bin/hub login --remove ID` or `bin/hub login --remove all`. The device
+On another device: Settings → Access → Devices → Remove. Confirm with **Click again** within four seconds. Check that the device disappears from the list. Without another device: `bin/hub login --list`, then `bin/hub login --remove ID` or `bin/hub login --remove all`. The device
 is out with its next request, and its open connections are cut at once (from the terminal within about three seconds). Pictures that the browser had stored, and
 drafts, stay on the lost computer.
 

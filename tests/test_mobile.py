@@ -26,13 +26,35 @@ class MobileTests(unittest.TestCase):
             return json.loads(done.stdout)
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_keyboard_keeps_the_draft_below_the_file_tray_in_view(self):
+        out = self.run_node({"phone.js": (STATIC/"phone.js").read_text()}, """
+        const viewport=Object.assign(new EventTarget(),{height:360,scale:1});
+        const classes=new Set(),style=new Map(),form={scrollTop:0,scrollHeight:240};
+        const row={closest:s=>s===".composer"?form:null};
+        const field={matches:s=>s.includes("textarea"),closest:s=>s===".u-input"?row:null};
+        classes.contains=classes.has;
+        classes.toggle=(k,on)=>on?classes.add(k):classes.delete(k);
+        style.setProperty=style.set;style.removeProperty=style.delete;style.getPropertyValue=style.get;
+        Object.assign(globalThis,{window:{visualViewport:viewport},innerWidth:800,innerHeight:360,scrollY:0,
+          document:{activeElement:field,documentElement:{dataset:{},classList:classes,style}},
+          matchMedia:()=>({matches:true}),dispatchEvent:()=>{},requestAnimationFrame:fn=>fn(),setTimeout:()=>0});
+        const phone=await import("./phone.js");
+        const resize=height=>{
+          viewport.height=height;viewport.dispatchEvent(new Event("resize"));
+          return [phone.high(),classes.has("typing"),style.get("--full"),form.scrollTop];
+        };
+        console.log(JSON.stringify([resize(320),resize(160),resize(360)]));
+        """)
+        self.assertEqual(out, [[360, False, None, 0], [160, True, "160px", 240], [360, False, None, 240]])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_brief_copy_starts_clipboard_write_synchronously(self):
         files = {
             "brief.js": (STATIC/"brief.js").read_text(),
             "lang.js": 'export const roundPercent=(n,d=0)=>n.toFixed(d),english=true,tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b),say=x=>String(x||""),starter=s=>s,many=(n,a,b)=>n===1?a:b,large=n=>String(n);',
             "ui.js": 'let next;export const contextPercent=()=>null,hours=String,scrollStrip=()=>{};export const api=p=>p.endsWith("/export")?new Promise((ok,no)=>{next={ok,no};}):Promise.resolve({space:"host",brief:null,lines:{now:"",next:"",from:""},questions:{total:0,items:[]},running:"ok",behind:false,at:1,work:{total:0},reports:[],answers:[],quota:{},git:{folder:"x"},session:{model:"m",effort:"low"},versions:[]});export const settle=(ok,v)=>ok?next.ok(v):next.no(v);export const ago=()=>"1m",esc=s=>String(s),reading=(a,t)=>t,when=()=>"now";',
             "floating.js": 'export const sayThis=()=>"";',
-            "reports.js": 'export const reportLinks=()=>"";',
+            "places.js": 'export const reportLinks=()=>"";',
             "targets.js": 'export const targets=[],providers=[];',
             "shown.js": 'export const toRead=s=>String(s||"");',
         }
@@ -238,7 +260,7 @@ class MobileTests(unittest.TestCase):
         files = {
             "dictation.js": (STATIC/"dictation.js").read_text(),
             "lang.js": 'export const tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b),say=x=>String(x||""),phrases={picture:"Picture “"};',
-            "hearing.js": "export const better=()=>true;",
+            "hearing.js": (STATIC/"hearing.js").read_text(),
             "prompts.js": 'export const state=()=>"off",off=()=>false,chinese=()=>false,english=async s=>s,tongueOf=()=>null;',
             "shown.js": "export const chineseView=false;",
         }
@@ -384,7 +406,7 @@ class MobileTests(unittest.TestCase):
         files = {
             "dictation.js": (STATIC/"dictation.js").read_text(),
             "lang.js": 'export const tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b),say=x=>String(x||""),phrases={picture:"Picture “"};',
-            "hearing.js": "export const better=()=>true;",
+            "hearing.js": (STATIC/"hearing.js").read_text(),
             "prompts.js": 'export const state=()=>"off",off=()=>false,chinese=()=>false,english=async s=>s,tongueOf=()=>null;',
             "shown.js": "export const chineseView=false;",
         }
@@ -530,7 +552,7 @@ class MobileTests(unittest.TestCase):
         self.assertEqual(out["interrupted"], {"current": False, "listening": False, "stopped": True, "closed": True, "label": "Voice input", "pressed": "false", "lastControl": {"current": False, "listening": False}, "timers": 0})
         self.assertEqual(out["beforeTimeout"], {"current": True, "listening": False})
         self.assertEqual(out["justBefore"], {"current": True, "listening": False})
-        self.assertEqual(out["afterTimeout"], {"current": False, "listening": False, "stopped": True, "closed": True, "label": "Voice input", "pressed": "false", "hint": "The microphone did not start. Please try again.", "outcome": "microphone-TimeoutError", "lastControl": {"current": False, "listening": False}, "timers": 0})
+        self.assertEqual(out["afterTimeout"], {"current": False, "listening": False, "stopped": True, "closed": True, "label": "Voice input", "pressed": "false", "hint": "Microphone did not open. Nothing recorded. Try again.", "outcome": "microphone-TimeoutError", "lastControl": {"current": False, "listening": False}, "timers": 0})
         self.assertEqual(out["afterCancel"], {"stopped4": False, "current": False, "stopped": True, "closed": True, "timers": 0})
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
@@ -538,7 +560,7 @@ class MobileTests(unittest.TestCase):
         files = {
             "dictation.js": (STATIC/"dictation.js").read_text(),
             "lang.js": 'export const tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b),say=x=>String(x||""),phrases={picture:"Picture “"};',
-            "hearing.js": "export const better=()=>true;",
+            "hearing.js": (STATIC/"hearing.js").read_text(),
             "prompts.js": 'export const state=()=>"off",off=()=>false,chinese=()=>false,english=async s=>s,tongueOf=()=>null;',
             "shown.js": "export const chineseView=false;",
         }
@@ -691,7 +713,7 @@ class MobileTests(unittest.TestCase):
         self.assertEqual(out["awakeAfterSleep"], {"current": True, "calls": 2, "aborted": False})
         self.assertEqual(out["afterWake"], {"ok": True, "current": False, "text": "Last spoken sentence."})
         self.assertEqual(out["stillWaiting"], {"current": True, "aborted": False})
-        self.assertEqual(out["timedOut"], {"ok": False, "current": False, "aborted": True, "hint": "Recognition took too long. Please check the text so far."})
+        self.assertEqual(out["timedOut"], {"ok": False, "current": False, "aborted": True, "hint": "Recognition timed out. Text may be incomplete. Check the draft."})
         self.assertEqual(out["desktop"], {"ok": True, "current": False, "text": "Desktop last sentence."})
 
     def test_login_page_uses_dynamic_viewport_height(self):

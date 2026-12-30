@@ -150,8 +150,7 @@ def night(seed, store, root, counts, phone):
         asks.release(store)
         assert not store.conn.execute("SELECT message FROM asks").fetchone()[0]
         waiting = asks.add(store, cfg, "test", "beta", "Which day?")["id"]
-        with self_test.assertRaises(Problem):
-            asks.add(store, cfg, "test", "beta", "Which day?")
+        assert asks.add(store, cfg, "test", "beta", "Which day?") == {"id": waiting, "waiting": 1, "updated": [], "kind": ""}
         log = seat.Log(store, "beta")
         item = log.claim()
         sent.append(item["id"])
@@ -194,7 +193,7 @@ def night(seed, store, root, counts, phone):
                 image = store.conn.serialize()
                 store.conn.close()
                 store.restart(image)
-                with patch.object(seat, "own_store", lambda s: store.for_seat(s)), patch.object(desk.signal, "signal"):
+                with patch.object(seat, "own_store", lambda s: store.for_seat(s)), patch.object(desk.signal, "signal"), patch.object(desk, "CLAUDE", Path(__file__)):
                     desk.work("host", Worker)
             elif event == "release":
                 asks.release(store, now)
@@ -203,9 +202,9 @@ def night(seed, store, root, counts, phone):
             elif event == "send":
                 expected.append(enqueue(rng.choice(SPACES), "Follow up"))
             elif event == "publish":
-                reports.add(store, cfg, "test", "beta", "Review", "Checked")
+                reports.add(store, cfg, "test", "beta", "Review", "Checked", link="usage")
                 with self_test.assertRaises(Problem):
-                    reports.add(store, cfg, "test", "beta", "Review", "Checked")
+                    reports.add(store, cfg, "test", "beta", "Review", "Checked", link="usage")
             else:
                 worker = store.for_seat("alpha")
                 worker.note(state="on", began=now)

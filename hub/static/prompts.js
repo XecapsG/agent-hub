@@ -8,7 +8,16 @@ const offered=document.documentElement.dataset.prompts;
 // `touched`: when the switch was used last. Words that were taken back before that are no longer held back.
 let on=offered==="en",touched=0;
 function recall(){
-  try{on=(localStorage.getItem(KEY)||offered)==="en";touched=Number(localStorage.getItem(AT))||0;}catch{/* Private window: the setting of the server. */}
+  try{
+    // Apply a switch to original words once per browser. Never turn on translation over a local opt-out.
+    const given=KEY+"-given";
+    if(offered&&localStorage.getItem(given)!==offered){
+      if(offered==="as-said"&&localStorage.getItem(KEY)==="en")localStorage.setItem(KEY,offered);
+      localStorage.setItem(given,offered);
+    }
+    on=(localStorage.getItem(KEY)||offered)==="en";
+    touched=Number(localStorage.getItem(AT))||0;
+  }catch{/* Private window: the setting of the server. */}
 }
 recall();
 // Keep a choice until the next switch, even if the device clock moves back.
@@ -70,7 +79,7 @@ export function gate(about,target="host",consult=false){
 const PAUSES=[0,1000,2000,4000,6000],WAIT=70000;
 export async function english(text,{post,ticket,renew,about},signal,spoken=false){
   signal?.throwIfAborted();
-  const own=new AbortController(),fail=(msg,away)=>Object.assign(new Error(msg||tr`It could not be put into English, so the Chinese stays.`),{away});
+  const own=new AbortController(),fail=(msg,away)=>Object.assign(new Error(msg||tr`Translation failed. Chinese kept. Try translating again.`),{away});
   let late=false;
   const stop=()=>own.abort(signal.reason);
   signal?.addEventListener("abort",stop,{once:true});
@@ -88,7 +97,7 @@ export async function english(text,{post,ticket,renew,about},signal,spoken=false
       signal?.throwIfAborted();
       if(answer?.ok&&typeof data.text==="string")return data.text;
       if(late||n===PAUSES.length||answer&&![409,429,502].includes(answer.status))
-        throw fail(answer?.status===400&&say(data.error),late||!answer);
+        throw fail(answer?.status===400&&say(data?.error,tr`Translation failed. Chinese kept. Try translating again.`),late||!answer);
       await new Promise(resolve=>{
         const pause=setTimeout(()=>{own.signal.removeEventListener("abort",wake);resolve();},PAUSES[n]);
         const wake=()=>{clearTimeout(pause);resolve();};
@@ -137,10 +146,12 @@ export function tongue({text,swap,kept,changed=()=>{},hint=()=>{},...way}){
   const forth=value=>chineseView?set(value,data.pairs,1):data.pairs.reduce((all,[own,words])=>all.replace(own,()=>words),value);
   function offer(){
     const translated=back(text.value)!==text.value;
-    swap.hidden=!translated&&(plain||forth(text.value)===text.value||edited(text.value));
-    swap.textContent=translated?tr`Back to my own words`:tr`Use the English`;
+    const none=!translated&&(plain||forth(text.value)===text.value||edited(text.value)),label=translated?tr`Back to my own words`:tr`Use the English`;
+    // It runs for every letter, and even the same words written again cost a phone a tenth of a second in a long chat.
+    if(swap.hidden!==none)swap.hidden=none;
+    if(swap.textContent!==label)swap.textContent=label;
   }
-  const long=words=>{if(words.length>text.maxLength)throw new Error(tr`The English is longer than the ${text.maxLength} characters allowed here. Please make it shorter.`);};
+  const long=words=>{if(words.length>text.maxLength)throw new Error(tr`Translation exceeds ${text.maxLength} characters. Nothing inserted. Shorten the original.`);};
   function put(value){
     long(value);
     text.value=value;
@@ -211,7 +222,7 @@ export function tongue({text,swap,kept,changed=()=>{},hint=()=>{},...way}){
         if(err.away)throw err;  // Without a network nothing goes out, neither like this nor like that.
         data.failed=own;data.failedAt=afterSwitch();  // The next click sends it as it is.
         changed();
-        throw new Error(tr`${err.message} Sending again uses your own words.`);
+        throw new Error(tr`Translation failed. Original not sent. Check the draft. Sending again uses your own words.`);
       }finally{text.readOnly=locked;}
     },
     restore(json){

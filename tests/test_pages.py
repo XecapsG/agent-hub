@@ -561,7 +561,7 @@ const pending=fields()[0].onchange(),locked=fields().filter(x=>x.disabled).lengt
 gate.resolve(false);await pending;
 console.log(JSON.stringify([locked,fields().some(x=>x.disabled)]));
 ''')
-        self.assertEqual(out, [3, False])
+        self.assertEqual(out, [2, False])
 
     def test_mcp_refresh_replaces_cached_projects(self):
         out = self.run_js(("mcp.js", "lang.js", "ui.js"), {}, '''
@@ -676,10 +676,9 @@ env.setFetch(async (url,opts)=>{
   calls.push([action,JSON.parse(opts.body).last,JSON.parse(opts.body).again]);
   return action==="confirm"?gate.promise:env.json(action==="show"?{key:"example"}:{});
 });
-const {cloudRow}=await import("./cloud.js");
-const [box]=cloudRow();
-document.body.append(box);
-box.open=true;box.ontoggle();await env.flush();
+const {backupPart}=await import("./cloud.js");
+const [box]=backupPart();
+document.body.append(box);await env.flush();
 const panel=box.querySelector("div");
 const click=op=>panel.onclick({target:panel.querySelector('[data-cloud-action="'+op+'"]')});
 await click("show");await env.flush();
@@ -812,14 +811,95 @@ console.log(JSON.stringify(location.hash));
         out = self.run_js((), {}, '''
 const targets=[{id:"host"},{id:"map",links:[{url:"/a",label:"First",zh:"Other"},{url:"/b",label:"Next"}]},
   {id:"old",shelf:false}];
-const store={map:{pictures:{away:true}},old:{pictures:{away:false}}};
+const desks={map:{pictures:{away:true}},old:{pictures:{away:false}}};
 let english=true;
 ''' + helpers + '''
 const hidden=!!onDesk("map"), links=pagesOf("map");
-store.map.pictures.away=false;
+desks.map.pictures.away=false;
 console.log(JSON.stringify([hidden,!!onDesk("map"),!!onDesk("old"),pagesOf("host"),links]));
 ''')
         self.assertEqual(out, [False, True, False, [], [{"url": "/a", "name": "First"}, {"url": "/b", "name": "Next"}]])
+
+    def test_storage_forecast_uses_recent_disk_history(self):
+        for lang, free, span, estimate in (("en", "900.0 GiB free", "Disk readings span 7 days", "about 9 days"),):
+            out = self.run_js(("views.js", "lang.js", "ui.js"), {
+                "drafts.js": "export const formDraft=null;",
+                "shown.js": "export const toRead=String;", "targets.js": "export const targets=[];",
+            }, """
+import {setup} from "./dom.js";
+const env=setup({lang:LANG}),at=env.now()/1000,day=86400,gib=1024**3;
+const {storage}=await import("./views.js"),{tick}=await import("./ui.js");
+const daily=100*gib,rate_at=at-day,w={span:7*day,at:rate_at,daily,spread:20*gib};
+const disk={path:"/",free:900*gib,total:2048*gib,used:1148*gib,pct:57,at,daily,rate_at,days:9,full_at:at+9*day,warning:true,disk_window:w};
+const draw=d=>storage({storage:{devices:[],disks:[{...disk,...d}]},projects:[]});
+const other=[{disk_window:{span:day,at:rate_at}}, {disk_window:{...w,spread:daily}},
+  {disk_window:{...w,spread:0,daily:14500000},days:66600,warning:false},
+  {disk_window:{...w,daily:0},days:null},{disk_window:null},{at:at-120},{at:at+31},{rate_at:at-2*day},
+  {disk_window:{...w,at:at-2*day}},{free:0,days:0}].map(draw);
+document.body.innerHTML=draw({});
+const card=document.querySelector(".card"),hold=card.querySelectorAll("[data-until]");
+for(const el of hold)el.toggleAttribute=(key,on)=>on?el.setAttribute(key,""):el.removeAttribute(key);
+env.advance(120000);
+tick();
+const expired=hold.length===2&&hold.every(el=>el.hasAttribute("data-old"));
+console.log(JSON.stringify([card.textContent,expired,other]));
+""".replace("LANG", json.dumps(lang)))
+            text, expired, others = out
+            self.assertTrue(expired)
+            for part in (free, "2.0 TiB", span, estimate, "2023-11-23"):
+                self.assertIn(part, text)
+            for card in others:
+                self.assertNotIn("Could fill", card)
+                self.assertNotIn("66600", card)
+            if lang == "en":
+                self.assertIn("Check space", text)
+                self.assertIn("Daily project growth", others[0])
+                self.assertIn("24 h", others[0])
+                self.assertIn("varies", others[1])
+                self.assertIn("Too far", others[2])
+                self.assertIn("No sustained growth", others[3])
+
+    def test_storage_ranks_and_advice_use_one_disk_and_period(self):
+        out = self.run_js(("views.js", "lang.js", "ui.js"), {
+            "drafts.js": "export const formDraft=null;",
+            "shown.js": "export const toRead=String;", "targets.js": "export const targets=[];",
+        }, """
+import {setup} from "./dom.js";
+const env=setup({lang:"en"}),at=env.now()/1000,day=86400,gib=1024**3;
+const {storage}=await import("./views.js");
+const w={span:7*day,week:true,at,daily:10*gib,spread:gib};
+const disk={path:"/",free:90*gib,total:1000*gib,used:910*gib,pct:91,at,daily:w.daily,
+ rate_at:at,days:9,full_at:at+9*day,warning:true,disk_window:w};
+const part=(name,changes)=>({name,changes,bytes:500*gib,at,day:gib,week:7*gib});
+const row=(name,day,week)=>({name,day,week,bytes:80*gib});
+disk.parts=[part("lab",Array.from({length:6},(_,i)=>row("out"+i,i*gib,(6-i)*gib))),
+ part("a&b",[row("<run>",6*gib,56*gib),row("gone",-gib,null)])];
+const target={...disk,path:"/extra",free:900*gib,used:100*gib,pct:10,days:90,full_at:at+90*day,
+ warning:false,parts:[part("a&b",[row("archive",9*gib,10*gib)])]};
+function draw(other){
+  document.body.innerHTML=storage({storage:{devices:[],disks:[disk,other]},projects:[]});
+  const [one,two]=document.querySelectorAll(".card");
+  return [one,two].map(card=>[...card.querySelectorAll("ol")].map(list=>
+    [...list.querySelectorAll("li")].map(el=>el.textContent)).concat([card.textContent]));
+}
+const live=draw(target),low=draw({...target,free:10*gib}),old=draw({...target,at:at-121});
+disk.warning=false;disk.full_at=null;disk.days=null;disk.disk_window=null;
+const unknown=draw(target);
+console.log(JSON.stringify([live,low,old,unknown]));
+""")
+        live, low, old, unknown = out
+        daily, weekly, text = live[0]
+        self.assertEqual([row.split(" · ")[0] for row in daily], ["a&b/<run>", "lab/out5", "lab/out4", "lab/out3", "lab/out2"])
+        self.assertEqual([row.split(" · ")[0] for row in weekly], ["a&b/<run>", "lab/out0", "lab/out1", "lab/out2", "lab/out3"])
+        self.assertIn("+6.0 GiB", daily[0])
+        self.assertIn("+56.0 GiB", weekly[0])
+        self.assertIn("archive", live[1][0][0])
+        self.assertNotIn("archive", text)
+        for words in ("2023-11-23", "7 days", "/extra", "8.0 GiB less per day"):
+            self.assertIn(words, text)
+        for result in (low, old):
+            self.assertNotIn("/extra", result[0][-1])
+        self.assertNotIn("Check space", unknown[0][-1])
 
     def test_storage_hides_opted_out_projects(self):
         out = self.run_js(("views.js", "lang.js", "ui.js"), {
@@ -1179,7 +1259,11 @@ env.runTimers(t => t.ms === 50);
 await env.flush();
 
 const card = root.querySelector(".rule-entry");
-const [toggle, historyBtn, editBtn] = card.querySelectorAll("button");
+card.open = true;
+card.ontoggle();
+env.runTimers(t => t.ms === 50);
+await env.flush();
+const [toggle, editBtn, historyBtn] = card.querySelectorAll("button");
 const toggleHasOnclick = typeof toggle.onclick === "function";
 const beforeToggleLabel = toggle.textContent;
 toggle.dispatchEvent(new Event("click", {bubbles: true}));
@@ -1188,7 +1272,7 @@ const afterToggle = {
   historyFetches: fetched.filter(u => u === "/api/rules/7").length,
   historyHidden: card.querySelector(".rule-history").hidden,
   labelChangedToOther: toggle.textContent !== beforeToggleLabel,
-  titleBackToEnglish: card.querySelector("h3").textContent === "Review changes before publish",
+  titleBackToEnglish: card.querySelector("summary b").textContent === "Review changes before publish",
 };
 
 await historyBtn.onclick();
@@ -1226,7 +1310,7 @@ env.setFetch(async (url, opts) => {
   calls.push({url, body});
   if (mode === "offline") throw new TypeError("offline");
   if (body?.op === "name") {
-    if (mode === "bad") return env.json({error: "A name has 1 to 40 characters."}, 400);
+    if (mode === "bad") return env.json({error: "Name not saved. Enter 1 to 40 characters."}, 400);
     currentName = body.name;
   }
   return env.json({devices: [{id: 1, name: currentName, made: 1700000000, used: 1700000000, here: true}], waiting: false});
@@ -1287,7 +1371,7 @@ console.log(JSON.stringify({afterBad, afterRetry, afterEscape, afterEmpty}));
             {"targets.js": "export const targets=[];export const providers=[];"},
             script,
         )
-        self.assertEqual(out["afterBad"], {"status": "A name has 1 to 40 characters.", "inputStays": True})
+        self.assertEqual(out["afterBad"], {"status": "Name not saved. Enter 1 to 40 characters.", "inputStays": True})
         self.assertEqual(out["afterRetry"], {"name": "Desk", "hasInput": False})
         self.assertEqual(out["afterEscape"], {"hadOfflineError": True, "prevented": True, "stopped": True, "name": "Desk", "hasInput": False, "status": "", "extraCalls": 0})
         self.assertEqual(out["afterEmpty"], {"hadEmptyError": True, "name": "Desk", "hasInput": False, "status": "", "extraCalls": 0})
@@ -1425,7 +1509,7 @@ console.log(JSON.stringify({initialTimers, whileHidden, afterVisible, afterReAdd
         self.assertEqual(out["afterVisible"], {"gets": 1, "timers": 1})
         self.assertEqual(out["afterReAdd"], {"codeVisible": True, "code": "DDDD-EEEE-FFFF", "status": "", "timers": 1})
         self.assertEqual(out["afterDoubleAdd"], {"code": "NEW2-CODE-2222", "timers": 1})
-        self.assertEqual(out["afterFailedReAdd"], {"codeVisible": True, "code": "NEW2-CODE-2222", "status": "Busy", "timers": 1})
+        self.assertEqual(out["afterFailedReAdd"], {"codeVisible": True, "code": "NEW2-CODE-2222", "status": "Action incomplete. Result unknown. Check the latest record.", "timers": 1})
         self.assertEqual(out["afterCloseDuringAdd"], {"extraAdds": 0, "timers": 0})
         self.assertEqual(out["afterClose"], {"connectedWhileClosed": True, "gets": 0, "timers": 0})
         self.assertEqual(out["afterInflightClose"], {"timers": 0})
@@ -1508,7 +1592,7 @@ await env.flush();
 const afterStale404IndexResolve = listText();
 
 // 5. Failing active project still displays its error.
-nextA = () => Promise.resolve(env.json({error: "Active error"}, 500));
+nextA = () => Promise.resolve(env.json({error: "Project unavailable. Nothing loaded. Reload the page."}, 500));
 clickProject("kA");
 await env.flush();
 const activeError = listText();
@@ -1525,7 +1609,7 @@ console.log(JSON.stringify({beforeStale500, afterStale500, afterStale404, afterS
         self.assertEqual(out["afterStale404"], {"text": "beta.txt", "extraIndexCalls": 0})
         self.assertEqual(out["afterStale404IndexReject"], "beta.txt")
         self.assertEqual(out["afterStale404IndexResolve"], "beta.txt")
-        self.assertEqual(out["activeError"], "Active error")
+        self.assertEqual(out["activeError"], "Project unavailable. Nothing loaded. Reload the page.")
 
     def test_health_last_active_ages_tick_while_offline(self):
         script = r'''
@@ -1575,15 +1659,15 @@ console.log(JSON.stringify({before, after}));
 '''
         out = self.run_js(
             ("health.js", "ui.js", "lang.js", "shown.js"),
-            {"overview.js": "export const who=name=>name;",
+            {"overview.js": "export const who=name=>name,relieve=()=>'';",
              "targets.js": "export const targets=[];export const providers=[];",
              "faces.js": 'export const face = () => \'<span class="portrait"></span>\';',
              "floating.js": 'export const sayThis = () => "";'},
             script,
         )
         self.assertEqual(out["before"], {"hasTickingTime": True, "at": "1699999995", "brief": True, "text": "5 s ago", "missingIsUnknown": True})
-        self.assertIn("Cannot read the Codex session list", out["after"].pop("initial"))
-        self.assertIn("Cannot be read right now", out["after"].pop("warning"))
+        self.assertIn("Session list unavailable. Status unknown.", out["after"].pop("initial"))
+        self.assertIn("Data unavailable. Content not updated.", out["after"].pop("warning"))
         self.assertEqual(out["after"], {"polls": 2, "text": "1 min ago"})
 
     def plan(self, script, *, create=False, tags=()):
@@ -1813,11 +1897,11 @@ console.log(JSON.stringify([pane.querySelector("code").textContent,...[...pane.q
     def test_files_active_preview_failure_shows_reason(self):
         out = self.files('''
 await open("a");
-slow.resolve(env.json({error:"File moved"},404));
+slow.resolve(env.json({error:"File moved or changed. Nothing opened. Reload the file list."},404));
 await env.flush();
 console.log(JSON.stringify(pane.querySelector(".empty")?.textContent ?? null));
 ''')
-        self.assertEqual(out, "File moved")
+        self.assertEqual(out, "File moved or changed. Nothing opened. Reload the file list.")
 
     def test_files_search_requires_every_word(self):
         out = self.files('''

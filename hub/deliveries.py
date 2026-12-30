@@ -78,14 +78,14 @@ def decision(task):
         try:
             raw = json.loads(raw)
         except (ValueError, RecursionError):
-            return "See the original task for what to decide"
+            return "Decision details missing. Nothing submitted. Check the original task."
     if raw in (None, "", False, [], {}):
         return ""
     if isinstance(raw,list):
         raw = raw[0]
     if isinstance(raw,dict):
         raw = raw.get("question",raw.get("title"))
-    return plain(raw, 75) or "See the original task for what to decide"
+    return plain(raw, 75) or "Decision details missing. Nothing submitted. Check the original task."
 
 
 def briefing(card, task, rows):

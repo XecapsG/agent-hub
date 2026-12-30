@@ -1,7 +1,7 @@
 // A microphone click records in this page only. Short pieces go to the recognizer on the
 // owner's own server and come back as a draft. Only an explicit send action delivers it.
 import {phrases,say,tr} from "./lang.js";
-import {better} from "./hearing.js";
+import {better,reread} from "./hearing.js";
 import * as prompts from "./prompts.js";
 import {chineseView} from "./shown.js";
 const MIC=document.documentElement.dataset.hub+"-mic",BLOCK=2048, PAUSE=.8, SHORTEST=.6, LONGEST=20, FRESH=.7, QUIET=.0015;
@@ -46,9 +46,12 @@ async function pcm(blocks,rate){
 }
 // Nothing is played back here. Echo cancellation would put Windows into its call mode for every program.
 const voice={echoCancellation:false,noiseSuppression:true,autoGainControl:true};
+const desktop=/\bWindows\b.*\bElectron\//.test(navigator.userAgent);
 const tablet=/Android\/\d+\.\d+\.\d+$/.test(navigator.userAgent);
-const blocked={NotAllowedError:tablet?tr`Allow microphone access in Android app settings.`:tr`The browser has no permission to use the microphone. Click the icon to the left of the address, allow it, then try again.`,
-  NotFoundError:tr`No microphone found on this device. Plug one in or turn it on in the system settings.`,NotReadableError:tr`The microphone cannot be opened. Another program may be using it.`};
+const blocked={NotAllowedError:tablet?tr`App lacks microphone access. Nothing recorded. Allow microphone access in the phone’s app settings.`:
+  desktop?tr`In Windows Settings, allow desktop apps to use the microphone, then try again.`:
+  tr`Browser lacks microphone access. Nothing recorded. Allow the microphone in the address bar.`,
+  NotFoundError:tr`No microphone found. Nothing recorded. Connect a microphone.`,NotReadableError:tr`Microphone unavailable. Nothing recorded. Check whether another app is using it.`};
 
 export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned=()=>{},wanted=()=>false}){
   let active=null;
@@ -88,21 +91,21 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
     if(reason===5)return tr`The box is full, and the rest was not written. Please speak in shorter parts.`;
     if(s.review.has("partial"))return tr`Only part of the draft was confirmed. Review it before sending.`;
     if(reason===3)return tr`Microphone input was interrupted. Some words may be missing. Review the draft before sending.`;
-    if(reason===4)return tr`Speech recognition repeated a word many times. Review the draft before sending.`;
-    if(reason===1 && s.words)return tr`No words were recognized in one part. Review the draft before sending.`;
-    if(s.translation==="failed")return prompts.chinese(s.spoken())?tr`It could not be put into English, so the Chinese stays. Sending tries it once more.`:tr`Could not polish the English. Your words are unchanged.`;
+    if(reason===4)return tr`Speech recognition repeated a word. Draft may be wrong. Check the draft.`;
+    if(reason===1 && s.words)return tr`Speech missed in one segment. Draft may be incomplete. Check the draft.`;
+    if(s.translation==="failed")return prompts.chinese(s.spoken())?tr`Translation failed. Chinese kept. Check the original. Translation will retry on send.`:tr`English cleanup failed. Original kept. Check the draft.`;
     if(outcome==="text"){
       if(s.translation)return s.translation==="translated"?tr`Now in English. Check it, then send.`:tr`Your English is polished. Check it, then send.`;
       if(prompts.off(s.spoken(),about))return tr`ZH→EN is off, so your own words go out. Click “My words” to turn ZH→EN on.`;
       return tr`${s.idle?tr`You were quiet for a while, so recording stopped. Click the microphone to go on. `:""}Turned into text. The microphone is off.`;
     }
-    if(s.heard)return tr`There was sound, but no words were recognized. The microphone in use is “${s.device}”. Please move closer and try again.`;
-    return tr`The microphone “${s.device}” sends only silence. ${phone?tr`Please check the microphone permission of your phone.`:
-      tr`Check that the headset is on and not muted, then try again.`}`;
+    if(s.heard)return tr`Sound detected but no words recognized. No text added. Speak again closer to the microphone.`;
+    return tr`Microphone silent. No text added. ${phone?tr`Please check the microphone permission of your phone.`:
+      tr`Check whether the headset microphone is muted.`}`;
   }
   // Numbers and the device name only, so a silent microphone can be told from a lost recording.
   function report(s,{outcome,reason},muted){
-    post("voice",{ticket:ticket(),report:{outcome,reason,seconds:Math.round(s.began==null?0:(Date.now()-s.began)/1000),
+    post("voice",{ticket:ticket(),report:{outcome,reason,seconds:Math.round(s.began==null?0:(performance.now()-s.began)/1000),
       peak:Number(s.top.toFixed(4)),frames:s.frames,pieces:s.pieces,inputs:s.inputs,muted,switched:!!s.switched,
       known:!!s.known,english:s.translation==="failed"?"failed":s.translation?"done":prompts.state(),held:s.opened.filter(stream=>stream.getTracks().some(t=>t.readyState==="live")).length,
       device:s.device.slice(0,80)}}).catch(()=>{});
@@ -168,7 +171,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
   // Nothing recognized yet: listen on the other microphones too and move to one that clearly hears the voice.
   async function search(s){
     if(phone || active!==s || s.stopping || s.words)return;
-    if(!s.heard)hint(tr`No sound yet. Checking other microphones, please keep talking.`);
+    if(!s.heard)hint(tr`No sound yet. No text added. Keep speaking while other microphones are checked.`);
     const known=new Set([s.stream.getAudioTracks()[0]?.getSettings().groupId]);
     const found=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==="audioinput");
     s.inputs=found.length;
@@ -192,7 +195,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
         s.spares.push(spare);
       }catch{/* This input is busy or gone. Try the next one. */}
     }
-    if(!s.spares.length && !s.heard && active===s && !s.stopping)hint(tr`No sound yet. The only usable microphone is “${s.device}”. Please check whether it is muted.`);
+    if(!s.spares.length && !s.heard && active===s && !s.stopping)hint(tr`No sound from the microphone. No text added. Check whether it is muted.`);
   }
   function drop(s,keep){
     for(const spare of s.spares)if(spare!==keep){
@@ -226,7 +229,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
     s.pieces++;
     const audio=await pcm(blocks,s.context.sampleRate);
     for(;;){
-      let problem=tr`Transcription stopped early. Check the draft for missing words.`;
+      let problem=tr`Transcription incomplete. Words may be missing. Check the draft.`;
       if(ticket())try{
         const res=await post("voice",{ticket:ticket(),audio},AbortSignal.any?.([s.cancel.signal,AbortSignal.timeout(STALLED)])||s.cancel.signal);
         const data=await res.json().catch(()=>({}));
@@ -236,17 +239,20 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
           if(s.lost){s.lost=0;hint(s.stopping?tr`Finishing the last sentence…`:tr`Connected again. Please go on.`);}
           return data.text;
         }
-        problem=say(data.error)||tr`Speech recognition is not available right now.`;
+        problem=say(data?.error,tr`Speech recognition unavailable. No text added. Try again later.`);
         if(res.status<409)throw new Error(problem);
         // The ticket belonged to the server before its restart.
         if(res.status===409)await renew();
-      }catch(err){if(!(err instanceof TypeError)&&err.name!=="TimeoutError")throw err;}
+      }catch(err){
+        // A mobile fetch may abort on lock even though the owner has not cancelled.
+        if(s.cancel.signal.aborted||!(err instanceof TypeError)&&err.name!=="TimeoutError"&&err.name!=="AbortError")throw err;
+      }
       else await renew();
       // A phone may cut off a page in the background. The words wait until the owner is back.
       if(document.hidden)s.lost=0;
-      else s.lost||=Date.now();
-      if(s.lost && Date.now()-s.lost>PATIENCE*1000)throw new Error(problem);
-      hint(s.stopping?tr`Trying again to transcribe the recording. Please wait…`:tr`Trying again to transcribe. You can keep talking…`);
+      else s.lost||=performance.now();
+      if(s.lost && performance.now()-s.lost>PATIENCE*1000)throw new Error(problem);
+      hint(s.stopping?tr`Recognition interrupted. Text unconfirmed. Trying again. Please wait.`:tr`Recognition interrupted. Text unconfirmed. Trying again. Keep talking.`);
       await new Promise(resolve=>setTimeout(resolve,700));
       if(active!==s)throw new DOMException("stopped","AbortError");
     }
@@ -273,7 +279,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
         if(piece && s.words)s.settle();
       }
     }catch(err){
-      if(err.name!=="AbortError")finish(s,err.message,"recognizer");
+      if(active===s)finish(s,err.name==="AbortError"?tr`Transcription stopped early. Check the draft for missing words.`:err.message,"recognizer");
     }
     if(s.stopping==="ended" && !s.queue.length && active===s){
       if(!s.review.size && !s.full){
@@ -291,16 +297,19 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
     const stretches=[];
     for(const {blocks,words} of s.heardAll){
       if(!stretches.length || seconds(s,stretches.at(-1).audio.length+blocks.length)>STRETCH)
-        stretches.push({audio:[],draft:""});
+        stretches.push({audio:[],draft:[]});
       const stretch=stretches.at(-1);
       stretch.audio.push(...blocks);
-      stretch.draft=between(stretch.draft,words);
+      stretch.draft.push(words);
     }
     let words="";
     for(const {audio,draft} of stretches){
       const part=await recognize(s,audio);
-      if(!part.trim() || looping(part) || !better(draft,part))return;
-      words=between(words,part);
+      if(!part.trim() || looping(part))return;
+      // A pause can be the only boundary between two instructions.
+      const kept=reread(draft.join("\n"),part);
+      if(!kept)return;
+      words=kept.split("\n").reduce(between,words);
     }
     await s.calm();
     if(active===s && !s.touched)s.replace(words);
@@ -334,7 +343,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
         release(s);
         if(s.voiced)cut(s);
         s.stopping="ended";
-        const limit=()=>{s.slept=document.hidden;s.limit=setTimeout(()=>s.lost||s.slept||document.hidden?limit():finish(s,tr`Recognition took too long. Please check the text so far.`),20000);};
+        const limit=()=>{s.slept=document.hidden;s.limit=setTimeout(()=>s.lost||s.slept||document.hidden?limit():finish(s,tr`Recognition timed out. Text may be incomplete. Check the draft.`),20000);};
         limit();
         pump(s);
       };
@@ -347,7 +356,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
   async function start(){
     if(active)return;
     if(!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode){
-      hint(tr`This browser cannot record. Please use a recent Chrome, Edge or Safari.`);
+      hint(tr`Recording unsupported. Nothing recorded. Use a browser that supports recording.`);
       return;
     }
     // Create and wake the context inside the click, before any wait, or the browser keeps it suspended.
@@ -408,8 +417,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
     s.replace=(words,translated=false)=>{
       const old=s.spoken(),next=between(text.value.slice(0,first),words).slice(first);
       if(text.value.length-old.length+next.length>text.maxLength)return false;
-      // Only a second reading needs to retain both languages.
-      if(!translated && (next===old || !better(old,next)))return false;
+      if(!translated && next===old)return false;
       write(first,next);
       return true;
     };
@@ -467,8 +475,8 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
       s.queue.push({line:e.detail});
       pump(s);
     });
-    // Backgrounding or a phone call stops audio delivery on mobile, so every caller finishes cleanly here.
-    // A tablet may have a mouse. The app also warns us before its page goes to sleep. On a computer one may look at another page while speaking.
+    // Hiding the Windows app puts it away in the tray. Stop even in forms without a chat listener.
+    // A tablet can have a mouse too. In a desktop browser one may switch tabs while speaking.
     const away=()=>{
       if(active!==s)return;
       if(s.stopping)release(s);  // Even during the 250 ms wait for the last syllable.
@@ -477,7 +485,8 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
     document.addEventListener("visibilitychange",()=>{
       if(!document.hidden)return;
       s.slept=true;
-      if(tablet||matchMedia("(pointer:coarse)").matches)away();
+      s.lost=0;
+      if(desktop||tablet||matchMedia("(pointer:coarse)").matches)away();
     },{signal:watch.signal});
     if(tablet)document.addEventListener("hubpause",away,{signal:watch.signal});
     addEventListener("pagehide",()=>stop(true),{signal:watch.signal});
@@ -553,7 +562,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
       if(s.context.state==="interrupted"){stop();return;}
       if(s.context.state!=="running")throw new DOMException("resume failed","InvalidStateError");
       s.node=listen(s,s.stream,data=>hear(s,data));
-      s.began=Date.now();
+      s.began=performance.now();
       label(tr`Stop recording`);
       hint(tr`You can speak now.`);
       controls();
@@ -565,7 +574,7 @@ export function dictation({text,mic,hint,controls,post,ticket,renew,about,turned
       },800);
       navigator.mediaDevices.enumerateDevices().then(all=>{s.inputs=all.filter(d=>d.kind==="audioinput").length;},()=>{});
     }catch(err){
-      finish(s,blocked[err.name]||tr`The microphone did not start. Please try again.`,"microphone-"+err.name);
+      finish(s,blocked[err.name]||tr`Microphone did not open. Nothing recorded. Try again.`,"microphone-"+err.name);
     }
   }
   return {current,listening,start,stop};

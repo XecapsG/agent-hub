@@ -368,11 +368,11 @@ class Glass(unittest.TestCase):
         phone = (STATIC/"phone.css").read_text()
         start = phone.index("@media(pointer:coarse) {")
         coarse = phone[start:phone.index("\n}", start)+2]
-        tall = re.search(r"(?m)^([^\n]+)\{min-height:40px!important\}", coarse)
+        tall = re.search(r"(?m)^([^\n]+)\{min-width:44px!important;min-height:44px!important\}", coarse)
         self.assertIsNotNone(tall)
         for selector in (".section-head>a", "#recording a"):
             self.assertIn(selector, tall[1])
-        self.assertRegex(coarse, r":is\(\.section-head>a,#recording a\) \{display:inline-flex;align-items:center\}")
+        self.assertRegex(coarse, r":is\(\.section-head>a,#recording a,dialog a\.soft\) \{display:inline-flex;align-items:center\}")
 
     def test_nothing_in_the_top_bar_changes_its_size_slowly(self):
         """fitBar in ultra.js measures the bar. A size that is still on its way lets it jump between two forms for ever."""
@@ -418,7 +418,11 @@ class Glass(unittest.TestCase):
         # Every surface has the same strength, so all of them follow together.
         for name in ("ultra.css", "floating.css", "pieces.css", "reports.css", "overview.css", "switcher.css"):
             self.assertNotRegex((STATIC/name).read_text(), r"--(glass|pane|sheer)\b", name)
-        for name, place in (("ultra.css", r"#view \.composer\[data-project\]"), ("ultra.css", "#compose"), ("ultra.css", "#miniPanel,#miniPanel.pinned"),
+        # The chat box shares the lit controls' background. Check the winning declarations.
+        composer = _computed(_css_rules("ultra.css"), [{"id": "view"}, {"tag": "form", "cls": {"composer"}, "attrs": {"[data-project]"}}])
+        self.assertIn("var(--thick)", composer["--body"])
+        self.assertIn("var(--body)*100%", composer["background"])
+        for name, place in (("ultra.css", "#compose"), ("ultra.css", "#miniPanel,#miniPanel.pinned"),
                             ("floating.css", "#floating"), ("switcher.css", "#spaces"), ("ultra.css", r"#helper \.ring-all")):
             self.assertRegex((STATIC/name).read_text(), r"(?m)^"+place+r" \{[^}]*background:var\(--box[,)]", place)
         # What was saved while a setting of the system overruled the slider is not read again.
@@ -468,7 +472,7 @@ class Glass(unittest.TestCase):
             self.assertNotIn(outside, tail)
         for state in (".soft:hover", ".soft:active"):
             self.assertTrue(any(not media and state in sel and ".stream" in sel and "#dock" in sel for media, sel, _ in parsed), state)
-        self.assertRegex((STATIC/"overview.js").read_text(), r'class="soft" data-go="tasks/sessions"')
+        self.assertRegex((STATIC/"overview.js").read_text(), r'class="soft ov-sessions" data-go="tasks/sessions"')
         code = (STATIC/"ultra.js").read_text()
         self.assertIn('class="soft" id="handoff"', code)
         self.assertIn('class="soft" id="promote"', code)
@@ -604,19 +608,8 @@ class Glass(unittest.TestCase):
             self.assertNotEqual(_computed(rules, chain).get("text-shadow"), "inherit", btn)
             self.assertEqual(_inherited(rules, chain, "text-shadow"), "none", btn)
 
-    def test_two_column_task_cards_wrap_decision_buttons(self):
+    def test_a_question_and_its_button_share_a_line_where_there_is_room(self):
         rules = _css_rules("overview.css")
-        col = [{"tag": "div", "cls": {"workspace", "ov-page"}}, {"tag": "section", "cls": {"ov-card"}},
-               {"tag": "div", "cls": {"ov-cols"}}, {"tag": "div"}, {"tag": "div", "cls": {"ov-few"}}]
-        for line_node in ({"tag": "div", "cls": {"ov-line"}, "has": {".ov-decide"}},
-                          {"tag": "div", "cls": {"ov-line"}}):
-            line = [*col, line_node]
-            task = [*line, {"tag": "button", "cls": {"ov-task"}}]
-            for width, height in ((1280, 800), (800, 1280), (360, 640)):
-                row = _computed(rules, line, width, height)
-                self.assertEqual((row.get("flex-wrap"), row.get("justify-content")), ("wrap", "flex-end"), (line_node, width, height))
-                self.assertEqual(_computed(rules, task, width, height).get("flex-basis"), "100%", (line_node, width, height))
-        # List-view rows still stay on one line on wide screens and wrap on phones.
         list_line = [{"tag": "div", "cls": {"workspace", "ov-page"}}, {"tag": "section", "cls": {"ov-group"}},
                      {"tag": "div", "cls": {"ov-rows"}}, {"tag": "div", "cls": {"ov-line"}, "has": {".ov-decide"}}]
         self.assertIsNone(_computed(rules, list_line, 1280, 800).get("flex-wrap"))

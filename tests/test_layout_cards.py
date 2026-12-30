@@ -166,9 +166,8 @@ class LayoutStyleTests(unittest.TestCase):
     def test_tasks_card_layout_styles(self):
         overview = parse_css((STATIC/"overview.css").read_text())
         self.assertEqual(decls_for(overview, ".ov-page .ov-card").get("container-type"), "inline-size")
-        self.assertEqual(decls_for(overview, ".ov-cols", ("@container(max-width:740px)",)).get("grid-template-columns"), "minmax(0,1fr)")
-        self.assertEqual(decls_for(overview, ".ov-cols .ov-line"), {"flex-wrap": "wrap", "justify-content": "flex-end"})
-        self.assertEqual(decls_for(overview, ".ov-cols .ov-line .ov-task").get("flex-basis"), "100%")
+        # Five numbers in one row, on a phone as well.
+        self.assertEqual(decls_for(overview, ".ov-lanes", ("@media(max-width:730px)",)).get("grid-template-columns"), "repeat(5,minmax(0,1fr))")
         self.assertEqual(decls_for(overview, ".ov-line:has(.ov-decide)", ("@media(max-width:730px)",)).get("flex-wrap"), "wrap")
 
 
@@ -177,16 +176,19 @@ class LayoutBehaviorTests(unittest.TestCase):
     def test_scroll_strip_fades_overflow_and_scrolls_active_pill(self):
         out = run_node({"lang.js": None, "ui.js": None}, """
         globalThis.document={documentElement:{lang:"en",classList:{remove(){}}}};
-        let observed=null,roCb=null,rafCb=null,scrolled=null,onScroll=null;
+        let observed=null,roCb=null,rafCb=null,onScroll=null;
         globalThis.ResizeObserver=class{constructor(cb){roCb=cb;}observe(el){observed=el;}};
         globalThis.requestAnimationFrame=cb=>{rafCb=cb;};
         const {scrollStrip}=await import("./ui.js");
-        const active={scrollIntoView(opts){scrolled=opts;}};
-        const bar={dataset:{},scrollLeft:0,clientWidth:300,scrollWidth:420,
+        // Only the strip itself may move, never the page around it.
+        const active={getBoundingClientRect:()=>({left:330,right:410})};
+        const bar={dataset:{},scrollLeft:0,clientWidth:300,scrollWidth:420,getBoundingClientRect:()=>({left:0,right:300}),
           addEventListener(ev,fn){if(ev==="scroll")onScroll=fn;},
           querySelector(sel){return sel==="[aria-pressed=true]"?active:null;}};
         scrollStrip(bar);
         rafCb();
+        const scrolled=bar.scrollLeft;
+        bar.scrollLeft=0;onScroll();
         const atStart=bar.dataset.fade;
         bar.scrollLeft=50;onScroll();
         const atMid=bar.dataset.fade;
@@ -195,7 +197,7 @@ class LayoutBehaviorTests(unittest.TestCase):
         bar.scrollLeft=0;bar.scrollWidth=300;roCb([{target:bar}]);
         console.log(JSON.stringify({observed:observed===bar,scrolled,atStart,atMid,atEnd,fits:bar.dataset.fade}));
         """)
-        self.assertEqual(out, {"observed": True, "scrolled": {"block": "nearest", "inline": "nearest"}, "atStart": "right", "atMid": "both", "atEnd": "left", "fits": ""})
+        self.assertEqual(out, {"observed": True, "scrolled": 110, "atStart": "right", "atMid": "both", "atEnd": "left", "fits": ""})
 
     def test_load_bar_percentages_phrases_and_fit(self):
         out = run_node({"lang.js": None, "ui.js": None, "load.js": None, "targets.js": 'export const targets=[{id:"pixel",fill:"#13b87b"},{id:"weather",fill:"#3491f1"}];'}, """
@@ -257,11 +259,11 @@ class LayoutBehaviorTests(unittest.TestCase):
             "lang.js": None, "ui.js": None, "shown.js": None, "brief.js": None,
             "targets.js": 'export const targets=[{id:"host",kind:"controller",title:"Agent Hub",short:"Hub"},{id:"pixel",kind:"controller",title:"Pixel Game",short:"Game"},{id:"extra",kind:"controller",title:"Extra <Box>"}];export const providers=[{maker:"claude",name:"Claude"}];',
             "floating.js": 'export const sayThis=()=>"";',
-            "reports.js": 'export const reportLinks=()=>"";',
+            "places.js": 'export const reportLinks=()=>"";', "asked.js": 'export const ended=t=>["done","dropped"].includes(t.group),facts=()=>[],outcome=()=>"",forgotten=()=>"";',
         }, """
-        let queried=null,scrolled=null;
-        const bar={dataset:{},scrollLeft:0,clientWidth:300,scrollWidth:420,addEventListener(){},
-          querySelector(sel){return sel==="[aria-pressed=true]"?{scrollIntoView(opts){scrolled=opts;}}:null;}};
+        let queried=null;
+        const bar={dataset:{},scrollLeft:0,clientWidth:300,scrollWidth:420,getBoundingClientRect:()=>({left:0,right:300}),addEventListener(){},
+          querySelector(sel){return sel==="[aria-pressed=true]"?{getBoundingClientRect:()=>({left:330,right:410})}:null;}};
         globalThis.ResizeObserver=class{observe(){}};
         globalThis.requestAnimationFrame=cb=>cb();
         globalThis.document={documentElement:{lang:"en",dataset:{},classList:{remove(){}}},
@@ -276,18 +278,18 @@ class LayoutBehaviorTests(unittest.TestCase):
         globalThis.fetch=async()=>new Response(JSON.stringify(fixture),{status:200});
         const {briefPage}=await import("./brief.js");
         const root=await briefPage({space:"pixel",projects:{host:"Agent Hub",pixel:"Pixel Game",extra:"Extra <Box>"},toast(){}});
-        console.log(JSON.stringify({html:root.innerHTML,queried,scrolled,fade:bar.dataset.fade}));
+        console.log(JSON.stringify({html:root.innerHTML,queried,scrolled:bar.scrollLeft,fade:bar.dataset.fade}));
         """)
         self.assertIn('<span class="full">Pixel Game</span><span class="short">Game</span>', out["html"])
         self.assertIn('<span class="full">Extra &lt;Box&gt;</span><span class="short">Extra &lt;Box&gt;</span>', out["html"])
-        self.assertEqual((out["queried"], out["scrolled"], out["fade"]), (".bf-filter", {"block": "nearest", "inline": "nearest"}, "right"))
+        self.assertEqual((out["queried"], out["scrolled"], out["fade"]), (".bf-filter", 110, "both"))
         self.assertIn("<b>Goal</b><span>Writing in the journal feels like paper, not a form</span>", out["html"])
         self.assertIn('<span class="bf-cut">Stickers can be dragged, turned and resized</span><span class="bf-at">· <time ', out["html"])
 
     def test_health_page_filter_bars_and_heading_counts(self):
         out = run_node({
             "lang.js": None, "ui.js": None, "shown.js": None, "health.js": None,
-            "overview.js": "export const who=name=>name;",
+            "overview.js": "export const who=name=>name,relieve=()=>'';",
             "targets.js": "export const targets=[];",
             "faces.js": 'export const face=()=>"";',
             "floating.js": 'export const sayThis=()=>"";',
@@ -317,12 +319,11 @@ class LayoutBehaviorTests(unittest.TestCase):
             "attention.js": "export const decisionCounts=()=>({});",
             "faces.js": 'export const face=()=>"";',
             "floating.js": 'export const sayThis=()=>"";',
-            "reports.js": 'export const reportLinks=()=>"";',
+            "places.js": 'export const reportLinks=()=>"";', "asked.js": 'export const ended=t=>["done","dropped"].includes(t.group),facts=()=>[],outcome=()=>"",forgotten=()=>"";',
             "rules.js": 'export const controllerStatus=()=>({state:"idle"});',
         }, """
-        let scrolled=null;
-        const bar={dataset:{},scrollLeft:0,clientWidth:300,scrollWidth:420,addEventListener(){},
-          querySelector(sel){return sel==="[aria-pressed=true]"?{scrollIntoView(opts){scrolled=opts;}}:null;}};
+        const bar={dataset:{},scrollLeft:0,clientWidth:300,scrollWidth:420,getBoundingClientRect:()=>({left:0,right:300}),addEventListener(){},
+          querySelector(sel){return sel==="[aria-pressed=true]"?{getBoundingClientRect:()=>({left:330,right:410})}:null;}};
         const body={classList:{toggle(){}},parentElement:{scrollTop:0,getBoundingClientRect:()=>({top:0})},children:[],
           insertBefore(n){this.children.push(n);},querySelectorAll:()=>[],contains:()=>false};
         const find={value:""};
@@ -331,16 +332,58 @@ class LayoutBehaviorTests(unittest.TestCase):
         globalThis.document={hidden:true,activeElement:null,documentElement:{lang:"en",dataset:{hub:"hub"},classList:{remove(){}}},
           addEventListener(){},
           createElement:tag=>tag==="section"?{className:"",dataset:{},innerHTML:""}:{className:"",innerHTML:"",addEventListener(){},
-            querySelector:sel=>sel===".ov-body"?body:sel==="input"?find:sel===".ov-filter"?bar:null}};
+            querySelector:sel=>sel===".ov-body"?body:sel==="input"?find:sel===".ov-filter"?bar:sel===".ov-sessions"?{}:null}};
         const {tasksPage}=await import("./overview.js");
         tasksPage("host",()=>"");
-        console.log(JSON.stringify({scrolled,fade:bar.dataset.fade}));
+        console.log(JSON.stringify({scrolled:bar.scrollLeft,fade:bar.dataset.fade}));
         """)
-        self.assertEqual(out, {"scrolled": {"block": "nearest", "inline": "nearest"}, "fade": "right"})
+        self.assertEqual(out, {"scrolled": 110, "fade": "both"})
+
+    def test_search_drops_late_replies_and_groups_the_best_links_first(self):
+        source = (STATIC/"ultra.js").read_text()
+        search = source[source.index("function searchResults("):source.index("async function historyDialog(")]
+        out = run_node({"lang.js": None, "ui.js": None}, """
+globalThis.document={documentElement:{lang:"en"}};
+const {tr}=await import("./lang.js"),{searchFor,esc}=await import("./ui.js");
+const when=n=>"date "+n,projects={host:"Hub"},scopes=["host"],store={host:{}},offline={},tools={host:{}},temps=new Map();
+const agents=new Map([["helper",{id:"helper",title:"Helper",parent:"host"}]]);
+const chatPath=s=>"chat/"+s,agentFor=()=>"Codex",alsoCalled=()=>"",taskPath=t=>"task/"+t.space+"/"+t.id;
+const tasks=[{space:"host",id:"T7",title:"Review tide",summary:"Next",at:20}],all=()=>tasks;
+const box={},list={},nodes={"#find":box,"#list":list,"#hosted":{},"#shelves":{}};
+const $=key=>nodes[key],fill=(node,html)=>node.html=html,rail=()=>fill(list,searchResults(box.value,box.lookup));
+const jump=(path,title)=>path+" "+title;
+const calls=[],timers=new Map();
+globalThis.setTimeout=fn=>{timers.set(fn,fn);return fn;};
+globalThis.clearTimeout=fn=>timers.delete(fn);
+const run=()=>{const fn=timers.keys().next().value;timers.delete(fn);return fn();};
+const api=(path,method,data,headers,signal)=>new Promise(resolve=>calls.push({path,method,data,signal,resolve}));
+""" + search + """
+box.value="start";findAll({isComposing:true});if(timers.size)throw Error("IME");
+box.value="older";findAll();const older=run();
+box.value="ti";findAll();box.value="tide";findAll();
+if(timers.size!==1||calls.length!==1||!calls[0].signal.aborted)throw Error("typing");
+const later=run();
+const hit=(kind,id,rank,seat="host")=>({kind,seat,id,at:42,title:"tide",text:"<tag>",rank});
+calls[1].resolve({items:[hit("message","4",2,"helper"),hit("report","3",5),hit("task","T7",3),
+  hit("decision","1",2,"helper"),hit("message","7",1)]});
+await later;
+calls[0].resolve({items:[hit("report","12",5)]});await older;
+const page=messagePage("helper",{id:4,at:42000,text:"<tag>",said:"Before",next:7,previous:3});
+projects.pixel="Pixel";tasks.push({...tasks[0],space:"pixel",title:"tide"});
+const many=searchResults("tide",{items:Array.from({length:12},(_,i)=>hit("task","T"+(i+1),3)),counts:{task:15}});
+console.log(JSON.stringify({total:many.includes("Top 12 of 16"),shown:many.split('data-go="').length-1,
+  calls:calls.map(c=>[c.path,c.method,c.data.query]),links:[...list.html.matchAll(/data-go="([^"]+)"/g)].map(m=>m[1]),
+  dates:list.html.split("date 42").length-1,safe:[page,list.html].every(x=>x.includes("&lt;tag&gt;")&&!x.includes("<tag>")),
+  opened:["message/helper/3","message/helper/7","chat/helper","Before","date 42"].every(x=>page.includes(x))}));
+""")
+        self.assertEqual(out["calls"], [["ultra/search","POST",q] for q in ("older","tide")])
+        self.assertEqual(out["links"], ["briefing/reports/host/3","task/host/T7","message/helper/4","message/host/7","briefing/decide/host/1"])
+        self.assertEqual([out["dates"],out["safe"],out["opened"]],[5,True,True])
+        self.assertEqual([out["total"],out["shown"]],[True,12])
 
     def test_sidebar_counts_only_active_started_tasks(self):
         source = (STATIC/"ultra.js").read_text()
-        match = re.search(r"function rail\(\)\{.*?\n\}(?=\nfunction settings\(\))", source, re.S)
+        match = re.search(r"function rail\(\)\{.*?\n\}(?=\n// Finished chats leave the list)", source, re.S)
         self.assertIsNotNone(match)
         out = run_node({"lang.js": None,"ui.js": None}, rf"""
         const box=()=>({{innerHTML:"",scrollTop:0,hidden:false,contains:()=>false,querySelectorAll:()=>[],querySelector:()=>null}});
@@ -349,8 +392,8 @@ class LayoutBehaviorTests(unittest.TestCase):
         const projects={{host:"Agent Hub",pixel:"Pixel Game",weather:"Weather Site"}},scopes=["host","pixel","weather"],pages={{host:{{}},pixel:{{}},weather:{{}}}},tools={{host:{{}},pixel:{{}},weather:{{}}}};
         const fill=(el,html)=>{{el.innerHTML=html;}},hubText=()=>"Claude · Connected",toRead=t=>String(t??""),icon=()=>"",face=()=>"",ago=()=>"",when=()=>"",alsoCalled=t=>t==="Blue-green Müller"?"\u6d77\u6d0b":"";
         const chatPath=s=>"chat/"+s,taskPath=t=>"task/"+t.space+"/"+t.id,toolPath=()=>"",jump=()=>"",label=t=>t.state,titleOf=a=>a.title;
-        const agentFor=()=>"Claude",newSession=()=>"",statusText=()=>"Connected",liveMark=()=>"",crewLine=()=>"",helpersBox=()=>"",agentsOf=()=>[],agentFace=()=>"",agentText=()=>"",chatFace=()=>"",helping=()=>0,onDesk=()=>false,onShelf=()=>true,pagesOf=()=>[];
-        const all=()=>scopes.flatMap(s=>store[s]?.rows||[]),seat=()=>{{}},settings=()=>{{}},keep=()=>{{}},search=()=>{{}},showHelpers=()=>{{}},switcher={{show(){{}}}};
+        const agentFor=()=>"Claude",newSession=()=>"",statusText=()=>"Connected",liveMark=()=>"",crewLine=()=>"",helpersBox=()=>"",agentsOf=()=>[],agentFace=()=>"",agentText=()=>"",chatFace=()=>"",helping=()=>0,attached=()=>false,onDesk=()=>false,onShelf=()=>true,pagesOf=()=>[];
+        const all=()=>scopes.flatMap(s=>store[s]?.rows||[]),seat=()=>{{}},tidyDialog=()=>{{}},keep=()=>{{}},search=()=>{{}},showHelpers=()=>{{}},switcher={{show(){{}}}};
         globalThis.document={{activeElement:null,body:{{dataset:{{}}}},documentElement:{{lang:"en"}}}};
         const {{tr}}=await import("./lang.js");
         const {{searchFor,esc}}=await import("./ui.js");
@@ -366,6 +409,7 @@ class LayoutBehaviorTests(unittest.TestCase):
             {{id:"W12",space:"weather",state:"active",startedAt:1700000000,held:true,decision:"Paused",title:"Held active",owner:"",at:1700000000}}
           ]}}
         }};
+        const desks={{}};
         let space="pixel";
         {match[0]}
         rail();
@@ -397,7 +441,7 @@ class LayoutBehaviorTests(unittest.TestCase):
         self.assertIn("<small>1</small>", out["pixel"]["strip"])
         self.assertIn('<span class="push">None in progress</span>', out["weather"]["list"])
         self.assertNotIn("Group", out["pixel"]["list"])
-        for word in ("Group", "&lt;img&gt;", "Waiting for you", "Checks failed", "Over 3 days", "Sam", "github.com/sample/kit/pull/1"):
+        for word in ("Group", "&lt;img&gt;", "Waiting for you", "Check failed. Result unknown.", "Over 3 days", "Sam", "github.com/sample/kit/pull/1"):
             self.assertIn(word, out["shared"])
         self.assertNotIn("<img>", out["shared"])
         for task in ("W9", "W10", "W11", "W12"):

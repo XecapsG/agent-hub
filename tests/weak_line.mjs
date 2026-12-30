@@ -129,7 +129,7 @@ if(["board","moved","busy"].includes(kind)){
       const lost=++attempts===1;
       setTimeout(()=>{
         if(lost)this.onerror();
-        else{this.status=200;this.responseText='{"id":"file"}';this.onload();}
+        else{this.status=200;this.responseText='{"id":"0123456789abcdef","name":"a.jpg","size":80000}';this.onload();}
         this.onloadend();
       },delay+file.size/rate);
     }
@@ -139,7 +139,7 @@ if(["board","moved","busy"].includes(kind)){
   small.tiny(file,"");
   const upload=sender("host",()=>"t")(file,new AbortController().signal,()=>{}).then(file=>{uploaded=seconds();return file;});
   await run(10000);
-  console.log(JSON.stringify({attempts,thumbsAsked,uploaded,shown,ok:!!small.known(file)&&(await upload).id==="file"}));
+  console.log(JSON.stringify({attempts,thumbsAsked,uploaded,shown,ok:!!small.known(file)&&(await upload).id==="0123456789abcdef"}));
 }else{
   const query=document.querySelector;
   document.querySelector=s=>s==='meta[name="sign-in"]'?{content:"device"}:query(s);

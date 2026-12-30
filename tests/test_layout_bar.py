@@ -7,6 +7,8 @@ import subprocess
 import unittest
 
 from hub import server
+from test_glass import _matches
+from test_layout import cascade
 
 STATIC = Path(server.__file__).parent/"static"
 
@@ -124,7 +126,7 @@ def coarse_min_width_selectors():
     found = []
     for media, sel, props in rules("phone.css"):
         val = props.get("min-width", "")
-        if media == "@media(pointer:coarse)" and val.endswith("!important") and px(val) >= 40:
+        if media == "@media(pointer:coarse)" and val.endswith("!important") and px(val) >= 44:
             found.extend(split_selectors(sel))
     return found
 
@@ -141,11 +143,11 @@ class Layout(unittest.TestCase):
         self.assertTrue(any(re.fullmatch(r"(?:body>)?header \.tools button svg", s) for s in shadowed), shadowed)
         self.assertIn(":is(#rail,body>header) .icon svg", shadowed)
 
-    def test_recent_workspace_faces_stay_at_least_40px_on_touch_tablets(self):
+    def test_recent_workspace_faces_stay_at_least_44px_on_touch_tablets(self):
         selectors = coarse_min_width_selectors()
-        self.assertTrue(any(s in (".sw-face", "header .sw-face") for s in selectors), selectors)
+        self.assertIn("header button", selectors)
         heights = [s for media, sel, props in rules("phone.css")
-                   if media == "@media(pointer:coarse)" and props.get("min-height", "").endswith("!important") and px(props["min-height"]) >= 40
+                   if media == "@media(pointer:coarse)" and props.get("min-height", "").endswith("!important") and px(props["min-height"]) >= 44
                    for s in split_selectors(sel)]
         self.assertIn("header button", heights)
 
@@ -177,22 +179,23 @@ class Layout(unittest.TestCase):
         right = px(base_away["right"])
         coarse = [(sel, props) for media, sel, props in rules("phone.css") if media == "@media(pointer:coarse)"]
         away = [props for sel, props in coarse if sel == ".putaway [data-away]"]
-        room = [props for sel, props in coarse if sel == "#rail .putaway .room"]
+        room = [props for sel, props in coarse if "#rail .putaway .room" in split_selectors(sel)]
         stamp = [props for sel, props in coarse if sel == "#rail .putaway .room time"]
         self.assertTrue(away and room and stamp)
         self.assertEqual((away[-1].get("top"), away[-1].get("bottom"), away[-1].get("translate")), ("50%", "auto", "0 -50%"))
-        self.assertGreaterEqual(px(room[-1]["padding-right"]), right + 40)
+        self.assertGreaterEqual(px(room[-1]["padding-right"]), right + 44)
         self.assertEqual(stamp[-1].get("margin-right"), "0")
 
     def test_controller_sidebar_row_does_not_repeat_controller_and_puts_status_first(self):
         js = (STATIC/"ultra.js").read_text()
-        self.assertNotIn("tr`Controller`", js)
         line = next((row for row in js.splitlines() if row.startswith("const hubText=")), "")
+        # Controller headings name the role. Sidebar status rows must not repeat it.
+        self.assertNotIn("tr`Controller`", line)
         self.assertTrue(line, "hubText helper missing")
         self.assertLess(line.index("statusText"), line.index("newSession"))
         self.assertIn('put($("#hubRoom small"),space,hubText(space))', js)
         self.assertIn('room(chatPath(space),tr`${projects[space]} controller`,hubText(space),', js)
-        self.assertIn('room(chatPath(id),title,agents.has(id)?agentText(id):hubText(id),agentFor(id))', js)
+        self.assertIn('hit("chat",chatPath(id),"","",0,title,agents.has(id)?agentText(id):hubText(id),', js)
         with self.subTest("controller status"):
             if not (node := shutil.which("node")):
                 self.skipTest("needs node")
@@ -248,17 +251,18 @@ class Layout(unittest.TestCase):
         hw_gap_731, conn_gap_731 = winning(combined, 731, hw_sel, gap), winning(combined, 731, conn_sel, gap)
         btn_pad_731 = winning(combined, 731, btn_sel, hpad)
         status_gap_731, status_pad_731 = winning(combined, 731, status_sel, gap), winning(combined, 731, status_sel, hpad)
-        middle_731 = 731 - 2 * max(10.0, 731 * 0.0145) - 20 - (40 + 3 + 150 + 5 + 80) - (4 * 44 + 3 * 5)
+        middle_731 = 731 - 2 * max(10.0, 731 * 0.0145) - 20 - (44 + 3 + 150 + 5 + 88) - (4 * 44 + 3 * 5)
         status_731 = 2 * status_pad_731 + (25 + 27 + 62) + 2 * hw_gap_731 + 2 * btn_pad_731 + status_gap_731 + (5 * 8) + 4 * conn_gap_731 + 2 * btn_pad_731
         self.assertLessEqual(status_731, middle_731)
-        # 981 px (first width with 196 px #switch + 5 named accounts) and 1011 px (where overview.css's max-width:1010px ends).
+        # 981 px (first width with 5 named accounts) and 1011 px (where overview.css's max-width:1010px ends).
         self.assertLessEqual(winning(combined, cut + 1, sig_sel, pad_left), 8)
         for width in (cut + 1, 1011):
             hw_gap, conn_gap = winning(combined, width, hw_sel, gap), winning(combined, width, conn_sel, gap)
             btn_pad = winning(combined, width, btn_sel, hpad)
             s_gap, s_pad = winning(combined, width, status_sel, gap), winning(combined, width, status_sel, hpad)
             sig_pad = winning(combined, width, sig_sel, pad_left)
-            middle = width - 2 * max(10.0, min(24.0, width * 0.0145)) - 20 - (40 + 3 + 196 + 5 + 80) - (4 * 44 + 3 * 5)
+            pill = cascade(("switcher.css", "phone.css"), lambda s: s == "#switch", width, coarse=True)
+            middle = width - 2 * max(10.0, min(24.0, width * 0.0145)) - 20 - (44 + 3 + px(pill["width"]) + 5 + 88) - (4 * 44 + 3 * 5)
             status = 2 * s_pad + (25 + 27 + 62) + 2 * hw_gap + 2 * btn_pad + s_gap + (39 + 36 + 40 + 28 + 57) + 5 * sig_pad + 4 * conn_gap + 2 * btn_pad
             # Leave at least 15 px of headroom for wider system fonts such as DejaVu Sans.
             self.assertLessEqual(status + 15, middle, f"width={width} status={status} middle={middle}")
@@ -286,12 +290,12 @@ class Layout(unittest.TestCase):
         self.assertIsNotNone(phone_min, phone_cols)
         self.assertGreaterEqual(float(phone_min[1]), 215)
 
-    def test_filter_strip_buttons_stay_at_least_40px_wide_on_touch(self):
+    def test_filter_strip_buttons_stay_at_least_44px_wide_on_touch(self):
         selectors = coarse_min_width_selectors()
         for cls in (".rp-filter", ".ov-filter", ".hs-pick", ".usage-toolbar"):
-            covered = any(s == f"{cls} button" or (s.endswith(" button") and ":is(" in s and cls in re.findall(r"\.[a-z-]+", s))
-                          for s in selectors)
-            self.assertTrue(covered, f"{cls} button missing from coarse min-width:40px rule: {selectors}")
+            chain = [{"tag": "main"}, {"tag": "div", "cls": {cls[1:]}}, {"tag": "button"}]
+            covered = any(_matches(s, chain) for s in selectors)
+            self.assertTrue(covered, f"{cls} button missing from coarse min-width:44px rule: {selectors}")
 
 
 if __name__ == "__main__":

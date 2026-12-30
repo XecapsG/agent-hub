@@ -1,28 +1,26 @@
-"""What Codex may not read when it stands in for Claude. It belongs to another provider, so what it reads leaves this server.
+"""Project rules for the controller, sign-in choices and file views.
 
-Its sandbox opens only its own copy of the project and the programs it needs. The project folder and everything else on this
-machine stay closed, because nobody opens them. So only what is in the copy counts, and controller/stand_in.py leaves out:
+Every entry requires "full". Its read and write lists add absolute paths. Its
+closed patterns stay shut. With list enabled the controller also closes keys,
+extra sign-in names and ops/closed-paths.txt. Only the owner can pick a file
+for one duty. The keys list names specific choices inside a closed directory.
+Sealed paths and hidden names protect file views independently of work rights. The repos list names
+nested repositories for the Locks page to check.
 
-- what Git ignores, and folders and files that hold secrets or private records in any project (FOLDERS and FILES below);
-- the paths and patterns that config/stand-in.json names for the project.
-
-A project without an entry in that file has no stand-in: somebody has to look first.
-
-An entry may open single files again that Git ignores or that lie in one of its closed folders: "also": {"take": [...], "not": [...]}.
-Such a pattern goes from the project's folder, * stays within one folder and ** stands for any number of them. "not" wins over
-"take" and closes what it names in the whole copy. FOLDERS, FILES and the "files" of the project win over both.
-A running seat reads the file anew but keeps its old program: leave a folder in its entry also when FOLDERS covers it by now.
-"careful" names what Claude has to read line by line before it takes a change over (controller/handover.py).
-"names": true leaves out every file, whatever it is called, that holds a login of the owner or a private link (secret_words()).
+Every lock says who set it, since when and why, because the owner reads that on the page (hub/locks.py). So a list may hold, beside plain names,
+{"paths": [...], "group": "users", "who": "owner|claude|codex|project|unknown", "since": "YYYY-MM-DD", "why": "English", "zh": "Chinese"}. "own" in
+"full" holds the same without paths, for the project's ops/closed-paths.txt. tests/test_locks.py refuses an entry without a reason.
 """
-from fnmatch import fnmatchcase
+from fnmatch import fnmatchcase, translate
 import json
 import os
 import re
+import stat
 from pathlib import Path, PurePosixPath
 import unicodedata
 
 from .config import FOLDER
+
 
 def node_program(node):
     """Read the binary alone unless it belongs to a dedicated Node install or version manager."""
@@ -45,7 +43,8 @@ FOLDERS = frozenset((".git", ".aws", ".azure", ".bundle", ".cache", ".claude", "
 FILES = (".env", ".env.*", "*.env", ".git-credentials", ".netrc", "netrc", "_netrc", ".npmrc", ".yarnrc*", ".pgpass", "pgpass.conf", ".pypirc", ".claude.json*",
          ".dockercfg", ".dockerconfigjson", "*.kubeconfig", "kubeconfig", "application_default_credentials.json", ".terraformrc", "terraform.rc", "*.tfrc.json",
          ".dev.vars*", ".vault-token", ".databrickscfg", ".sentryclirc", ".cdsapirc", "kaggle.json", "ngrok.yml", ".passwd-s3fs", ".mylogin.cnf", ".authinfo", "token", "stored_tokens", "*.pem", "*.key", "*.p12", "*.pfx", "*.ppk",
-         "*.kdbx", "id_rsa*", "id_ed25519*", "id_ecdsa*", "auth.json", "*_key", "*_token", "token.txt", "credentials", "secrets",
+         "*.kdbx", "*.jks", "*.keystore", "*.ovpn", ".htpasswd", "rclone.conf", ".s3cfg", ".boto", "oauth.json", "*service-account*.json", "*service_account*.json",
+         "*firebase-adminsdk*.json", "*.tfvars", "id_rsa*", "id_ed25519*", "id_ecdsa*", "auth.json", "*_key", "*_token", "token.txt", "credentials", "secrets",
          *(f"{name}.{kind}" for name in ("credentials", "secrets") for kind in ("json", "txt", "yml", "yaml", "toml", "ini")),
          "cookies.*", "*.sqlite", "*.sqlite-*", "*.sqlite3", "*.sqlite3-*", "*.db", "*.db-*")
 
@@ -56,99 +55,173 @@ def plain(path):
             for part in PurePosixPath(path).parts]
 
 
-def fits(pattern, parts):
-    """Does this path match, folder by folder?"""
+# What of these is a sign-in or a key. The owner may hand single ones over, see sign_ins(). Databases are not among them.
+KEY_FOLDERS = frozenset(("credentials", "secrets"))
+KEY_FILES = tuple(p for p in FILES if "sqlite" not in p and "*.db" not in p)
+KEY_NAME = re.compile("|".join(map(translate, KEY_FILES)))
+SAMPLES = (".env.example", ".env.sample", ".env.template", "example.env", "sample.env", "template.env")  # They show which settings exist, without a value.
+PASS = frozenset(("node_modules", ".venv", "venv", "__pycache__"))
+# The folders of that list that a project's entry may open, when the owner said so. Never those that hold sign-ins.
+OWN = frozenset(("private", ".work"))
+
+
+def fits(pattern, parts, *, prefix=False):
+    """Match a whole path, or an ancestor when looking for a sign-in choice."""
+    if prefix and not parts:
+        return True
     if not pattern:
         return not parts
     if pattern[0] == "**":
-        return any(fits(pattern[1:], parts[i:]) for i in range(len(parts)+1))
-    return bool(parts) and fnmatchcase(parts[0], pattern[0]) and fits(pattern[1:], parts[1:])
+        return any(fits(pattern[1:], parts[i:], prefix=prefix) for i in range(len(parts)+1))
+    return bool(parts) and fnmatchcase(parts[0], pattern[0]) and fits(pattern[1:], parts[1:], prefix=prefix)
 
 
-def reached(folder, pattern, above=()):
-    """The regular files that a pattern names, as paths from the project's folder. No link is followed on the way."""
-    if pattern[0] == "**" and len(pattern) > 1:
-        yield from reached(folder, pattern[1:], above)
-    try:
-        entries = list(os.scandir(Path(folder, *above)))
-    except OSError:
-        return
-    for entry in entries:
-        here = (*above, entry.name)
-        if entry.is_dir(follow_symlinks=False):
-            if pattern[0] == "**":
-                yield from reached(folder, pattern, here)
-            elif len(pattern) > 1 and fnmatchcase(entry.name, pattern[0]):
-                yield from reached(folder, pattern[1:], here)
-        elif len(pattern) == 1 and entry.is_file(follow_symlinks=False) and (pattern[0] == "**" or fnmatchcase(entry.name, pattern[0])):
-            yield "/".join(here)
+def below(patterns, parts):
+    """A match on a parent closes its children too."""
+    return any(fits(pattern, parts[:i]) for pattern in patterns for i in range(1, len(parts)+1))
+
+
+REASON = frozenset(("group", "who", "since", "why", "zh"))
+
+
+def names_of(rows, reasons):
+    """The plain names of one list. What an entry says about them goes into `reasons`. Anything misspelt closes the project."""
+    if not isinstance(rows, list):
+        return rows
+    plain_rows = []
+    for row in rows:
+        facts = row if isinstance(row, dict) else {"paths": [row]}
+        if set(facts)-REASON-{"paths"} or not isinstance(facts["paths"], list) or not all(isinstance(facts.get(k, ""), str) for k in REASON):
+            raise ValueError("a lock is misspelt")
+        reasons.append(facts)
+        plain_rows += facts["paths"]
+    return plain_rows
 
 
 class Closed:
-    def __init__(self, paths=(), files=(), take=(), never=(), careful=(), names=False):
-        self.paths = tuple(PurePosixPath(p) for p in paths)
-        self.files = (*FILES, *files)
-        self.take = tuple(tuple(p.split("/")) for p in take)
-        self.never = tuple(tuple(p.lower().split("/")) for p in never)
-        self.careful = tuple(careful)
-        self.names = names
+    reasons = {}  # The labels and history of each group in Locks.
+
+    def __init__(self, full=None, sealed=(), hidden=(), open_=(), keys=(), repos=()):
+        self.full = full or {}
+        self.repos = tuple(repos)
+        self.files = (*FILES, *hidden, *self.full.get("names", ()))
+        self.folders = FOLDERS-set(open_)
+        self.sealed = [plain(p) for p in sealed]
+        self.closed = [plain(p) for p in self.full.get("closed", ()) if not p.startswith("/")]
+        self.keys = [plain(p) for p in keys]
 
     def named(self, name):
         return any(fnmatchcase(word, pattern.lower()) for word in {name.lower(), *plain(name)} for pattern in self.files)
 
-    def added(self, path):
-        """Is it one of the files that the entry opens again?"""
-        return any(fits(pattern, PurePosixPath(path).parts) for pattern in self.take)
-
     def shut(self, path):
-        """Is this path of the project closed, itself or by a folder above it?"""
+        """Shared by Files, Git, storage, uploads and disk moves."""
+        small = plain(path)
+        return (any(part in self.folders for part in small) or self.named(PurePosixPath(path).name) or
+                below((*self.sealed, *self.closed, *self.keys), small))
+
+    def key(self, path, *, choosing=False):
+        """Only a sign-in file that the owner can choose for this duty."""
         path = PurePosixPath(path)
         small = plain(path)
-        return (any(part in FOLDERS for part in small) or self.named(path.name) or
-                any(fits(pattern, small[:i]) for pattern in self.never for i in range(1, len(small)+1)) or
-                any(path == p or p in path.parents for p in self.paths) and not self.added(path))
+        if (path.is_absolute() or not small or ".." in small or any(part in self.folders-KEY_FOLDERS for part in small)
+                or below(self.sealed, small)):
+            return False
+        if any(fits(pattern, small) for pattern in self.keys):
+            return True
+        if below(self.closed, small):
+            return False
+        if any(part in KEY_FOLDERS for part in small[:-1]):
+            return True
+        name = path.name.lower()
+        return not (choosing and name in SAMPLES) and bool(KEY_NAME.match(name) or KEY_NAME.match(small[-1]))
 
-    def more(self, folder):
-        """What the entry opens again and is there now. The folder is the project's real one."""
-        return {name for pattern in self.take for name in reached(folder, pattern)
-                if not self.shut(name) and (folder/name).resolve() == folder/name}
+    def sign_ins(self, folder, most=40):
+        """The names of these files, for the owner to choose from. None of them is opened here."""
+        def search(path):
+            parts = plain(path)
+            if parts[-1] in self.folders-KEY_FOLDERS or below(self.sealed, parts):
+                return False
+            return not below(self.closed, parts) or any(fits(key, parts, prefix=True) for key in self.keys)
+
+        found, seen = [], 0
+        for root, dirs, files in os.walk(folder):
+            at = Path(root).relative_to(folder)
+            dirs[:] = sorted(d for d in dirs if d not in PASS and search(at/d) and not Path(root, d).is_symlink())
+            for name in sorted(files):
+                seen += 1
+                if len(found) >= most or seen > 50000:
+                    return found
+                if not self.key(at/name, choosing=True):
+                    continue
+                try:
+                    facts = Path(root, name).lstat()
+                except OSError:
+                    continue
+                if stat.S_ISREG(facts.st_mode) and facts.st_size <= 10**6 and name.isprintable():
+                    found.append(str(at/name))
+        return found
 
 
-def secret_words(cfg, links):
-    """What no file of the copy may hold where the entry says so: the owner's logins and the links with a key in them. `links` is the
-    file that hub/config.py reads them from."""
-    words = {name.strip() for name in cfg.get("owners", ()) if isinstance(name, str) and name.strip()}
+def catalog():
     try:
-        rows = json.loads(Path(links).read_text())
+        data = json.loads(LISTS.read_text())
     except FileNotFoundError:
-        rows = {}
-    for project in rows.values():
-        for url in project.values():
-            # The key alone, too: it is the last part of the link.
-            words |= {url, *(part for part in re.split(r"[#?&=/]", url) if len(part) >= 16)}
-    return sorted({word.lower().encode() for word in words if word.strip()})
+        return {}
+    except (OSError, ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def closed(seat):
-    """The list of one project, or None when nobody has made one, or it cannot be read."""
-    try:
-        entry = json.loads(LISTS.read_text())[seat]
-        paths, files, also, careful = entry["folders"], entry["files"], entry.get("also", {"take": [], "not": []}), entry.get("careful", [])
-        take, never, names = also["take"], also["not"], entry.get("names", False)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    """Only a validated Hub registration can provide a default for a missing entry."""
+    entries = catalog()
+    if entries is None:
         return None
-    # A misspelt key could leave something open that was meant to be closed.
-    if set(entry) - {"folders", "files", "also", "careful", "names"} or set(also) != {"take", "not"} or type(names) is not bool:
-        return None
-    good = all(isinstance(rows, list) and all(isinstance(p, str) and p.strip() and "\n" not in p for p in rows)
-               for rows in (paths, files, take, never, careful))
-    wild = set("*?[")
-    if not good or any("/" in p for p in files) or \
-            any(set(p.split("/")) & {"", ".", ".."} or set(p) & wild for p in (*paths, *careful)):
-        return None
-    for pattern in (*take, *never):
-        parts = pattern.split("/")
-        # From a named folder on, never from anywhere, and ** only for whole folders.
-        if set(parts) & {"", ".", ".."} or set(parts[0]) & wild or any("**" in part and part != "**" for part in parts):
+    if seat not in entries:
+        from .targets import BUILT_IN, TARGETS, private
+        project = TARGETS.get(seat)
+        if not project or seat in BUILT_IN or project.kind != "controller" or private(project.folder.name):
             return None
-    return Closed(paths, files, take, never, careful, names)
+        # Older registrations used two different labels. Both already grant the whole role.
+        return Closed(full={"list": True}) if project.codex_scope in ("full", "project", "copy") else None
+    entry = entries[seat]
+    if not isinstance(entry, dict) or set(entry) - {"full", "sealed", "hidden", "open", "keys", "repos"}:
+        return None
+    reasons = {}
+    try:
+        entry = {**entry, **{key: names_of(entry[key], reasons.setdefault(key, [])) for key in ("sealed", "hidden", "keys") if key in entry}}
+        if isinstance(entry.get("full"), dict):
+            full = entry["full"] = {**entry["full"]}
+            full.update({key: names_of(full[key], reasons.setdefault("full/"+key, [])) for key in ("closed", "names") if key in full})
+            if "own" in full:
+                names_of([{**full["own"], "paths": []}], reasons.setdefault("own", []))
+                del full["own"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    full = entry.get("full")
+    if not isinstance(full, dict) or set(full) - {"write", "read", "closed", "names", "note", "list"}:
+        return None
+    if not isinstance(full.get("note", ""), str) or type(full.get("list", False)) is not bool:
+        return None
+    sealed, hidden, open_, keys = (entry.get(k, []) for k in ("sealed", "hidden", "open", "keys"))
+    write, read, shut, names = (full.get(k, []) for k in ("write", "read", "closed", "names"))
+    repos = entry.get("repos", [])
+    for rows in (sealed, hidden, open_, keys, repos, write, read, shut, names):
+        if not isinstance(rows, list) or not all(isinstance(p, str) and p.strip() and p.isprintable() and
+                                                not set(p.removeprefix("/").split("/")) & {"", ".", ".."} for p in rows):
+            return None
+    if any(p.startswith("/") or set(p) & set("*?[") for p in repos):
+        return None
+    if not OWN.issuperset(open_) or any("/" in p for p in hidden+names):
+        return None
+    for pattern in sealed+keys:
+        parts = pattern.split("/")
+        if not parts[0] or set(parts[0]) & set("*?[") or any("**" in part and part != "**" for part in parts):
+            return None
+    if not all(p.startswith("/") for p in write+read):
+        return None
+    if any(p.startswith("/") and not any(PurePosixPath(w) in PurePosixPath(p).parents for w in write) for p in shut):
+        return None
+    rule = Closed(full, sealed, hidden, open_, keys, repos)
+    rule.reasons = reasons
+    return rule

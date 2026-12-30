@@ -8,13 +8,15 @@ the text was written. No model takes part, so the export still works when every 
 from collections import Counter
 import json
 import re
+import sys
 import time
 
-from . import asks, contexts, engines, health, overview, reports, repos, shifts, todos, usage
-from .config import english
+from . import asked, asks, contexts, engines, health, reports, repos, shifts, todos, usage
+from .config import english, load_config
 from .deliveries import fingerprint
 from .extras import extra
 from .names import room
+from .readonly import BROKEN
 from .store import Problem, dump, require
 from .targets import HUB, TARGETS, workspace, workspaces
 from .words import many
@@ -38,7 +40,7 @@ NAMED = 8  # Tasks that one reminder names.
 def line(value, limit, name):
     require(isinstance(value, str))
     value = value.strip()
-    require(len(value) <= limit and value.isprintable(), f"“{name}”: each entry is one line of at most {limit} characters.")
+    require(len(value) <= limit and value.isprintable(), f"Invalid entry in “{name}”. Brief not saved. Use one line of at most {limit} characters.")
     require(not SECRET.search(value), f"“{name}” seems to hold a password or key, so nothing was saved. Only say where it is kept.")
     return value
 
@@ -49,7 +51,7 @@ def dated(value):
     try:
         require(match and time.strptime(match[1], "%Y-%m-%d"))
     except (Problem, ValueError):
-        raise Problem(400, "Each decision of the owner begins with its date, such as 2026-12-21 Spend at most 5 dollars a day.") from None
+        raise Problem(400, "Missing decision date. Nothing saved. Start each decision with its date, such as 2026-12-21.") from None
     return {"date": match[1], "text": match[2]}
 
 
@@ -86,14 +88,14 @@ def write(store, actor, space, given):
             continue
         # One empty value clears the section.
         rows = [row for value in given[name] if (row := line(value, room(limit, language), NAMES[name]))]
-        require(len(rows) <= most, f"“{NAMES[name]}”: at most {most} entries.")
+        require(len(rows) <= most, f"Too many entries in “{NAMES[name]}”. Brief not saved. Keep at most {most} entries.")
         new[name] = [dated(row) for row in rows] if name == "decided" else rows
-    require(new["goal"] and new["state"] and new["next"], "The first brief needs at least a goal, the current state and the next steps.")
+    require(new["goal"] and new["state"] and new["next"], "Incomplete first brief. Nothing saved. Add a goal, the current state and the next steps.")
     now, digest = time.time(), fingerprint(new)
     with store.db(True) as db:
         last = db.execute("SELECT id,digest FROM briefs WHERE space=? ORDER BY id DESC LIMIT 1", (space,)).fetchone()
         if (last["id"] if last else None) != (old["id"] if old else None):
-            raise Problem(409, "The brief was updated a moment ago. Read it again before you write.")
+            raise Problem(409, "A newer brief exists. Edits not saved. Read the latest brief.")
         if last and last["digest"] == digest:
             # Read again and still right. That is worth knowing, but it is no new version.
             db.execute("UPDATE briefs SET checked=? WHERE id=?", (now, last["id"]))
@@ -138,14 +140,23 @@ def vcs(store, space):
 def chores(store, now):
     """The host has no task board. Its controller keeps a list of its own."""
     found = todos.open_work(store, now)
-    return {"open": found["items"][:RUNNING], "total": found["total"], "at": found["at"],
+    with store.db() as db:
+        plans = asked.plans(db, "host")
+    return {"open": [{**i, "step": asked.present(plans.get(i.get("id")))} for i in found["items"][:RUNNING]], "total": found["total"], "at": found["at"],
             "states": dict(Counter(i["state"] for i in found["items"]))}
 
 
 def work(store, cfg, space, now, running=0):
     if space == "host":
         return chores(store, now)
-    return overview.card(store, cfg, space, now, overview.signs(space), running=running)
+    from . import overview
+    batch = overview.snapshot(store, now)
+    found = overview.card(store, cfg, space, now, overview.signals(store, space, {}, now, batch), batch=batch, running=running)
+    if running:
+        with store.db() as db:
+            plans = asked.plans(db, space)
+        found["running"] = [{**t, "step": asked.present(plans.get(t["id"]))} for t in found["running"]]
+    return found
 
 
 def wear(store, space, now):
@@ -157,13 +168,22 @@ def session(store, space, now):
     live = contexts.live(store, space, now) or {}
     with store.db() as db:
         duty = shifts.current(db, space)
-    if duty["holder"] == "codex":
-        return {"model": "Codex, standing in", "effort": duty["effort"], "began": duty["began"], "used": None, "size": None, "busy": None, "at": None,
+    codex = duty["holder"] == "codex"
+    if codex and not (duty["thread"] and shifts.full(space, duty)):
+        return {"model": "Codex", "effort": duty["effort"], "began": duty["began"], "used": None, "size": None, "busy": None, "at": None,
                 "fresh": None, "health": None}
     live = health.session_context(live, now, live.get("busy"))
-    model, effort = engines.applied(store, space)
+    if codex:
+        model, effort = duty["model"] or "Codex", duty["effort"] or ""
+        ref = health.reference("codex", duty["thread"])
+        worn = next((s for s in health.sessions(store, now)["sessions"] if s["id"] == ref), None)
+        if live and live["at"] < (duty["began"] or duty["at"]):
+            live = {}
+    else:
+        model, effort = engines.applied(store, space)
+        worn = wear(store, space, now)
     return {"model": engines.MODELS.get(model, model), "effort": effort,
-            **{k: live.get(k) for k in ("used", "size", "busy", "at", "fresh")}, "health": wear(store, space, now)}
+            **{k: live.get(k) for k in ("used", "size", "busy", "at", "fresh")}, "health": worn}
 
 
 def part(call, *args):
@@ -171,16 +191,18 @@ def part(call, *args):
         return call(*args)
     except Problem as exc:
         return {"problem": str(exc)}
-    except overview.BROKEN:
-        return {"problem": "This cannot be read right now."}
+    except BROKEN:
+        return {"problem": "Entry unreadable. No update. Reload later."}
 
 
 def since(store, cfg, space, at, now):
     """What has happened after the brief. Boards list finished tasks for seven days only."""
-    done = 0
+    week = False
     if space == "host":
         done = todos.finished(store, at)
     else:
+        from . import overview
+        week = now-at > overview.RECENT
         rows = part(overview.tasks, store, cfg, space, now, {})
         done = None if isinstance(rows, dict) else sum(t["group"] == "done" and t["at"] > at for t in rows[0])
     with store.db() as db:
@@ -188,7 +210,7 @@ def since(store, cfg, space, at, now):
         # Count all settled decisions since the check, even beyond the recent answers shown on the page.
         counts = db.execute(f"SELECT seat,count(*) FROM asks a WHERE decided>? AND {asks.SETTLED} GROUP BY seat", (at,)).fetchall()
     decisions = sum(n for seat, n in counts if asks.workspace(seat) == space)
-    return {"done": done, "reports": told, "decisions": decisions, "week": space != "host" and now-at > overview.RECENT}
+    return {"done": done, "reports": told, "decisions": decisions, "week": week}
 
 
 def behind(brief, news, now):
@@ -205,7 +227,11 @@ def view(store, cfg, space, now=None, *, running=0):
     news = since(store, cfg, space, brief["checked"], now) if brief else None
     busy = part(work, store, cfg, space, now, running)
     note = busy.get("now") or {}
-    told = [{k: r[k] for k in ("id", "title", "at", "links")} for r in reports.listing(store, space)["items"][:3]]
+    # Only three headings and their links. The full list also loads pictures and morning reports.
+    with store.db() as db:
+        rows = db.execute(f"SELECT id,title,at,link,links FROM reports WHERE space=? AND id<? AND {reports.REAL} ORDER BY id DESC LIMIT 3",
+                          (space, 1 << 62))
+        told = [dict(id=r["id"], title=r["title"], at=r["at"], links=reports.linked(r)) for r in rows]
     first = {}
     for item in busy.get("open", ()):
         first.setdefault(item["code"], item["title"])
@@ -262,7 +288,7 @@ def fresh(brief, news, now):
 
 def markdown(data):
     """For whoever takes over, so in English throughout, apart from what people and AIs wrote."""
-    now, brief = data["at"], data["brief"]
+    now, brief, space = data["at"], data["brief"], data.get("space", "host")
     since, when = lambda at: english(ago(at, now)), lambda at: english(clock(at))
     out = [f"# Handover brief for {data['title']}", "", OPENING.format(at=when(now)), "", "## 1. From the controller", "", fresh(brief, data["since"], now), ""]
 
@@ -275,30 +301,37 @@ def markdown(data):
         section(NAMES["state"], ["- "+t for t in brief["state"]])
         section(NAMES["next"], [f"{i}. {t}" for i, t in enumerate(brief["next"], 1)])
         section(NAMES["decided"], [f"- {d['date']}  {d['text']}" for d in brief["decided"]], "Nothing written.")
-        section(NAMES["holds"], ["- "+t for t in brief["holds"]], "Nothing written. That does not mean there is no risk, so ask before you act.")
+        section(NAMES["holds"], ["- "+t for t in brief["holds"]], "Nothing written. That does not mean there is no risk. Check rules and holds before acting.")
         section(NAMES["onward"], ["- "+t for t in brief["onward"]], "Nothing written.")
     out += ["## 2. Checked by the Hub", ""]
 
     def given(name, value, rows):
         section(name, [english(value["problem"])] if isinstance(value, dict) and value.get("problem") else rows(value))
 
+    def left(count, way):
+        """What this brief leaves out, and where it is. A list that just ends looks complete."""
+        return [f"- {count} more, left out here. All of them: `{HUB} {way}`"] if count > 0 else []
+    listed = "todo list" if space == "host" else f"todo --chat {space} list"
+
     def waiting(q):
         rows = [f"- {i['question']} ({since(i['at'])}"+(f", holds up: {i['waits']}" if i["waits"] else "")+")" for i in q["items"]]
-        return rows+([f"- {q['total']-len(rows)} more"] if q["total"] > len(rows) else [])
+        return rows+left(q["total"]-len(rows), f"ask {space} --list")
 
     def tasks(w):
         if "open" in w:
-            rows = [f"- {todos.SAID[t['code']]}: {t['id']} {t['title']} ({t['owner'] or 'the controller itself'}, changed {since(t['at'])})"
+            rows = [f"- {todos.SAID[t['code']]}: {t['id']} {t['title']} ({', '.join(filter(None, (t['owner'] or 'the controller itself', t.get('step'), 'changed '+since(t['at']))))})"
                     +(f": {t['note']}" if t["note"] else "")
                     for t in w["open"]]
-            return rows+([f"- {w['total']-len(rows)} more"] if w["total"] > len(rows) else []) or ["Nothing is left to do."]
+            return rows+left(w["total"]-len(rows), listed) or ["Nothing is left to do."]
         if "counts" not in w:
             return ["This workspace has no task board."]
         rows = ["- "+", ".join(f"{KINDS[k]} {n}" for k, n in w["counts"].items() if n)] if w["total"] else ["There are no tasks on the board."]
-        rows += [f"- {KINDS[t['group']]}: {t['id']} {t['title']} ({t['owner'] or 'nobody named'}, last active {since(t['at'])})"
-                 for t in w.get("running", w["working"])]
-        rows += [f"- Needs the owner’s decision: {t['id']} {t['title']} ({t['note']})" for t in w["calls"]]
-        return rows+[f"- Blocked: {t['id']} {t['title']} ({t.get('note') or 'no reason given'})" for t in w["stops"]]
+        rows += [f"- {KINDS[t['group']]}: {t['id']} {t['title']} ({', '.join(filter(None, (t['owner'] or 'nobody named', t.get('step'), 'last active '+since(t['at']))))})"
+                 +(f": {t['note']}" if t.get("note") else "") for t in w.get("running", w["working"])]
+        named = {t["id"] for t in w.get("running", ())}
+        rows += left(w.get("left", 0)-len(named), listed)
+        rows += [f"- Needs the owner’s decision: {t['id']} {t['title']} ({t['note']})" for t in w["calls"] if t["id"] not in named]
+        return rows+[f"- Blocked: {t['id']} {t['title']} ({t.get('note') or 'no reason given'})" for t in w["stops"] if t["id"] not in named]
 
     def version(g):
         return ["- "+", ".join(filter(None, (
@@ -329,7 +362,8 @@ def markdown(data):
 
     def chat(s):
         if "began" in s:
-            return [f"- Codex is standing in, since {when(s['began'])}" if s["began"] else "- The owner has asked Codex to stand in. It has not begun yet"]
+            return [f"- Codex has been the controller since {when(s['began'])}."
+                    if s["began"] else "- The owner selected Codex as controller. It has not started yet."]
         used = f"context {s['used']:,} / {s['size']:,}" if s["used"] is not None and s["size"] else "context unknown"
         rows = [f"- {s['model']}, reasoning effort {s['effort']}, {used}, "+(f"last active {since(s['at'])}" if s["at"] else "no recorded activity")]
         worn = s["health"] or {}
@@ -353,18 +387,28 @@ def export(store, cfg, space):
     data = view(store, cfg, space, running=RUNNING)
     from .storage import warnings
     data["storage"] = warnings(store, data["at"], space)
-    return {"name": f"brief-{space}-{time.strftime('%Y%m%d-%H%M', time.localtime(data['at']))}.md", "text": markdown(data)}
+    from .rules import project_text
+    with store.db() as db:
+        active = project_text(db, space)
+    section = "\n## Project rules from Settings\n\n"+active+"\n" if active else ""
+    from .extras import owner_pages
+    if pages := owner_pages():
+        staffing = pages.staffing()
+        plan = staffing.view(store, space)
+        if plan["enabled"]:
+            section += "\n## Helper places set in Tasks, to be filled\n\n"+staffing.describe(plan)+"\n"
+    return {"name": f"brief-{space}-{time.strftime('%Y%m%d-%H%M', time.localtime(data['at']))}.md", "text": markdown(data)+section}
 
 
 def route(store, cfg, method, path):
     match = re.fullmatch(r"/api/brief/([a-z0-9-]{1,24})(?:/(export|[1-9][0-9]{0,17}))?", path)
     if not match or method != "GET":
-        raise Problem(404, "There is nothing at this address")
+        raise Problem(404, "Page not found. Nothing opened. Check the link on the home page.")
     space = workspace(match[1])
     if match[2] and match[2] != "export":
         brief = latest(store, space, int(match[2]))
         if not brief:
-            raise Problem(404, "This version of the brief does not exist.")
+            raise Problem(404, "Brief version missing. Nothing opened. Check the version list.")
         return brief
     if match[2]:
         return export(store, cfg, space)
@@ -399,6 +443,7 @@ def unasked(store, cfg, now=None):
 
     Until it is passed on, every look renews it, and it goes away when nothing is left to tell."""
     from controller import seat
+    from . import overview
     now = now or time.time()
     for space in workspaces():
         with store.db() as db:
@@ -410,9 +455,9 @@ def unasked(store, cfg, now=None):
             continue  # The board cannot be read now.
         found = [t["id"] for t in rows if t.get("waits") == "unclear"]
         text = found and (f"[HUB] No open question for {', '.join(found[:NAMED])}{f' and {len(found)-NAMED} more' if len(found) > NAMED else ''}: "
-                          "each waits for the owner. For each, use "
-                          f"`{HUB} ask {space} --question \"...\" --why \"...\" --task ID`, decide it yourself if authorized, "
-                          "or close it. Hub note, not from the owner. No chat reply.")
+                          "Within scope, decide it yourself. Keep holds. Only for a missing owner decision "
+                          f"use `{HUB} ask {space} --kind KIND --question \"...\" --why \"...\" --task ID`. "
+                          "Hub note, not from the owner. No chat reply.")
         if text and (not old or old["sent"] or old["text"] != text):
             with store.db(True) as db:
                 # The controller may have taken the pending line while we read the board.
@@ -450,3 +495,53 @@ def behind_line(store, space):
             return ""
         renewed = db.execute("SELECT 1 FROM briefs WHERE space=? AND checked>?", (space, row["at"])).fetchone()
     return "" if renewed else row["text"]
+
+
+# ---- after a shortened context
+
+SHORT, LEFT, TITLE = "context/shortened/", 8, 90  # The mark of a chat, and how many rows and signs its reminder takes.
+RECALL = """[HUB] Your context has just been shortened. This is from the Hub's records. It is no order, approves nothing and needs no answer. Go on where you were, and repeat nothing that runs or is done.
+Your duty: talk with the owner, plan, give each longer task to one named helper, settle conflicts, accept the results. The owner's order comes first. Your instructions, limits and holds stand as they were."""
+
+
+def shortened(db, space, ref):
+    """This conversation (`ref`: health.reference) has just lost its details. Its controller hears of them once, in a turn that runs anyway."""
+    if (row := TARGETS.get(space)) and row.kind == "controller":
+        db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", (SHORT+space, time.time(), dump(ref)))
+
+
+def recall(store, space, ref):
+    """The reminder after a shortened context, once and only for the conversation that it belongs to."""
+    with store.db() as db:
+        if not db.execute("SELECT 1 FROM cache WHERE name=?", (SHORT+space,)).fetchone():
+            return ""
+    with store.db(True) as db:
+        row = db.execute("SELECT value FROM cache WHERE name=?", (SHORT+space,)).fetchone()
+        db.execute("DELETE FROM cache WHERE name=?", (SHORT+space,))
+    try:
+        return reminder(store, space) if row and json.loads(row[0]) == ref else ""
+    except Exception as exc:  # Whatever is wrong with the records, the session goes on.
+        print("no reminder:", type(exc).__name__, file=sys.stderr, flush=True)
+        return ""
+
+
+def reminder(store, space, now=None):
+    """The duty in a few lines, the open tasks of the owner with who and step, and what waits for whom. Nothing of the chat, and no handbook."""
+    now, cfg, out = now or time.time(), load_config(), [RECALL]
+    found = part(work, store, cfg, space, now, RUNNING)
+    rows = found.get("open") or found.get("running") or []
+    rows = [t for t in rows if "from" in t] or rows  # On a project's own board those of the owner come first.
+    if rows:
+        out.append("Open tasks:")
+        for t in rows[:LEFT]:
+            state = todos.SAID[t["code"]] if "code" in t else KINDS[t["group"]]
+            who = "you" if t["owner"] == "host" else t["owner"] or "nobody named"
+            out.append(f"- {t['id']} {t['title'][:TITLE]} · {who} · {t.get('step') or state}"+(f" · {state}: {t['note'][:TITLE]}" if t.get("note") else ""))
+    out.append((f"{len(rows)-LEFT} more. " if len(rows) > LEFT else "")+("" if rows or "problem" not in found else "The task list could not be read. ")
+               +f"All of them: `{HUB} todo list`. The brief: `{HUB} brief {space}`.")
+    if (asked_ := part(questions, store, cfg, space)).get("items"):
+        out.append("Waits for the owner, do not ask again: "+"; ".join(f"{'#'+str(q['id'])+' ' if q['id'] else ''}{q['question'][:TITLE]}" for q in asked_["items"]))
+    with store.db() as db:
+        if unread := [str(row["id"]) for row in asked.unsorted(db, space)][-LEFT:]:
+            out.append(f"Messages of the owner that are not sorted into tasks: {', '.join(unread)}. `{HUB} todo read ID` shows the words.")
+    return "\n".join(out)

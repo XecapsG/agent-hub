@@ -84,7 +84,7 @@ def command_purpose(command):
 
 
 def describe(method,p):
-    native = {"kind":"native","title":"The details cannot be shown here. Open the Codex app and decide in the chat it came from."}
+    native = {"kind":"native","title":"Details unavailable here. No confirmation yet. Check the original chat in the Codex app."}
     reason = p.get("reason") or ""
     if method == "item/commandExecution/requestApproval":
         command = p.get("command")
@@ -209,7 +209,7 @@ class Requests:
             card["group"] = group
             if card["kind"] in ("command","network","input"):
                 if group in self.declined or any(c.get("group")==group for *_,c in self.pending.values()):
-                    card.update(kind="blocked", title="The same request is already waiting in this turn, or you turned it down. It was not asked again.")
+                    card.update(kind="blocked", title="Request pending or declined. No repeat requested. Check the original request.")
                 else:
                     private["_scope"] = tag
         self.flags[key] = ("waitingOnUserInput" if event["method"]=="item/tool/requestUserInput"
@@ -268,7 +268,7 @@ class Requests:
         result = answer(card,p,record.get("value"))
         if (result is None or expiry<time.monotonic() or not turn or turn!=p.get("turnId")
                 or p.get("threadId")!=self.thread or self.duty()!=self.thread):
-            return {**self.drop(key),"notice":"The request has changed or the answer cannot be used, so nothing was sent. Please check in the Codex app."}
+            return {**self.drop(key),"notice":"Request changed or answer unavailable. Nothing submitted. Check the original request."}
         self.submitted.add(key)
         if card["kind"] in ("command","network") and record.get("value") == "decline":
             self.declined.add(card["group"])

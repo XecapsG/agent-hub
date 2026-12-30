@@ -64,12 +64,13 @@ const tip = {
   querySelectorAll: () => []
 };
 const btn1h = {dataset: {period: "1h"}, setAttribute() {}};
+const btnAll = {dataset: {period: "all"}, setAttribute() {}};
 const body = {innerHTML: "", querySelectorAll: () => [], querySelector: () => null};
 const root = {
   innerHTML: "",
   contains: el => el === row0 || slots.includes(el),
   querySelector: s => s === ".use-body" ? body : s === ".use-tip" ? tip : s === '[data-channel="claude"]' ? area : null,
-  querySelectorAll: s => s === "[data-period]" ? [btn1h] : []
+  querySelectorAll: s => s === "[data-period]" ? [btn1h, btnAll] : []
 };
 const menu = {closest: () => null};
 const foreignRow = {closest(sel) { return sel.includes(".use-row") ? this : null; }};
@@ -92,6 +93,8 @@ const {usagePage} = await import("./usage.js");
 const permanent = listeners.get("visibilitychange").size;  // The device clock follows the whole page.
 if (permanent !== 1) throw Error("expected one clock listener");
 usagePage(DATA, () => {});
+btnAll.onclick();
+const htmlAll = body.innerHTML;
 btn1h.onclick();
 const html1h = body.innerHTML;
 if (!html1h.includes("<h4>Every 5 minutes</h4>")) throw Error("wrong hourly scale");
@@ -160,7 +163,7 @@ row0.onpointerenter({pointerType: "mouse"});
 const mouseRowOpen = tip.open;
 row0.onpointerleave({pointerType: "mouse"});
 const mouseRowLeft = !tip.open;
-console.log(JSON.stringify({html1h, slotAfterLeave, slotAfterToggle, slotAfterCancel, slotAfterOutside, rowAfterLeave, rowAfterScroll,
+console.log(JSON.stringify({html1h, htmlAll, slotAfterLeave, slotAfterToggle, slotAfterCancel, slotAfterOutside, rowAfterLeave, rowAfterScroll,
   rowAfterToggleAndFocus, rowKeyboardOpen, rowKeyboardBlur, rowAfterForeignOutside, keyAfterRow, detachedOnRedraw, detachedWhenGone,
   mouseSlotOpen, mouseSlotLeft, mouseRowOpen, mouseRowLeft}));
 """
@@ -177,6 +180,78 @@ class PollTests(unittest.TestCase):
         self.store = Mock(db=Mock(return_value=db))
         self.store.cache = lambda name: Store.cache(self.store, name)
         self.enterContext(patch.object(usage, "BALANCE", self.root/"no-balance.json"))
+
+    def test_missing_codex_zero_cannot_replay_a_thread(self):
+        now = 1800000000
+        for offset, total in enumerate((100, 0, 110)):
+            reading = {"rows": [usage.Counter("thread", "Lab", total)], "missing": int(total == 0)}
+            usage.save_sample(self.store, {"codex": reading}, {}, [], now+offset*300)
+        self.assertEqual(usage.report(self.store, now+600)["periods"]["1h"]["codex"], {"Lab": 10})
+
+    def test_host_and_working_copy_have_separate_owners(self):
+        from controller import deepseek
+        host = Target("host", "controller", "Host", "Host", self.root/"hub")
+        lab = Target("lab", "controller", "Lab", "Lab", self.root/"projects/lab")
+        acting = host.folder/".work/acting"
+        paths = [host.folder/"packets/a", acting/"lab-1/files/helper", acting/"lab-2/files"]
+        rows = [(str(i), str(path), count, 1) for i, (path, count) in enumerate(zip(paths, (7, 11, 13)))]
+        with self.store.db() as db:
+            db.execute("INSERT INTO shifts(seat,holder,state,why,at,actor,thread) VALUES('lab','codex','on','',1,'me','test')")
+        with (patch.dict(claude_usage.BUILT_IN, {"host": host, "lab": lab}, clear=True),
+              patch.object(shifts, "ACTING", acting), patch.object(deepseek, "renew"),
+              patch.object(metering, "read_rows", return_value=rows),
+              patch.multiple(metering, coded=dict, discover=lambda cfg: [{"name": "lab"}], codex_limits=lambda: None,
+                             cli_limits=lambda *a: None, xai_limits=lambda *a: None, claude_limits=lambda *a: None)):
+            metering.collect(self.store, {"project_root": str(self.root/"projects")})
+        counters = self.store.cache("usage")[1]["sources"]["codex"]
+        self.assertEqual(counters["totals"], {HOST_LEDGER: 7, "lab": 11, usage.UNKNOWN: 13})
+
+    def test_paid_receipts_follow_finish_time_at_la_midnight(self):
+        midnight = 1793516400
+        for at, rows in ((midnight-150, []), (midnight+150, [
+                usage.Counter("a", "Lab", 7, midnight-1), usage.Counter("b", "Lab", 11, midnight+1),
+                usage.Counter("b", "Lab", 11, midnight+1)])):
+            usage.save_sample(self.store, {p: {"rows": rows} for p in ("deepseek", "openai")}, {}, [], at)
+        report = usage.report(self.store, midnight+150)
+        for key in ("openai", "deepseek"):
+            self.assertEqual([r[:2] for r in report["hours"][key]["Lab"]], [[midnight-3600, 7], [midnight, 11]])
+
+    def test_receipt_finished_during_previous_poll_counts_once(self):
+        midnight = 1793516400
+        rows = [usage.Counter("earlier", "Lab", 7, midnight-10),
+                usage.Counter("late", "Lab", 11, midnight-1)]
+        for offset in (0, 300, 600):
+            readings = {key: {"rows": rows if offset else []} for key in ("deepseek", "openai")}
+            usage.save_sample(self.store, readings, {}, [], midnight+offset+3, started=midnight+offset-3)
+        report = usage.report(self.store, midnight+603)
+        for key in ("deepseek", "openai"):
+            self.assertEqual(report["periods"]["1h"][key], {"Lab": 11})
+            self.assertEqual(report["hours"][key]["Lab"][0][:2], [midnight-3600, 11])
+
+    def test_receipt_overlap_survives_one_missed_reading(self):
+        now = 1800000000
+        rows = [usage.Counter("late", "Lab", 11, now-1)]
+        keys = ("deepseek", "openai")
+        usage.save_sample(self.store, {k: {"rows": []} for k in keys}, {}, [], now, started=now-3)
+        # Older caches only have the poll start at the top level.
+        at, sample = self.store.cache("usage")
+        sample["sources"]["openai"].pop("started", None)
+        Store.cache_put(self.store, "usage", at, sample)
+        usage.save_sample(self.store, {"deepseek": None}, {}, [], now+300, started=now+297)
+        for offset in (600, 900):
+            usage.save_sample(self.store, {k: {"rows": rows} for k in keys}, {}, [], now+offset, started=now+offset-3)
+        report = usage.report(self.store, now+900)
+        for key in keys:
+            self.assertEqual(report["periods"]["1h"][key], {"Lab": 11}, key)
+            self.assertEqual(report["hours"][key]["Lab"][0][:2], [now-3600, 11])
+
+    def test_quota_and_chart_include_the_same_first_receipt(self):
+        now = 1800000000
+        rows = [usage.Counter("first", "Lab", 7, now-86400)]
+        for at, items in ((now-86500, []), (now-86200, rows), (now, rows)):
+            usage.save_sample(self.store, {"deepseek": {"rows": items}}, {}, [], at)
+        self.assertEqual(usage.report(self.store, now)["periods"]["24h"]["deepseek"], {"Lab": 7})
+        self.assertEqual(usage.quota(self.store, now)["deepseek"]["day"], 7)
 
     def test_paid_receipts_skip_private_folders(self):
         from controller import deepseek
@@ -311,6 +386,7 @@ class UsageTests(unittest.TestCase):
         now = hour + 4*60
         with self.store.db(True) as db:
             usage.save_slots(db, "claude", {
+                ("Beta", hour - 40*86400, "claude-opus"): [100, 5, 0, 10, 1],
                 ("Alpha", hour - 3600, "claude-opus"): [100, 0, 0, 50, 1],
                 ("Alpha", hour - 1800, "claude-opus"): [200, 500, 100, 50, 2],
                 ("Alpha", hour, "claude-sonnet"): [10, 20, 0, 5, 1],
@@ -336,12 +412,24 @@ class UsageTests(unittest.TestCase):
         run = subprocess.run([node, "check.js"], cwd=folder, capture_output=True, text=True, timeout=30)
         self.assertEqual(run.returncode, 0, run.stderr)
         out = json.loads(run.stdout)
+        self.assertIn("<tr><td>claude-opus</td><td>610</td><td>505</td><td>4</td></tr>", out["htmlAll"])
         self.assertIn("<tr><td>claude-opus</td><td>350</td><td>500</td><td>2</td></tr>", out["html1h"])
         self.assertIn("<tr><td>claude-sonnet</td><td>15</td><td>20</td><td>1</td></tr>", out["html1h"])
         for key in ("slotAfterLeave", "slotAfterToggle", "slotAfterCancel", "slotAfterOutside", "rowAfterLeave", "rowAfterScroll",
                     "rowAfterToggleAndFocus", "rowKeyboardOpen", "rowKeyboardBlur", "rowAfterForeignOutside", "keyAfterRow",
                     "detachedOnRedraw", "detachedWhenGone", "mouseSlotOpen", "mouseSlotLeft", "mouseRowOpen", "mouseRowLeft"):
             self.assertTrue(out[key], key)
+
+    def test_future_slots_do_not_leak_into_all_time_counts(self):
+        now = 1800000000
+        with self.store.db(True) as db:
+            for key in ("claude", "grok"):
+                usage.save_slots(db, key, {("A", now-300, "m"): [5, 20, 1, 2, 1],
+                                           ("A", now+300, "m"): [17, 11, 10, 10, 1]})
+        usage.save_sample(self.store, {}, {}, [], now)
+        sources = usage.report(self.store, now)["sources"]
+        for key in ("claude", "grok"):
+            self.assertEqual([sources[key][k]["A"] for k in ("totals", "again", "calls", "context")], [28, 20, 1, 26])
 
     def test_grok_build_since_uses_earliest_project(self):
         now = 1797923000

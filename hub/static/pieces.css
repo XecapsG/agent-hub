@@ -18,9 +18,10 @@
 .piece:is([data-state=busy],[data-state=left])>summary {width:auto;padding-inline:14px;border-radius:99px;background:var(--light),var(--ground,transparent);box-shadow:var(--rim)}
 .piece[data-state=busy]>summary::before {width:8px;height:8px;border:0;border-radius:50%;background:var(--gold);opacity:1;animation:piece-busy 1.8s ease-in-out infinite}
 .piece[data-state=busy] b {color:var(--gold)}
-.piece[open] .piece-now {display:none}
-.piece-notes {display:grid;gap:7px;margin:7px 0 0 13px;padding:3px 0 3px 14px;border-left:2px solid var(--fill-3)}
-.piece .note {display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 11px;align-items:baseline;overflow-wrap:anywhere;line-height:1.65}
+.piece[open] .piece-now,.piece[open]>summary>.other {display:none}
+.piece .note>.other {grid-column:2;justify-self:start}
+.piece-notes {display:grid;gap:10px;margin:7px 0 0 13px;padding:3px 0 3px 14px;border-left:2px solid var(--fill-3)}
+.piece .note {display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 11px;align-items:baseline;overflow-wrap:anywhere;font-size:var(--t-read);line-height:1.65;color:var(--ink)}
 .piece .note>small {margin:0;font-size:var(--t-1);color:var(--muted)}
 .piece .note p {margin:0 0 .3em;font-size:inherit;color:inherit}
 @keyframes piece-busy {50% {opacity:.35}}
@@ -44,8 +45,29 @@
 /* The small window: no avatars, and the owner's messages stand on the right. */
 #floating .dialogue {--indent:0px}
 #floating .piece {margin-block:0 12px}
+#floating .piece .note {font-size:var(--t-4)}
 @media(max-width:730px) {.dialogue {--indent:37px}}
 @media(prefers-reduced-motion:reduce) {.piece[data-state=busy]>summary::before {animation:none}}
 /* An answer of a quick question. */
 #thread #flow article .rich {width:fit-content;max-width:min(100%,46em);line-height:1.7;overflow-wrap:anywhere;background:var(--ground);box-shadow:var(--feather);border-radius:var(--r-1)}
 #thread #flow article .rich p {background:none;box-shadow:none}
+
+/* Search and the linked passage share one scroll area, separate from the live chat. */
+#thread:not(:has(>#view>.conversation[data-find])) #chatFind {display:none}
+#sheet:has(.chat-history) {width:min(640px,94vw)}
+.chat-history form {grid-template-columns:minmax(0,1fr) minmax(9em,auto) auto;gap:8px}
+.chat-history input {min-width:0}
+.chat-history>small {display:block;min-height:1.8em}
+.chat-history :is(.matches,.passage) {height:min(48dvh,34rem);overflow:auto;overscroll-behavior:contain;overflow-anchor:none;overflow-wrap:anywhere}
+.chat-history .matches button {display:grid;gap:4px;width:100%;padding:12px;text-align:left;justify-content:start}
+.chat-history time,.chat-history h3 {font-size:var(--t-2);color:var(--soft)}
+.chat-history h3 {position:sticky;top:0;text-align:center;margin:0;padding:5px;background:var(--panel);border-radius:var(--r-1)}
+.chat-history article {padding:10px 12px;min-height:88px;border-bottom:1px solid var(--edge)}
+.chat-history article.found {background:var(--fill-2);border-radius:var(--r-1)}
+.chat-history article>div,.chat-history label,.chat-history>.row {display:flex;align-items:center;gap:6px;justify-content:space-between;flex-wrap:wrap}
+.chat-history article button {font-size:var(--t-2)}
+.chat-history p {margin:6px 0 0;white-space:pre-wrap;line-height:1.6;font-size:var(--t-3);user-select:text}
+@media(max-width:560px){
+  .chat-history form {grid-template-columns:minmax(0,1fr) auto}
+  .chat-history input[type=search] {grid-column:1/-1}
+}

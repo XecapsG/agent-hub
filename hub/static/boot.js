@@ -26,7 +26,9 @@
       var note=document.createElement("p");
       note.className="boot-note";
       note.setAttribute("role","alert");
-      note.textContent="This browser is too old or the page needs HTTPS. Use the HTTPS link and update your browser, iOS or Android System WebView.";
+      note.textContent=document.documentElement.lang==="en"?
+        "Browser out of date or connection insecure. Page not loaded. Open the secure link in an up-to-date browser.":
+        "\u6d4f\u89c8\u5668\u8fc7\u65e7\u6216\u8fde\u63a5\u4e0d\u5b89\u5168\uff0c\u672a\u52a0\u8f7d\u9875\u9762\u3002\u8bf7\u7528\u65b0\u7248\u6d4f\u89c8\u5668\u6253\u5f00\u5b89\u5168\u94fe\u63a5\u3002";
       document.documentElement.classList.remove("translating");
       document.body.append(note);
     });
@@ -46,12 +48,12 @@
   try{tries=Number(sessionStorage.getItem(key))||0;}catch(error){/* Private window: count from zero. */}
   setTimeout(()=>{
     if(ready()){try{sessionStorage.removeItem(key);}catch(error){/* Nothing was kept. */}return;}
-    const note=document.createElement("p"),again=document.createElement("button");
+    const english=document.documentElement.lang==="en",note=document.createElement("p"),again=document.createElement("button");
     note.className="boot-note";
     note.setAttribute("role","alert");
     document.documentElement.classList.remove("translating");
-    note.textContent="The page did not finish loading. Trying again…";
-    again.textContent="Try now";
+    note.textContent=english?"Page incomplete. Updates paused. Wait for automatic retry.":"\u9875\u9762\u672a\u52a0\u8f7d\u5b8c\uff0c\u66f4\u65b0\u6682\u505c\u3002\u8bf7\u7b49\u5f85\u81ea\u52a8\u91cd\u8bd5\u3002";
+    again.textContent=english?"Try now":"\u73b0\u5728\u91cd\u8bd5";
     again.onclick=()=>location.reload();
     note.append(again);
     document.body.append(note);

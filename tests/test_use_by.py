@@ -3,6 +3,7 @@ import contextlib
 from datetime import datetime, timezone
 import io
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -71,6 +72,62 @@ class UseBy(unittest.TestCase):
         self.sample(300, 1)
         self.assertIsNone(self.read(300))
 
+    def test_codex_week_rounding_keeps_only_the_pace_target(self):
+        self.wish(reserve=0)
+        original = self.reset
+        for at, offset, used in ((300, 0, 50), (600, 1, 50), (900, 0, 51), (10800, 1, 52)):
+            self.reset = original+offset
+            self.sample(at, used)
+            goal = self.read(at)
+            self.assertIsNotNone(goal)
+            self.assertEqual((goal["deadline"], goal["reserve"]), (self.body["deadline"], 0))
+        now = self.now+10800
+        self.assertEqual(goal["points3"], 2)
+        self.assertEqual(usage.quota(self.store, now)["codex"]["wish"], goal)
+        week = usage.report(self.store, now)["limits"]["codex"]["windows"][1]
+        self.assertEqual((week["reset"], week["baseAt"], week["baseUsed"]), (self.reset, now, 52))
+        self.reset += 1  # A second step away from the original is a different period.
+        self.sample(11100, 53)
+        self.assertIsNone(self.read(11100))
+
+    def test_codex_week_earlier_rounding_and_refill(self):
+        self.wish(reserve=0)
+        self.reset -= 1
+        self.sample(300, 51)
+        self.assertEqual(self.read(300)["reserve"], 0)
+        self.reset += 1
+        self.sample(600, 50)
+        self.assertIsNone(self.read(600))
+
+    def test_codex_week_rounding_cannot_extend_deadline(self):
+        self.wish(deadline=self.now+600, reserve=0)
+        self.reset += 1
+        self.sample(300, 51)
+        self.assertEqual(self.read(599)["until"], self.now+600)
+        self.assertIsNone(self.read(600))
+
+    def test_codex_week_expires_at_the_earlier_reset(self):
+        self.wish(deadline=self.reset)
+        self.reset -= 1
+        cutoff = self.reset-self.now
+        self.sample(cutoff-300, 70)
+        goal = self.read(cutoff-1)
+        self.assertEqual((goal["deadline"], goal["until"]), (self.reset+1, self.reset))
+        self.assertIsNone(self.read(cutoff))
+        self.reset += 1
+        self.sample(cutoff, 71)
+        self.assertIsNone(self.read(cutoff))
+
+    def test_codex_week_first_correction_already_elapsed(self):
+        self.wish(deadline=self.reset)
+        self.reset -= 1
+        cutoff = self.reset-self.now
+        self.sample(cutoff, 70)
+        self.assertIsNone(self.read(cutoff))
+        self.reset += 1
+        self.sample(cutoff+.5, 71)
+        self.assertIsNone(self.read(cutoff+.5))
+
     def test_fast_and_reserve(self):
         self.wish(reserve=5)
         self.sample(10800, 80)
@@ -93,6 +150,9 @@ class UseBy(unittest.TestCase):
             if i in (35, 36, 38):
                 with self.store.db() as db:
                     self.assertEqual(db.execute("SELECT count(*) FROM reports").fetchone()[0], int(i>=36))
+
+        with self.store.db() as db:
+            self.assertIn("Too slow", db.execute("SELECT title FROM reports").fetchone()[0])
 
     def test_command(self):
         (self.root/"config").mkdir()
@@ -146,7 +206,7 @@ class UseBy(unittest.TestCase):
         console.log(JSON.stringify([post,wishText(g,99),wishText(g,100)]));
         """
         out = subprocess.check_output([shutil.which("node"), "--input-type=module"], input=script,
-                                      text=True, env={"TZ":"Asia/Tokyo"})
+                                      text=True, env={**os.environ, "TZ": "Asia/Tokyo"})
         post, fresh, old = json.loads(out)
         self.assertEqual(post, dict(useBy="codex", deadline=int(datetime(2027,1,15,7,tzinfo=timezone.utc).timestamp()),
                                     reserve=12, reset=self.reset, seen=None))

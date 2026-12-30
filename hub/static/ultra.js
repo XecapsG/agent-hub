@@ -1,30 +1,23 @@
 import {serverNow,syncClock} from "./clock.js";
 import {english,language,large,lower,many,roundPercent,say,seatName,starter,tr} from "./lang.js";
 import {searchFor,ago,ahead,answer,api,esc,age,isOld,patience,reach,when,source,tick,opt,empty} from "./ui.js";
-import {agentFor,controllerStatus,linkFor,newSession,sessionNote,standingIn} from "./rules.js";
+import {agentFor,controllerStatus,linkFor,newSession,sessionNote} from "./rules.js";
 import {providers,targets} from "./targets.js";
 import {richText} from "./media.js";
-import {attachmentsBlock,chat,noteOf,panelOf,startChats} from "./chat.js";
-import {crewLine,helpersBox,helping,showHelpers,startOverview,tasksPage,who} from "./overview.js";
+import {arrived,attachmentsBlock,chat,noteOf,panelOf,startChats,warm} from "./chat.js";
+import {agoText,attached,crewLine,helpersBox,helping,showHelpers,startOverview,taskThread,tasksPage,who} from "./overview.js";
 import {decisionCounts} from "./attention.js";
-import {dispose,thumbnails,viewer} from "./ultra-viewer.js";
-import {newProject} from "./newproject.js";
-import {shiftDialog} from "./shift.js";
-import {picturesPage} from "./pictures.js";
+import {awayLine,shiftDialog} from "./shift.js";
+import {follow as followTask,standing} from "./asked.js";
 import {pushable} from "./putaway.js";
 import {gate,promptSwitch,tongue,tongueOf} from "./prompts.js";
 import {all as written,forget,kept,read,ready as gathered,write} from "./drafts.js";
 import {background,startBackgrounds} from "./backgrounds.js";
-import {avatar,face,looksPanel,picked,seat,styleSheet} from "./faces.js";
-import {briefCard,briefPage,freshly} from "./brief.js";
-import {healthPage} from "./health.js";
-import {backTo,placeOf,reportsPage,tabName} from "./reports.js";
-import {sayThis,startFloating} from "./floating.js";
-import {desktopRow,startDesktop} from "./desktop.js";
-import {cameBack,cloudRow} from "./cloud.js";
-import {devicesRow} from "./devices.js";
-import {pluginsPanel} from "./plugins.js";
-import {startSwitcher} from "./switcher.js";
+import {avatar,face,picked,seat,styleSheet,agentPath} from "./faces.js";
+import {backTo,placeOf,settingsPath,tabName} from "./places.js";
+import {sayThis,startFloating,closePath} from "./floating.js";
+import {startDesktop} from "./desktop.js";
+import {startSwitcher,plusPath} from "./switcher.js";
 import {alsoCalled,called as titleOf,other,renew,toRead,whenShown} from "./shown.js";
 import {sunSwitch} from "./phone.js";
 
@@ -40,12 +33,14 @@ const icons = {
  pin:"M8.6 3.5h6.8M9.8 3.5v5.2l-3 3.9a1 1 0 0 0 .8 1.6h8.8a1 1 0 0 0 .8-1.6l-3-3.9V3.5M12 14.2v6.3",
  layers:"M11.3 3.8a1.6 1.6 0 0 1 1.4 0l7.2 3.5a.6.6 0 0 1 0 1l-7.2 3.5a1.6 1.6 0 0 1-1.4 0L4.1 8.3a.6.6 0 0 1 0-1zM3.8 12.3l7.5 3.7a1.6 1.6 0 0 0 1.4 0l7.5-3.7M3.8 16.3l7.5 3.7a1.6 1.6 0 0 0 1.4 0l7.5-3.7",
  // A helper has cat ears.
- agent:"M4.6 5.3c0-.9 1-1.3 1.6-.8L9.1 7a9.8 9.8 0 0 1 5.8 0l2.9-2.5c.6-.5 1.6-.1 1.6.8v7.3c0 4-3.3 7-7.4 7s-7.4-3-7.4-7zM9.3 12.1v1.1M14.7 12.1v1.1M10.6 15.6q.7.8 1.4 0 .7.8 1.4 0",
- plus:"M12 5v14M5 12h14",close:"M6.5 6.5l11 11M17.5 6.5l-11 11",
+ agent:agentPath,
+ plus:plusPath,close:closePath,
  search:"M17.5 11a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0zM15.8 15.8l4.4 4.4M7.9 11A3.1 3.1 0 0 1 11 7.9",
  menu:"M4 7h16M4 12h16M4 17h10",
  archive:"M4.5 4.5h15a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1zM5 9.5v8a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-8M10 13.3h4",
- right:"m9.5 6 6 6-6 6",down:"m6 9.5 6 6 6-6",up:"M12 19.5V5M5.5 11.5 12 5l6.5 6.5",
+ key:"M6.5 10.5h11A1.5 1.5 0 0 1 19 12v7a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 19v-7a1.5 1.5 0 0 1 1.5-1.5zM8 10.5V7.5a4 4 0 0 1 8 0v3M12 14.5v2",
+ phone:"M8 3.5h8A1.5 1.5 0 0 1 17.5 5v14a1.5 1.5 0 0 1-1.5 1.5H8A1.5 1.5 0 0 1 6.5 19V5A1.5 1.5 0 0 1 8 3.5zM11 17.6h2",
+ right:"m9.5 6 6 6-6 6",left:"m14.5 6-6 6 6 6",down:"m6 9.5 6 6 6-6",up:"M12 19.5V5M5.5 11.5 12 5l6.5 6.5",
  clock:"M20.5 12a8.5 8.5 0 1 1-17 0 8.5 8.5 0 0 1 17 0zM12 7.2V12l3.2 2",
  check:"m5 12.5 4.5 4.5L19 7.5",
  refresh:"M20 11.5A8.1 8.1 0 0 0 5.5 7.2L4 9M4 4.7V9h4.3M4 12.5a8.1 8.1 0 0 0 14.5 4.3L20 15M20 19.3V15h-4.3",
@@ -56,7 +51,7 @@ const icons = {
  page:"M13.5 3.5H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9zM13.5 3.5V7a2 2 0 0 0 2 2H19M9 13h6M9 16.5h4"
 };
 // Closed shapes. ultra.css fills them faintly.
-const duo=new Set(["image","settings","pin","layers","agent","search","archive","clock","brush","book","page","sun"]);
+const duo=new Set(["image","settings","pin","layers","agent","search","archive","clock","brush","book","page","sun","key","phone"]);
 const icon = name => '<svg class="i'+(duo.has(name)?' duo':'')+'" aria-hidden="true" viewBox="0 0 24 24"><path d="'+icons[name]+'"/></svg>';
 document.querySelectorAll("[data-icon]").forEach(node => node.innerHTML = icon(node.dataset.icon));
 if(/Mac|iPhone|iPad/.test(navigator.platform)){$("kbd").textContent="⌘ K";$("#searchOpen").title=$("#searchOpen").title.replace("Ctrl K","⌘ K");}
@@ -73,7 +68,7 @@ const chatFace=id=>agents.has(id)?agentFace(agents.get(id)):face(agentFor(id),"c
 const pages=Object.fromEntries(targets.map(t=>[t.id,t.page||{}]));
 const named=names=>Object.fromEntries(Object.entries(names||{}).map(([key,name])=>[key,say(name)]));
 const tools={
- host:{plan:tr`Plan`,requests:tr`Resource requests`,server:tr`Hardware and services`,projects:tr`Projects and agents`,storage:tr`Storage`,usage:tr`Usage and quota`,contexts:tr`Context size`,accounts:tr`AI accounts`,rules:tr`General rules`,git:"Git",files:tr`Files`,mcp:tr`MCP tools`}
+ host:{plan:tr`Plan`,requests:tr`Resource requests`,server:tr`Hardware and services`,projects:tr`Projects and agents`,storage:tr`Storage`,usage:tr`Usage and quota`,contexts:tr`Context size`,accounts:tr`AI accounts`,git:"Git",files:tr`Files`,mcp:tr`MCP tools`}
 };
 // Any other workspace starts without tools of its own. The colours come with the table.
 const shortNames=Object.fromEntries(targets.filter(t=>t.short).map(t=>[t.id,t.short]));
@@ -86,6 +81,41 @@ colour();
 const states={active:tr`In progress`,blocked:tr`Blocked`,review:tr`In review`,paused:tr`Paused`,queued:tr`Queued`,done:tr`Done`};
 const scopes=Object.keys(projects), store={}, offline={}, loads={}, draft=new Map(), positions=new Map(), temps=new Map();
 const view=$("#view"),sheet=$("#sheet"),panel=$("#panel"),main=$("main");
+// These parts load when they are opened, or in a quiet moment after the start. A phone gets the chat without waiting for them.
+// A browser keeps a module that did not come once as broken until the page loads again. So its files come first, and a tap can try again.
+const part=(files,open)=>{
+  let here=false;
+  return async()=>{
+    if(!here)await Promise.all(files.split(" ").map(async name=>{
+      const file=await fetch(new URL(name+".js",import.meta.url)).catch(()=>null);
+      if(!file?.ok)throw Object.assign(new Error(tr`Server not responding. Result unconfirmed. Check the latest record.`),{away:true});
+      await file.arrayBuffer();
+    }));
+    here=true;
+    return open();
+  };
+};
+const later={
+  reports:part("reports asks pictures",()=>import("./reports.js")),
+  brief:part("brief",()=>import("./brief.js")),
+  pictures:part("pictures",()=>import("./pictures.js")),
+  health:part("health",()=>import("./health.js")),
+  viewer:part("ultra-viewer",()=>import("./ultra-viewer.js")),
+  newproject:part("newproject",()=>import("./newproject.js")),
+  settings:part("settings devices locks cloud plugins",()=>import("./settings.js"))};
+let viewing=null;
+const dispose=root=>viewing?.dispose(root);
+async function thumbnails(root,post){
+  if(!root.querySelector("[data-thumb]"))return;
+  viewing??=await later.viewer();
+  viewing.thumbnails(root,post);
+}
+// The style sheets give a page for reading another width than a chat. They hear of it by these classes, before anything is drawn.
+new MutationObserver(()=>{
+  const has=name=>[...view.children].some(el=>el.classList.contains(name));
+  document.body.classList.toggle("on-page",has("workspace"));
+  document.body.classList.toggle("on-pictures",has("pictures-page"));
+}).observe(view,{childList:true});
 const uid=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");
 const jump=(path,text,cls="soft")=>`<button type="button" class="${cls}" data-go="${esc(path)}">${text}</button>`;
 const chatPath=s=>"chat/"+s, taskPath=t=>"task/"+t.space+"/"+t.id, toolPath=(s,k)=>s==="host"?k:"tool/"+s+"/"+k;
@@ -109,7 +139,7 @@ const READING=/^briefing(\/|$)/,PLACE=HUB+"-place";
 try{const kept=JSON.parse(sessionStorage.getItem(PLACE));if(kept)positions.set(...kept);sessionStorage.removeItem(PLACE);}catch{/* Nothing was kept. */}
 function remember(){
   const box=view.querySelector(".workspace,.dialogue,#flow");
-  if(box&&current)positions.set(current,box.matches(".reports-page")?placeOf(box):box.scrollTop);
+  if(box&&current)positions.set(current,box.matches(".reports-page,.ov-page")?placeOf(box):box.scrollTop);
 }
 function leaving(){
   remember();
@@ -148,10 +178,13 @@ document.addEventListener("paste",e=>{
 // A short field takes no more letters at its end. The window says so instead of doing nothing.
 sheet.addEventListener("beforeinput",({target:f,data})=>{
   const full=data&&f.maxLength>0&&f.value.length-(f.selectionEnd-f.selectionStart)+data.length>f.maxLength;
-  $("#problem").textContent=full?tr`At most ${f.maxLength} characters fit here.`:"";
+  $("#problem").textContent=full?tr`Text too long. Nothing submitted. Shorten it to ${f.maxLength} characters or fewer.`:"";
 });
-function modal(title,html){
+// `back` leads from a part to the window before it: the arrow, the Escape key and the way back of a phone.
+function modal(title,html,back=null){
   $("#heading").textContent=title;
+  $("#back").hidden=!back;
+  $("#back").onclick=back;
   $("#problem").textContent="";
   panel.innerHTML=html;
   if(!sheet.open)sheet.showModal();
@@ -181,7 +214,7 @@ async function post(target,fields,route="task",signal=fields.op==="ask"?undefine
     headers:{"Content-Type":"application/json","X-Hub":"1"},body:JSON.stringify({...fields,target})}));
   if(response.ok&&response.headers.get("Content-Type")?.startsWith("image/"))return response.blob();
   if(response.ok&&fields.action==="model")return response.arrayBuffer();
-  return answer(Promise.resolve(response),tr`Not confirmed as sent`,started);
+  return answer(Promise.resolve(response),tr`Submission unconfirmed. Check the latest record.`,started);
 }
 const requests=new Map();
 async function submit(s,fields){
@@ -189,7 +222,7 @@ async function submit(s,fields){
   let receipt=requests.get(token);
   if(!receipt){
     const check=await post(s,{renew:true},"status");
-    if(check.state!=="idle")throw Object.assign(new Error(tr`The controller is busy, so this was not sent. You can add it in the controller’s chat.`),{busy:true});
+    if(check.state!=="idle")throw Object.assign(new Error(tr`Controller busy. Nothing sent. Try again later.`),{busy:true});
     if(!requests.has(token)){
       receipt=uid(); requests.set(token,receipt);
       try{
@@ -203,11 +236,11 @@ async function submit(s,fields){
   let result;
   try{result=await post(s,{action:"lookup",request:receipt});}catch{}
   if(result?.delivery==="sent")return result;
-  throw new Error(tr`It is unclear whether this arrived, and it was not sent again. Check the controller’s chat. Request ${receipt}`);
+  throw new Error(tr`Delivery unconfirmed. Nothing resent. Check the controller chat.`);
 }
 const statusText=s=>({idle:tr`Connected`,active:tr`Busy`,offline:tr`Disconnected`})[controllerStatus(s).state]||tr`Status unknown`;
 const hubText=s=>[agentFor(s),statusText(s),newSession(s)].filter(Boolean).join(" · ");
-const agentText=id=>linkFor(id)?agentFor(id)+" · "+linkFor(id).text:agentFor(id)+" · "+(newSession(id)||"Agent")+" · "+(controllerStatus(id).state==="active"?tr`Busy`:statusText(id));
+const agentText=id=>agentFor(id)+" · "+(linkFor(id)?.text||((newSession(id)||"Agent")+" · "+(controllerStatus(id).state==="active"?tr`Busy`:statusText(id))));
 // The mark before that line: at work, or cut off. Everyone else needs none.
 const liveMark=id=>({busy:"working",active:"working",offline:"off"})[linkFor(id)?.link||controllerStatus(id).state]||"";
 // Accounts in the top bar. The programs of Antigravity serve the Gemini models.
@@ -249,7 +282,8 @@ async function checkProviders(){
   status();
 }
 // What an account has left: the short form for the bar, and the rest of the sentence in its tooltip.
-const renews=q=>q.reset?" · "+tr`resets ${when(q.reset)}`:"";
+const renews=q=>q.earlyReset?" · "+(q.earlyReset*1000>serverNow()?
+  tr`Expected early at ${when(q.earlyReset)}, provider shows ${when(q.reset)}`:tr`Waiting for usage to fall`):q.reset?" · "+tr`resets ${when(q.reset)}`:"";
 // The last number stands until its window ends, dimmed once it is old. After that nobody knows what is left.
 const plan=(q,login)=>{
   const over=q?.reset&&q.reset*1000<=serverNow();
@@ -285,8 +319,11 @@ function diskNotice(){
     link.href="#storage";
     box.append(link);
   }
-  words(link," ⚠ "+lines.join(" · "));
+  link.title=lines.join(" · ");
+  words(link," ⚠ "+tr`Low disk space. Saving may stop. Check storage use.`);
 }
+// The open chat says it itself, above its input.
+const awayNotice=()=>awayLine($("#away"),(dashboard?.away||[]).filter(({id})=>current!==chatPath(id)),id=>projects[id]||id,pulse);
 function status(){
   const hardware=dashboard?.hardware, sample=hardware?.monitor?.latest;
   const ageSeconds=serverNow()/1000-sample?.at;
@@ -317,7 +354,7 @@ function status(){
   hints.forEach((hint,i)=>{const el=conn.children[i];if(el&&el.title!==hint)el.title=hint;});
   if(drawn.get(conn)!==previous)for(const b of conn.querySelectorAll("[data-left]"))b.style.setProperty("--left",parseFloat(b.textContent));
   if($("#modelStates")){
-    fill($("#modelStates"),Object.entries(accounts).map(([key,name])=>`<p>${name}&emsp;${esc(say(providerState(key).state))}</p>`).join("")+"<small>"+tr`Sign-in checked: ${when(availability?.at)}`+" · "+tr`Being signed in says nothing about the quota left or the model that really runs.`+"</small>");
+    fill($("#modelStates"),Object.entries(accounts).map(([key,name])=>`<p>${name}&emsp;${esc(say(providerState(key).state))}</p>`).join("")+"<small>"+tr`Sign-in checked: ${when(availability?.at)}`+" · "+tr`Sign-in cannot verify quota or model.`+"</small>");
     fill($("#projectStates"),scopes.map(s=>`<p>${projects[s]}&emsp;${statusText(s)} · ${tr`board last read ${when(store[s]?.at)}`}</p>`).join(""));
   }
   // On a phone the bar has no room for the accounts. The list has the two that do most of the work.
@@ -331,7 +368,12 @@ function status(){
   if($("#reportCount").hidden!==!news)$("#reportCount").hidden=!news;
   words($("#reportCount"),news>99?"99+":news);
   labelButton($("#briefs"),news?tr`Reports`+" · "+tr`${news} unread`:tr`Reports`);
-  const put=(line,id,text)=>{words(line,text);line.closest(".room").title=newSession(id)&&tr`${newSession(id)}. It knows the brief, not the messages before.`;line.dataset.live=liveMark(id);};
+  const put=(line,id,text)=>{
+    words(line,text);
+    const room=line.closest(".room"),since=newSession(id),title=since&&tr`${since}. It knows the brief, not the messages before.`,live=liveMark(id);
+    if(room.title!==title)room.title=title;
+    if(line.dataset.live!==live)line.dataset.live=live;
+  };
   if($("#hubRoom small"))put($("#hubRoom small"),space,hubText(space));
   for(const row of document.querySelectorAll("#hosted [data-agent-chat]"))put(row.querySelector("small"),row.dataset.agentChat,agentText(row.dataset.agentChat));
   switcher.paint();
@@ -361,16 +403,19 @@ async function load(s,action,tries=0){
     }
     if(loads[s]!==seq)return;
     store[s]=result;delete offline[s];
+    if(action)arranged++;
+    if(action||!desks[s])arrange(s,{chats:result.prefs.chats,tools:result.prefs.tools,pictures:result.pictures});
     if(!action&&before&&result.prefs.last>before.prefs.last){
       const unused=[...temps.values()].filter(t=>t.space===s&&!t.archived&&!t.busy&&!t.uncertain);
       for(const t of unused)release(t).then(()=>{if(current==="consult/"+s+"/"+t.id)consult(t);}).catch(report);
     }
     if(current===chatPath(s)){
+      registering(s);
       panelBrief(s);
     }
   }catch(err){
     if(action)throw err;
-    if(loads[s]===seq)offline[s]=err.message;
+    if(loads[s]===seq){offline[s]=err.message;delete readAt[s];}
   }
   if(s===space||$("#find").value.trim())rail();
   if(s===space){
@@ -383,9 +428,81 @@ async function load(s,action,tries=0){
   }
   status();
 }
+// Only the open workspace has its whole board here, and the others while the owner searches. What the list shows of a workspace that
+// is not open comes with the small answer every 20 seconds: its newest pictures, the names of its chats and its pinned tools.
+const desks={},readAt={},reads={};
+let arranged=0;
+function arrange(s,row){
+  const before=JSON.stringify(desks[s]);
+  desks[s]={...desks[s],...row};
+  if(JSON.stringify(desks[s])===before)return false;
+  syncChatNames(s);
+  return true;
+}
+function board(s,again=false){
+  if(!again&&Date.now()-(readAt[s]||0)<60000)return reads[s];
+  readAt[s]=Date.now();
+  return reads[s]=Promise.allSettled([restoreConsultations(s),load(s)]);
+}
+const boards=(list,again)=>Promise.all(list.map(s=>board(s,again)));
+// The open chat has the line for itself until its first page is there, or for four seconds.
+const pause=ms=>new Promise(done=>setTimeout(done,ms));
+const chatFirst=id=>Promise.race([arrived(id),pause(4000)]);
+let complete;  // The first page of the open chat and the board of its workspace.
+const registering=s=>{const n=(store[s]?.pending||[]).length;if(n&&!$("#notice").textContent)$("#notice").textContent=tr`${n} ${many(n,"request","requests")} waiting to be logged by the project`;};
 async function prefs(s,op,value){
-  if(!store[s])throw new Error(tr`The project is not connected yet`);
+  if(!store[s])await board(s);
+  if(!store[s])throw new Error(tr`Project offline. Nothing loaded. Check the project connection.`);
   await load(s,{version:store[s].prefs.version,op,value});
+}
+// A display name belongs to this owner's list. Routing and the project connection keep their original IDs.
+const chatPrefs=a=>desks[a.parent]?.chats?.[a.id];
+function syncChatNames(s){
+  let changed=false;
+  for(const a of agentsOf(s)){
+    const alias=chatPrefs(a)?.name||"";
+    if(alias===(a.alias||""))continue;
+    a.alias=alias;
+    changed=true;
+    if(current===chatPath(a.id)&&$("#topic h1")){
+      $("#topic h1").textContent=titleOf(a);
+      heading=titleOf(a)+" · "+brand;tabTitle();
+    }
+  }
+  if(changed)document.dispatchEvent(new Event("translated"));
+}
+function chatOptions(a){
+  const saved=chatPrefs(a),archived=!!saved?.archived;
+  const name=titleOf(a);
+  modal(name,`<form id="chatOptions">
+    <label>${tr`Chat name`}<input maxlength="16" required value="${esc(saved?.name||a.title)}" autocomplete="off"></label>
+    <div class="row">${saved?.name?`<button type="button" class="soft" data-reset-name>${tr`Use original name`}</button>`:""}
+      <button class="primary push" type="submit">${tr`Rename`}</button></div>
+    <button type="button" class="option" data-archive-chat>${icon("archive")}${archived?tr`Restore to chat list`:tr`Archive chat`}</button>
+    <small>${tr`Only the display changes. Archiving keeps all messages and lets work continue.`}</small>
+  </form>`);
+  const form=$("#chatOptions"),input=form.querySelector("input");
+  const save=async(op,choice)=>{
+    if(form.inert)return;
+    const key=op==="chat-name"?"name":"archived";
+    if(saved?.[key]!==chatPrefs(a)?.[key])throw new Error(tr`Chat settings changed. Edits not applied. Reopen the menu.`);
+    form.inert=true;
+    try{await prefs(a.parent,op,{id:a.id,choice});}
+    finally{form.inert=false;}
+    if(!form.isConnected)return;
+    sheet.close();
+    if(op==="chat-archive"&&choice)toast(tr`Chat archived`,()=>prefs(a.parent,op,{id:a.id,choice:false}).catch(report));
+    const focus=choice===true?$("#archivedChats"):$("button[data-chat-options='"+a.id+"']");
+    focus?.focus({preventScroll:true});
+  };
+  form.onsubmit=e=>{
+    e.preventDefault();
+    if(!input.value.trim())return input.focus();
+    save("chat-name",input.value.trim()===a.title?"":input.value.trim()).catch(report);
+  };
+  const reset=form.querySelector("[data-reset-name]");
+  if(reset)reset.onclick=()=>{input.value=a.title;form.requestSubmit();};
+  form.querySelector("[data-archive-chat]").onclick=guarded(()=>save("chat-archive",!archived));
 }
 const unsentAsked=(s,id)=>{const old=read("consult/"+s+"/"+id);return old?{draft:old.text,tongue:old.tongue}:{};};
 async function restoreConsultations(s){
@@ -408,17 +525,29 @@ async function restoreConsultations(s){
 // A reading that was asked for before the owner read or answered something must not bring the old numbers back.
 let counted=0;
 let wrongClock=0,askedDashboard=0,gotDashboard=0;
-async function readDashboard(){
-  const n=++askedDashboard,before=counted,data=await api("ultra/host/dashboard","GET",null,{"X-Short":"1",...(dashboard?.stamp?{"X-Have":dashboard.stamp}:{})});
+async function readDashboard(updateArchive){
+  const n=++askedDashboard,before=counted,moved=arranged,headers={"X-Short":"1"};
+  if(dashboard?.stamp)headers["X-Have"]=dashboard.stamp;
+  if(updateArchive)headers["X-Storage"]="progress";
+  const data=await api("ultra/host/dashboard","GET",null,headers);
   if(n<gotDashboard)return;
   gotDashboard=n;
+  if(updateArchive){
+    updateArchive(data.archive);
+    delete data.archive;
+  }
   // Warn only after two readings.
   wrongClock=Math.abs(ahead)>180?wrongClock+1:0;
   if(wrongClock===2)toast(ahead>0?tr`The clock of this device is ${Math.round(ahead/60)} min fast. Please set the clock.`:
     tr`The clock of this device is ${Math.round(-ahead/60)} min slow. Please set the clock.`,()=>{},tr`Got it`,60000);
   if(data.same){if(dashboard){await follow(dashboard);await opened(dashboard.opening);}return;}
+  // The same for a list that was changed here in between. The next reading then says everything again.
+  let drawn=false;
+  if(moved!==arranged)delete data.stamp;
+  else for(const [s,row] of Object.entries(data.desks||{}))drawn=arrange(s,row)||drawn;
+  if(drawn)rail();
   if(before!==counted&&dashboard){Object.assign(data,{reports:dashboard.reports,asks:dashboard.asks,spaces:dashboard.spaces});delete data.stamp;}
-  dashboard=data;status();diskNotice();await follow(data);if(data===dashboard)await opened(data.opening);
+  dashboard=data;status();diskNotice();awayNotice();await follow(data);if(data===dashboard)await opened(data.opening);
 }
 // The owner has just read or answered something: the new total, and the number of each workspace.
 function recount(what,total,by){
@@ -431,7 +560,7 @@ function recount(what,total,by){
   status();
 }
 async function refreshBoards(){
-  await Promise.allSettled([...scopes.map(s=>restoreConsultations(s)),...scopes.map(s=>load(s))]);
+  await boards($("#find").value.trim()?scopes:[space],true);
 }
 const narrow=matchMedia("(max-width:730px)"),upright=matchMedia("(orientation:portrait)");
 // The top bar shows as much as its free room allows, the richest form first. ultra.css says what each word means.
@@ -470,7 +599,10 @@ function search(open){
   const label=$(".find"),box=$("#find"),back=!open&&!label.hidden&&(label.contains(document.activeElement)||$("#list").contains(document.activeElement)&&!!box.value);
   label.hidden=!open;
   $("#searchOpen").setAttribute("aria-expanded",open);
-  if(open){box.focus();box.select();}
+  if(open){
+    boards(scopes);  // The words of every board are searched in the page.
+    box.focus();box.select();
+  }
   else{
     if(box.value){box.value="";rail();}
     if(back)$("#searchOpen").focus();
@@ -490,17 +622,16 @@ function sidebar(open){
   else if(back)$("#menu").focus();
 }
 // The host shows each project's newest pictures until the owner puts them away. The project keeps its own entry.
-const onShelf=s=>targets.find(t=>t.id===s)?.shelf!==false,onDesk=s=>onShelf(s)&&store[s]?.pictures&&!store[s].pictures.away;
+const onShelf=s=>targets.find(t=>t.id===s)?.shelf!==false,onDesk=s=>onShelf(s)&&desks[s]?.pictures&&!desks[s].pictures.away;
 // Pages of the project itself, from its row in config/hub.json. They open beside the Hub.
 const pagesOf=s=>(targets.find(t=>t.id===s)?.links||[]).map(l=>({url:l.url,name:english?l.label:l.zh||l.label}));
-async function putAway(s,away=true,id=store[s]?.pictures?.id){
-  const set=store[s]?.pictures;
+async function putAway(s,away=true,id=desks[s]?.pictures?.id){
+  const set=desks[s]?.pictures;
   if(!set||set.id!==id){rail();toast(tr`The project has changed. Refresh to see the new version. Your draft is kept.`);return false;}
   try{await api("pictures/"+s+"/"+set.id,"POST",{away});}
-  catch(error){toast(tr`Could not put it away: ${error.message}`);rail();return false;}
-  set.away=away;rail();
-  // A list that was requested before this must not bring the row back.
-  load(s).catch(()=>{});
+  catch(error){toast(tr`Session could not be hidden. Result unknown. Check the session list.`);rail();return false;}
+  // An answer that was requested before this must not bring the row back.
+  set.away=away;arranged++;rail();
   if(away)toast(tr`Removed from ${projects.host}. It is still in ${projects[s]}, and comes back when there are new pictures.`,()=>putAway(s,false,id));
   else toast(tr`Put back into ${projects.host}.`);
   return true;
@@ -510,12 +641,21 @@ const focusKey=e=>e&&JSON.stringify([e.id||"",e.closest?.("[data-key]")?.dataset
 function rail(){
   if(pushing)return;
   const data=store[space], pins=data?.prefs.pins||[], hidden=data?.prefs.hidden||{};
-  const query=$("#find").value.trim().toLowerCase();
+  const box=$("#find"),query=box.value.trim();
+  if(!query&&box.lookup){box.lookup.cancel();box.lookup=null;}
   if(!query)alsoCalled("","","");
-  const filtered=searchFor(query);
   const room=(route,title,description,owner,at,pin=false,hub=false,live="",about="")=>`<button class="room" ${hub?'id="hubRoom"':""} aria-current="${route===current||route.startsWith("task/")&&current.startsWith(route+"/")}" data-go="${esc(route)}">
     ${face(owner,route)}<span class="fill"><span class="row">${pin?icon("pin"):""}<b class="fade fill">${about?toRead(title,about):esc(title)}</b>${at?ago(at):""}</span><small class="fade" data-live="${live}">${esc(description)}</small></span></button>`;
   const hosted=$("#hosted"),list=$("#list"),shelves=$("#shelves"),strip=$("#strip");
+  if(hosted.hidden!==!!query)hosted.hidden=!!query;
+  const accountPage=space==="host"?Object.values(pages).find(p=>p.team)?.team:pages[space]?.team;
+  const shortcut=$("#projectAccounts");
+  if(accountPage&&!shortcut){
+    const link=document.createElement("a");
+    link.id="projectAccounts";link.className="side-action";link.href=accountPage;
+    link.innerHTML=icon("layers")+`<span>${tr`Project accounts`}</span>`+icon("right");
+    $("#manager").before(link);
+  }else if(!accountPage)shortcut?.remove();
   const held=[hosted,list,shelves,strip].map(box=>{
     const at=document.activeElement;
     if(!box.contains(at))return null;
@@ -523,11 +663,19 @@ function rail(){
     return idx<0?null:[box,id,idx];
   }).find(Boolean);
   const down=[...hosted.querySelectorAll("[data-aides]")].map(e=>[e.dataset.aides,e.scrollTop]);
-  hosted.innerHTML=room(chatPath(space),tr`${projects[space]} controller`,hubText(space),agentFor(space),null,false,true,liveMark(space))+crewLine(space,icon)+helpersBox(space,icon)+
-    agentsOf(space).map(a=>`<button class="room picture-room" data-agent-chat="${a.id}" aria-current="${current===chatPath(a.id)}" data-go="${chatPath(a.id)}">${agentFace(a)}
-      <span class="fill"><b class="fade">${toRead(a.title,a.id)}</b><small class="fade" data-live="${liveMark(a.id)}">${esc(agentText(a.id))}</small></span></button>`+helpersBox(a.id,icon)).join("")+
+  const chats=agentsOf(space),visible=chats.filter(a=>!chatPrefs(a)?.archived),stored=chats.filter(a=>chatPrefs(a)?.archived);
+  const expanded=unfolded.has("chat/"+space);
+  const chatRow=a=>`<div class="agent-entry">
+    <button class="room picture-room" data-agent-chat="${a.id}" aria-current="${current===chatPath(a.id)}" data-go="${chatPath(a.id)}">${agentFace(a)}
+      <span class="fill"><b class="fade">${a.alias?esc(a.alias):toRead(a.title,a.id)}</b><small class="fade" data-live="${liveMark(a.id)}">${esc(agentText(a.id))}</small></span></button>
+    <button class="chat-options" aria-haspopup="dialog" data-chat-options="${a.id}" aria-label="${esc(tr`Manage chat “${titleOf(a)}”`)}">•••</button>
+    </div>`+helpersBox(a.id,icon);
+  fill(hosted,room(chatPath(space),tr`${projects[space]} controller`,hubText(space),agentFor(space),null,false,true,liveMark(space))+crewLine(space,icon)+helpersBox(space,icon)+
+    visible.map(chatRow).join("")+
+    (stored.length?`<button class="side-action folder" id="archivedChats" aria-expanded="${expanded}">${icon("archive")}${tr`Archived chats`}<span class="push">${stored.length}</span>${icon(expanded?"down":"right")}</button>`+
+      (expanded?stored.map(chatRow).join(""):""):"")+
     (space==="host"?scopes.slice(1):[space]).map(s=>{
-      const latest=store[s]?.pictures;
+      const latest=desks[s]?.pictures;
       if(space==="host"?!onDesk(s):!onShelf(s)||!latest&&!pages[s].gallery)return "";
       const route="pictures/"+s;
       const row=`<button class="room picture-room" aria-current="${current===route||current.startsWith(route+"/")}" data-go="${route}"><span class="portrait">${icon("image")}</span>
@@ -536,35 +684,49 @@ function rail(){
       return space==="host"?`<div class="putaway" data-key="${s}" data-set="${latest.id}">${row}<button type="button" class="icon" data-away aria-label="${tr`Seen, put away the picture review of ${projects[s]}`}" title="${tr`Seen, put away. Swiping also works`}">${icon("close")}</button></div>`:row;
     }).join("")+
     pagesOf(space).map(l=>`<a class="room picture-room" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer"><span class="portrait">${icon("layers")}</span>
-      <span class="fill"><b class="fade">${esc(l.name)}</b><small class="fade">${tr`Opens in a new tab`}</small></span></a>`).join("");
+      <span class="fill"><b class="fade">${esc(l.name)}</b><small class="fade">${tr`Opens in a new tab`}</small></span></a>`).join(""));
+  if($("#archivedChats"))$("#archivedChats").onclick=()=>{
+    if(expanded)unfolded.delete("chat/"+space);else unfolded.add("chat/"+space);
+    rail();
+  };
   // An update keeps the place in a long list of helpers, and the focus.
   for(const [name,top] of down){const box=hosted.querySelector(`[data-aides="${name}"]`);if(box)box.scrollTop=top;}
-  // The host's cards are plan pages, not running work. They stay in the plan tool and in search.
-  const rows=query?all().filter(t=>filtered([t.id,projects[t.space],t.owner,t.title,t.delivery?.version,t.delivery?.batch,t.delivery?.path,t.summary,alsoCalled(t.summary,t.space),alsoCalled(t.title,t.space,query)])):space==="host"?[]:data?.rows||[];
+  const rows=query||space==="host"?[]:data?.rows||[];
   const folder=(t)=>Object.hasOwn(hidden,t.id)?"archives":t.state==="done"&&!pins.includes(t.id)?"finished":"";
-  const item=t=>room(taskPath(t),t.title,(query?projects[t.space]+" · ":"")+t.id+" · "+label(t),t.owner,t.at,t.space===space&&pins.includes(t.id),false,t.state==="active"&&label(t)===tr`Running`?"working":"",t.space);
-  const waiting=t=>query||pins.includes(t.id)||t.decision?"":t.held||t.state==="paused"?"paused":["review","queued"].includes(t.state)?t.state:t.state==="active"&&!t.startedAt?"registered":"";
-  const open=rows.filter(t=>query||!folder(t));
-  const recent=open.filter(t=>!waiting(t)).sort((a,b)=>query?b.at-a.at:Number(pins.includes(b.id))-Number(pins.includes(a.id)));
+  const item=t=>room(taskPath(t),t.title,t.id+" · "+label(t),t.owner,t.at,t.space===space&&pins.includes(t.id),false,t.state==="active"&&label(t)===tr`Running`?"working":"",t.space);
+  const waiting=t=>pins.includes(t.id)||t.decision?"":t.held||t.state==="paused"?"paused":["review","queued"].includes(t.state)?t.state:t.state==="active"&&!t.startedAt?"registered":"";
+  const open=rows.filter(t=>!folder(t));
+  const recent=open.filter(t=>!waiting(t)).sort((a,b)=>Number(pins.includes(b.id))-Number(pins.includes(a.id)));
   const active=open.filter(t=>t.state==="active"&&!t.held&&t.startedAt).length;
   const before=list.scrollTop;
-  const shortcuts=(query?scopes:[space]).map(s=>Object.entries(tools[s]).filter(([k,name])=>query?filtered([name,projects[s]]):data?.prefs.tools.includes(k))
-    .map(([k,name])=>jump(toolPath(s,k),icon("layers")+(query?projects[s]+" · ":"")+name,"side-action")).join("")).join("");
-  const local=[...temps.values()].filter(t=>t.space===space&&!t.archived&&filtered([t.title,t.model]));
-  if(!query)seat([...local.map(t=>[t.model,"consult/"+space+"/"+t.id]),...recent.map(t=>[t.owner,taskPath(t)])],rows.filter(t=>!recent.includes(t)).map(t=>[t.owner,taskPath(t)]),space);
+  const shortcuts=query?"":Object.entries(tools[space]).filter(([k])=>desks[space]?.tools?.includes(k))
+    .map(([k,name])=>jump(toolPath(space,k),icon("layers")+name,"side-action")).join("");
+  const local=query?[]:[...temps.values()].filter(t=>t.space===space&&!t.archived);
+  if(!query){
+    const front=new Set(recent);
+    seat([...local.map(t=>[t.model,"consult/"+space+"/"+t.id]),...recent.map(t=>[t.owner,taskPath(t)])],rows.filter(t=>!front.has(t)).map(t=>[t.owner,taskPath(t)]),space);
+  }
   // Folded groups sit behind one line. Nothing below the controller needs attention by default.
   const folders=[["registered",tr`not started`],["review",tr`In review`],["queued",tr`Queued`],["paused",tr`Paused`]].map(([key,name])=>[key,name,open.filter(t=>waiting(t)===key)]).filter(g=>g[2].length);
   const settled=rows.filter(t=>folder(t)).length+[...temps.values()].filter(t=>t.space===space&&t.archived).length;
   const others=folders.reduce((sum,g)=>sum+g[2].length,0)+settled;
-  const shown=!!query||unfolded.has("tasks"),deep=!query&&shown&&unfolded.has("more");
+  const shown=!query&&unfolded.has("tasks"),deep=shown&&unfolded.has("more");
   const line=(key,name,count,on,cls="")=>`<button class="side-action folder ${cls}" data-fold="${key}" aria-expanded="${on}">${icon(key==="tasks"?"list":"layers")}${name}<span class="push">${count}</span>${icon(on?"down":"right")}</button>`;
+  // The tools of the workspace. A pinned one also stands above, where one tap opens it.
+  function toolBox(){
+    const named=space==="host"?Object.entries(tools.host).map(([k,name])=>[k,k,name]):[...Object.entries(tools[space]).map(([k,name])=>[k,toolPath(space,k),name]),["","files/"+space,tr`Files`],["","mcp/"+space,tr`MCP tools`]];
+    const on=unfolded.has("tools"),pinned=desks[space]?.tools||[];
+    return line("tools",tr`Tools`,named.length,on)+(on?named.map(([key,path,name])=>`<div class="tool-row">${jump(path,name,"side-action")}${key?
+      `<button type="button" class="icon" data-tool="${key}" aria-pressed="${pinned.includes(key)}" aria-label="${esc(tr`${tr`Pin tool`}: ${name}`)}" title="${esc(tr`${tr`Pin tool`}: ${name}`)}">${icon("pin")}</button>`:""}</div>`).join(""):
+      [["files",tr`Files`,"page"],["mcp",tr`MCP tools`,"layers"]].filter(([k])=>!pinned.includes(k)).map(([k,name,sign])=>jump(space==="host"?k:k+"/"+space,icon(sign)+name,"side-action")).join(""));
+  }
   function groupSection(g){
     const expanded=unfolded.has(space+"group");
     const heading=line("group",tr`Group`,g.at?ago(g.at):"",expanded);
     if(!expanded)return heading;
-    if(g.error)return heading+'<p class="pending-note">'+(g.error==="private"?tr`This repository is private or missing.`:g.error==="loading"?tr`Loading`:tr`Cannot be read right now`)+"</p>";
+    if(g.error)return heading+'<p class="pending-note">'+(g.error==="private"?tr`Repository private or missing. Nothing read. Check the repository address.`:g.error==="loading"?tr`Loading`:tr`Read failed. Nothing loaded. Reload later.`)+"</p>";
     if(!g.rows.length)return heading+'<p class="pending-note">'+tr`No open issues or pull requests`+"</p>";
-    const checks={failed:tr`Checks failed`,passed:tr`Checks passed`,pending:tr`Checks pending`,none:tr`No checks`,unknown:tr`Checks unknown`};
+    const checks={failed:tr`Check failed. Result unknown. Review the check log.`,passed:tr`Checks passed`,pending:tr`Checks pending`,none:tr`No checks`,unknown:tr`Checks unknown`};
     return heading+g.rows.map(r=>{
       const facts=[r.mine&&tr`Waiting for you`,r.draft&&tr`Draft`,checks[r.checks],
         r.names.length?(r.checks?tr`In review`+" · ":"")+r.names.map(esc).join(", "):!r.checks&&tr`Unassigned`,
@@ -573,28 +735,23 @@ function rail(){
         <b class="fade">${r.checks?tr`Pull request`:tr`Tasks`} #${r.number} · <bdi>${esc(r.title)}</bdi></b><small>${facts.filter(Boolean).join(" · ")}</small></span></a>`;
     }).join("");
   }
-  const notes=(offline[space]?`<p class="gold">${tr`Task board disconnected`} · ${tr`last read ${when(data?.at)}`}</p>`:"")+
+  const notes=(offline[space]?`<p class="gold">${tr`Task board disconnected. No updates loaded. Reload the page.`} · ${tr`last read ${when(data?.at)}`}</p>`:"")+
     (data?.pending||[]).map(r=>`<p class="pending-note">${esc([r.id,r.requestedModel].filter(Boolean).join(" · "))} · ${r.delivery==="sent"?(tr`Sent`+" · "+tr`to be logged`):tr`May not have arrived`}</p>`).join("");
   const consults=local.map(t=>room("consult/"+space+"/"+t.id,t.title,t.model+" · "+t.status,t.model,t.updated)).join("");
-  // The search also finds the chats of every workspace.
-  const talk=(id,title,more="")=>filtered([title,agentFor(id),more])?room(chatPath(id),title,agents.has(id)?agentText(id):hubText(id),agentFor(id)):"";
-  const talks=query?[...scopes.map(s=>talk(s,tr`${projects[s]} controller`)),...[...agents.values()].map(a=>talk(a.id,projects[a.parent]+" · "+titleOf(a),a.title+" "+a.about))].filter(Boolean):[];
-  const hits=talks.length+shortcuts.split("data-go=").length-1+recent.length+local.length;
-  const missing=query&&scopes.some(s=>!store[s]&&!offline[s]);
-  const none=missing?tr`Loading`:scopes.some(s=>offline[s])?tr`Task board disconnected`:tr`Nothing found`;
-  fill(list,(query?'<div class="cap">'+(hits?tr`Search results`+" · "+hits:none)+"</div>"+talks.join("")+shortcuts+consults+recent.map(item).join(""):
+  fill(list,query?searchResults(query,box.lookup):
     shortcuts+consults+(data?.group?groupSection(data.group):"")+(space==="host"&&!others&&!local.length?"":line("tasks",tr`Tasks`,data||offline[space]?(active?tr`${active} in progress`:tr`None in progress`):tr`Loading`,shown,"task-box")+
       (shown?notes+recent.map(item).join("")+(others?line("more",tr`Other tasks`,others,deep):"")+
         (deep?folders.map(([key,name,group])=>line(key,name,group.length,unfolded.has(space+key),"deep")+(unfolded.has(space+key)?group.map(item).join(""):"")).join("")+'<button class="side-action" id="organize">'+icon("settings")+tr`Tidy-up settings`+"</button>":""):""))+
-    (query?"":[["files",tr`Files`,"page"],["mcp",tr`MCP tools`,"layers"]].filter(([k])=>space!=="host"||!data?.prefs.tools.includes(k)).map(([k,name,sign])=>jump(space==="host"?k:k+"/"+space,icon(sign)+name,"side-action")).join(""))));
+    toolBox());
+  for(const b of list.querySelectorAll("[data-tool]"))b.onclick=guarded(()=>prefs(space,"tool",b.dataset.tool));
   for(const b of list.querySelectorAll("[data-fold]"))b.onclick=()=>{
-    const key=["tasks","more"].includes(b.dataset.fold)?b.dataset.fold:space+b.dataset.fold;
+    const key=["tasks","more","tools"].includes(b.dataset.fold)?b.dataset.fold:space+b.dataset.fold;
     unfolded.has(key)?unfolded.delete(key):unfolded.add(key);
     if(key==="tasks")try{localStorage.setItem(HUB+"-tasks",unfolded.has(key)?"open":"shut");}catch{/* Private window. */}
     rail();
   };
   list.scrollTop=before;
-  shelves.hidden=!deep;
+  if(shelves.hidden!==!deep)shelves.hidden=!deep;
   const shelf=(id,listId,title)=>{
     const group=rows.filter(t=>!query&&folder(t)===id);
     const old=$("#"+id)?.getAttribute("aria-expanded")==="true";
@@ -606,21 +763,22 @@ function rail(){
   fill(shelves,shelf("finished","doneList",tr`Recently finished`)+shelf("archives","archiveList",tr`Archived`));
   $("#doneList").scrollTop=scroll[0];$("#archiveList").scrollTop=scroll[1];
   for(const b of shelves.querySelectorAll(".folder"))b.onclick=()=>{b.setAttribute("aria-expanded",b.getAttribute("aria-expanded")!=="true");rail();};
-  if($("#organize"))$("#organize").onclick=settings;
-  const latest=space==="host"?scopes.slice(1).find(onDesk):onShelf(space)&&(store[space]?.pictures||pages[space].gallery)&&space;
+  if($("#organize"))$("#organize").onclick=tidyDialog;
+  const latest=space==="host"?scopes.slice(1).find(onDesk):onShelf(space)&&(desks[space]?.pictures||pages[space].gallery)&&space;
   const tab=(act,name,body,on)=>`<button type="button" ${act} aria-label="${name}" title="${name}"${on?' aria-current="true"':""}>${body}</button>`;
   fill(strip,tab(`data-go="${chatPath(space)}"`,tr`${projects[space]} controller`,chatFace(space),current===chatPath(space))+
-    agentsOf(space).map(a=>tab(`data-go="${chatPath(a.id)}"`,esc(titleOf(a)),agentFace(a),current===chatPath(a.id))).join("")+
-    (helping(space)?tab('data-strip="helpers"',tr`Agents helping now`+" · "+helping(space),icon("agent")+`<small>${helping(space)}</small>`):"")+
-    (latest?tab(`data-go="pictures/${latest}"`,tr`Picture review`,icon("image")+(store[latest]?.pictures?.fresh?'<i class="dot"></i>':""),current.startsWith("pictures/")):"")+
+    visible.map(a=>tab(`data-go="${chatPath(a.id)}"`,esc(titleOf(a)),agentFace(a),current===chatPath(a.id))).join("")+
+    (attached(space)?tab('data-strip="helpers"',tr`${helping(space)} ${many(helping(space),"person","people")} at work`,icon("agent")+`<small>${tr`${helping(space)} ${many(helping(space),"person","people")}`}</small>`):"")+
+    (latest?tab(`data-go="pictures/${latest}"`,tr`Picture review`,icon("image")+(desks[latest]?.pictures?.fresh?'<i class="dot"></i>':""),current.startsWith("pictures/")):"")+
     pagesOf(space).map(l=>`<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer" aria-label="${esc(l.name)}" title="${esc(l.name)}">${icon("layers")}</a>`).join("")+
     (space==="host"?"":tab('data-strip="tasks"',tr`Tasks`+" · "+(active?tr`${active} in progress`:tr`None in progress`),icon("list")+`<small>${active||""}</small>`))+
+    (accountPage?`<a href="${esc(accountPage)}" aria-label="${tr`Project accounts`}" title="${tr`Project accounts`}">${icon("layers")}</a>`:"")+
     tab('data-strip="search"',tr`Search`+" · Ctrl K",icon("search"))+tab('data-strip="settings"',tr`Settings`,icon("settings")));
   for(const b of strip.querySelectorAll("[data-strip]"))b.onclick=()=>{
     if(b.dataset.strip==="settings"){settings();return;}
     keep(false);
     if(b.dataset.strip==="search")search(true);
-    else if(b.dataset.strip==="helpers"){showHelpers(space);rail();$("#hosted [data-helpers]")?.focus();}
+    else if(b.dataset.strip==="helpers"){showHelpers(space);rail();$("#hosted [data-crew],#hosted [data-helpers]")?.focus();}
     else{
       unfolded.add("tasks");
       if(!$(".find").hidden||$("#find").value)search(false);
@@ -631,78 +789,165 @@ function rail(){
     const same=[...held[0].querySelectorAll("button")].filter(b=>focusKey(b)===held[1]);
     (same[held[2]]||same[0])?.focus({preventScroll:true});
   }
-  document.body.dataset.space=space;
+  if(document.body.dataset.space!==space)document.body.dataset.space=space;
   switcher.show(space);
 }
-function settings(){
-  const s=space,p=store[s]?.prefs,chatId=current.startsWith("chat/")?current.slice(5):s;
-  modal(projects[s]+" · "+tr`Settings`,`<div id="settings">${Object.entries(tools[s]).map(([key,name])=>`<div class="row">${jump(toolPath(s,key),name,"fill option")}<button type="button" class="icon" aria-label="${esc(tr`${tr`Pin tool`}: ${name}`)}" title="${esc(tr`${tr`Pin tool`}: ${name}`)}" aria-pressed="${!!p?.tools.includes(key)}" data-tool="${key}">${icon("pin")}</button></div>`).join("")}${s==="host"?"":jump("files/"+s,tr`Files`,"option")+jump("mcp/"+s,tr`MCP tools`,"option")+jump("accounts",tr`AI accounts`,"option")}
-  <h2>${tr`Tidy up finished chats`}</h2>
-  <small>${tr`Only the order changes. Pinned, paused, undecided and unsigned tasks stay put. Tidying closes this project’s idle quick questions. Undo does not restart helpers.`}</small>
+// The Hub searches its own records. Project tasks, chats and tools already have a safe display copy here.
+function searchResults(query,request){
+  const fold=value=>String(value||"").normalize("NFKD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replaceAll("colour","color").replaceAll("grey","gray");
+  const compact=value=>value.replace(/[\s_\-\u2010-\u2015]/g,"");
+  const term=fold(query),matches=searchFor(term),parts=term.split(/\s+/).map(word=>compact(word)||word);
+  const groups=new Map(),paths=new Set();
+  function hit(kind,path,place,id,at,title,text,rank){
+    if(paths.has(path))return;
+    paths.add(path);
+    if(!groups.has(kind))groups.set(kind,[]);
+    groups.get(kind).push({path,place,id,at,title,text,rank});
+  }
+  for(const {kind,seat,id,at,title,text,rank} of request?.items||[]){
+    const agent=agents.get(seat),s=agent?.parent||seat;
+    const path=kind==="message"?"message/"+seat:kind==="task"?"task/"+s:kind==="report"?"briefing/reports/"+s:"briefing/decide/"+s;
+    hit(kind,path+"/"+id,projects[s]+(agent?" · "+(agent.alias||agent.title):""),kind==="task"?id:"#"+id,at,title,text,rank);
+  }
+  for(const t of all()){
+    const name=fold(t.title),id=fold(t.id);
+    const fields=[t.id,projects[t.space],t.title,t.owner,t.summary,t.next,t.decision,t.delivery?.version,t.delivery?.batch,t.delivery?.path,
+      alsoCalled(t.title,t.space,query),alsoCalled(t.summary,t.space)].map(fold);
+    if(!matches(fields)){
+      const joined=compact(fields.join(" "));
+      if(!parts.every(p=>joined.includes(p)))continue;
+    }
+    const rank=id===term?6:name===term?5:name.startsWith(term)?4:name.includes(term)?3:1;
+    hit("task",taskPath(t),projects[t.space],t.id,t.at,t.title,t.summary||label(t),rank);
+  }
+  function chatHit(id,title,more){
+    if(matches([id,fold(title),agentFor(id),fold(more)]))
+      hit("chat",chatPath(id),"","",0,title,agents.has(id)?agentText(id):hubText(id),term===id||term===fold(projects[id])||term===fold(title)?7:1);
+  }
+  for(const s of scopes){
+    chatHit(s,tr`${projects[s]} controller`);
+    for(const [key,name] of Object.entries(tools[s]))if(matches([fold(name),fold(projects[s])]))
+      hit("tool",toolPath(s,key),projects[s],"",0,name,"",term===fold(name)?5:1);
+  }
+  for(const a of agents.values())chatHit(a.id,projects[a.parent]+" · "+(a.alias||alsoCalled(a.title,a.id)||a.title),a.title+" "+a.about);
+  for(const t of temps.values())if(!t.archived&&matches([fold(t.title),t.model]))
+    hit("chat","consult/"+t.space+"/"+t.id,projects[t.space],"",t.updated,t.title,t.model,1);
+  const order=(a,b)=>b.rank-a.rank||b.at-a.at;
+  const names={task:tr`Tasks`,message:tr`Chat messages`,decision:tr`Decisions and questions`,report:tr`Reports`,chat:tr`All chats`,tool:tr`Tools`};
+  const row=({path,place,id,at,title,text})=>`<button class="room result" data-go="${esc(path)}">
+    <span class="fill"><b>${esc(title||text)}</b>${title&&text?`<small>${esc(text)}</small>`:""}
+    <small>${esc([at&&when(at),id,place].filter(Boolean).join(" · "))}</small></span></button>`;
+  const sections=[...groups].map(([kind,rows])=>[kind,rows.sort(order)]).sort((a,b)=>order(a[1][0],b[1][0]));
+  const missing=scopes.some(s=>!store[s]&&!offline[s]);
+  const note=request?.error?tr`Could not load this. Try again later.`:request?.pending||missing?tr`Loading`:scopes.some(s=>offline[s])?tr`Task board disconnected. No updates loaded. Reload the page.`:"";
+  return `<div class="cap" role="status">${sections.length?tr`Search results`+(note?" · "+note:""):note||tr`Nothing found`}</div>`+
+    sections.map(([kind,rows])=>{
+      // The server counts only Hub tasks. Other boards can reuse their IDs.
+      const other=kind==="task"?rows.filter(t=>!t.path.startsWith("task/host/")).length:0;
+      const count=Math.max(rows.length,(request?.counts?.[kind]||0)+other);
+      return `<h3 class="cap">${names[kind]} · ${count>12?tr`Top 12 of ${count}`:count}</h3>`+rows.slice(0,12).map(row).join("");
+    }).join("");
+}
+
+// Drop stale rows at once. Wait for a pause or the end of Chinese input before scanning the boards.
+function findAll(event){
+  const box=$("#find"),list=$("#list"),query=box.value.trim();
+  box.lookup?.cancel();
+  box.lookup=null;
+  list.scrollTop=0;
+  if(!query)return rail();
+  for(const el of [$("#hosted"),$("#shelves")])if(!el.hidden)el.hidden=true;
+  fill(list,`<p class="pending-note" role="status">${tr`Loading`}</p>`);
+  if(event?.isComposing)return;
+  const controller=new AbortController();
+  const request=box.lookup={pending:true,cancel(){clearTimeout(timer);controller.abort();}};
+  const timer=setTimeout(async()=>{
+    const active=()=>box.lookup===request&&box.value.trim()===query;
+    if(!active())return;
+    rail();
+    try{
+      const reply=await api("ultra/search","POST",{query},{},controller.signal);
+      if(!active())return;
+      request.items=reply.items;
+      request.counts=reply.counts;
+    }catch{
+      if(!active())return;
+      request.error=true;
+    }
+    request.pending=false;
+    rail();
+    const first=$("#list [data-go]");
+    if(request.top)list.scrollTop=request.top;
+    if(request.enter&&first&&document.activeElement===box)go(first.dataset.go,true);
+  },80);
+}
+// An id in the Hub log stays valid when the live chat reconnects or loads a newer page.
+function messagePage(seat,line){
+  const {id,at,previous,next,text,said,reading}=line;
+  const route="message/"+seat+"/",author=line.role==="owner"?tr`You`:line.by||tr`Controller`;
+  return `<section class="workspace message-page"><div class="row">
+    ${previous?jump(route+previous,tr`Previous message`):""}${next?jump(route+next,tr`Next message`):""}${jump(chatPath(seat),tr`Open chat`)}</div>
+    <article data-message="${esc(id)}"><h3>${esc(author)} · ${esc(when(at/1000))}</h3>
+    ${said?`<small>${tr`My own words`}</small><p>${esc(said)}</p><small>${tr`The English that went out`}</small>`:""}<p>${esc(text)}</p>
+    ${reading?`<small>${tr`Translation`}</small><p>${esc(reading)}</p>`:""}</article></section>`;
+}
+async function readChatHistory(target,around,withFiles){
+  const place=epoch,{openHistory}=await import("./chat-history.js");
+  if(place!==epoch)return;
+  openHistory({target,around,withFiles,modal,sheet,panel});
+  if(!exportable(target))return;
+  panel.insertAdjacentHTML("beforeend",`<button type="button" class="option" data-export-chat>${icon("archive")}<b>${tr`Export chat history`}</b></button>`);
+  panel.lastChild.onclick=guarded(()=>historyDialog(target));
+}
+// The whole record as a file, for the owner alone. An optional module brings that window along and names the chats.
+const exportable=s=>targets.some(t=>t.id===s&&t.exports);
+async function historyDialog(s,focus=false){
+  const place=epoch,{openExport}=await import("./own-replies.js");
+  if(place===epoch)openExport({space:s,focus,modal,sheet,panel});
+}
+// Finished chats leave the list by themselves. The list of finished tasks leads here.
+function tidyDialog(){
+  const s=space,p=store[s]?.prefs;
+  modal(tr`Tidy up finished chats`,`<div class="stack" id="tidy"><small>${tr`Only the order changes. Pinned, paused, undecided and unsigned tasks stay put. Tidying closes this project’s idle quick questions. Undo does not restart helpers.`}</small>
   <select id="frequency" aria-label="${tr`Tidy up finished chats`}">${[24,12,0].map(n=>opt(n,n?tr`Archive ${n} hours after finishing`:tr`By hand`,p?.frequency===n)).join("")}</select>
-  <small id="lastTidied">${tr`Last tidied`} · ${when(p?.last)}</small><div class="row"><button type="button" class="soft" id="tidyNow">${tr`Tidy up now`}</button>
-  <button type="button" id="restore" ${Object.keys(p?.undo||{}).length?"":"disabled"}>${tr`Undo last tidy-up`}</button></div></div>`);
-  const root=$("#settings");
-  let ownNode=own?own():null;
-  root.prepend(languagePanel(),...ownNode?[ownNode]:[],looksPanel(s,projects[s],{id:chatId,title:agents.has(chatId)?titleOf(agents.get(chatId)):tr`${projects[chatId]} controller`,who:avatar(agentFor(chatId))}),floating.settings(),...s==="host"?[pluginsPanel(settle,()=>{try{sessionStorage.setItem(REOPEN,"plugins");}catch{/* The settings stay closed. */}location.reload();})]:[],...devicesRow(),...s==="host"?cloudRow():[],...desktopRow());
-  const paint=(ok=true)=>{
+  <small id="lastTidied"></small><div class="row"><button type="button" class="soft" id="tidyNow">${tr`Tidy up now`}</button>
+  <button type="button" id="restore">${tr`Undo last tidy-up`}</button></div></div>`);
+  const root=$("#tidy"),part=id=>root.querySelector(id);
+  const paint=()=>{
     if(!root.isConnected)return;
-    if(ok)$("#problem").textContent="";
-    const next=store[s]?.prefs;
-    for(const b of root.querySelectorAll("[data-tool]"))b.setAttribute("aria-pressed",String(!!next?.tools.includes(b.dataset.tool)));
-    if(next?.frequency!==undefined)root.querySelector("#frequency").value=String(next.frequency);
-    root.querySelector("#lastTidied").textContent=tr`Last tidied`+" · "+when(next?.last);
-    root.querySelector("#restore").disabled=!Object.keys(next?.undo||{}).length;
+    $("#problem").textContent="";
+    const now=store[s]?.prefs;
+    if(now?.frequency!==undefined)part("#frequency").value=String(now.frequency);
+    part("#lastTidied").textContent=tr`Last tidied`+" · "+when(now?.last);
+    part("#restore").disabled=!Object.keys(now?.undo||{}).length;
   };
-  const syncOwn=()=>{
-    if(!root.isConnected||!sheet.open||!ownNode||!own)return;
-    const next=own();
-    ownNode.replaceWith(next);
-    ownNode=next;
-  };
-  root.querySelectorAll("[data-tool]").forEach(b=>b.onclick=guarded(async()=>{await prefs(s,"tool",b.dataset.tool);paint();}));
-  root.querySelector("#frequency").onchange=guarded(async e=>{try{await prefs(s,"frequency",Number(e.target.value));paint();}catch(err){paint(false);throw err;}});
-  root.querySelector("#restore").onclick=guarded(async()=>{await prefs(s,"undo",null);paint();syncOwn();},()=>root.querySelector("#tidyNow"));
-  root.querySelector("#tidyNow").onclick=guarded(async()=>{
+  paint();
+  part("#frequency").onchange=guarded(async e=>{try{await prefs(s,"frequency",Number(e.target.value));paint();}catch(err){part("#frequency").value=String(store[s]?.prefs?.frequency);throw err;}});
+  part("#restore").onclick=guarded(async()=>{await prefs(s,"undo",null);paint();},()=>part("#tidyNow"));
+  part("#tidyNow").onclick=guarded(async()=>{
     await prefs(s,"organize",[]);
     paint();
-    try{
-      const idle=[...temps.values()].filter(t=>t.space===s&&!t.archived&&!t.busy&&!t.uncertain);
-      for(const t of idle)await release(t);
-    }finally{syncOwn();}
+    for(const t of temps.values())if(t.space===s&&!t.archived&&!t.busy&&!t.uncertain)await release(t);
     if(current.startsWith("consult/"))route();
   });
 }
 
-// Both languages under their own names. The page loads again in the other one and shows the settings again.
+// The page loads again in another language and shows that part of the settings again.
 const REOPEN=HUB+"-settings";
-function languagePanel(){
-  const root=document.createElement("section");
-  root.id="language";
-  root.innerHTML=`<div class="look-tabs" role="group" aria-label="${tr`Language`}">${[["zh","中文","zh-CN"],["en","English","en"]].map(([id,name,lang])=>
-    `<button type="button" data-language="${id}" lang="${lang}" aria-pressed="${id===language}">${name}</button>`).join("")}</div>`;
-  root.onclick=guarded(async e=>{
-    const chosen=e.target.dataset.language;
-    if(!chosen||chosen===language||!await settle(tr`Switch the language`))return;
-    try{localStorage.setItem(HUB+"-language",chosen);sessionStorage.setItem(REOPEN,"1");}catch{toast(tr`This browser does not let pages remember a choice, so the language cannot be switched.`);return;}
-    location.reload();
-  });
-  return root;
-}
-// What belongs to the open task or consultation alone. The settings show it first.
-let own=null;
 // The first line of a brief. Its label is a word of the page.
 const opening=brief=>brief.split("\n")[0].split("\t").map((part,i)=>i?part:say(part)).join("\u2003");
 function topic(title,meta,brief,who="Codex",menu=null){
-  own=menu;
+  const item=card?taskPath(card):"brief/panel/"+space;
   document.body.dataset.model=avatar(who)||"";
   heading=title+" · "+brand;tabTitle();
   $("#topic").innerHTML=`${current.startsWith("chat/")?chatFace(current.slice(5)):face(who,card||current.startsWith("consult/")?current:"")}<div class="topic-name fill"><h1 class="fade">${esc(title)}</h1><div class="meta"><span class="fade">${esc(meta)}</span></div></div>
-    <div class="mini-wrap"><button id="details" aria-expanded="${pinned}"><span>${tr`Brief`}</span><span class="mini-version fade">${esc(say(card?.delivery?.version)||projects[space])}</span>${icon("down")}<span class="mini-next fade">${toRead(say(card?.next)||opening(brief),space)}</span></button></div>`;
+    ${menu?`<button class="icon" id="own" aria-haspopup="dialog" aria-label="${tr`More`}" title="${tr`More`}">•••</button>`:""}<div class="mini-wrap"><button id="details" aria-expanded="${pinned}"><span>${tr`Brief`}</span><span class="mini-version fade">${esc(say(card?.delivery?.version)||projects[space])}</span>${icon("down")}<span class="mini-next fade">${toRead(say(card?.next)||opening(brief),space,{item})}</span></button></div>`;
+  // What belongs to the open task or consultation alone.
+  if(menu)$("#own").onclick=()=>{modal(title,"");panel.append(menu());};
   if(card)whenShown($("#topic h1"),title,card.space,text=>{const h=$("#topic h1");h.classList.add("long");h.textContent=h.title=text;},{item:taskPath(card)});
   dispose($("#brief"));
   const rows=brief.split("\n").map(r=>r.split("\t"));
-  $("#brief").innerHTML=`<section>${rows.every(r=>r[1])?`<dl>${rows.map(([name,...rest])=>`<dt>${esc(say(name))}</dt><dd>${toRead(say(rest.join(" ")),space)}</dd>`).join("")}</dl>`:`<p>${brief.split("\n").map(line=>toRead(line,space)).join("\n")}</p>`}</section>`+jump(chatPath(space),tr`Back to the controller`)+jump("briefing",tr`Reports`);
+  $("#brief").innerHTML=`<section>${rows.every(r=>r[1])?`<dl>${rows.map(([name,...rest])=>`<dt>${esc(say(name))}</dt><dd>${toRead(say(rest.join(" ")),space,{item})}</dd>`).join("")}</dl>`:`<p>${brief.split("\n").map(line=>toRead(line,space,{item})).join("\n")}</p>`}</section>`+other(item)+jump(chatPath(space),tr`Back to the controller`)+jump("briefing",tr`Reports`);
   $("#details").onclick=()=>briefPanel($("#miniPanel").hidden);
   briefPanel(pinned);
 }
@@ -713,15 +958,16 @@ async function panelBrief(s){
   const here=current;
   try{
     if(!briefs[s]||Date.now()-briefs[s].at>60000){
-      const read=++briefRead,result=await briefCard(s);
+      const read=++briefRead,result=await (await later.brief()).briefCard(s);
       if(briefs[s]?.read>read)return;
       briefs[s]={...result,read,at:Date.now()};
     }
     if(current!==here||space!==s||card)return;
-    const {data,html}=briefs[s];
+    const {data,html}=briefs[s],{freshly}=await later.brief();
+    if(current!==here||card)return;
     dispose($("#brief"));$("#brief").innerHTML=html();renew($("#brief"));
     const next=$("#details .mini-next");
-    whenShown(next,starter(data.lines.next||data.lines.now)||freshly(data,age),s,text=>{next.textContent=text;});
+    whenShown(next,starter(data.lines.next||data.lines.now)||freshly(data,age),s,text=>{next.textContent=text;},{item:"brief/panel/"+s});
   }catch{/* The note from the task board stays. */}
 }
 function briefPanel(visible){
@@ -742,21 +988,23 @@ function thumb(t){
 function overview(s,kind,query=""){
   const rows=all().filter(t=>(!s||t.space===s)&&(kind!=="review"||t.delivery)&&
     [t.id,t.title,t.owner,who(t.owner),t.delivery?.version,t.delivery?.batch,t.state,label(t),t.summary,...[t.title,t.summary,t.next].map(text=>alsoCalled(text,t.space))].join(" ").toLowerCase().includes(query.toLowerCase()));
-  const group=new Set();
-  return rows.map(t=>{
+  const group=new Set(),item="studio/"+s+"/"+kind;
+  const body=rows.map(t=>{
     if(kind==="review"&&group.has(t.delivery.pin))return "";
     if(kind==="review")group.add(t.delivery.pin);
     return `<button class="u-row" data-go="${esc(taskPath(t)+(kind==="review"?"/"+t.delivery.pin:""))}">
     <div class="left"><small>${projects[t.space]} · ${esc(t.id)} · ${esc(t.owner?who(t.owner):tr`Not assigned`)} · ${label(t)}</small>
-    <h3>${toRead(t.title,t.space)}</h3><p>${t.summary?toRead(t.summary,t.space):tr`No public progress yet`}</p>
-    <small>${[t.decision&&tr`To decide: ${toRead(t.decision,t.space)}`,t.next&&tr`Next: ${toRead(t.next,t.space)}`,esc(t.delivery?.batch),esc(t.delivery?.version)].filter(Boolean).join(" · ")}</small>
+    <h3>${toRead(t.title,t.space,{item})}</h3><p>${t.summary?toRead(t.summary,t.space,{item}):tr`No public progress yet`}</p>
+    <small>${[t.decision&&tr`To decide: ${toRead(t.decision,t.space,{item})}`,t.next&&tr`Next: ${toRead(t.next,t.space,{item})}`,esc(t.delivery?.batch),esc(t.delivery?.version)].filter(Boolean).join(" · ")}</small>
     <div>${source(t.at)}</div></div>${thumb(t)}</button>`;
-  }).join("")||empty(tr`No matching records`);
+  }).join("");
+  return body?other(item)+body:empty(tr`No matching records`);
 }
 function management(s){
-  const data=store[s];
-  return `<section class="u-card"><h3>${projects[s]} · ${offline[s]?tr`Connection lost`:tr`Management log`}</h3>
-    <small>${tr`last read ${source(data?.at)}`}</small>${(data?.management||[]).map(t=>`<p>${[esc(t.id),...[t.title,t.summary,t.next].filter(Boolean).map(text=>toRead(text,s))].filter(Boolean).join(" · ")}</p>${source(t.at)}`).join("")}</section>`;
+  const data=store[s],item="management/"+s;
+  const records=(data?.management||[]).map(t=>`<p>${[esc(t.id),...[t.title,t.summary,t.next].filter(Boolean).map(text=>toRead(text,s,{item}))].filter(Boolean).join(" · ")}</p>${source(t.at)}`).join("");
+  return `<section class="u-card"><h3>${projects[s]} · ${offline[s]?tr`Connection lost`:tr`Management log`}${other(item)}</h3>
+    <small>${tr`last read ${source(data?.at)}`}</small>${records}</section>`;
 }
 const link=(path,uid)=>"collaboration/"+path+"/"+uid;
 function eventPage(t,block,channel,first){
@@ -771,6 +1019,8 @@ function eventPage(t,block,channel,first){
       rows.map(r=>isEvent?`<p class="u-event">${esc(r.by?who(r.by):tr`Project`)}&emsp;${esc(say(r.label))}&emsp;${source(r.at)}</p>`:
        `<article>${face(r.model,r.by||"")}<div><div class="by"><b>${esc(r.by&&who(r.by))}</b><small>${esc(r.role)} · ${esc(r.model||tr`model not reported`)}</small>${source(r.at)}</div>
         <p>${toRead(r.text,t.space,{item:taskPath(t)})}</p>${r.pin&&t.history.some(i=>i.pin===r.pin)?jump(taskPath(t)+"/"+r.pin,tr`See the delivery it refers to`):""}</div></article>`).join("");
+    // A public reply on an older page can be the first translatable part of this task.
+    if(!isEvent&&!$("#flow>h3 .other"))$("#flow>h3")?.insertAdjacentHTML("beforeend",other(taskPath(t)));
     if(page.cursor)block.querySelector("[data-earlier]").onclick=guarded(async()=>{
       const path=isEvent?link(t.space,t.id):"ultra/"+t.space+"/"+t.id;
       page=await api(path+"/"+channel+"/"+page.cursor);
@@ -785,7 +1035,7 @@ function receiptText(result){
 // Open the controller's chat with one sentence in the input box, below a draft that is already there. The owner finishes and sends it.
 async function propose(s,line){
   await go(chatPath(s));
-  if(current===chatPath(s)&&!quote(s,line))toast(tr`The draft is too long or being sent. Send or shorten the one in the chat first.`);
+  if(current===chatPath(s)&&!quote(s,line))toast(tr`Draft too long or being sent. Nothing inserted. Check the chat draft.`);
 }
 function menu(title,html){
   const root=document.createElement("section");
@@ -806,12 +1056,13 @@ function taskMenu(t){
   return root;
 }
 function coordinate(t,action){
-  const roles=store[t.space]?.members||{};
+  const roles=t.members||{};
   const review=action==="review", hand=action==="handoff";
   const options=(roles[review?"reviewer":"executor"]||[]).filter(m=>review?!t.ineligible?.includes(m):![t.owner,t.reviewer].includes(m));
-  const title={review:tr`Ask for an independent review`,handoff:tr`Hand over to someone else`,archive:tr`Ask for formal archiving`}[action];
-  modal(title,`<form class="stack" id="coordinate"><p>${t.brief.split("\n").map(line=>toRead(line,t.space)).join("\n")}</p><small>${esc(t.delivery?.batch)} · ${esc(t.delivery?.pin)}</small>
-   ${action==="archive"?"":`<label>${review?tr`Reviewer`:tr`Successor`}<select name="person" required>${opt("",tr`Please choose`)+options.map(m=>opt(m,who(m),m===t.reviewer)).join("")}</select></label>`}
+  const title={review:tr`Ask for an independent review`,handoff:tr`Hand over task`,archive:tr`Ask for formal archiving`}[action];
+  const item=taskPath(t);
+  modal(title,`<form class="stack" id="coordinate"><p>${t.brief.split("\n").map(line=>toRead(line,t.space,{item})).join("\n")}</p>${other(item)}<small>${esc(t.delivery?.batch)} · ${esc(t.delivery?.pin)}</small>
+   ${action==="archive"?"":`<label>${review?tr`Reviewer`:tr`New worker`}<select name="person" required>${opt("",tr`Please choose`)+options.map(m=>opt(m,who(m),m===t.reviewer)).join("")}</select></label>`}
    <small>${tr`Only sends the brief, references to deliveries and this request. No private chats are copied and nothing is signed for you.`}</small><button class="primary">${tr`Send: ${title}`}</button></form>`);
   $("#coordinate").onsubmit=guarded(async e=>{
     e.preventDefault();
@@ -824,13 +1075,13 @@ function coordinate(t,action){
   });
 }
 function taskDetail(t,historyPage,pin){
-  t.startedAt=store[t.space]?.rows.find(row=>row.id===t.id)?.startedAt;
-  t.acceptedAt=store[t.space]?.rows.find(row=>row.id===t.id)?.acceptedAt;
   card=t;
-  topic(t.title,t.id+" · "+label(t)+" · "+(t.owner?who(t.owner):tr`Not assigned`),t.brief+"\n"+tr`Due\t${t.due?when(t.due):tr`not set`}`+"\n"+tr`By\t${t.owner?who(t.owner):tr`Not assigned`}`+"\n"+tr`Reviewer\t${t.reviewer?who(t.reviewer):tr`not set`}`,t.owner,()=>taskMenu(t));
-  const roles=store[t.space]?.members?.executor||[];
+  topic(t.title,t.id+" · "+(t.given?.moving?standing(t.given):label(t))+" · "+(t.owner?who(t.owner):tr`Not assigned`),t.brief+"\n"+tr`Due\t${t.due?when(t.due):tr`not set`}`+"\n"+tr`By\t${t.owner?who(t.owner):tr`Not assigned`}`+"\n"+tr`Reviewer\t${t.reviewer?who(t.reviewer):tr`not set`}`,t.owner,()=>taskMenu(t));
+  const roles=t.members?.executor||[];
   const locked=t.held||t.state==="paused"||t.state==="done";
   const canReview=!locked&&t.state==="review"&&t.delivery&&!t.delivery.retired&&!t.conflict;
+  // A board can still carry a question after the owner has answered it.
+  const pending=t.decision&&!t.thread?.some(i=>i.currentBoard&&!["open","later"].includes(i.state));
   const msgKey=taskPath(t);
   const formDraft=draft.get(msgKey)||read(msgKey)||{text:"",recipient:"",action:"message"};
   draft.set(msgKey,formDraft);
@@ -838,18 +1089,20 @@ function taskDetail(t,historyPage,pin){
   const buttons=`<div class="row wrap">
      ${canReview?('<button class="soft" id="review">'+tr`@reviewer check this version`+'</button><button id="revise">'+tr`Send back`+"</button>"):""}
      ${canReview&&t.review?.verdict==="pass"&&!t.decision?('<button class="soft" id="formal">'+tr`Ask to archive`+"</button>"):""}
-     ${locked?"":('<button class="soft" id="handoff">'+tr`Hand over to someone else`+"</button>")}${Object.entries(named(pages[t.space].task)).map(([key,name])=>jump(toolPath(t.space,key),name)).join("")}${sayThis(t.space,tr`Task “${t.id} · ${t.title}”: `)}</div>`;
+     ${locked?"":('<button class="soft" id="handoff">'+tr`Hand over task`+"</button>")}${Object.entries(named(pages[t.space].task)).map(([key,name])=>jump(toolPath(t.space,key),name)).join("")}${sayThis(t.space,tr`Task “${t.id} · ${t.title}”: `)}</div>`;
   const history=t.history.slice().reverse().map(d=>`<button class="work" data-open="${d.pin}">${thumb({...t,delivery:d,conflict:d.conflict})}
      <span class="caption">${esc(d.batch)} · ${esc(d.version)} ${d.conflict?tr`conflicting evidence`:d.retired?tr`older version`:""}</span></button>`).join("");
   const said=text=>toRead(text,t.space,{item:taskPath(t)}),summary=t.summary?said(t.summary):tr`No public progress yet`;
-  view.innerHTML=`<div class="stream"><div id="flow">
-   <h3>${tr`Logged by the project`} · ${esc(t.id)}${other(taskPath(t))}</h3>
-   ${t.requestedModel?`<small>${tr`New worker requested`} · ${tr`${esc(t.requestedModel)}. The project’s confirmation shows the model that really runs.`}</small>`:""}<p>${summary}</p>
-   <small>${t.acceptedAt?tr`Accepted ${when(t.acceptedAt)}`:tr`No sign it was accepted`} · ${t.startedAt?tr`Started ${when(t.startedAt)}`:tr`No sign it was started`}</small>
+  const plain=t.given?.list;  // On the list that its controller keeps in the Hub, the plan says all this.
+  view.innerHTML=`<div class="stream"><div id="flow"><section id="asked"></section>
+   ${plain?"":`<h3>${tr`Logged by the project`} · ${esc(t.id)}</h3>`}
+   ${t.requestedModel?`<small>${tr`New worker requested`} · ${tr`${esc(t.requestedModel)}. The project confirms the actual model.`}</small>`:""}${plain&&(!t.summary||t.given.result)?"":`<p>${summary}</p>`}
+   ${plain?"":`<small>${t.acceptedAt?tr`Accepted ${when(t.acceptedAt)}`:tr`No sign it was accepted`} · ${t.startedAt?tr`Started ${when(t.startedAt)}`:tr`No sign it was started`}</small>`}
    ${t.depends?.length?`<p>${tr`Depends on ${esc(t.depends.join(tr`, `))}`}</p>`:""}
-   <p>${tr`Next step: ${t.next?said(t.next):tr`waiting for the project`}`}</p>
-   ${t.decision?`<div class="gold">${tr`Needs your decision`} · ${said(t.decision)} ${locked?"":('<button class="soft" id="choose">'+tr`Write your decision`+"</button>")}</div>`:""}
+   ${plain&&!t.next?"":`<p>${tr`Next step: ${t.next?said(t.next):tr`waiting for the project`}`}</p>`}
+   ${pending?`<div class="gold">${tr`Needs your decision`} · ${said(t.decision)} ${locked?"":('<button class="soft" id="choose">'+tr`Write your decision`+"</button>")}</div>`:""}
    ${t.review?`<p>${tr`Independent review`} · ${esc(t.review.reviewer==="Art director"?say(t.review.reviewer):who(t.review.reviewer))} · ${esc(t.review.verdict)}</p>`:""}${buttons}
+   <section id="taskThread"></section>
    <div class="u-grid">${history}</div>
    <section id="public"></section><section id="events"></section>
    ${receipts.length?("<h3>"+(receipts.length<100?tr`Sent requests`:tr`Recent requests (up to 100)`)+"</h3>"):""}${receipts.map(r=>`<small>${esc(r.action)} · ${r.delivery==="sent"?tr`Sent`:tr`To be checked`} · ${esc(r.request)}</small>`).join("<br>")}
@@ -858,8 +1111,13 @@ function taskDetail(t,historyPage,pin){
     <select id="target" aria-label="${tr`Send to`}">${opt("",tr`No one named`)+roles.map(m=>opt(m,who(m))).join("")}</select>
     <textarea id="draft" rows="1" maxlength="2000" required aria-label="${tr`Task message`}" placeholder="${tr`Ask the controller to log a public message…`}"></textarea>
     <span class="c-tongue"></span><button class="primary" id="send" aria-label="${tr`Send`}">${icon("up")}</button></form><div class="c-under"><small role="status"></small><button type="button" class="soft c-swap" hidden></button></div><div id="receipt"></div></div>`}`;
+  if(t.given)followTask($("#asked"),t,{who,toast,ago:agoText,changed:()=>route(true),again:()=>api(link(t.space,t.id))});
+  taskThread(t,$("#taskThread"));
   eventPage(t,$("#events"),"events",t);eventPage(t,$("#public"),"messages",historyPage);
-  const open=key=>viewer(t,key,post,canReview?()=>coordinate(t,"review"):null);
+  const open=key=>later.viewer().then(found=>{
+    viewing=found;
+    if(card===t)found.viewer(t,key,post,canReview?()=>coordinate(t,"review"):null);
+  }).catch(report);
   if(t.delivery){
     $("#brief").insertAdjacentHTML("afterbegin",'<button class="brief-art">'+thumb(t)+"<span>"+tr`See this version’s delivery`+"</span></button>");
     $("#brief .brief-art").onclick=()=>open(t.delivery.pin);
@@ -867,7 +1125,7 @@ function taskDetail(t,historyPage,pin){
   }
   for(const b of view.querySelectorAll("[data-open]"))b.onclick=()=>open(b.dataset.open);
   if(pin&&t.history.some(d=>d.pin===pin||d.batch===pin))open(t.history.find(d=>d.pin===pin||d.batch===pin).pin);
-  else if(pin)toast(tr`That version is not part of this task. The one that can be checked is shown`);
+  else if(pin)toast(tr`Version missing. Available delivery shown. Check the version list.`);
   thumbnails(view,post);
   if(locked)return;
   $("#handoff").onclick=()=>coordinate(t,"handoff");
@@ -918,8 +1176,8 @@ function taskDetail(t,historyPage,pin){
     const r=await submit(t.space,{action,id:t.id,revision:t.revision,message:own.words(),said,recipient:to}).catch(err=>{
       if(!err.busy||action!=="message")throw err;
       // The chat of a busy controller takes words at any time. It gets the owner's own ones and turns them into English itself.
-      toast(tr`The controller is busy, so nothing can be sent from the task page now. Its chat takes words at any time.`,()=>{
-        if(!quote(t.space,tr`Task “${t.id} · ${t.title}”: `+(to?"@"+to+" ":"")+original,true)){toast(tr`The draft is too long or being sent. Send or shorten the one in the mini chat first.`);return;}
+      toast(tr`Controller busy. Task page did not send the message. Try again later.`,()=>{
+        if(!quote(t.space,tr`Task “${t.id} · ${t.title}”: `+(to?"@"+to+" ":"")+original,true)){toast(tr`Draft too long or being sent. Nothing inserted. Check the draft in the small window.`);return;}
         clearSent();
       },tr`Put in controller chat`,30000);
     });
@@ -947,7 +1205,7 @@ async function chooseAgent(){
   const models=catalog?.models||[];
   // A project that only Claude may read has no quick consult, which another maker answers.
   modal(tr`New agent`,(catalog?.private?"":"<h3>"+tr`Quick question`+"</h3>"+models.map(m=>`<button class="option" data-model="${esc(m)}">${face(m)}<b>${esc(m)}</b></button>`).join("")+(models.length?`<p>${tr`A helper starts when you send your first message and stops after ${Math.round(catalog.timeout/60)} idle minutes or on archive. Refresh keeps only the ID, model, time, status and draft. The chat stays on this page.`}</p>`:
-     empty(catalog?.away?tr`The server is not answering.`:tr`No model is confirmed for quick questions on this subscription. No helper started.`)))+"<h3>"+tr`Ask the ${projects[s]} controller for a new worker`+"</h3>\n    <small>"+tr`This takes you to the controller’s chat with the first words already in the box. Add the task and send it. The controller sees it only then.`+"</small>"+["claude","neon","codex"].map(id=>[id,makers[id]]).map(([key,name])=>`<button class="option" data-worker="${name}">${face(name)}<b>${name}</b>
+     empty(catalog?.away?tr`Server not responding. Result unconfirmed. Check the latest record.`:tr`No eligible model confirmed. No helper started. Check the subscription.`)))+"<h3>"+tr`Ask the ${projects[s]} controller for a new worker`+"</h3>\n    <small>"+tr`Choose one to start a draft. The controller only sees sent messages.`+"</small>"+["claude","neon","codex"].map(id=>[id,makers[id]]).map(([key,name])=>`<button class="option" data-worker="${name}">${face(name)}<b>${name}</b>
         <small>${esc(say(providerState(key).state))} · ${providerState(key).login==="ready"?tr`Ask the controller to check the model`:tr`Waiting for a check. No work before that`}</small></button>`).join(""));
   panel.querySelectorAll("[data-worker]").forEach(b=>b.onclick=()=>propose(s,tr`Please open a new ${b.dataset.worker} worker for this task: `));
   panel.querySelectorAll("[data-model]").forEach(b=>b.onclick=()=>askNew(s,b.dataset.model));
@@ -981,16 +1239,16 @@ function unasked(s,from){
   return {draft:found[1].text,tongue:found[1].tongue};
 }
 async function release(t){
-  if(t.busy||t.uncertain)throw new Error(tr`A chat that is busy or needs checking cannot be closed`);
+  if(t.busy||t.uncertain)throw new Error(tr`Busy or unconfirmed session cannot be closed. Check session status.`);
   if(t.started){
     const state=await post(t.space,{op:"release",room:t.id},"consult");
-    if(state.state!=="closed")throw new Error(tr`Not confirmed as ended`);
+    if(state.state!=="closed")throw new Error(tr`End unconfirmed. Session kept. Check session status.`);
   }
   t.archived=t.closed=true;t.status=t.started?tr`Ended`:tr`No helper started`;t.updated=serverNow()/1000;rail();
 }
 function consult(t){
-  if(!t||t.space!==space)throw new Error(tr`This quick question is no longer on this page.`);
-  topic(t.title,t.model+" · "+t.status,tr`Read-only question. The text stays on this page, and the controller cannot see it.`,t.model,()=>{
+  if(!t||t.space!==space)throw new Error(tr`Quick question no longer on this page. Contents hidden. Check the question log.`);
+  topic(t.title,t.model+" · "+t.status,tr`Read-only. Text stays here, hidden from the controller.`,t.model,()=>{
     const root=menu(tr`This question`+" · "+t.id.slice(0,8),`<small>${esc(t.model)} · ${esc(t.status)} · ${when(t.updated)}</small>
       <button class="option" id="archiveTemp">${t.archived?tr`Put back into the list`:tr`Archive and end`}</button>
       <button class="option" id="exportTemp">${tr`Export details (no text)`}</button>`);
@@ -1012,7 +1270,7 @@ function consult(t){
   });
   const thread=t.messages.map(m=>`<article>${face(m.sender,"consult/"+t.space+"/"+t.id)}<div><b>${esc(m.sender)}</b>${m.model?'<div class="rich"></div>':`<p>${esc(m.text)}</p>`}</div></article>`).join("");
   view.innerHTML=`<div class="stream"><div id="flow">${t.started?`<small>${tr`Question ${t.id.slice(0,8)}`} · ${when(t.created)} · ${esc(t.status)}</small>`:""}
-   ${thread&&thread+(t.problem?`<p class="gold">${esc(t.problem)}</p>`:"")||empty(t.started?tr`Only this entry was kept. The text was not saved.`:tr`Send your first message to start the helper for this quick question.`)}</div></div>
+   ${thread&&thread+(t.problem?`<p class="gold">${esc(t.problem)}</p>`:"")||empty(t.started?tr`Log entry kept. Question contents not saved. Check the log.`:tr`Send your first message to start the helper for this quick question.`)}</div></div>
    <div id="dock"><div id="actions" class="row">${!t.busy&&!t.closed?('<button class="soft" id="promote">'+tr`Give to the controller`+"</button>"):""}<small>${esc(t.status)} · ${tr`read-only question`}</small></div>
    ${t.closed?t.sending?`<button class="soft" id="askAgain">${tr`Ask this in a new one`}</button>`:"":`<form id="compose"><textarea required rows="1" id="draft" maxlength="4000" placeholder="${tr`Read-only question…`}">${esc(t.draft)}</textarea><span class="c-tongue"></span><button class="primary" id="send" ${t.busy?"disabled":""}>${tr`Send`}</button></form><div class="c-under"><small role="status"></small><button type="button" class="soft c-swap" hidden></button></div>`}</div>`;
   const answers=t.messages.filter(m=>m.model);
@@ -1117,27 +1375,41 @@ function decorateComposer(root,s){
   extra.className="extraTools";
   extra.hidden=true;
   extra.append(choices,form.querySelector(".compose-actions"));
-  // Its model belongs to the project.
-  if(agent?.ai)choices.remove();
+  // A project advertises its own supported choices, possibly after the page opens.
+  if(agent?.ai){
+    const note=document.createElement("small");
+    note.className="project-controls-note";
+    note.textContent=tr`This project-run chat has not offered model or reasoning controls yet.`;
+    note.hidden=root.dataset.tunable==="yes";
+    if(!note.hidden)choices.remove();
+    extra.append(note);
+  }
   const options=row.querySelector(".receiver");
   options.onclick=()=>{
     extra.hidden=!extra.hidden;
+    root.classList.toggle("choosing",!extra.hidden);
     options.setAttribute("aria-expanded",!extra.hidden);
   };
   row.querySelector(".moreTools").onclick=()=>form.querySelector(".choose-image").click();
-  text.rows=1;text.placeholder=tr`Send a message…`;
   const fit=()=>{
     // Measured beside the buttons first, so the layout never flips back and forth. The style sheet holds the limit.
     // Three lines at full width never fit there. Then the width stays, or a long text jumps away from where somebody types.
     text.style.height="auto";
     if(!row.classList.contains("long")||text.scrollHeight<70){
       row.classList.remove("long");
-      if(text.scrollHeight>40)row.classList.add("long");
+      if(text.scrollHeight>44)row.classList.add("long");  // One line on touch is 44px high.
     }
     text.style.height=Math.max(36,text.scrollHeight)+"px";
     if(text.selectionStart===text.value.length)text.scrollTop=text.scrollHeight;
   };
   text.addEventListener("input",fit);
+  // The Hub does not speak to a controller while the owner writes, see hub/going.py. The words stay here.
+  let wrote=-Infinity;
+  if(!agent)text.addEventListener("input",e=>{
+    if(!e.isTrusted||performance.now()-wrote<20000)return;
+    wrote=performance.now();
+    api("going","POST",{typing:s}).catch(()=>{});
+  });
   row.append(text,...promptSwitch(s),mic,stop,send);
   form.prepend(extra);
   form.append(row);
@@ -1149,30 +1421,33 @@ function decorateComposer(root,s){
 // The first dashboard reply may already come from the next version.
 let loaded=new URL(import.meta.url).pathname.match(/^[/]v[/]([a-f0-9]{12})[/]/)?.[1]||"",files="",tried="",touched=Date.now();
 const talks=[...scopes,...agents.keys()],unsent=()=>talks.map(panelOf).filter(Boolean);
-function blocked(word=tr`Refresh`){
+function blocked(word=tr`Refresh`,settingsChange=false){
   if(view.querySelector(".dc-mic[aria-pressed=true]")||unsent().some(root=>root.querySelector("#mic")?.getAttribute("aria-pressed")==="true"))return tr`Recording. Click the microphone to stop first.`;
-  if(unsent().some(root=>root.querySelector(".composer textarea")?.readOnly))return tr`A message is being sent. Wait a moment, then ${lower(word)}.`;
-  if(attachmentsBlock(replaced.size>0))return replaced.size?tr`Some attachments cannot be kept yet. Try again later or check the attachments before you ${lower(word)}.`:tr`There are attachments you have not sent. Send or remove them, then ${lower(word)}.`;
+  if(unsent().some(root=>root.dataset?.queued||root.querySelector(".composer textarea")?.readOnly))return tr`A message is being sent. Wait a moment, then ${lower(word)}.`;
+  // A queued send lives only in this page until the connection comes back.
+  if(unsent().some(root=>root.querySelector(".chat-back")?.hidden===false))return tr`A message is waiting for a connection. Wait for it to send or choose “Don’t send” before you ${lower(word)}.`;
+  // A reload in this tab can keep a complete, recoverable draft.
+  const allowSaved=settingsChange||replaced.size>0;
+  if(attachmentsBlock(allowSaved))return allowSaved?tr`Attachment not kept. Action paused. Check the attachment.`:tr`Unsent attachments remain. Action paused. Check the attachments.`;
   return "";
 }
 // Unsent words are stored while they are written, see drafts.js. Not where the browser has no room for them.
 function keepDrafts(){
   const safe=kept();
-  if(!safe)toast(tr`This window cannot keep unsent text. Please send it before you refresh.`);
+  if(!safe)toast(tr`Draft cannot be saved here. Reloading may lose text. Copy the draft first.`);
   return safe;
 }
 function reload(){if(keepDrafts())location.reload();}
 // Before a refresh by hand, and before the Windows program restarts into its new version.
-async function settle(word){
-  const reason=blocked(word);
+async function settle(word,settingsChange=false){
+  const reason=blocked(word,settingsChange);
   if(reason){toast(reason);return false;}
   if([...temps.values()].some(t=>t.messages.length)&&!confirm(tr`Quick questions exist only on this page and are gone once you ${lower(word)}. Do you still want to ${lower(word)}?`))return false;
   if(editor&&!await editor.flush())return false;
   return keepDrafts();
 }
 async function reloadByHand(){if(await settle(tr`Refresh`))location.reload();}
-// A queued send lives only in this page until the connection comes back.
-const nothingLost=()=>!blocked()&&!unsent().some(root=>root.querySelector(".chat-back:not([hidden])"))&&!editor&&!$("dialog[open]")&&![...temps.values()].some(t=>t.messages.length);
+const nothingLost=()=>!blocked()&&!editor&&!$("dialog[open]")&&![...temps.values()].some(t=>t.messages.length);
 // A new version of the page loads itself once the owner has paused and nothing can be lost. Somebody who reads also touches
 // nothing for a while, so on a page for reading it waits until they go on to another one.
 async function follow({build,code}){
@@ -1185,7 +1460,8 @@ async function follow({build,code}){
   }
   const old=build!==loaded,button=$("#refresh");
   button.classList.toggle("outdated",old);
-  button.title=old?tr`New version available, click to update`:tr`Refresh`;
+  const title=old?tr`New version available, click to update`:tr`Refresh`;
+  if(button.title!==title)button.title=title;
   if(old&&Date.now()-touched>45000&&!READING.test(current)&&nothingLost())reload();
 }
 for(const kind of ["keydown","pointerdown","wheel","touchmove"])addEventListener(kind,()=>{touched=Date.now();},{passive:true,capture:true});
@@ -1215,6 +1491,12 @@ function prepare(s){
 }
 const floating=startFloating({prepare,quote,go,toast,
   portrait:chatFace,wears:id=>picked(id,agents.get(id)?.ai||agentFor(id))});
+let opens,answered;
+const settings=(...at)=>Promise.all([later.settings(),answered]).then(([{startSettings}])=>(opens??=startSettings({modal,sheet,panel,toast,guarded,icon,settle,character:floating.settings,
+  accounts:()=>Object.entries(accounts).map(([key,name])=>name+" "+say(providerState(key).state)).join(" · "),
+  here(){const id=current.startsWith("chat/")?current.slice(5):space;
+    return {space,title:projects[space],chat:{id,title:agents.has(id)?titleOf(agents.get(id)):tr`${projects[id]} controller`,who:avatar(agentFor(id))}};},
+  again(part){try{sessionStorage.setItem(REOPEN,part);}catch{/* The settings stay closed. */}location.reload();}}))(...at)).catch(report);
 // Add one line to a chat's draft without sending it. With now, the owner goes on speaking or typing behind it.
 function quote(s,line,now){
   if(!panelOf(s))return false;
@@ -1235,7 +1517,7 @@ function tellOwn(s,pairs){
   for(const [own,words] of pairs||[])field.turned(own,words);
 }
 // The table of workspaces changes while the page is open. What is new in it joins in place. True when nothing else is different.
-const bare=t=>JSON.stringify({...t,name:""});
+const bare=t=>JSON.stringify({...t,name:"",alias:""});
 async function grow(){
   const now=await import("./targets.js?"+Date.now());
   for(const t of now.targets){
@@ -1244,7 +1526,7 @@ async function grow(){
     pages[t.id]={};talks.push(t.id);
     if(t.kind==="agent")agents.set(t.id,t);else{projects[t.id]=t.title;tools[t.id]={};scopes.push(t.id);}
     document.dispatchEvent(new CustomEvent("joined",{detail:t}));
-    if(t.kind==="controller")load(t.id);else if(t.parent===space)rail();
+    if(t.parent===space)rail();
   }
   return now.targets.length===targets.length&&now.targets.every(t=>targets.some(o=>bare(o)===bare(t)))&&JSON.stringify(now.providers)===JSON.stringify(providers);
 }
@@ -1265,7 +1547,8 @@ async function opened(rows=[],checked=false){
   for(const p of rows)if(p.state==="failed"&&had[p.id]!=="failed"){
     if(!free){delete next[p.id];continue;}
     free=false;
-    toast(tr`The new project “${p.title}” could not be set up: ${say(p.note)||tr`no reason was given`}`,()=>document.querySelector("[data-new-project]").onclick(),tr`Look`,LONG);
+    const name=[...String(p.title||"")].slice(0,24).join("");
+    toast(tr`Project ${english||!/[a-z]/i.test(name)?name:""} setup failed. Existing files kept. Check project status.`,()=>document.querySelector("[data-new-project]").onclick(),tr`Look`,LONG);
     failedNotice={id:p.id,hide:toast.hide};
   }
   for(const id of Object.keys(had).filter(id=>!rows.some(p=>p.id===id))){
@@ -1286,35 +1569,42 @@ async function opened(rows=[],checked=false){
   catch{localOpening=next;}
 }
 // The settings lie over a page and have no page of their own.
-async function settingsHere(part){
-  const target=part?chatPath("host"):current||chatPath(space);
+async function settingsHere(part,project){
+  const target=current||chatPath(scopes.includes(project)?project:space);
   history.replaceState({space,previous},"","#"+target);
-  if(part||!current)await route();
-  const here=epoch;
+  if(!current)await route();
   await initial;
-  if(here!==epoch||current!==target)return;
-  settings();
-  const box=part&&document.getElementById(part);  // A link in a chat leads straight to its part, unfolded.
-  if(box){box.open=true;box.scrollIntoView();}
+  // The page may have drawn the same chat once more meanwhile, for the event of the address that led here. Only another page counts.
+  if(current===target&&location.hash==="#"+target)settings(part,project);
 }
 async function route(stay){
   const returning=stay?.type==="hashchange";
   stay=stay===true;
   await gathered;  // A field that is drawn earlier would miss the draft of a closed window, and write over it.
-  if(/^#settings(\/cloud)?$/.test(location.hash))return settingsHere(location.hash.slice(10));
-  const n=++epoch,asked=/^#(?:chat|task|brief|pictures|tool)\/([a-z0-9-]+)/.exec(location.hash)?.[1];
+  // The rules have one place now, and what each controller can read stands with the sizes.
+  if(location.hash==="#rules")history.replaceState(history.state,"","#settings/rules");
+  if(location.hash==="#rules/context")history.replaceState(history.state,"","#contexts");
+  const wanted=settingsPath(location.hash);
+  if(wanted)return settingsHere(...wanted);
+  const n=++epoch,asked=/^#(?:chat|message|task|brief|pictures|tool)\/([a-z0-9-]+)/.exec(location.hash)?.[1];
   // A workspace that was opened after this page.
   if(asked&&!targets.some(t=>t.id===asked)){
     const read=await grow().then(()=>true,()=>false);
     if(n!==epoch)return;
-    if(read&&!targets.some(t=>t.id===asked))toast(tr`There is no such workspace, or it was closed.`);
+    if(read&&!targets.some(t=>t.id===asked))toast(tr`There is no such open workspace. Nothing loaded. Check the workspace list.`);
+  }
+  // An old address names a delivery. Only the board knows its task.
+  if(former("/studio")&&location.hash.startsWith("#reviews/")){
+    await board(former("/studio"));
+    if(n!==epoch)return;
   }
   const next=normalize();
+  const message=/^#chat\/([a-z0-9-]+)\/([1-9]\d{0,17})$/.exec(location.hash);
   if(editor){
     if(!await editor.flush()){
       if(n===epoch){
         history.replaceState(null,"","#"+current);
-        toast(tr`This is not saved yet, so the page stays open. ${$("#save-state")?.textContent||""}`);
+        toast(tr`Save incomplete. Content still on this page. Check the save status.`);
       }
       return;
     }
@@ -1322,6 +1612,7 @@ async function route(stay){
     editor=null;
   }
   remember();
+  if(sheet.open&&panel.querySelector(".chat-history"))sheet.close();
   if(["task","chat","consult"].includes(current.split("/")[0]))previous=current;
   const [key,a,b,c]=next.split("/");
   const agent=key==="chat"&&agents.get(a);
@@ -1331,7 +1622,7 @@ async function route(stay){
   const restored=saved&&scopes.includes(saved.space);
   if(restored)previous=saved.previous;
   else if(shared)history.replaceState({space,previous},"");
-  const s=shared?(restored?saved.space:space):agent?agent.parent:["task","tool","chat","consult","pictures","brief"].includes(key)?a:"host";
+  const s=shared?(restored?saved.space:space):agent?agent.parent:key==="message"?(agents.get(a)?.parent||a):["task","tool","chat","consult","pictures","brief"].includes(key)?a:"host";
   if(!scopes.includes(s)){
     history.replaceState(null,"","#chat/host");
     return route();
@@ -1339,16 +1630,18 @@ async function route(stay){
   if(asked&&key==="chat"&&asked!==a)history.replaceState(null,"","#"+next);
   if(space!==s)$("#find").value="";
   current=next;space=s;card=null;
+  complete=key==="chat"?chatFirst(a).then(()=>space===s&&board(s)):board(s);
   try{sessionStorage.setItem(LAST,s);}catch{/* Private window. */}
   // Tasks, reports and the tools of the server keep the picture of the workspace.
   background(s,agent||key==="chat"?next:key==="pictures"?"pictures/"+a:key==="tool"&&s!=="host"?["tool",a,b].join("/"):"");
   $("#notice").textContent="";
+  awayNotice();
   if($("#viewer").open)$("#viewer").close();
   dispose(view);view.replaceChildren();
-  setTimeout(()=>{if(n===epoch&&!view.childElementCount)view.innerHTML=`<div class="workspace">${empty(tr`Loading…`)}</div>`;},700);
+  setTimeout(()=>{if(n===epoch&&!view.childElementCount)view.innerHTML=`<div class="workspace">${empty(tr`Loading…`)}</div>`;},300);
   floating.page(next,s);
   const found=returning&&lastSearch&&history.state?.find===lastSearch.key;
-  if(found)$("#find").value=lastSearch.query;
+  if(found){$("#find").value=lastSearch.query;findAll();$("#find").lookup.top=lastSearch.top;}
   else if(returning&&lastSearch&&!$(".find").hidden){search(false);sidebar(false);}
   rail();
   if(found){sidebar(true);search(true);$("#list").scrollTop=lastSearch.top;}
@@ -1361,24 +1654,46 @@ async function route(stay){
   const noted=id=>{
     const box=$("#topic .topic-name");
     box.onpointerenter=()=>{box.title=sessionNote(id);};
+    $("#topic .mini-wrap").insertAdjacentHTML("afterend",`<button class="icon" id="chatFind" aria-haspopup="dialog" aria-label="${tr`Search this chat`}" title="${tr`Search this chat`}">${icon("search")}</button>`);
+    $("#chatFind").onclick=guarded(()=>readChatHistory(id));
+    if(message&&message[1]===id){
+      history.replaceState(history.state,"","#"+next);
+      readChatHistory(id,message[2]).catch(report);
+    }
   };
   try{
-    if(agent){
-      topic(agent.title,agent.ai?tr`Connected by ${projects[agent.parent]} itself`+" · "+agentFor(a):tr`Permanent agent`+" · "+agentFor(a),agent.about,agentFor(a));whenShown($("#topic h1"),agent.title,agent.id,text=>{$("#topic h1").textContent=text;});noted(a);
+    if(key==="message"&&/^[1-9][0-9]{0,17}$/.test(b)){
+      const line=await api("ultra/message/"+a+"/"+b);
+      if(n!==epoch)return;
+      const agent=agents.get(a),name=agent?agent.alias||agent.title:projects[s];
+      topic(name,tr`Message`+" #"+b,summary,agentFor(a));
+      view.innerHTML=messagePage(a,line);
+    }else if(agent){
+      topic(agent.alias||agent.title,agent.ai?tr`Connected by ${projects[agent.parent]} itself`+" · "+agentFor(a):tr`Permanent agent`+" · "+agentFor(a),agent.about,agentFor(a));whenShown($("#topic h1"),agent.title,agent.id,text=>{$("#topic h1").textContent=agent.alias||text;});noted(a);
       const root=chat(a);
       decorateComposer(root,a);
       view.append(root);
     }else if(key==="chat"){
-      topic(tr`${projects[s]} controller`,standingIn(s)?tr`Codex standing in`:tr`Permanent controller`+" · "+agentFor(s),summary,agentFor(s));noted(s);
+      topic(tr`${projects[s]} controller`,tr`Controller`+" · "+agentFor(s),summary,agentFor(s));noted(s);
       const root=chat(s);
       decorateComposer(root,s);
       view.append(root);
-      const receipts=(data?.pending||[]).length;
-      if(receipts)$("#notice").textContent=tr`${receipts} ${many(receipts,"request","requests")} waiting to be logged by the project`;
+      if(exportable(s)&&["#chat/"+s+"/export","#chat/"+s+"/replies"].includes(location.hash)){
+        const focus=location.hash.endsWith("/replies");
+        history.replaceState(history.state,"","#chat/"+s);
+        sidebar(false);
+        await historyDialog(s,focus);
+        if(n!==epoch)return;
+      }
+      registering(s);
     }else if(key==="briefing"){
+      const coming=later.reports();
+      coming.catch(()=>{});  // Said below, when it is needed.
+      if(!dashboard&&a!=="decide")await initial;  // Old notices of the machine stand under the reports.
+      if(n!==epoch)return;
       topic(tabName(a),a==="decide"?tr`Questions and choices`:tr`All workspaces`,summary,"");
       $("#topic .topic-name").insertAdjacentHTML("afterbegin",jump(previous,tr`← Back`,"back"));
-      const root=await reportsPage({tab:a,only:b,entry:c,projects,states,toast,issues:dashboard?.issues||[],
+      const {reportsPage}=await coming,root=await reportsPage({tab:a,only:b,entry:c,projects,states,toast,issues:dashboard?.issues||[],
         unread:(total,by)=>n===epoch&&recount("reports",total,by),
         decide:{post,say:(s,words,pairs)=>quote(s,words)&&(tellOwn(s,pairs),go(chatPath(s)),true),native:permits,openNative:()=>$("#decisions").showModal(),waiting:(total,by)=>n===epoch&&recount("asks",total,by),
           agent:seat=>agents.has(seat)?" · "+titleOf(agents.get(seat)):""}});
@@ -1391,9 +1706,9 @@ async function route(stay){
     }else if(key==="pictures"){
       topic(tr`Picture review`,projects[s],summary,"");
       $("#topic .topic-name").insertAdjacentHTML("afterbegin",jump(previous,tr`← Back`,"back"));
-      const root=await picturesPage({space:s,id:b,go,toast,quote:(text,now)=>quote(s,text,now),
-        seen:id=>{if(store[s]?.pictures?.id===id)store[s].pictures.fresh=false;rail();},
-        home:{away:()=>store[s]?.pictures?.away,put:(away,id)=>putAway(s,away,id)}});
+      const {picturesPage}=await later.pictures(),root=await picturesPage({space:s,id:b,go,toast,quote:(text,now)=>quote(s,text,now),
+        seen:id=>{if(desks[s]?.pictures?.id===id){desks[s].pictures.fresh=false;arranged++;}rail();},
+        home:{away:()=>desks[s]?.pictures?.away,put:(away,id)=>putAway(s,away,id)}});
       if(n!==epoch)return;
       view.replaceChildren(root);
     }else if(key==="brief"){
@@ -1401,28 +1716,32 @@ async function route(stay){
       $("#topic .topic-name").insertAdjacentHTML("afterbegin",jump(previous,tr`← Back`,"back"));
       // The page is the brief. The small panel would say it twice.
       $("#topic .mini-wrap").remove();$("#miniPanel").hidden=true;$("#thread").classList.remove("hasPin");
-      const root=await briefPage({space:s,projects,toast});
+      const {briefPage}=await later.brief(),root=await briefPage({space:s,projects,toast});
       if(n!==epoch)return;
       view.replaceChildren(root);
     }else if(key==="tasks"&&a==="sessions"){
-      topic(tr`Sessions`,tr`Time worked and compactions`,summary,"");
+      topic(tr`Sessions`,tr`Hours and compactions`,summary,"");
       $("#topic .topic-name").insertAdjacentHTML("afterbegin",jump(previous,tr`← Back`,"back"));
-      const root=await healthPage({projects,agents});
+      const {healthPage}=await later.health(),root=await healthPage({projects,agents});
       if(n!==epoch)return;
       view.replaceChildren(root);
     }else if(key==="tasks"){
-      topic(tr`Tasks`,tr`What each workspace is doing now`,summary,"");
+      topic(tr`Tasks`,tr`Workspace activity`,summary,"");
       $("#topic .topic-name").insertAdjacentHTML("afterbegin",jump(previous,tr`← Back`,"back"));
       view.replaceChildren(tasksPage(a,icon));
-    }else if(key==="consult")consult(temps.get(b));
-    else{
+    }else if(key==="consult"){
+      if(!temps.has(b))await board(s);
+      if(n!==epoch)return;
+      consult(temps.get(b));
+    }else{
       const bodyKey=key==="tool"?b:key;
-      if(!Object.hasOwn(tools[s],bodyKey))throw new Error(tr`Unknown page of this workspace.`);
+      if(!Object.hasOwn(tools[s],bodyKey))throw new Error(tr`Invalid workspace link. Nothing opened. Choose a workspace on the home page.`);
       topic(title,projects[s],summary,"");
       $("#topic .topic-name").insertAdjacentHTML("afterbegin",jump(previous,tr`← Back`,"back"));
       const host=s==="host"?await import("./ultra-host.js"):null;
+      if(!host&&!store[s])await board(s);
       if(n!==epoch)return;
-      const result=host?await host.hostView(bodyKey,stay&&bodyKey==="rules"&&a==="context"?"":a,rerender,toast,propose):
+      const result=host?await host.hostView(bodyKey,a,rerender,toast,propose):
         // Only a workspace with pages of its own, see hub/extras.py, brings this file.
         await (await import("./ultra-studio.js")).studioView({s,key:bodyKey,focus:c,quick:named(pages[s].quick),store:store[s],jump,management,overview,post,thumbnails,dispose,go,toast});
       if(n!==epoch)return;
@@ -1434,23 +1753,24 @@ async function route(stay){
           <section class="u-card"><h3>${tr`Model connections`}</h3><div id="modelStates"></div><button id="verifyModels" class="soft">${tr`Check sign-in`}</button></section>
           <section class="u-card"><h3>${tr`Controller connections`}</h3><div id="projectStates"></div></section></div>`);
         status();
+        boards(scopes);  // This page says when each board was last read.
         $("#verifyModels").onclick=guarded(checkProviders);
       }
       editor=result.editor;
     }
     if(n===epoch)diskNotice();
-    if(n===epoch&&!agent&&!["task","consult","brief"].includes(key))panelBrief(s);
-    if(n===epoch&&positions.has(next)&&!(key==="briefing"&&c)&&(stay||!(key==="rules"&&a==="context")))requestAnimationFrame(()=>{
+    if(n===epoch&&!agent&&!["task","consult","brief"].includes(key))key==="chat"?chatFirst(a).then(()=>{if(n===epoch)panelBrief(s);}):panelBrief(s);
+    if(n===epoch&&positions.has(next)&&!(key==="briefing"&&c))requestAnimationFrame(()=>{
       const box=view.querySelector(".workspace,.dialogue,#flow");
-      if(n!==epoch||!box)return;
+      if(n!==epoch||!box||box.led)return;  // A tap on a number has led to its group.
       const at=positions.get(next);  // A number where the page could not be drawn the last time.
-      if(box.matches(".reports-page")&&at.opened)backTo(box,at);else box.scrollTop=at.top??at;
+      if((at.opened&&box.matches(".reports-page"))||(at.taskKey&&box.matches(".ov-page")))backTo(box,at);else box.scrollTop=at.top??at;
     });
   }catch(err){
     if(n!==epoch)return;
     // Also a part of the page itself may not have come.
     const away=err.away||err instanceof TypeError&&/import|module/i.test(err.message);
-    view.innerHTML=`<div class="workspace">`+empty(away?tr`The server is not answering.`+(english?" ":"")+tr`Trying again by itself.`:err.message||tr`Cannot be read right now`)+`<div class="row wrap ways">${jump(chatPath(s),tr`Back to the controller`)+jump("tasks",tr`Tasks`)+jump("briefing",tr`Reports`)}</div></div>`;
+    view.innerHTML=`<div class="workspace">`+empty(away?tr`Server not responding. Result unconfirmed. Check the latest record.`+(english?" ":"")+tr`Trying again by itself.`:err.message||tr`Read failed. Nothing loaded. Reload later.`)+`<div class="row wrap ways">${jump(chatPath(s),tr`Back to the controller`)+jump("tasks",tr`Tasks`)+jump("briefing",tr`Reports`)}</div></div>`;
     if(away)again(n);
   }
 }
@@ -1469,24 +1789,26 @@ function again(n){
 // The Agents of a workspace count with it.
 function about(s){
   const room=dashboard?.spaces?.[s]||{},ids=[s,...agentsOf(s).map(a=>a.id)],permits=decisionCounts();
-  return {...controllerStatus(s),doing:noteOf(s),answered:room.answered,reports:room.reports||0,
+  // Only an open workspace menu needs the progress text from a chat's history.
+  return {...controllerStatus(s),get doing(){return noteOf(s);},answered:room.answered,reports:room.reports||0,
     asks:ids.reduce((n,id)=>n+(permits[id]||0),room.asks||0),fresh:ids.some(floating.fresh)};
 }
 const switcher=startSwitcher({nav:$("nav"),spaces:scopes,titles:projects,short:shortNames,face:floating.head,about,
   queue:()=>dashboard?.opening||[],go:s=>go(chatPath(s))});
 // Another controller took over in a chat. Its face and name change in place, the conversation stays as it is.
 document.addEventListener("holder",({detail:s})=>{
-  const who=agentFor(s),faces=[chat(s).querySelector(".receiver .portrait")];
+  const who=agentFor(s),faces=[panelOf(s)?.querySelector(".receiver .portrait")];
   if(current===chatPath(s)){
     faces.push($("#topic .portrait"));
-    $("#topic .meta span").textContent=standingIn(s)?tr`Codex standing in`:tr`Permanent controller`+" · "+who;
+    $("#topic .meta span").textContent=tr`Controller`+" · "+who;
     document.body.dataset.model=avatar(who)||"";
   }
   for(const el of faces)if(el)el.outerHTML=chatFace(s);
   if(s===space)rail();
 });
+document.addEventListener("readchat",({detail:{target,around,withFiles}})=>readChatHistory(target,around,withFiles).catch(report));
 document.addEventListener("duty",e=>shiftDialog(e.detail,{modal,sheet,panel,toast,guarded}).catch(report));
-for(const b of document.querySelectorAll("[data-new-project]"))b.onclick=()=>{sidebar(false);newProject({modal,sheet,panel,toast,guarded,filed:pulse}).catch(report);};
+for(const b of document.querySelectorAll("[data-new-project]"))b.onclick=()=>{sidebar(false);later.newproject().then(m=>m.newProject({modal,sheet,panel,toast,guarded,filed:pulse})).catch(report);};
 document.addEventListener("click",e=>{
   const image=e.target.closest("[data-thumb]");
   if(image&&image.closest(".u-row")){
@@ -1496,7 +1818,17 @@ document.addEventListener("click",e=>{
   const el=e.target.closest("[data-go]");
   if(el)go(el.dataset.go,$("#list").contains(el));
 });
-pushable($("#hosted"),{row:".putaway",busy:on=>{pushing=on;},done:(s,id)=>putAway(s,true,id)});
+$("#hosted").addEventListener("click",event=>{
+  const button=event.target.closest("[data-chat-options]");
+  if(button)chatOptions(agents.get(button.dataset.chatOptions));
+});
+for(const box of [$("#hosted"),$("#strip")])box.addEventListener("contextmenu",event=>{
+  const button=event.target.closest("[data-go],[data-chat-options]");
+  const a=agents.get(button?.dataset.chatOptions||button?.dataset.go?.match(/^chat\/(.+)$/)?.[1]);
+  if(a){event.preventDefault();chatOptions(a);}
+});
+// A swipe moves the row itself. Restore it even if the server refuses the change.
+pushable($("#hosted"),{row:".putaway",busy:on=>{pushing=on;if(on)drawn.delete($("#hosted"));},done:(s,id)=>putAway(s,true,id)});
 $("#menu").onclick=()=>narrow.matches?sidebar(true):keep(!main.classList.contains("noList"));
 let saved;
 try{saved=localStorage.getItem(HUB+"-rail");}catch{/* Use the default. */}
@@ -1510,15 +1842,17 @@ $("#closeRail").onclick=$("#cover").onclick=()=>sidebar(false);
 $("#home").onclick=()=>go(chatPath(space));
 $("#briefs").onclick=()=>go("briefing");
 $("#pendingButton").onclick=()=>go("briefing/decide");
-$("#manager").onclick=settings;
+$("#manager").onclick=()=>settings();
 sunSwitch($("#sun"));
 // A file dropped beside the chat must not replace the page.
 for(const kind of ["dragover","drop"])addEventListener(kind,e=>{if(e.dataTransfer?.types.includes("Files"))e.preventDefault();});
-$("#find").oninput=()=>{alsoCalled("","","");rail();};
+$("#find").oninput=$("#find").oncompositionend=findAll;
 document.addEventListener("translated",()=>{if($("#find").value.trim())rail();});
 // Enter opens the first thing that was found, the arrows go through all of them.
 $("#find").onkeydown=e=>{
   if(e.key!=="Enter"&&e.key!=="ArrowDown"||e.isComposing)return;
+  const request=$("#find").lookup;
+  if(e.key==="Enter"&&request?.pending){e.preventDefault();request.enter=true;return;}
   const first=$("#list [data-go]");
   if(!first||e.key==="Enter"&&!$("#find").value.trim())return;
   e.preventDefault();
@@ -1536,9 +1870,10 @@ $("#list").addEventListener("keydown",e=>{
 $("#shut").onclick=()=>briefPanel(false);
 $("#pin").onclick=()=>{pinned=!pinned;briefPanel(true);};
 $("#close").onclick=()=>sheet.close();
+sheet.addEventListener("cancel",e=>{if(e.target===sheet&&!$("#back").hidden){e.preventDefault();$("#back").click();}});
 $("#create").onclick=guarded(chooseAgent);
 $("#refresh").onclick=guarded(reloadByHand);
-startDesktop({settle,toast,nothingLost,reload,keep:keepDrafts,waits:()=>blocked(tr`Update`)||(editor?.pending()?tr`Something is not saved yet. Save it before you update.`:"")});
+startDesktop({settle,toast,nothingLost,reload,keep:keepDrafts,waits:(allowSaved=false)=>blocked(tr`Update`,allowSaved)||(editor?.pending()?tr`Unsaved changes. Update paused. Save first.`:"")});
 document.addEventListener("keydown",e=>{
   if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==="k"&&!$("dialog[open]")){
     e.preventDefault();sidebar(true);search(true);
@@ -1563,10 +1898,18 @@ window.addEventListener("beforeunload",e=>{if(editor?.pending()){e.preventDefaul
 window.addEventListener("hashchange",route);
 window.addEventListener("pagehide",e=>{leaving();if(!e.persisted)dispose(view);if($("#viewer").open)$("#viewer").close();});
 startChats();
-startOverview(go);
+// Everyone who works for a project, in one window: from Tasks, and from the left list beside its chat.
+const staffing=targets.some(t=>t.page?.team)?(space,title,readings,button)=>guarded(async()=>{
+  const place=epoch,{staffDialog}=await import("./own-staff.js");
+  if(place===epoch)await staffDialog({space,title,...readings,modal,panel,sheet});
+})({currentTarget:button}):null;
+startOverview(go,staffing);
 document.addEventListener("helpers",rail);
-startBackgrounds(scopes);
-const initial=Promise.allSettled([refreshBoards(),readDashboard()]);
+// What the owner opened comes first. The large picture behind it and what other pages need wait for it, five seconds at the most.
+let shows;
+const stands=Promise.race([new Promise(done=>{shows=done;}),pause(5000)]);
+startBackgrounds(scopes,()=>Promise.all([stands,Promise.race([complete,pause(5000)])]));
+const initial=Promise.allSettled([readDashboard()]);
 if(location.pathname.startsWith("/studio")){
   const old=former("/studio"),hash=location.hash||(old?"#chat/"+old:""),route=pages[old]?.routes?.[hash.slice(1)];
   history.replaceState(null,"","/ultra"+(route?"#"+toolPath(old,route):hash));
@@ -1577,12 +1920,11 @@ if(location.pathname.startsWith("/studio")){
   // Back from the sign-in at Google. The answer is good for one use and must not stay in the address.
   const found=Object.fromEntries(new URLSearchParams(location.search));
   if(found.state&&(found.code||found.error)){
-    cameBack({state:found.state,code:found.code});
+    answered=import("./cloud.js").then(part=>part.cameBack({state:found.state,code:found.code})).catch(report);
     history.replaceState(null,"",location.pathname+"#settings/cloud");
   }
 }
-if(normalize().startsWith("chat/"))route();
-else initial.then(()=>{if(!current)route();});
+route().finally(()=>shows(current.startsWith("chat/")&&chatFirst(current.slice(5))));
 setInterval(()=>{if(!document.hidden){tick();status();}},5000);
 // The sign-in lights check themselves. A reading counts for ten minutes. Without an AI that can answer, the page begins with the accounts.
 const plain=!location.hash||location.hash==="#chat/host";
@@ -1591,7 +1933,7 @@ setInterval(()=>{if(!document.hidden)checkProviders();},480000);
 // Temperatures move faster than the boards.
 async function pulse(){
   if(document.hidden)return;
-  try{await readDashboard();}catch{/* Keep the last reading with its age. */}
+  try{await readDashboard(view.firstElementChild?.updateArchive);}catch{/* Keep the last reading with its age. */}
 }
 setInterval(pulse,20000);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden){tick();status();}pulse();});
@@ -1618,5 +1960,17 @@ setInterval(async()=>{
     }catch{}
   }
 },60000);
+// What was not needed for the first view comes one by one, each time nobody has touched the page for a moment: the first page of the other
+// controllers' chats and the parts of the page. So they open as fast as if they had been there from the start.
+async function fillUp(){
+  await Promise.allSettled([stands,initial]);
+  await pause(1200);  // Whoever has just got the page taps first.
+  for(const step of [...scopes.map(s=>()=>warm(s)),...Object.values(later)]){
+    do await pause(400);while(document.hidden||Date.now()-touched<1500);
+    if(navigator.connection?.saveData)return;
+    await Promise.resolve(step()).catch(()=>{});  // It is asked for again when it is opened.
+  }
+}
+fillUp();
 document.documentElement.dataset.ready="1";
-try{const part=sessionStorage.getItem(REOPEN);if(part){sessionStorage.removeItem(REOPEN);initial.then(settings).then(()=>document.getElementById(part)?.scrollIntoView());}}catch{/* Nothing was kept. */}
+try{const part=sessionStorage.getItem(REOPEN);if(part){sessionStorage.removeItem(REOPEN);initial.then(()=>settings(part));}}catch{/* Nothing was kept. */}

@@ -25,11 +25,11 @@ EVENTS = {"assign": "task logged", "start": "started", "progress": "progress", "
 
 def root_for(cfg, space):
     if space == "host" or space not in TARGETS or TARGETS[space].kind != "controller":
-        raise Problem(404, "There is no such workspace")
+        raise Problem(404, "There is no such workspace. Nothing opened. Check its name.")
     project = TARGETS[space].folder.name
     if (not cfg.get("project_root") or project in cfg.get("exclude", ()) or
             cfg.get("projects", {}).get(project, {}).get("hidden")):
-        raise Problem(404, "This workspace is not available")
+        raise Problem(404, "Workspace unavailable. Nothing opened. Try opening it later.")
     # `home` is there only in settings that were read from the file, and then the table knows the place.
     return TARGETS[space].folder if cfg.get("home") else Path(cfg["project_root"]) / project
 
@@ -38,11 +38,24 @@ def board(store, cfg, space, *, selected=None, history=True):
     if space == "host":
         from . import todos
         taken, events = todos.board(store, selected=selected, history=history)
+        plans = store.plans() if selected is None or any(uid.isdecimal() for uid in selected) else ()
         return {"hub": True, "events": events, "tasks": taken+[{"id": str(p["id"]), "title": p["title"], "owner": "host",
                            "state": HOST_STATES.get(p["status"]), "dueAt": p["target"],
                            "updatedAt": p["updated"], "version": str(p["version"]),
                            "association": next((tag for tag in p["tags"] if tag.startswith("HUB-")), None)}
-                          for p in store.plans() if not p["archived"]]}
+                          for p in plans if not p["archived"]]}
+    data = native(cfg, space)
+    if store:
+        # What its controller took out of the owner's messages with `bin/hub todo`. The file of the project stays as it is.
+        from . import todos
+        taken, events = todos.board(store, selected=selected, history=history, space=space)
+        if taken:
+            data = {**data, "tasks": data["tasks"]+taken, "events": [*data.get("events", ()), *events]}
+    return data
+
+
+def native(cfg, space):
+    """The task board that a project keeps itself."""
     try:
         data = read_json(root_for(cfg, space) / extra(space).board)
         task_rows(data)
@@ -50,12 +63,12 @@ def board(store, cfg, space, *, selected=None, history=True):
             raise ValueError()
         return data
     except (OSError, ValueError, RecursionError) as exc:
-        raise Problem(503, "The project’s task board is not available right now") from exc
+        raise Problem(503, "Task board unavailable. Tasks not loaded. Check the project connection.") from exc
 
 
-def person(data, value):
-    """A project names its agents by handle. The host controller may name its helpers in plain words."""
-    return handle(value) or (plain(value, 40) if data.get("hub") else "")
+def person(row, value):
+    """A project names its agents by handle. In the lists that the Hub keeps, helpers have plain names."""
+    return handle(value) or (plain(value, 40) if row.get("hub") else "")
 
 
 def cards(data, space, now):
@@ -71,7 +84,7 @@ def cards(data, space, now):
         if not at or at > now + 30:
             continue
         yield t, {"space": space, "id": uid, "state": state, "at": at,
-                  "title": plain(t.get("title"), room(110)) or uid, "owner": person(data, t.get("owner")),
+                  "title": plain(t.get("title"), room(110)) or uid, "owner": person(data if data.get("hub") else t, t.get("owner")),
                   "due": project_time(t.get("dueAt"))}
 
 
@@ -183,13 +196,13 @@ def history_page(space, uid, channel, items, cursor=None):
     if cursor:
         end = int(cursor.split("-", 1)[0])
         if end < 1 or end > len(items) or marker(end) != cursor:
-            raise Problem(409, "The history has changed or belongs to another task. Please refresh")
+            raise Problem(409, "History no longer matches this task. Nothing shown. Refresh the task.")
     start = max(0, end - PAGE)
     return {channel: items[start:end], "remaining": start,
             "cursor": marker(start) if start else None, "total": len(items)}
 
 
-def detail(store, cfg, space, uid, now=None, *, cursor=None):
+def detail(store, cfg, space, uid, now=None, *, cursor=None, owner=False):
     now = now or time.time()
     data, entries, _ = linked(store, cfg, space, now, uid)
     for task, card in entries:
@@ -201,11 +214,19 @@ def detail(store, cfg, space, uid, now=None, *, cursor=None):
                 continue
             label, at = EVENTS.get(e["kind"]), project_time(e.get("at"))
             if label and at and at <= now + 30:
-                events.append({"at": at, "label": label, "by": person(data, e.get("by"))})
+                events.append({"at": at, "label": label, "by": person(data if data.get("hub") else task, e.get("by"))})
+        # Never put the owner's messages in task handoffs, revisions or public history.
+        if owner:
+            from . import alignment, asked, ultra
+            card["thread"] = alignment.thread(store, space, task, card)
+            card["given"] = asked.detail(store, cfg, space, task, card, now)
+            # The page of a task stands by itself. It does not wait for the board of the whole workspace.
+            received, started = ultra.receipt_states(data, now)
+            card.update(acceptedAt=received.get(uid), startedAt=started.get(uid), members=roster(cfg, space))
         return {**card, "summary": plain(task.get("summary"), room(200)), "next": plain(task.get("next"), room(120)),
                 "depends": [handle(k) for k in task.get("depends", []) if handle(k)] if isinstance(task.get("depends", []), list) else [],
                 **history_page(space, uid, "events", events, cursor)}
-    raise Problem(404, "There is no such task, or its id is not unique")
+    raise Problem(404, "Task missing or number shared. No task changed. Check the task number.")
 
 
 def roster(cfg, space):

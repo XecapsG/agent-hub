@@ -115,7 +115,7 @@ class DashboardTests(unittest.TestCase):
             if text:
                 (self.root/"config").mkdir(exist_ok=True)
                 (self.root/"config/hub.json").write_text(text)
-            with self.assertRaisesRegex(ValueError, "^config/hub.json .*owners.*config/example.json"):
+            with self.assertRaisesRegex(ValueError, "^config/hub.json .*owners.*bin/hub setup"):
                 load_config(self.root)
         # Without a word about who checks the login nothing starts, instead of trusting a header that anybody can send.
         for given in ({}, {"signin": "device"}, {"sign_in": None}, {"sign_in": "Device"}, {"sign_in": ["device"]}, {"sign_in": ""}):
@@ -300,7 +300,8 @@ class DashboardTests(unittest.TestCase):
             code, raw = self.http("PATCH",path,self.headers(True),data)
             return code,json.loads(raw)
         self.assertEqual(change({"version":1,"fields":{"status":"Planned"}})[1]["version"],2)
-        self.assertEqual(change({"version":1,"fields":{"status":"In progress"}}),(409,{"error":"It was changed somewhere else"}))
+        self.assertEqual(change({"version":1,"fields":{"status":"In progress"}}),(409,{"error":"A newer version exists. Edits unconfirmed. Copy your changes before "
+                                                                                               "checking the new version."}))
         code, raw = self.http("DELETE",path,self.headers(True),{"version":2})
         self.assertEqual((code,json.loads(raw)["archived"]),(200,1))
         self.store = Store(self.store.path)
@@ -786,6 +787,77 @@ class DashboardTests(unittest.TestCase):
             with patch.object(bridge.Log, "state", side_effect=Problem(404, "closed")):
                 self.assertNotIn("bridge-test", [r["id"] for r in client.status(self.store)["targets"]])
 
+    def test_notice_batch_at_night_and_after_restart(self):
+        from hub import asks, overview, todos
+        from hub.dashboard import claim_notices
+        now = datetime.fromisoformat("2026-11-01T01:30:00-07:00").timestamp()
+        enabled = ("question", "finished", "broken")
+        with patch("time.time", return_value=now):
+            asked = asks.add(self.store, self.cfg, "test", "host", "Which size?")["id"]
+            later = asks.add(self.store, self.cfg, "test", "host", "Which day?")["id"]
+            asks.put_off(self.store, self.cfg, later, True)
+            mid = seat.Log(self.store, "host").add("owner", "Print")
+            todos.add(self.store, "test", ["Print"], mid)
+            todos.add(self.store, "test", ["Other"], 0)
+            todos.change(self.store, "test", "done", ["T1", "T2"])
+        tasks, _ = overview.tasks(self.store, self.cfg, "host", now, {})
+        space = dict(space="host", finished=[t for t in tasks if t["group"] == "done"])
+        def take(at, **kw):
+            board = dict(at=at, spaces=[space])
+            return claim_notices(self.store, board, dashboard(self.store, self.cfg, at, short=True),
+                                 zone="America/Los_Angeles", now=at, **kw)
+        self.store.cache_put("overview", now, self.snapshot(now))
+        self.assertEqual(take(now), {})
+        # Critical CPU and failed service only. Disk warnings, warm GPU and old boot stay on the page.
+        self.assertEqual(take(now, enabled=enabled), {"broken": 2})
+        self.store = Store(self.store.path)
+        self.store.cache_put("overview", now+3600, self.snapshot(now+3600))
+        self.assertEqual(take(now+3600, enabled=enabled), {})
+        day = datetime.fromisoformat("2026-11-01T08:00:00-08:00").timestamp()
+        self.assertEqual(take(day-1, enabled=enabled), {})
+        self.assertEqual(take(day, enabled=("finished",)), {"finished": 1})
+        with ThreadPoolExecutor(2) as pool:
+            batch = list(pool.map(lambda _: take(day, enabled=enabled), range(2)))
+        self.assertCountEqual(batch, [{"question": 1}, {}])
+        asks.withdraw(self.store, "host", asked)
+        self.assertEqual(take(day+1, enabled=enabled), {})
+
+    def test_notices_recheck_questions_and_never_treat_notes_as_requests(self):
+        from hub import asks
+        from hub.dashboard import claim_notices
+        day = datetime.fromisoformat("2026-12-29T12:00:00+00:00").timestamp()
+        with patch("time.time", return_value=day):
+            num = asks.add(self.store, self.cfg, "test", "host", "Still needed?")["id"]
+            asks.withdraw(self.store, "host", num)
+        with self.store.db(True) as db:
+            db.execute("INSERT INTO seat_messages(seat,role,author,text,at,final) VALUES('host','owner','hub','Print',?,0)", (day,))
+            db.execute("INSERT INTO task_origins VALUES('host','T1',last_insert_rowid(),?,'test')", (day,))
+            db.execute("INSERT INTO ask_later VALUES(?,'host',?)", ("a"*64, day))
+        space = dict(space="host", board_questions={"a"*64:"Later", "b"*64:"Now"}, finished=[dict(id="T1", group="done", at=day)])
+        def take(at, zone="UTC"):
+            return claim_notices(self.store, dict(at=at, spaces=[space]), {}, now=day,
+                                 enabled=("question", "finished", "broken"), zone=zone)
+        self.assertEqual(take(day-600), {})
+        self.assertEqual(take(day, "Pacific/Honolulu"), {})
+        self.assertEqual(take(day, "Australia/Brisbane"), {})  # 22:00
+        self.assertEqual(take(day, "Bad/Zone"), {})
+        self.assertEqual(take(day), {"question": 1})
+        self.assertEqual(take(day), {})
+
+    def test_broken_incident_needs_a_fresh_recovery(self):
+        from hub.dashboard import claim_notices
+        at = datetime.fromisoformat("2026-12-29T22:00:00+00:00").timestamp()
+        def take(t, *issues):
+            return claim_notices(self.store, {}, {"at": t, "issues": issues}, now=t,
+                                 enabled=("broken",), zone="UTC")
+        crash = dict(key="service/user/print", actor="Owner", level="Warning", failed=True, at=at)
+        self.assertEqual(take(at, dict(crash, actor="test agent")), {})
+        self.assertEqual(take(at+1, crash), {"broken": 1})
+        self.assertEqual(take(at+200, crash), {})  # A stale reading is not a recovery.
+        self.assertEqual(take(at+201, dict(crash, at=at+201)), {})
+        self.assertEqual(take(at+202), {})
+        self.assertEqual(take(at+203, dict(crash, at=at+203)), {"broken": 1})
+
     def test_thresholds_boot_seen_and_cursor_independence(self):
         now = 1800000000
         self.enterContext(patch("hub.dashboard.time.time", return_value=now))
@@ -797,7 +869,7 @@ class DashboardTests(unittest.TestCase):
         issues = {i["key"]:i for i in data["issues"]}
         self.assertEqual(issues["cpu"]["level"],"Critical")
         self.assertEqual(issues["gpu"]["level"],"Warning")
-        self.assertIn("disk//",issues)
+        self.assertNotIn("disk//",issues)  # Percentage alone gives no full date.
         self.assertIn("spool",issues)
         self.assertIn("service/user/fixture",issues)
         self.assertIn("plan/1",issues)

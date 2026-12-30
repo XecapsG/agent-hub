@@ -20,6 +20,9 @@ export function attachment(file,open,label,thumbs){
   b.type="button";
   b.className="linked-file";
   b.append(file.image&&thumbs?thumbs.tiny(file,"▧"):file.image?"▧ ":"▤ ",called(label||file.name)+(file.size?" · "+readable(file.size):""));
+  const delivery={text:tr`Text included in message`,size:tr`Text limit reached. File saved. Text not shared. Shorten the text.`,sensitive:tr`Possible private information. File saved. Text not shared. Check the contents.`,
+    format:tr`Unsupported format. File saved. Text not shared. Use plain text.`,missing:tr`File unavailable. Text omitted. Check the file location.`};
+  if(file.upload&&Object.hasOwn(delivery,file.delivery))b.append(" · "+delivery[file.delivery]);
   b.title=called(file.name);
   b.onclick=()=>open(file);
   return b;
@@ -102,6 +105,17 @@ function cellsOf(line){
   }
   return cells.map(c=>c.trim());
 }
+// How many lines stand between the heads of a table and its first row: 1 with the line of dashes, 0 without it, and -1 for no table.
+// Without the dashes it takes rows of the same width that begin with a bar or have three cells, or three such rows.
+function tableAt(lines,i){
+  const line=lines[i],after=lines[i+1];
+  if(!line.includes("|")||!after)return -1;
+  const wide=cellsOf(line).length;
+  if(wide<2)return -1;
+  if(after.includes("-")&&RULE.test(after.trim()))return 1;
+  const same=n=>!!lines[n]?.includes("|")&&cellsOf(lines[n]).length===wide;
+  return same(i+1)&&(wide>2||line.trim()[0]==="|"&&after.trim()[0]==="|"||same(i+2))?0:-1;
+}
 function list(lines,ctx){
   const root=document.createDocumentFragment(),stack=[];
   for(const [line,block] of lines){
@@ -165,10 +179,10 @@ export function richText(body,text,files,open,format=true,thumbs=null){
       }else if(head){
         flush();
         result.append(element(head[1].length<3?"h3":"h4",words(inline(head[2].trimEnd().replace(/(\S)\s+#+$/,"$1"),ctx))));
-      }else if(line.includes("|") && lines[i+1]?.includes("-") && RULE.test(lines[i+1].trim()) && cellsOf(line).length>1){
+      }else if(tableAt(lines,i)>=0){
         flush();
         const heads=cellsOf(line),rows=element("tbody");
-        for(i++;lines[i+1]?.includes("|") && lines[i+1].trim();i++){
+        for(i+=tableAt(lines,i);lines[i+1]?.includes("|") && lines[i+1].trim();i++){
           const cells=cellsOf(lines[i+1]);
           while(cells.length<heads.length)cells.push("");
           rows.append(element("tr",...cells.map(cell=>element("td",inline(cell,ctx)))));
@@ -230,7 +244,7 @@ export async function preview(file,request){
     if(!dialog.open)return;
     const mime=data?.type?.split(";")[0];
     if(!data?.size || !["image/png","image/jpeg","image/webp","text/plain","application/octet-stream"].includes(mime)){
-      content.textContent=say(data?.error)||tr`The file could not be opened. Please refresh the page and try again.`;return;
+      content.textContent=say(data?.error,tr`Attachment unavailable. Contents not shown. Reload the page.`);return;
     }
     url=URL.createObjectURL(data);
     const save=document.createElement("a");
@@ -238,7 +252,7 @@ export async function preview(file,request){
     save.download=downloadName(file.name)+(file.link||file.upload?"":"."+mime.split("/")[1]);
     save.textContent=tr`Download`;
     head.insertBefore(save,close);
-    if(mime==="application/octet-stream")content.textContent=tr`This format has no preview here. You can download it instead.`;
+    if(mime==="application/octet-stream")content.textContent=tr`Format unsupported. No preview. Download to view.`;
     else if(mime==="text/plain"){
       const pre=document.createElement("pre");
       pre.textContent=await data.text();
@@ -249,7 +263,7 @@ export async function preview(file,request){
       img.src=url;
       content.replaceChildren(img);
     }
-  }catch{content.textContent=tr`The file could not be opened. Please refresh the page and try again.`;}
+  }catch{content.textContent=tr`Attachment unavailable. Contents not shown. Reload the page.`;}
 }
 
 const MAX=3*1024*1024;
@@ -258,20 +272,41 @@ function read(blob,original){
   return new Promise((resolve,reject)=>{
     const reader=new FileReader();
     reader.onload=()=>resolve({value:reader.result,size:blob.size,url:URL.createObjectURL(blob),original});
-    reader.onerror=()=>reject(Error(tr`The picture could not be read.`));
+    reader.onerror=()=>reject(Error(tr`Image unreadable. Not added. Select the image again.`));
     reader.readAsDataURL(blob);
   });
 }
+// Some phones can make lossless WebP at quality 1. Check the result, including alpha,
+// against the owner's chosen review size. Never use a larger or changed version.
+async function compact(canvas,ctx,png,room){
+  if(!webp||!globalThis.createImageBitmap||!png||png.size<16384)return png;
+  let image;
+  try{
+    const smaller=await new Promise(done=>canvas.toBlob(done,"image/webp",1));
+    if(smaller?.type!=="image/webp"||smaller.size>room||smaller.size>=png.size)return png;
+    image=await createImageBitmap(smaller);
+    const {width,height}=canvas;
+    if(image.width!==width||image.height!==height)return png;
+    const pixels=()=>new Uint32Array(ctx.getImageData(0,0,width,height).data.buffer);
+    const before=pixels();
+    ctx.clearRect(0,0,width,height);
+    ctx.drawImage(image,0,0);
+    const after=pixels();
+    for(let i=0;i<before.length;i++)if(before[i]!==after[i])return png;
+    return smaller;
+  }catch{return png;}
+  finally{image?.close();}
+}
 async function prepare(file,room,original,edge){
   if(!["image/png","image/jpeg","image/webp"].includes(file.type) || file.size>20*1024*1024){
-    throw Error(tr`Please use a PNG, JPEG or WebP picture of up to 20 MiB.`);
+    throw Error(tr`Invalid image size or format. Not added. Choose a PNG, JPEG or WebP image up to 20 MiB.`);
   }
   const image=new Image(),src=URL.createObjectURL(file);
   image.src=src;
   try{
     await image.decode();
     if(original){
-      if(file.size>room)throw Error(tr`The originals are over 3 MiB together. Send fewer pictures or turn off “Original”.`);
+      if(file.size>room)throw Error(tr`Originals exceed 3 MiB in total. Nothing sent. Choose fewer images.`);
       return {...await read(file,true),width:image.naturalWidth,height:image.naturalHeight};
     }
     const canvas=document.createElement("canvas");
@@ -286,6 +321,7 @@ async function prepare(file,room,original,edge){
       const white=()=>{ctx.globalCompositeOperation="destination-over";ctx.fillStyle="#fff";ctx.fillRect(0,0,canvas.width,canvas.height);};
       if(format==="image/jpeg")white();
       let blob=await new Promise(resolve=>canvas.toBlob(resolve,format,quality));
+      if(format==="image/png")blob=await compact(canvas,ctx,blob,room);
       if(format==="image/webp" && blob?.type!=="image/webp"){
         // WebKit on iOS ignores quality and returns lossless PNG for image/webp.
         webp=false;
@@ -296,7 +332,7 @@ async function prepare(file,room,original,edge){
         return {...await read(blob,false),width:canvas.width,height:canvas.height};
       }
     }
-    throw Error(tr`At this resolution they are over 3 MiB. Send fewer pictures or choose a smaller size.`);
+    throw Error(tr`Current resolution exceeds 3 MiB. Nothing sent. Choose a smaller size.`);
   }finally{URL.revokeObjectURL(src);}
 }
 
@@ -307,6 +343,27 @@ async function digest(file){
   const bytes=await crypto.subtle.digest("SHA-256",await file.arrayBuffer());
   return Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,"0")).join("");
 }
+// A second tap creates a new File. Names, sizes and dates alone cannot prove a match.
+async function identical(a,b){
+  if(a===b)return true;
+  if(!a.size)return false;
+  try{
+    const step=512*1024;
+    for(let i=0;i<a.size;i+=step){
+      const [x,y]=await Promise.all([a,b].map(f=>f.slice(i,i+step).arrayBuffer()));
+      if(x.byteLength!==Math.min(step,a.size-i)||y.byteLength!==x.byteLength)return false;
+      const first=new Uint8Array(x),other=new Uint8Array(y);
+      for(let j=0;j<first.length;j++)if(first[j]!==other[j])return false;
+    }
+    return true;
+  }catch{return false;}
+}
+async function duplicate(file,files){
+  for(const prior of files){
+    if(prior.name===file.name&&prior.size===file.size&&await identical(prior,file))return true;
+  }
+  return false;
+}
 const RASTER=["image/png","image/jpeg","image/webp"];
 export function picker(form,zone,hint,controls,transfer,whom=tr`Controller`){
   const choose=form.querySelector(".choose-image"),input=form.querySelector("input[type=file]");
@@ -314,7 +371,7 @@ export function picker(form,zone,hint,controls,transfer,whom=tr`Controller`){
   const scale=form.querySelector(".review-scale"),mode=form.querySelector(".review-mode");
   const receipts=new Map();
   let items=[],loading=false,enabled=false,locked=true;
-  const restored=new WeakSet();
+  const restored=new WeakMap();
   const others=uploads(transfer,()=>render(),form.querySelector(".upload-errors"));
   let edge=512,raw=false;
   // `coming`: files that are being prepared. `later`: what came while nothing could be added. `gone`: names of what this browser did not
@@ -369,7 +426,7 @@ export function picker(form,zone,hint,controls,transfer,whom=tr`Controller`){
             if(locked || loading)return;
             item.choice=id;
             render();
-            hint(undecided()?tr`Please choose how to send the other repeated pictures.`:id==="reference"?
+            hint(undecided()?tr`Duplicate images unresolved. Nothing sent. Choose how to send the remaining images.`:id==="reference"?
               tr`Only a note pointing to the earlier picture in this chat is sent. Send the original again if details need checking.`:tr`The picture will be sent again.`);
           };
           actions.append(option);
@@ -379,7 +436,7 @@ export function picker(form,zone,hint,controls,transfer,whom=tr`Controller`){
       tray.append(row);
     }
     tray.append(...others.rows(locked),...awaited.map(f=>slip(f,tr`Loading…`)),...later.map(f=>slip(f,tr`Waits to be added`,()=>{later=later.filter(o=>o!==f);})),
-      ...gone.map(f=>slip(f,tr`Could not be kept. Please add it again`,()=>{gone=gone.filter(o=>o!==f);})));
+      ...gone.map(f=>slip(f,tr`Attachment not kept. Attach it again.`,()=>{gone=gone.filter(o=>o!==f);})));
     controls();
     settle();
   }
@@ -391,12 +448,12 @@ export function picker(form,zone,hint,controls,transfer,whom=tr`Controller`){
     if(locked || loading || !enabled){
       if(replace || !files.length)return;
       later.push(...files);
-      if(!enabled)hint(tr`Not connected yet. The file waits here and is added once the chat is connected.`);
+      if(!enabled)hint(tr`Not connected. File waiting. Wait for automatic attachment on reconnect.`);
       return render();
     }
     if(!files.length){raw=original.checked;return;}
     // Small pictures go inside the message. Everything else, and any picture that does not fit, goes as a file.
-    const spare=replace?[]:files.filter(f=>!RASTER.includes(f.type) || f.size>20*1024*1024);
+    const spare=replace?[]:files.filter(f=>restored.get(f)?.uploaded || !RASTER.includes(f.type) || f.size>20*1024*1024);
     files=files.filter(f=>!spare.includes(f));
     loading=true;
     coming=[...files,...spare];
@@ -404,38 +461,50 @@ export function picker(form,zone,hint,controls,transfer,whom=tr`Controller`){
     if(files.length)hint(tr`Preparing pictures…`);
     const prepared=[],lost=[];
     const nextRaw=original.checked,nextEdge=Number(scale.value);
-    let duplicates=0;
+    let duplicates=0,repeated=0;
     try{
       const keep=replace?[]:items;
       let room=MAX-keep.reduce((sum,i)=>sum+i.size,0);
+      let position=0;
       for(const file of files){
+        if(files.length>1)hint(tr`Preparing pictures…`+" "+(++position)+"/"+files.length);
+        // A picture already uploaded as a file stays there even if a preview slot opens.
+        if(!replace&&await duplicate(file,[...others.list(),...spare])){repeated++;continue;}
+        const saved=!replace&&restored.get(file);
         let sha;
         try{sha=await digest(file);}
         catch(err){
           if(replace)throw err;
-          lost.push({name:file.name,size:file.size});
+          lost.push(saved?file:{name:file.name,size:file.size});
           continue;
         }
         const key=sha?sha+":"+(nextRaw?"original":nextEdge):null;
         if(key && [...keep,...prepared].some(i=>i.key===key)){duplicates++;continue;}
         let item;
         try{
-          if(keep.length+prepared.length>=4)throw Error(tr`You can send up to 4 different pictures at once.`);
+          if(keep.length+prepared.length>=4)throw Error(tr`Too many images. Nothing sent. Choose up to 4 distinct images.`);
           item=await prepare(file,room,nextRaw,nextEdge);
         }catch(err){
           if(replace)throw err;
-          spare.push(file);
+          // A saved preview must never turn into an original upload on reload.
+          // Keep its file locally for another try, with Send blocked.
+          if(saved)lost.push(file);
+          else spare.push(file);
           continue;
         }
-        const prior=key?receipts.get(key):null;
-        prepared.push({...item,key,prior,file,choice:prior?"ask":"send"});
+        const prior=saved?.prior||(key?receipts.get(key):null);
+        prepared.push({...item,key,prior,file,choice:saved?.choice||(prior?"ask":"send")});
         room-=item.size;
       }
       if(replace)for(const old of items)URL.revokeObjectURL(old.url);
       items=[...keep,...prepared];
       raw=nextRaw;edge=nextEdge;
-      const note=!globalThis.crypto?.subtle?tr`This browser cannot check for duplicates.`:duplicates?tr`${duplicates} repeated ${many(duplicates,"picture was","pictures were")} merged.`:"";
-      const problem=spare.length?others.add(spare):"";
+      const unique=[];
+      for(const file of spare){
+        if(await duplicate(file,[...others.list(),...unique]))repeated++;
+        else unique.push(file);
+      }
+      const problem=unique.length?others.add(unique):"";
       if(problem)refused=problem;
       // Only a fresh pick can replace a missing file, once per file actually added.
       if(!replace&&gone.length)for(const file of new Set(coming)){
@@ -444,16 +513,25 @@ export function picker(form,zone,hint,controls,transfer,whom=tr`Controller`){
         if(index>=0)gone.splice(index,1);
       }
       gone.push(...lost);
-      if(lost.length)hint(tr`An attachment cannot be read. Add it again or remove it.`);
-      else if(!items.length && !spare.length)hint(note,true);
-      else hint(problem||note+(undecided()?tr`This chat already has the same picture. Refer to it or send it again.`:
-        spare.length?tr`Files go to your server as they are. ${whom} sees them only after you send.`:
-        raw?tr`The original is kept, with any camera data.`:tr`Pictures are scaled down to ${edge} pixels on the longest side. For small print, choose a larger size above.`));
+      const notes=[problem];
+      if(lost.length)notes.push(tr`Attachment unreadable. Nothing sent. Attach the file again.`);
+      if(repeated)notes.push(tr`Merged ${repeated} duplicate ${many(repeated,"file","files")}.`);
+      if(duplicates)notes.push(tr`${duplicates} repeated ${many(duplicates,"picture was","pictures were")} merged.`);
+      if(files.length&&!globalThis.crypto?.subtle)notes.push(tr`Browser cannot check duplicates. Repeats may remain. Check the images.`);
+      if(undecided())notes.push(tr`This chat already has the same picture. Refer to it or send it again.`);
+      const added=unique.filter(f=>others.list().includes(f));
+      const extra=added.some(f=>RASTER.includes(f.type)),heic=added.some(f=>/\.hei[cf]$/i.test(f.name)||/^image\/hei[cf]/.test(f.type));
+      if(extra)notes.push(tr`Up to 4 pictures fit in a message, 3 MiB in all. Other pictures upload as original files and may include camera data.`);
+      if(heic)notes.push(tr`HEIC and HEIF upload as original files and may include camera data. No preview here.`);
+      if(added.length&&!extra&&!heic)notes.push(tr`Files go to your server as they are. ${whom} sees them only after you send.`);
+      if(prepared.length&&!added.length&&!undecided())notes.push(raw?tr`The original is kept, with any camera data.`:
+        tr`Pictures are scaled down to ${edge} pixels on the longest side. For small print, choose a larger size above.`);
+      hint(notes.filter(Boolean).join(" "));
     }catch(e){
       for(const item of prepared)URL.revokeObjectURL(item.url);
       original.checked=raw;
       scale.value=String(edge);
-      hint(e.name==="Error"?e.message:tr`This picture cannot be opened. Please try another.`);
+      hint(e.name==="Error"?e.message:tr`Image cannot open. Not added. Choose another image.`);
     }finally{loading=false;coming=[];render();}
   }
   original.onchange=scale.onchange=()=>add(items.map(i=>i.file),true);
@@ -497,6 +575,14 @@ export function picker(form,zone,hint,controls,transfer,whom=tr`Controller`){
     whole:()=>!unready()&&!later.length&&!gone.length&&others.ready(),
     // Resolves when nothing is on its way any more, with the reason why a file was left out, if any was.
     async settled(){refused="";await new Promise(done=>{waiters.push(done);settle();});return refused;},
+    pick:others.pick,
+    describe(file){
+      const item=items.find(i=>i.file===file);
+      if(item)return item.prior?{prior:item.prior,choice:item.choice}:{};
+      if(others.list().includes(file))return {uploaded:true};
+      return restored.get(file);
+    },
+    remember(file,info){restored.set(file,info);others.remember(file,info.pick);},
     files:()=>others.ids(),
     reupload:others.reupload,
     values:()=>items.filter(i=>i.choice==="send").map(i=>i.value),
@@ -513,7 +599,7 @@ export function picker(form,zone,hint,controls,transfer,whom=tr`Controller`){
     },
     restore(files,missing){
       awaited=[];
-      for(const file of files)restored.add(file);
+      for(const file of files)if(!restored.has(file))restored.set(file,{});
       later.push(...files);gone.push(...missing);
       render();
     },

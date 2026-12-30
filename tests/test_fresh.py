@@ -75,11 +75,13 @@ class Package(unittest.TestCase):
         from controller.door import OPEN, MARK
         from hub.server import ASSETS
         routes = {**OPEN, **ASSETS}
+        self.assertNotIn("/own-staff.js", routes)
+        self.assertNotIn("/own-replies.js", routes)  # An optional module.
         for path, (name, _) in routes.items():
             self.assertTrue((STATIC/name).is_file(), name)
             if name.endswith(".js"):
                 for module in re.findall(r"""(?:from\s*|import\s*\(?\s*)["']\./([\w-]+\.js)""", (STATIC/name).read_text()):
-                    if module not in ("own-chinese.js", "ultra-studio.js", "targets.js"):
+                    if module not in ("own-chinese.js", "ultra-studio.js", "own-replies.js", "own-staff.js", "targets.js"):
                         self.assertIn("/"+module, OPEN if path in OPEN else routes, name)
         for name in ("ultra.html", "login.html", "403.html"):
             html = (STATIC/name).read_text() + (MARK.decode() if name == "ultra.html" else "")
@@ -146,6 +148,8 @@ class PublicGuides(unittest.TestCase):
         for text in self.pair("README"):
             for option in ("bin/codex-window", "--workspace-only", "--folder"):
                 self.assertIn(option, text.split("config/stand-in.json")[0])
+            self.assertIn('`"full"`', text.split("config/stand-in.json")[1].split("\n\n")[0])
+            self.assertIn("`ops/closed-paths.txt`", text)
 
     def test_offline_retries(self):
         limit = re.search(r"const TRIES=(\d+)", (STATIC/"chat.js").read_text())[1]
@@ -221,8 +225,8 @@ class PublicGuides(unittest.TestCase):
         text = (ROOT/"docs/security.md").read_text()
         self.assertIn(f"{max(n for n, _ in qr.ROOM.values())-2} bytes", text)
         self.assertIn("four seconds", text)
-        self.assertIn("Settings → Devices → Add a device", text)
-        self.assertIn("Settings → Devices → Remove", text)
+        self.assertIn("Settings → Access → Devices → Add a device", text)
+        self.assertIn("Settings → Access → Devices → Remove", text)
         self.assertIn("Click again", text)
         for readme in self.pair("README"):
             self.assertIn("docs/security.md#a-computer-is-lost", readme)
@@ -321,7 +325,7 @@ class FreshTests(unittest.TestCase):
 
     def test_the_server_does_not_start_where_a_key_would_travel_in_the_open(self):
         good = json.loads(self.settings.read_text())
-        for change, args, words in (({"address": "http://box.lan:8190"}, (), "Plain http"), ({"address": ""}, (), "Plain http"), ({"owners": ["a", "b"]}, (), "one name"),
+        for change, args, words in (({"address": "http://box.lan:8190"}, (), "Use https://NAME or http://127.0.0.1:PORT"), ({"address": ""}, (), "Use https://NAME or http://127.0.0.1:PORT"), ({"owners": ["a", "b"]}, (), "Put one name in owners"),
                                     ({}, ("--tcp", "127.0.0.1:9000"), "--tcp"), ({"address": "https://box.example.net"}, ("--tcp", "0.0.0.0:9000"), "127.0.0.1"),
                                     # Everybody on this computer could write the header that this way trusts.
                                     ({"address": "https://box.example.net", "sign_in": "tailscale"}, ("--tcp", "127.0.0.1:9000"), "UNIX"),
@@ -357,8 +361,8 @@ class ReleaseChecks(unittest.TestCase):
 
     def group(self, code, text):
         from tools import tests
-        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], code, stderr=text)):
-            return tests.group(1, ["sample"], self.root)[0]
+        with tempfile.TemporaryDirectory() as folder, patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], code, stderr=text)):
+            return tests.group(1, ["sample"], Path(folder))[0]
 
     def test_fast_cases_do_not_leave_an_empty_group(self):
         from tools import tests
@@ -371,15 +375,29 @@ class ReleaseChecks(unittest.TestCase):
 
     def test_slow_jobs_start_early_until_measured(self):
         from tools import tests
-        case = "test_delivery_window.WindowSeat.test_several_waiting_messages_survive_a_kill"
-        names = ["sample", case, "test_workspaces", "test_second_copy"]
+        case = "test_delivery_window.WindowSeat.test_a_seat_killed_at_any_step_loses_and_repeats_nothing"
+        names = ["sample", case, "test_stand_in", "test_heavy"]
         with patch.object(sys, "path", sys.path.copy()), patch.object(tests, "TIMES", self.root/"times"), \
                 patch.object(tests, "GROUPS", 1), patch.object(tests, "group", return_value=([], [], "")) as run:
             self.assertFalse(tests.main(names))
-            self.assertEqual(run.call_args.args[1], [*names[2:], case, "sample"])
+            self.assertEqual(run.call_args.args[1], [case, *names[2:], "sample"])
             tests.TIMES.write_text('{"sample":60}')
             self.assertFalse(tests.main(names))
-            self.assertEqual(run.call_args.args[1], ["sample", *names[2:], case])
+            self.assertEqual(run.call_args.args[1], ["sample", case, *names[2:]])
+
+        # Share a long file only when the selected files already fill the pool.
+        with patch.object(sys, "path", sys.path.copy()), patch.object(tests, "TIMES", self.root/"batch"), \
+                patch.object(tests, "group", return_value=([], [], "")) as run:
+            self.assertFalse(tests.main(["test_stand_in", "sample"]))
+            self.assertEqual(sorted(c.args[1] for c in run.call_args_list), [["sample"], ["test_stand_in"]])
+            run.reset_mock()
+            with patch.object(tests, "GROUPS", 2):
+                self.assertFalse(tests.main(["test_stand_in", "sample"]))
+            cases = tests.single(unittest.defaultTestLoader.loadTestsFromName("test_stand_in"))
+            groups = [c.args[1] for c in run.call_args_list]
+            self.assertEqual(len(groups), 2)
+            self.assertTrue(all(len(group) > 1 for group in groups))
+            self.assertCountEqual([name for group in groups for name in group], ["sample", *cases])
 
     def test_one_case_keeps_the_time_of_the_whole_file(self):
         from tools import tests
@@ -397,15 +415,15 @@ class ReleaseChecks(unittest.TestCase):
         self.assertFalse(self.group(0, "Ran 3 tests in 0.001s\n\nOK (skipped=2)"))
         self.assertIn("2 skipped", self.output.getvalue())
 
-    def test_empty_group(self):
-        self.assertTrue(self.group(0, "Ran 0 tests in 0.000s\n\nOK"))
-
-    def test_abnormal_exit_after_summary(self):
-        self.assertTrue(self.group(2, "Ran 1 test in 0.100s\n\nOK"))
-        self.assertIn("FAILED", self.output.getvalue())
-
-    def test_unfinished_group(self):
-        self.assertTrue(self.group(0, "stopped before summary"))
+    def test_invalid_group_results(self):
+        for code, summary in ((0, "Ran 0 tests in 0.000s\n\nOK"),
+                              (2, "Ran 1 test in 0.100s\n\nOK"),
+                              (0, "stopped before summary")):
+            with self.subTest(code=code, summary=summary):
+                self.output.seek(0)
+                self.output.truncate()
+                self.assertTrue(self.group(code, summary))
+                self.assertIn("FAILED", self.output.getvalue())
 
     def test_busy_copy_after_closed_descriptor(self):
         from tools import ready
@@ -501,11 +519,6 @@ class ReleaseChecks(unittest.TestCase):
 
     def test_empty_rollback(self):
         self.assertTrue(self.rehearsal(dict(wrong=[], address="example.com")))
-
-    @unittest.skipUnless(shutil.which("node"), "needs Node")
-    def test_public_language_module_parses(self):
-        source = ROOT/"tools/public/files/hub/static/lang.js"
-        subprocess.run(["node", "--input-type=module", "--check"], input=source.read_bytes(), check=True)
 
     def test_a_public_guide_has_no_dead_link_and_is_not_the_private_draft(self):
         from tools import public_copy

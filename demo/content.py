@@ -23,7 +23,6 @@ from . import build, words
 
 MINUTE, HOUR, DAY = 60, 3600, 86400
 ME = "demo"
-HUB = BUILT_IN["host"].title
 PICTURES = Path(__file__).resolve().parent/"pictures"
 OPUS, SONNET = "claude-opus-5-6", "claude-sonnet-5-6"
 # Sessions that a project connects itself: id, workspace, title, AI, what one can talk about here.
@@ -47,13 +46,13 @@ CHATS = {
         ("owner", 44*MINUTE, "Task “J8 · Swipe the calendar to change months”: Codex took over the journal last night. Can it pick up where Claude "
                              "left off? Please don’t start over."),
         ("note", 43.6*MINUTE, "Checking the brief from the handover, then the task board."),
-        ("agent", 43*MINUTE, """Yes, it can. When Claude’s quota was almost used up, you clicked “Ask Codex to stand in”, and Codex read the whole brief before it touched anything:
+        ("agent", 43*MINUTE, """Yes, it can. You chose Codex as controller last night. It read the brief before starting work.
 
 - **The goal and everything you decided** are in the brief, for example “no cloud sync for now”
 - The stickers were not redone. It went straight on with the calendar page
-- Codex only changes its own copy. Nothing is merged until Claude is back and has checked it
+- Codex works directly in the project. Claude must review the changes independently before they can be merged
 
-Claude’s quota is back on Thursday morning. The journal will not stop until then."""),
+Claude’s quota resets on Thursday morning. You decide whether to switch controllers."""),
         ("owner", 12*MINUTE, "Good. And what is the one marked “May be stuck”?"),
         ("agent", 11*MINUTE, """That is the program that renders a scene for the Pixel Game. It has shown **no sign of life for 47 minutes** and is not using the CPU either. Nothing else is affected.
 
@@ -77,9 +76,8 @@ In power saving mode, phones show a still picture instead."""),
 ![Stickers](art/journal-stickers.jpg)
 
 The drawer on the right starts with 8 stickers. You can add your own later."""),
-        ("hub", 11.2*HOUR, "Codex is standing in and Claude has stopped. Codex only prepares changes on its own branch. It does not merge, deploy, "
-                           "delete, publish or spend money."),
-        ("codex", 11*HOUR, """I am Codex, standing in. I have read the brief:
+        ("hub", 11.2*HOUR, "Codex is the controller and can edit the project directly, commit, deploy, use the network and start programs."),
+        ("codex", 11*HOUR, """I’m Codex, the journal controller. I’ve read the brief.
 
 > Goal: writing in the journal feels as good as on paper
 
@@ -149,7 +147,7 @@ BOARDS = {
         ("W6", "done", "Show the last weather when offline", "claude:layout", 90*HOUR, 64*HOUR)]),
     "journal": (("Swiping through the calendar is in progress, and the stickers are done", "When swiping works, ask Grok to try it again"), [
         ("J8", "active", "Swipe the calendar to change months", "codex:calendar", 11*HOUR, 2*MINUTE, "Swiping follows the finger", "Make the bounce softer when you let go"),
-        ("J7", "review", "Show the day’s sticker in the calendar", "codex:calendar", 11*HOUR, 40*MINUTE, "Merge after Claude is back and has checked it", ""),
+        ("J7", "review", "Show the day’s sticker in the calendar", "codex:calendar", 11*HOUR, 40*MINUTE, "Merge after independent review by Claude", ""),
         ("J9", "queued", "Say “Saved” after writing", "", 2*HOUR, 2*HOUR),
         ("J10", "queued", "Straighten crooked stickers", "", 2*HOUR, 2*HOUR),
         ("J5", "paused", "Cloud sync", "claude:sync", 60*HOUR, 22*HOUR, "The owner said not now", ""),
@@ -172,7 +170,7 @@ TODOS = (  # Title, verb, who, note, begun or changed before, made before
     ("Make a new opening wallpaper", "wait", "Art Agent", "What mood should it have?", 2*HOUR, 9*HOUR),
     ("Sort old screenshots into the album", None, "", "", 9*HOUR, 9*HOUR),
     ("Back up every night, and really restore it once", "done", "", "", 9*HOUR, 30*HOUR),
-    ("Find a stand-in for the Journal App", "done", "", "", 11*HOUR, 12*HOUR),
+    ("Choose a controller for the Journal App", "done", "", "", 11*HOUR, 12*HOUR),
 )
 HELPERS = (  # Seat, id, name, begun before, ended before
     ("host", "morning1", "Morning agent", 40*MINUTE, None), ("host", "backup01", "Backup agent", 12*HOUR, 9*HOUR),
@@ -185,8 +183,8 @@ WORKERS = {"W12": ("claude", OPUS, "high", 3*MINUTE), "W11": ("codex", "gpt-6.3-
            "P6": ("claude", OPUS, "medium", 4*HOUR), "P7": ("codex", "gpt-6.3-astra", None, 50*MINUTE)}
 BRIEFS = {
     "host": (3*HOUR, {"goal": "Three small projects move forward while the owner spends half an hour a day looking and deciding.",
-                      "state": ["All three projects are moving. Codex stands in for the journal.", "Last night’s backup was restored once and works."],
-                      "next": ["Write down clearly what needs the owner’s decision.", "Watch the quiet program of the Pixel Game.", "Give the journal back to Claude when it returns on Thursday."],
+                      "state": ["All three projects are progressing. Codex controls the journal.", "Last night’s backup was restored once and works."],
+                      "next": ["Write down clearly what needs the owner’s decision.", "Watch the quiet program of the Pixel Game.", "Ask Claude to review the journal changes independently on Thursday."],
                       "decided": ["{day-3} Ask me before going public, spending or deleting.", "{day-1} If a quota runs out, go on with another AI."]}),
     "weather": (2*HOUR, {"goal": "See at a glance whether to take an umbrella and what to wear.",
                          "state": ["The 7-day forecast for phones is being laid out again.", "The air quality card is half done.", "The rain animation is waiting for a check."],
@@ -194,7 +192,7 @@ BRIEFS = {
                          "decided": ["{day-6} No ads on the home page.", "{day-1} Animation stays light and never gets in the way of reading."],
                          "holds": ["Nobody has checked yet whether the typhoon map may be used commercially."]}),
     "journal": (11.3*HOUR, {"goal": "Writing in the journal feels as good as on paper.",
-                            "state": ["The stickers are done. The calendar page has been started.", "Claude’s quota is almost used up, so Codex takes over."],
+                            "state": ["The stickers are done. The calendar page has been started.", "You chose Codex as controller."],
                             "next": ["Finish swiping on the calendar page.", "Say “Saved” after writing.", "Ask Grok to try it again."],
                             "decided": ["{day-2} No cloud sync for now.", "{day-4} It has to work without signing in."],
                             "holds": ["Importing old journals has not been tested with large files."],
@@ -208,7 +206,7 @@ REPORTS = (  # Workspace, title, words, pictures, tasks, link, before, seen
     ("pixel", "Level 1 is playable, three minutes per game", "It works with the keyboard, and after a fall you start again right there.\nEight of "
                                                              "ten test games reached the end.\nNext comes the art for level 2.", ["art/pixel-level1.jpg"], ["P2", "P4"], "", 24*HOUR, True),
     ("host", "The backups really can be restored", "Last night the backups of all three projects were restored into another folder and opened one by "
-                                                   "one. All of them are fine. From now on this happens every night.", [], [], "", 9*HOUR, True),
+                                                   "one. All of them are fine. From now on this happens every night.", [], [], "storage", 9*HOUR, True),
     ("journal", "Stickers can be dragged, turned and resized", "A tap shows four corners, just like handling a real sticker.\nThere are 8 stickers "
                                                                "to start with, and you can add your own later.", ["art/journal-stickers.jpg", "art/journal-calendar.jpg"], ["J6"], "", 14*HOUR, False),
     ("weather", "When it rains, it now rains on the home page", "The rain is very light and follows the real rainfall.\nIt stops by itself when a phone saves power.", ["art/weather-rain.jpg"], ["W10"], "", 13*HOUR, False),
@@ -316,7 +314,7 @@ class Story:
             path.write_text(json.dumps({"tasks": tasks, "events": sorted(events, key=lambda e: e["at"])}, ensure_ascii=False))
 
     def duty(self, now):
-        """Claude works everywhere but in the journal, where Codex stands in."""
+        """Codex controls the journal. Claude controls the other projects."""
         for space in ("weather", "journal", "pixel"):
             self.store.cache_put(shifts.ABLE+space, now, True)
         with self.store.db(True) as db:
@@ -415,7 +413,7 @@ class Story:
                         build.answers(db, "grok", LEDGER[space], at, "grok-build", amount, amount*6, amount//6, max(1, amount//7000))
                 for name, size in (("codex", 3000000), ("deepseek", 60000)):
                     for space, share in SHARES[name].items():
-                        # Codex works more in the journal since it stands in there.
+                        # Codex controls the journal and does more of its work.
                         more = 2.2 if (name, space) == ("codex", "journal") and now-at < 11.3*HOUR else 1
                         if amount := int(size*busy*share*more*rng.uniform(.5, 1.4)):
                             db.execute("INSERT INTO usage_increments VALUES(?,?,?,?)", (at+1, name, LEDGER[space], amount))

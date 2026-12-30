@@ -42,17 +42,15 @@ PROVIDERS = (
     Provider("codex", "codex", "OpenAI", "Codex", "Codex", ("codex",), "ChatGPT subscription or API",
              "https://github.com/openai/codex", "login --device-auth",
              "https://learn.chatgpt.com/docs/auth", ("ChatGPT", "https://chatgpt.com/"), STAND_IN,
-             "Cannot be a controller for good. In projects listed in config/stand-in.json it can stand in while Claude is away. Otherwise a "
-             "controller gives it work as a helper.",
+             "Can be a controller or helper. You choose the controller for each project. Its settings determine access.",
              "Start the device sign-in in a terminal on the server and confirm it on the official page. All controllers share this background "
              "service, so another sign-in can affect them.",
              status=("login", "status"), reading="codex"),
     Provider("claude", "claude", "Anthropic", "Claude Code", "Claude", ("claude",), "Claude subscription or API",
              "https://code.claude.com/docs/en/setup", "auth login",
              "https://code.claude.com/docs/en/authentication", ("Claude", "https://claude.ai/"), CONTROLLER,
-             "Can be a controller, and today it is the only one. It answers in the chat of every workspace and can give work to helpers.",
-             "Start the official sign-in in a terminal on the server and open the browser when asked. Being signed in does not depend on whether the "
-             "Claude host controller is on duty.",
+             "Can be a controller or helper. You choose the controller for each project. Its settings determine access.",
+             "Start sign-in in a server terminal and follow the browser prompt. Claude can sign in regardless of who controls the host.",
              status=("auth", "status"), reading="claude"),
     Provider("neon", "gemini", "Google", "Antigravity · Gemini Neon", "Gemini", ("agy",), "Google account",
              "https://antigravity.google/docs/getting-started", "login --no-browser",

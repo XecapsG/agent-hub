@@ -2,6 +2,10 @@
 
 The page Group shows the open issues and pull requests of a public GitHub repository, read only. It is off at first.
 
+Group does not invite people into your Hub or share chats or task boards.
+Each person uses their own GitHub login to take part on GitHub.
+Keep device links and owner access private.
+
 ## Set it up
 
 1. In `config/hub.json`, in the project's row under `workspaces`, set `"github": "sample/kit"` to the owner and the name of the public repository.

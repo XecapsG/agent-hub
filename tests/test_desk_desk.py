@@ -57,15 +57,16 @@ class DeskTests(unittest.TestCase):
         self.enterContext(patch.object(seat, "pin", return_value=self.pin))
         self.enterContext(patch.object(desk, "folder", return_value=self.projects))
         self.enterContext(patch.object(seat, "LOCKS", self.tmp/"locks"))
+        self.enterContext(patch("controller.startup.renew"))  # New instructions for a resumed session: test_address.py.
 
     def test_only_a_new_session_needs_the_workspace_brief_on_return(self):
         d = desk.Desk("host", self.store)
         with patch.object(desk.handover, "returning", return_value="Work done"), patch.object(desk.handover, "brief", return_value="Open work"):
-            self.assertEqual(d.return_note({}), "Work done")
+            self.assertEqual(d.return_note(shifts.FIRST), "Work done")
             d.counted(str(uuid.uuid4()), False)
-            self.assertIn("Open work", d.return_note({}))
+            self.assertIn("Open work", d.return_note(shifts.FIRST))
             d.counted(str(uuid.uuid4()), True)
-            self.assertEqual(d.return_note({}), "Work done")
+            self.assertEqual(d.return_note(shifts.FIRST), "Work done")
 
     def test_quiet_seat_resumes_after_first_delivery(self):
         d = desk.Desk("host", self.store)
@@ -77,6 +78,22 @@ class DeskTests(unittest.TestCase):
         self.assertFalse(d.spoken())
         d.log.arrived(number)
         self.assertEqual(d.session(), (sid, True))
+
+    def test_resumed_child_gets_queued_input_before_first_wait(self):
+        child = FakeChild()
+        d = desk.Desk("host", self.store, spawn=lambda *a, **kw: child)
+        sid, _ = d.session()
+        self.projects.mkdir()
+        (self.projects/(sid+".jsonl")).touch()
+        number = d.log.add("owner", "Hello")
+        # The child says nothing until it gets input. Record waits without a clock.
+        with patch.object(d, "read"), patch.object(d.events, "get", side_effect=desk.queue.Empty) as get:
+            d.start()
+            d.step()
+            self.assertEqual(list(d.waiting.values()), [number])
+            d.step()
+        self.assertEqual([call.kwargs["timeout"] for call in get.call_args_list], [0, 1])
+        self.assertEqual(json.loads(child.stdin.getvalue())["message"]["content"][-1]["text"], "Hello")
 
     def test_old_desk_cannot_post_after_a_change_of_duty(self):
         d = desk.Desk("host", shifts.Seated(self.store.path, "host"))
@@ -216,7 +233,7 @@ class DeskTests(unittest.TestCase):
         seated = shifts.Seated(self.store.path, "host")
         s = stand_in.StandIn("host", seated, spawn=codex_spawn)
         place = {"files": self.tmp, "tmp": self.tmp}
-        with patch.object(stand_in, "prepare", return_value=place), \
+        with patch.object(stand_in, "current_role"), patch.object(stand_in, "prepare", return_value=place), \
              patch.object(s, "command", return_value=[*stand_in.TIED, "codex", "app-server"]), \
              patch.object(s, "proof"), patch.object(s, "call", return_value={}), \
              patch.object(s, "keep", return_value=True), patch.object(s, "check_account"), patch.object(s, "check_connectors"), patch.object(s, "open", return_value=[]), patch.object(s, "begin"):
@@ -350,7 +367,7 @@ class DeskTests(unittest.TestCase):
             def run(self):
                 return
 
-        with patch.object(seat, "own_store", return_value=seated), patch.object(desk.signal, "signal"):
+        with patch.object(seat, "own_store", return_value=seated), patch.object(desk.signal, "signal"), patch.object(desk, "CLAUDE", Path(__file__)):
             desk.work("host", Once)
         self.assertIsNone(self.store.cache(seat.STOP+"host")[1])
 
@@ -1075,7 +1092,7 @@ class DeskTests(unittest.TestCase):
             running.asked_to_stop()
         last = log.add("owner", "Keep this too")
         with (patch.object(seat, "own_store", return_value=shifts.Seated(self.store.path, "host")),
-              patch.object(desk.signal, "signal"), patch.object(time, "clock_gettime", return_value=1)):
+              patch.object(desk.signal, "signal"), patch.object(desk, "CLAUDE", Path(__file__)), patch.object(time, "clock_gettime", return_value=1)):
             desk.work("host", Once)
         self.assertEqual(sent, [first, last])
         self.assertEqual(log.reached()[cancelled]["step"], "stopped")

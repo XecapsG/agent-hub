@@ -34,7 +34,7 @@ KNOWN = {
 | Account | Left | Who uses it now |
 |---|---|---|
 | Claude | 6% | Weather, game |
-| Codex | 62% | Journal (standing in) |
+| Codex | 62% | Journal |
 | Gemini | 78% | Critic |
 | Grok | 53% | Testing |
 | DeepSeek | $12 | Looking up data |
@@ -168,7 +168,7 @@ class Stage:
     def refresh(self):
         now = time.time()
         with self.store.db() as db:
-            # The stand-in in the journal also works between two answers.
+            # The journal controller also works between two answers.
             working = dict(self.busy, journal=self.busy["journal"] or shifts.current(db, "journal")["holder"] == "codex")
         content.pulse(self.story, now, working)
         with self.store.db() as db:
@@ -228,8 +228,14 @@ class Stage:
             return self.decided(target, item)
         if text.startswith("[QUESTION BACK]"):
             return self.asked_back(target, text)
-        if text.startswith("[NEW PROJECT]"):
-            return self.new_project(text)
+        if target == "host" and text.startswith(("[NEW PROJECT]", "[WORKSPACE SETUP]")):
+            match = re.search(r"^Id: (\S+)$", text, re.M)
+            if match:
+                with self.store.db() as db:
+                    row = db.execute("SELECT id,title,at FROM projects WHERE id=? AND at=? AND state='submitted'",
+                                     (match[1], item["at"])).fetchone()
+                if row:
+                    return self.new_project(row)
         try:
             packet = json.loads(text.rsplit("\n", 1)[-1])
             if packet["action"] == "create":
@@ -323,7 +329,7 @@ class Stage:
     def task_done(self, space, ident, said):
         self.move(space, ident, "done", "done", "Finished")
         reports.add(self.store, self.cfg, content.ME, space, cut(f"Done: {said}", 60), "Finished the way you described it, and the checker has seen it "
-                                                                                       "too.\nIf you want more changes, just say so in the chat.", (), [ident])
+                                                                                       "too.\nIf you want more changes, just say so in the chat.", (), [ident], f"task/{space}/{ident}")
 
     # ---- the page: decisions, duty, new projects
 
@@ -358,18 +364,24 @@ class Stage:
         reports.add(self.store, self.cfg, content.ME, "pixel", "The new hero is in", "Both levels have it, and the jump was drawn again too.\nNext come the "
                                                                                      "sounds of the coins.", ["art/pixel-level2.jpg"], ["P5"])
 
-    def new_project(self, text):
-        ident = re.search(r"Id: (\S+)", text)[1]
-        self.later(3, self.project, ident, "opening")
-        self.later(8, self.project, ident, "open")
+    def new_project(self, row):
+        self.later(3, self.project, row, "opening")
+        self.later(8, self.project, row, "open")
         return [(1.5, "The name and the folder are fine. Setting it up now."), (4, "The folder and the task board are ready. Getting its controller started."),
-                (9, f"**{re.search(r'Name: (.+)', text)[1]}** is ready. Switch to it at the top left to talk to its controller.")], None
+                (9, f"**{row['title']}** is ready. Switch to it at the top left to talk to its controller.")], None
 
-    def project(self, ident, state):
-        now = time.time()
+    def project(self, request, state):
+        ident, now = request["id"], time.time()
         with self.store.db(True) as db:
-            db.execute("UPDATE projects SET state=?,opened=coalesce(opened,?),changed=? WHERE id=?", (state, now, now, ident))
+            previous = "submitted" if state == "opening" else "opening"
+            if not db.execute("""UPDATE projects SET state=?,opened=coalesce(opened,?),changed=?
+                                 WHERE id=? AND at=? AND state=?""", (state, now, now, ident, request["at"], previous)).rowcount:
+                return
             row = db.execute("SELECT * FROM projects WHERE id=?", (ident,)).fetchone()
+            if state == "open" and row["initial_controller"] == "codex":
+                number = shifts.begin(db, ident, "codex", "project", content.ME)
+                db.execute("UPDATE shifts SET state='on',began=?,told=? WHERE id=?", (now, now, number))
+                db.execute("UPDATE projects SET initial_shift=? WHERE id=?", (number, ident))
         path = self.story.home/row["folder"]/collaboration.BOARD
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -399,11 +411,10 @@ class Stage:
             self.say(space, stand_in.BEGUN, author="hub", ref=f"shift/{row['id']}/began")
             self.busy[space] = True
             self.later(2, self.say, space, "Reading the brief and the task board.", False)
-            self.later(6, self.finish, space, "I am Codex, standing in. I have read the brief and go on with what is in progress on the board. "
-                                              "Everything you decided still holds.")
+            self.later(6, self.finish, space, "I’m Codex, the controller. I’ve read the brief and will continue the work on the board. Your decisions still stand.")
         else:
             self.busy[space] = True
-            self.later(2, self.say, space, "I am back. First I am looking at what Codex changed.", False)
+            self.later(2, self.say, space, "I’m Claude, the controller. I’ll first review the changes Codex made.", False)
             self.later(6, self.finish, space, "I have checked it all. The changes from Codex are fine and are merged now. Going on from here.")
 
     def give_back(self, space, row):

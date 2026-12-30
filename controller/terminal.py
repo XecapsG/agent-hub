@@ -14,13 +14,13 @@ import signal
 import subprocess
 import time
 
-from hub import contexts, shifts
+from hub import caller, contexts, shifts
 from hub.store import disk_full
 from hub.names import BRAND, SEAT
-from hub.targets import TARGETS
-from . import accounts, hook, media, renewal, seat
+from hub.targets import TARGETS, agent
+from . import accounts, hook, media, renewal, seat, startup
 from .desk import CLAUDE, DENIED, Desk
-from .hook import CONTINUE, EVENTS, HELPERS, MARK, MARKS, NOTE
+from .hook import CONTINUE, EVENTS, HELPERS, MARK, MARKS, NOTE, PEER, SEAL
 
 HERE = Path(__file__).resolve().parent
 TMUX = "/usr/bin/tmux"
@@ -29,8 +29,14 @@ PROC = Path("/proc")
 QUIET = {"CLAUDE_CODE_RESUME_THRESHOLD_MINUTES": "10000000", "CLAUDE_CODE_RESUME_TOKEN_THRESHOLD": "100000000"}
 RULE = re.compile(r"─{10}.*─$")
 SGR = re.compile(r"\x1b\[([0-9;:]*)m")
-PASTE = "[Pasted text"
-STUCK = "The message has not reached the controller yet, because something else is open in its window. It will be tried again. If it is urgent, write in the Claude app."
+PASTE = re.compile(r"\[Pasted text #\d+(?: \+\d+ lines?)?\]")
+# What moves on the screen by itself while nothing happens: the time that has passed, and the sign in front of the line.
+CLOCKS = re.compile(r"\d+(?:\.\d+)? ?(?:h|m|s|ms)\b|^\W+", re.M)
+RETRY = re.compile(r"\bretrying in\b.{0,40}\battempt (\d+)", re.I)
+QUESTION = re.compile(r"(?:esc(?:ape)? to cancel|(?:enter|↵) to (?:confirm|select|accept))", re.I)
+COMPACT = re.compile(r"\bcompacting (?:conversation|context)\b", re.I)
+KEPT = seat.ROOT/".work/window"
+STUCK = "Input busy. Web message saved. Wait for the input box to clear."
 
 
 def title(target):
@@ -81,6 +87,11 @@ def field(screen):
     top, bottom = rules[-2:]
     if bottom-top < 2 or not plain[top+1].startswith("❯"):
         return None
+    # A question of Claude Code itself can stand right above an empty box and take every key.
+    above = next((line for line in reversed(plain[:top]) if line.strip()), "")
+    controls = "\n".join([above, *plain[bottom+1:]])
+    if QUESTION.search(controls) or COMPACT.search(controls):
+        return None
     return "\n".join(lit(line, 1 if i == 0 else 0).rstrip() for i, line in enumerate(lines[top+1:bottom])).strip()
 
 
@@ -90,8 +101,9 @@ class Terminal(Desk):
     def __init__(self, target, store, run=subprocess.run, label=None):
         super().__init__(target, store)
         self.run_tool, self.label = run, label or f"{SEAT}-{target}"
-        self.stuck = None
+        self.stuck = self.pressed = None
         self.told = False
+        self.blocked = "cover"
         # The text this process left in the box, and when it last pressed Enter for one.
         self.typed = self.entered = self.entered_up = None
         # The change of duty that the session still has to hear about, and its note after Enter until that is stored.
@@ -99,10 +111,12 @@ class Terminal(Desk):
         # Pending initial context/live reset when start() met a busy database: None once stored, else (used,).
         self.initial = self.reset = None
         self.again = False
+        self.seen = None  # What the screen showed at the last look, without its clock.
 
     def tmux(self, *args, text=None, check=True):
         return self.run_tool([TMUX, "-L", self.label, *args], input=text, text=True, capture_output=True,
-                             timeout=20, check=check, env={**os.environ, **accounts.FILE_SIGN_IN, **QUIET})
+                             timeout=20, check=check, env={**os.environ, **accounts.FILE_SIGN_IN, **QUIET,
+                                                         **({} if agent(self.target) else {"HUB_CALL": "local"})})
 
     def hook(self):
         return shlex.join([f"{HERE}/hook.py", str(self.store.path), self.target])
@@ -119,19 +133,17 @@ class Terminal(Desk):
                 "statusLine": {"type": "command", "command": line}}
 
     def command(self, sid, known):
-        role = super().command(sid, known)[-1]
         return [str(CLAUDE), "--resume" if known else "--session-id", sid, "--model", self.engine[0],
                 "--effort", self.engine[1], "--autocompact", str(self.applied), "--permission-mode", "auto",
                 "--settings", json.dumps(self.settings()),
                 "--disallowedTools", *DENIED, "AskUserQuestion", "EnterPlanMode",
-                "--append-system-prompt", role+f"\nThe owner also talks to this session from the Claude app, and both "
-                f"places show the same conversation. A message that starts with {' or '.join(MARKS)} was "
-                f"typed in the workspace page. One that "
-                f"starts with [HUB] Shift comes from the Hub's own program after Codex stood in for you: read the file it names, all "
-                f"of it, before anything else. Keep each note "
-                f"between tool calls to one short sentence: the app condenses longer ones and they never reach the "
-                f"page. Put every answer the owner needs in the last message of the turn.",
+                "--append-system-prompt", self.instructions(),
                 "--remote-control", title(self.target)]
+
+    def instructions(self):
+        return super().instructions()+(f"\n\nThe owner also talks to this session from the Claude app, and both places show the same conversation. A message "
+            f"that starts with {' or '.join(MARKS)} was typed in the workspace page. One that starts with [HUB] Shift comes from the Hub after Codex was the "
+            "controller. Read the file it names, all of it, before anything else.")
 
     def start(self):
         sid, known = self.session()
@@ -142,18 +154,25 @@ class Terminal(Desk):
         # What the page shows after a stand-in is the context of Codex.
         used = None if back or not known else (contexts.live(self.store, self.target) or {}).get("used")
         self.clear()
+        self.cut()
+        self.typed = self.stuck = self.pressed = None
+        self.told = False
         self.reset = contexts.reset_time()
         self.initial = None if contexts.observe(self.store, self.target, used, self.applied, False, reset=self.reset) else (used,)
         if isinstance(self.store, shifts.Seated):
             # Closing the old window may have taken a while.
             self.store.duty()
-        self.tmux("new-session", "-d", "-s", "seat", "-x", "200", "-y", "50", "-c", str(self.root),
-                  *self.command(sid, known))
+        command = self.command(sid, known)
+        startup.record(self.store, self.target, self.guide, "claude-window", sid, known)
+        pid = self.tmux("new-session", "-d", "-P", "-F", "#{pane_pid}", "-s", "seat",
+                        "-x", "200", "-y", "50", "-c", str(self.root), *command).stdout.strip()
+        caller.register(self.store, self.AUTHOR, int(pid) if pid.isdecimal() else None)
+        startup.renew(self.store, self.target, "claude", sid, self.instructions(), known)
         if known and not back:
             self.interrupted()
 
     def returned(self):
-        """Back on duty after Codex stood in. The note goes in with the first pass, when the box is there."""
+        """A handover from Codex. The note goes in with the first pass, when the box is there."""
         row = self.store.duty() if isinstance(self.store, shifts.Seated) else shifts.FIRST
         self.owed = None if row["told"] else row
         if self.owed:
@@ -242,9 +261,13 @@ class Terminal(Desk):
     def end(self, patience=10):
         """Codex takes over, now or since a seat that was killed. What Claude was just saying stays on the page."""
         self.clear(patience)
+        self.cut()
+
+    def cut(self):
+        hook.catch_up(self.store.path, self.target)
         with self.store.db() as db:
             at = db.execute(f"SELECT max(at) FROM seat_parts WHERE {hook.OWN}", hook.own(self.target)).fetchone()[0]
-        if at and at > time.time()-3600:
+        if at is not None:
             self.record({"hook_event_name": "Cut"}, at)
 
     def screen(self):
@@ -263,29 +286,55 @@ class Terminal(Desk):
         """Type one owner message. Return False, with nothing submitted, unless the box is free."""
         screen = self.screen()
         found = field(screen)
-        if mark in (CONTINUE, NOTE.format(0)) and found != "" and (self.typed != text or found != mark+text):
-            return False
+        key = (ident, mark, text)
+        strict = mark in (CONTINUE, NOTE.format(0))
+        self.blocked = "paste"
         if found is None:
-            # Escape only declines. While Claude works the box stays visible, so this cannot stop a turn.
-            if "esc to cancel" in bare(screen).lower():
-                self.tmux("send-keys", "-t", "=seat:", "Escape")
+            words = bare(screen)
+            self.blocked = "compact" if COMPACT.search(words) else "question" if QUESTION.search(words) else "cover"
+            if strict:
+                return False
+            if self.blocked == "question":
+                self.escape(screen)
             if not self.until(lambda box: box == "", 2):
                 return False
-        elif found and self.typed != text:
-            if found.startswith((*MARKS, NOTE.split("{")[0])):
-                # An earlier page message or note, put back into the box when its turn was stopped. It goes first.
-                self.enter()
+        elif found and (not self.typed or self.typed[0] != key):
+            self.blocked = "draft"
+            # Even a marked draft may belong to a stopped turn. Never submit it for a new row.
             return False
-        if not found:
+        if not found and (not self.typed or self.typed[0] != key):
             # The mark comes first, so a leading ! or / is text and never a shell or slash command.
             paths = " ".join(self.keep(files, ident))
-            self.tmux("load-buffer", "-b", "owner", "-", text=mark+text+("\nPictures: "+paths if paths else ""))
+            value = mark+text+("\nPictures: "+paths if paths else "")
+            self.tmux("load-buffer", "-b", "owner", "-", text=value)
             self.tmux("paste-buffer", "-p", "-r", "-d", "-b", "owner", "-t", "=seat:")
-            self.typed = text
-        if mark == CONTINUE:
-            if not self.until(lambda box: box == mark):
-                return False
-        elif not self.until(lambda box: bool(box) and box.startswith((mark.strip(), PASTE))):
+            self.typed = key, value
+
+        # A prefix can be a partial paste. Claude may wrap long lines or replace a paste with one chip.
+        expected = self.typed[1]
+
+        def matches(box):
+            if not box or strict:
+                return box == expected
+            if box == expected or PASTE.fullmatch(box):
+                return True
+            # The screen can omit spaces at a wrap. Spaces within a visible line must match.
+            rest = expected
+            for line in box.splitlines():
+                line = line.lstrip()
+                if not rest.startswith(line):
+                    return False
+                rest = rest[len(line):].lstrip()
+            return not rest
+
+        if not self.until(matches):
+            return False
+        if ident is not None:
+            # The hook may see both prompt and answer before submitted() can run, even after a crash.
+            self.store.cache_put(hook.ENTERING+self.target, time.time(), [ident, hook.paste_id(expected), hook.uptime()])
+        if isinstance(self.store, shifts.Seated):
+            self.store.duty()
+        if ident is not None and not matches(field(self.screen())):
             return False
         self.entered, self.entered_up = time.time(), hook.uptime()
         self.enter()
@@ -317,6 +366,27 @@ class Terminal(Desk):
             contexts.touch(self.store, self.target)
             self.beat = time.monotonic()+20
 
+    def unheard(self):
+        """A window that hangs at rest takes no message: it does not show the words, or nothing follows the Enter key."""
+        if self.stuck is not None and self.blocked == "paste":
+            return True
+        with self.store.db() as db:
+            return db.execute("SELECT 1 "+seat.WAITING+"AND author IS NOT 'hub' AND handed IS NOT NULL LIMIT 1", (self.target,)).fetchone() is not None
+
+    def pulse(self):
+        """A window that hangs stands still. One that waits only counts the seconds."""
+        words = bare(self.screen())
+        moving = CLOCKS.sub("", words)
+        if moving != self.seen:
+            self.seen = moving
+            self.life.sign()
+        found = RETRY.search("\n".join([line for line in words.splitlines() if line.strip()][-12:]))
+        if found and int(found[1]) > 1:
+            self.lost("down", self.life.at)
+        elif not found:
+            self.found("down")
+        return self.windows(), False
+
     def remind(self):
         """Never here. Everything typed into this window carries the owner's mark, and the Hub does not speak as the owner."""
 
@@ -341,13 +411,18 @@ class Terminal(Desk):
         hook.catch_up(self.store.path, self.target)
         self.report()
         now = contexts.live(self.store, self.target)
-        if not now:
+        if now and self.life.due():
+            self.look_alive((now["busy"] or self.unheard()) and not now.get("compacting"))
+            now = contexts.live(self.store, self.target)  # The look at the window takes a moment, and what is typed next depends on this.
+        if not now or self.stopping or now.get("compacting"):
             return
         if not now["busy"] and self.wanted() != (self.applied, self.engine) and not self.helping():
             self.close()
             self.start()
             return
         self.settle()
+        if not self.claimable():
+            return
         if self.owed:
             # Before anything else, so that nothing is done twice.
             self.went(self.announce(now))
@@ -364,36 +439,78 @@ class Terminal(Desk):
             return
         sent, self.entered, self.entered_up = False, None, None
         try:
-            sent = self.write(item["text"]+(seat.AGAIN if item["again"] else ""), item["files"], ident=item["id"])
+            peer = item["author"] == "hub" and item["text"].startswith(PEER)
+            mark = PEER if peer else SEAL if item["author"] == "owner" else MARK
+            sent = self.write(item["text"][0 if mark == MARK else len(mark):]+("" if peer else self.news(item))+seat.again(item), item["files"], mark, item["id"])
         except OSError as exc:
             if self.entered or not disk_full(exc):
                 raise
+            self.log.delay("disk", item["id"])
             return  # The pictures can wait. Keep the running turn alive.
         finally:
-            # After Enter nobody knows. The message keeps its mark and the next session gets it with a note.
+            # A note can wait on its own only before Enter. Never replace an existing paste or draft.
             if not self.entered:
-                self.log.release(item)
+                if item["id"] == self.log.note:
+                    self.log.defer_note(item["id"], self.blocked)
+                else:
+                    self.log.release(item)
         if sent:
-            self.log.submitted(item["id"], self.entered, now["busy"], self.entered_up)
-        self.went(sent)
+            if item["id"] == self.log.note:
+                self.log.arrived(item["id"])  # Enter was accepted and the input box cleared.
+            else:
+                self.log.submitted(item["id"], self.entered, now["busy"], self.entered_up)
+        self.went(sent, item["id"])
 
     def free_box(self, mark=CONTINUE, text=""):
         # A slow paste can finish after the first check. Only take our own unchanged note.
         found = field(self.screen())
-        return found == "" or bool(mark and self.typed == text and found == mark+text)
+        return found == "" or bool(mark and self.typed == ((None, mark, text), mark+text) and found == mark+text)
 
     def continue_work(self):
         return self.write("", mark=CONTINUE)
 
-    def went(self, sent):
+    def escape(self, screen):
+        # A stale idle signal alone is not enough. Escape can also interrupt work.
+        now = contexts.live(self.store, self.target)
+        words = bare(screen)
+        if (now and now["fresh"] and not now["busy"] and not now.get("compacting") and "esc to interrupt" not in words.lower()
+                and not COMPACT.search(words) and (self.pressed is None or time.monotonic()-self.pressed > 60)):
+            self.pressed = time.monotonic()
+            self.tmux("send-keys", "-t", "=seat:", "Escape")
+
+    def went(self, sent, number=None):
         """After a try to type something. The page hears it once when the window stays occupied."""
         if sent:
-            self.stuck, self.told = None, False
-        else:
-            self.stuck = self.stuck or time.monotonic()
-            if time.monotonic()-self.stuck > 45 and not self.told:
-                self.tell(STUCK, final=False)
-                self.told = True
+            if self.stuck is not None:
+                self.log.delay(None)
+            self.stuck, self.pressed, self.told = None, None, False
+            return
+        self.stuck = self.stuck or time.monotonic()
+        self.log.delay(self.blocked, number)
+        if time.monotonic()-self.stuck <= 45:
+            return
+        screen = self.screen()
+        if not self.told:
+            self.remember(screen)
+            self.tell(STUCK, final=False, author="hub")
+            self.told = True
+        # Something that write() does not know covers the box. At rest one Escape closes it and can stop nothing. Two in a row would
+        # open the list of earlier messages, so the next one waits. Text in the box can be a draft: it stays.
+        if field(screen) is None:
+            self.escape(screen)
+
+    def remember(self, screen):
+        """What covered the box, to find the cause later. Private: it can show the end of the conversation."""
+        try:
+            KEPT.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path = KEPT/f"{self.target}.txt"
+            path.touch(0o600)
+            path.write_text(time.strftime("%F %T UTC\n", time.gmtime())+"\n".join(screen.splitlines()[-25:])+"\n")
+        except OSError:
+            pass  # Only a help for a repair. The messages matter more.
+
+    def cut_off(self):
+        self.signal(signal.SIGKILL)
 
     def leave(self):
         self.close()

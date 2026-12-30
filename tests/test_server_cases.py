@@ -101,7 +101,7 @@ class ServerCases(unittest.TestCase):
         (self.root/windows.LIST).write_text("archive\n")
         (self.root/"archive").mkdir()
         args = ["codex-window", "host", "worker", "--workspace-only", "--folder", str(folder)]
-        with (patch("sys.argv", args), patch.object(windows, "saved", return_value=None),
+        with (patch("sys.argv", args), patch.object(windows, "saved", return_value=(None, None)),
               patch.object(windows, "root_of", return_value=self.root), patch.object(windows, "no_tools", return_value={}),
               patch.object(windows, "connect") as connect, contextlib.redirect_stdout(io.StringIO()) as output):
             self.assertEqual(windows.main(), 0)

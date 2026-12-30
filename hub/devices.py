@@ -19,7 +19,7 @@ from .store import Problem, require
 LETTERS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # Without I, L, O and U, which are read as something else.
 READ_AS = str.maketrans("OIL", "011", " -")
 LIFE, TRIES, NAME = 600, 5, 8  # Seconds that a code lives, wrong secrets that end it, and letters of its name.
-GONE = "This computer is not signed in, or it was removed."
+GONE = "Device signed out or removed. Request blocked. Sign in again."
 # Not part of hub/store.py: a server with another way to sign in never has these tables.
 TABLES = """
 CREATE TABLE IF NOT EXISTS devices (
@@ -149,7 +149,7 @@ def numbered(number):
 
 def rename(store, number, name, by=None):
     numbered(number)
-    require(isinstance(name, str) and 0 < len(name.strip()) <= 40 and name.isprintable(), "A name has 1 to 40 characters.")
+    require(isinstance(name, str) and 0 < len(name.strip()) <= 40 and name.isprintable(), "Name not saved. Enter 1 to 40 characters.")
     with writing(store, by) as db:
         db.execute("UPDATE devices SET name=? WHERE id=?", (name.strip(), number))
 

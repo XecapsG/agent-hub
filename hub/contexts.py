@@ -32,7 +32,7 @@ def offered(space, role, provider):
 
 def check(space, role, provider):
     require(all(isinstance(v, str) for v in (space, role, provider)) and offered(space, role, provider),
-            "There is no such role or model")
+            "Role or model missing. Settings unchanged. Check the role and model.")
 
 
 def parse(text):
@@ -40,7 +40,7 @@ def parse(text):
     if text == "default":
         return None
     match = re.fullmatch(r"([0-9]{1,7})([kKmM]?)", str(text))
-    require(match, "Please write 400k, 1m or default")
+    require(match, "Invalid size. Settings unchanged. Check context help.")
     return int(match[1])*{"": 1, "k": 1000, "m": 1000000}[match[2].lower()]
 
 
@@ -61,7 +61,7 @@ def save(store, actor, space, role, provider, value):
     check(space, role, provider)
     low, high = LIMITS[provider]
     require(value is None or type(value) is int and low <= value <= high,
-            f"From {low//1000}K to {high//1000}K")
+            f"Size out of range. Settings unchanged. Choose {low//1000}K to {high//1000}K.")
     with store.db(True) as db:
         if value is None:
             db.execute("DELETE FROM context_sizes WHERE space=? AND role=? AND provider=?", (space, role, provider))
@@ -85,12 +85,16 @@ def reset_time(now=None):
     return (now, None) if now is not None else (time.time(), time.clock_gettime(time.CLOCK_BOOTTIME))
 
 
-def observe(store, space, used, applied, busy=None, now=None, *, reset=None):
-    """Numbers a live controller seat reported about itself. No text, no session id."""
-    if space not in TARGETS or any(v is not None and (type(v) is not int or v < 0) for v in (used, applied)):
+def observe(store, space, used, applied, busy=None, now=None, *, reset=None, last_input=None, tasks=0):
+    """Numbers a live controller seat reported about itself. No text, no session id. `tasks`: commands it left running, see hub/going.py."""
+    if space not in TARGETS or any(v is not None and (type(v) is not int or v < 0) for v in (used, applied, last_input, tasks)):
         raise Problem(400, "invalid observation")
     with heartbeat():
         value = {"used": used, "size": applied, "busy": busy}
+        if last_input is not None:
+            value["last_input"] = last_input
+        if tasks:
+            value["tasks"] = tasks
         if busy is False:
             value["reset"], value["reset_up"] = reset or reset_time(now)
         store.cache_put("context/live/"+space, now or time.time(), value)

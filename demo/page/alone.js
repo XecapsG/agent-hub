@@ -272,6 +272,7 @@
       }
       return {...answer,saved,refused};
     }
+    if("resolved" in body)return offered(`resolved/${body.entry}/${body.resolved}`)||cannot();
     if("later" in body)return offered(`later/${body.entry}/${body.later}`)||cannot();
     if("question" in body){
       if(!body.question?.trim())refuse(400,"question");
@@ -447,9 +448,36 @@
     if(path==="/login/devices")return device(body);
     if(path==="/api/look"){const choice=merge(COPY(story.docs.look.choice),body);story.docs.look={choice};return {choice};}
     if(path==="/api/engine")return engine(body);
+    if(path==="/api/effort"){
+      const name="collaboration/"+body.space+"/"+body.task;
+      if(!story.docs[name]?.given)return cannot();
+      edit(name,d=>{Object.assign(d.given,{effort:body.effort,effortTold:false});return d;});
+      return {id:body.task,effort:body.effort,told:false};
+    }
     if(path==="/api/contexts")return context(body);
+    if(path==="/api/project-rules"){
+      const {space,action,body:text,id,version}=body;
+      const rows=story.docs.rules.projectRules?.[space];
+      if(!Array.isArray(rows))return cannot();
+      const row=rows.find(r=>r.id===id);
+      if(action!=="add"&&(!row||row.version!==version))refuse(409,"newer");
+      if(action!=="delete"&&!text?.trim())refuse(400,"empty");
+      const number=action==="add"?nextId(rows):id;
+      edit("rules",d=>{
+        const list=d.projectRules[space];
+        if(action==="add")list.push({id:number,version:1,body:text.trim()});
+        else if(action==="delete")d.projectRules[space]=list.filter(r=>r.id!==number);
+        else Object.assign(list.find(r=>r.id===number),{version:version+1,body:text.trim()});
+        return d;
+      });
+      return {id:number};
+    }
     if(path==="/api/usage")return usage(body);
     if(path==="/api/briefing/seen")return {};
+    if(path==="/api/going"){
+      if("on" in body)edit("overview",d=>{d.spaces.find(s=>s.space===body.space).going={on:body.on};return d;});
+      return {};
+    }
     if(m=/^\/api\/reports\/(\d+)$/.exec(path))return seen(Number(m[1]));
     if(m=/^\/api\/pictures\/([a-z0-9-]+\/[a-z0-9-]+)$/.exec(path)){
       const key=`pictures/${m[1]}/`+("away" in body?body.away?"away":"back":"seen");

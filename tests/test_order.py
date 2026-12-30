@@ -10,6 +10,89 @@ from hub.server import STATIC
 class Order(unittest.TestCase):
     run_js = test_pages.PageBehaviourTests.run_js
 
+    def test_project_quick_form(self):
+        result = self.page(r'''
+Object.assign(info,{controllers:["claude","codex"],codexEfforts:["low","medium"],review:{holder:"claude",number:5,available:true}});
+const sent=[];
+env.setFetch(async(_,opts)=>{
+  const b=JSON.parse(opts.body);
+  if(b.op==="submit")sent.push([b.title,b.folder,b.fresh,b.controller,b.model,b.effort,b.reviewShift]);
+  return env.json(info);
+});
+const form=await open(), more=form.querySelector("details");
+const advanced=Array.from(more?.querySelectorAll("input,select")||[],e=>e.name);
+const quick=[!!more&&!more.open,form.elements.name.required,advanced];
+form.elements.title.value="Blue Map";
+form.elements.purpose.value="Draw it";
+form.oninput();
+await form.onsubmit(new Event("submit"));
+sheet.close();
+const next=await open();
+next.elements.title.value="\u661f\u7a7a";
+next.elements.purpose.value="Draw it";
+next.elements.controller.value="codex";
+next.oninput();
+await next.onsubmit(new Event("submit"));
+console.log(JSON.stringify([quick,...sent]));
+''')
+        quick, first, second = result
+        self.assertEqual(quick, [True, False, ["folder", "name", "model", "effort"]])
+        self.assertEqual(first, ["Blue Map", "blue-map", True, "claude", "m", "medium", 5])
+        self.assertRegex(second[1], "^[a-z][a-z0-9-]{0,23}$")
+        self.assertEqual(second[2:], [True, "codex", "codex", "medium", 5])
+
+    def test_project_missing_folder_and_private_review(self):
+        result = self.page(r'''
+Object.assign(info,{controllers:["claude","codex"],codexEfforts:["medium"],folders:["Old work"],claudeOnly:["Old work"],
+  review:{holder:"codex",number:4,available:true}});
+env.setFetch(async()=>env.json(info));
+const first=await open(),fields=first.elements;
+fields.folder.value="Old work";first.oninput();
+const blocked=first.querySelector(".primary").disabled;
+sheet.close();info.folders=[];
+const next=await open();
+console.log(JSON.stringify([blocked,next.elements.folder.value,next.querySelector(".primary").disabled,!!next.querySelector("details")?.open]));
+''')
+        self.assertEqual(result, [True, "Old work", True, True])
+
+    def test_project_original_only_keeps_chinese_with_translation_on(self):
+        self.assertEqual(self.page(r'''
+let sent,translations=0;
+info.originalOnly=true;
+env.setFetch(async(url,opts)=>{
+  const b=JSON.parse(opts.body);
+  if(b.op==="submit")sent=b;
+  if(url.endsWith("/voice"))translations++;
+  return env.json(info);
+});
+const form=await open();type(form,"Map");
+form.elements.purpose.value="\u5730\u56fe";form.oninput();
+const offered=!!form.querySelector(".tongue");
+await form.onsubmit(new Event("submit"));
+console.log(JSON.stringify([sent.purpose,translations,offered]));
+''', prompts="en"), ["\u5730\u56fe", 0, False])
+
+    def test_project_lost_submit_and_poll(self):
+        result = self.page(r'''
+const signals=[];
+env.setFetch(async(_,opts)=>{
+  const b=JSON.parse(opts.body);
+  if(b.op==="progress")throw Error("offline");
+  if(b.op)signals.push(!!opts.signal);
+  if(b.op==="submit")throw Error("offline");
+  return env.json(info);
+});
+const form=await open();type(form,"Map");
+let message="";
+try{await form.onsubmit(new Event("submit"));}catch(e){message=e.message;}
+env.runTimers(t=>t.ms===4000);await env.flush();
+console.log(JSON.stringify([signals,message,read("new-project").title,panel.querySelector(".project-status")?.textContent]));
+''')
+        self.assertEqual(result[0], [True, True])
+        self.assertIn("Submitted projects", result[1])
+        self.assertEqual(result[2], "Map")
+        self.assertTrue(result[3])
+
     def test_project_counts_toward_reload_check_before_pagehide(self):
         self.assertEqual(self.page('''
 env.setFetch(async()=>env.json(info));
@@ -99,13 +182,14 @@ console.log(JSON.stringify(seen));
     def test_old_tab_keeps_the_other_chats_character(self):
         code = (STATIC/"helper.js").read_text()
         prefs = code[code.index("  const mine="):code.index("  // A session that")]
-        events = code[code.index("      feel.onchange"):code.index("      on.onchange")]
+        events = code[code.index("      const bind="):code.index("      box.append(fold(")]+code[code.index("        feel.onchange"):code.index("        sound.onchange")]
         self.assertEqual(self.page('''
 const KEY="helper",DESKTOP=false,paint=()=>{};
 function tab(id){
 ''' + prefs + '''
-  const feel={},sound={},picks=[{dataset:{cast:id},value:"whale"}];
+  const feel={},picks=[{dataset:{cast:id},value:"whale"}];
 ''' + events + '''
+  bind({querySelectorAll:()=>picks});
   return {pick:picks[0].onchange,feel,mine};
 }
 const first=tab("map"),second=tab("host");
@@ -137,6 +221,22 @@ a.open("map");b.open("host");a.keep();
 console.log(JSON.stringify([tab(one).spot.target,tab(two).spot.target,tab({}).spot.target]));}
 '''), ["map","host","host"])
 
+    def test_sign_in_files_go_to_codex_only_when_ticked(self):
+        self.assertEqual(self.page('''
+const sent=[];
+env.setFetch(async (url,opts)=>{const body=JSON.parse(opts.body);sent.push(body);
+  return env.json(body.op==="form"?{stops:[],signedIn:"ready",login:"ready",number:4,keys:["private/<b>.key",".env"]}:{holder:"codex"});});
+const go=async tick=>{
+  await shiftDialog({target:"map",done(){}},opts);
+  const boxes=[...panel.querySelectorAll(".keys input")];
+  if(tick)boxes[1].checked=true;
+  await panel.querySelector(".primary").onclick();
+  return [boxes.map(b=>b.value),sent.at(-1)];
+};
+console.log(JSON.stringify([await go(false),await go(true)]));
+'''), [[["private/<b>.key", ".env"], {"target": "map", "op": "codex", "number": 4}],
+          [["private/<b>.key", ".env"], {"target": "map", "op": "codex", "number": 4, "keys": [".env"]}]])
+
     def test_shift_failure_belongs_to_loading_dialog(self):
         self.assertEqual(self.page('''
 const problems=[];
@@ -148,7 +248,7 @@ await pending;
 const before=[panel.textContent,problems.length];
 await start();
 console.log(JSON.stringify([before,panel.textContent,problems]));
-'''), [["Other", 0], "", ["Unavailable"]])
+'''), [["Other", 0], "", ["Connection failed. Result unknown. Check the chat."]])
 
     def test_old_project_translation_cannot_change_original_words(self):
         self.assertEqual(self.page(r'''
@@ -245,7 +345,7 @@ const box=document.querySelector("[data-request]");
 box.value=states[1];
 await box.onchange();
 console.log(JSON.stringify([!!keys[0],keys[0]===keys[1],keys[1]!==keys[2],seen,box.value,reloads,document.querySelector("#notice").textContent]));
-'''), [True, True, True, REQUEST_STATES[0], REQUEST_STATES[0], 1, "Changed"])
+'''), [True, True, True, REQUEST_STATES[0], REQUEST_STATES[0], 1, "Submission unconfirmed. Check the latest record."])
 
     def test_resource_edit_during_post(self):
         self.assertEqual(self.page('''
@@ -264,6 +364,22 @@ typePurpose("Next");
 gate.resolve(env.json({}));await pending;
 console.log(JSON.stringify(read("request")?.purpose??null));
 '''), "Next")
+
+    def test_role_display(self):
+        self.assertEqual(self.page('''
+const {dutyLine}=await import("./shift.js");
+let line;
+const show=dutyLine("host",{before:el=>line=el},()=>{},()=>{});
+const labels=[],forms=[];
+for(const full of [false,true]){
+  show({holder:"codex",number:1,offered:true,state:"on",full});
+  labels.push(line.children[1].textContent);
+  env.setFetch(async()=>env.json({holder:"claude",stops:[],signedIn:"Offline",full}));
+  await shiftDialog({target:"host"},opts);
+  forms.push(panel.textContent);
+}
+console.log(JSON.stringify([new Set(labels).size,new Set(forms).size]));
+'''), [2, 2])
 
     def test_form_already_has_a_stand_in(self):
         self.assertEqual(self.page('''
@@ -480,7 +596,7 @@ console.log(JSON.stringify([target.innerHTML.includes("Second"),errors]));
         source = (STATIC/"reports.js").read_text()
         block = source[source.index('      rest.className="ta-others"'):source.index("      box.append(rest);")]
         self.assertEqual(self.page('''
-const rest=document.createElement("details"),space="host",data={others:{total:1}},tr=s=>s[0],line=(_,t)=>t;
+const rest=document.createElement("details"),space="host",data={others:{total:1}},tr=s=>s[0],line=(_,t)=>t,other=()=>"";
 let calls=0;
 const api=async()=>{calls++;return calls===1?gate.promise:{tasks:["Second"]};},toast=()=>{};
 ''' + block + '''
@@ -490,3 +606,22 @@ rest.open=true;const second=rest.ontoggle();
 gate.resolve({tasks:["First"]});await Promise.all([first,second]);
 console.log(JSON.stringify([calls,rest.lastElementChild.textContent]));
 '''), [1, "First"])
+
+    def test_unavailable_seat_keeps_recovery_visible(self):
+        self.assertEqual(self.page('''
+const {dutyLine}=await import("./shift.js");
+let line;
+const show=dutyLine("host",{before:el=>line=el},()=>{},()=>{});
+show({holder:"claude",number:0,state:"on",offered:false,needsRestart:true});
+const older=!line.hidden&&line.children[2].hidden&&/restart/i.test(line.children[1].textContent);
+show({holder:"codex",number:1,state:"asked",offered:true,online:false});
+const queued=/start/i.test(line.children[1].textContent);
+show({holder:"codex",number:1,state:"ending",offered:true,online:false});
+const offlineAction=line.children[2].textContent;
+show({holder:"codex",number:1,state:"ending",offered:true,online:true});
+const sameAction=offlineAction===line.children[2].textContent;
+show({holder:"codex",number:2,state:"blocked",offered:true,full:true});
+show({holder:"codex",number:2,state:"on",offered:true,full:true});
+console.log(JSON.stringify([older,queued&&sameAction,!line.hidden&&!line.children[2].hidden&&/Claude/.test(line.children[2].textContent),
+                           /paused/i.test(line.children[1].textContent)]));
+'''), [True]*4)

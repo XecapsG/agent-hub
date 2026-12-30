@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from demo import export, record
 
@@ -16,10 +17,10 @@ STATIC = ROOT/"hub/static"
 # Only the host has the full gallery and its drawing tool.
 here = unittest.skipUnless((ROOT/"tools/public_copy.py").is_file(), "only where the pictures of this server are")
 # What the page asks for by name. alone.js answers these. A new one has to be taught there first, and to alone_check.mjs.
-API = {"alignment", "asks", "brief", "briefing", "client", "contexts", "engine", "files", "git", "health", "load", "look", "mcp", "overview", "pictures", "plans", "plugins", "reports", "requests", "rules", "ultra", "usage"}
+API = {"alignment", "asks", "brief", "briefing", "client", "contexts", "effort", "engine", "files", "git", "going", "health", "load", "look", "mcp", "overview", "pictures", "plans", "plugins", "project-rules", "reports", "reports-without", "requests", "rules", "ultra", "usage"}
 CONTROLLER = {"accounts", "answer", "asset", "consult", "decide", "history", "plugins", "project", "send", "shift", "status", "task", "voice", "watch", "upload", ""}
-# The page only asks for these where the list of pictures says "add" and where the server offers Chinese (`data-shown`). The demo does neither.
-QUIET = {("backgrounds.js", "wallpaper"), ("shown.js", "shown")}
+# No wallpaper upload, live translation or project-managed handover in the static demo.
+QUIET = {("backgrounds.js", "wallpaper"), ("shown.js", "shown"), ("health.js", "bridge-change"), ("locks.js", "locks"), ("asked.js", "drop")}
 
 
 class Export(unittest.TestCase):
@@ -36,7 +37,7 @@ socket.socket.__init__ = unexpected
 runpy.run_module("demo.record", run_name="__main__")
 """
         run = lambda *more: subprocess.Popen([sys.executable, "-s", "-E", "-B", "-c", direct, *more], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        # All four at once: they mostly wait for the clock of the demo.
+        # Independent stories and probes, each with its own frozen clock and database.
         started = {language: [run(language, "--only", only, "--ends"), run(language, "--probe")] for language, only in (("en", "send/weather"), ("zh", "decide/2/1"))}
         for language, both in started.items():
             said = [program.communicate() for program in both]
@@ -50,8 +51,13 @@ runpy.run_module("demo.record", run_name="__main__")
         (cls.folder/"ends.json").write_text(json.dumps(ends))
 
     def test_nothing_was_refused(self):
-        for now, _ in self.recordings.values():
+        for now, later in self.recordings.values():
             self.assertEqual(now["refused"], [])
+            self.assertEqual(later["refused"], [])
+            self.assertEqual(len(now["samples"]), record.WAVES-1)
+            self.assertTrue(now["actions"])
+            for sample in now["samples"]:
+                self.assertEqual(sample.keys(), now["docs"].keys())
 
     def test_the_page_says_what_the_server_says(self):
         node = shutil.which("node")
@@ -116,7 +122,12 @@ runpy.run_module("demo.record", run_name="__main__")
 
     @here
     def test_figures_are_only_there_when_asked_for(self):
-        with_them = export.files(self.recordings, figures=True)
+        with patch.object(export.ctypes.util, "find_library", wraps=export.ctypes.util.find_library) as lookup:
+            with_them = export.files(self.recordings, figures=True)
+        lookup.assert_called_once_with("webp")
+        movements = json.loads(with_them["img/pet/pet.json"])["characters"]
+        self.assertEqual({name for name in with_them if name.startswith("img/pet/") and name.endswith(".webp")},
+                         {"img/pet/"+sheet["file"] for states in movements.values() for sheet in states.values()})
         listed = lambda files: {p["id"] for p in json.loads(files["img/bg/index.json"])["pictures"]}
         self.assertEqual(listed(self.files), set(export.LANDSCAPES))
         self.assertEqual(listed(with_them), set(export.LANDSCAPES+export.OLDER+export.WITH_FIGURES))

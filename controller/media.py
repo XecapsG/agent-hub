@@ -125,7 +125,7 @@ def inline(url):
 
 def validate(images):
     if not isinstance(images,list) or len(images)>4:
-        raise Problem(400,"You can choose up to 4 pictures.")
+        raise Problem(400,"Too many images. Nothing submitted. Choose at most 4.")
     total=0
     for image in images:
         try:
@@ -133,9 +133,9 @@ def validate(images):
                 raise ValueError()
             total+=len(inline(image))
         except (ValueError,binascii.Error):
-            raise Problem(400,"Please use a valid PNG, JPEG or WebP picture.") from None
+            raise Problem(400,"Image format invalid. Nothing submitted. Choose a PNG, JPEG or WebP image.") from None
     if total>MAX_INPUT:
-        raise Problem(413,"The pictures are over 3 MiB together. Please send fewer.")
+        raise Problem(413,"Images exceed 3 MiB in total. Nothing submitted. Choose fewer images.")
 
 
 def relative(link,root, *, model=False, play=False):

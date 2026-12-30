@@ -208,7 +208,10 @@ class DemoTests(unittest.TestCase):
         for path in ["/ultra", "/targets.js", "/app.webmanifest", "/img/pet/pet.json", "/img/bg/index.json", *("/api/"+p for p in api)]:
             code, answers[path] = demo.ask(path)
             self.assertEqual(code, 200, path+" "+answers[path][:200])
-        for path in set(ASSETS)-{"/ultra-studio.js", "/own-english.js"}:  # These belong to private/.
+        # The demo has none of the optional modules.
+        self.assertEqual(demo.ask("/own-replies.js", raw=True)[0], 404)
+        self.assertEqual(demo.ask("/own-staff.js", raw=True)[0], 404)
+        for path in set(ASSETS)-{"/ultra-studio.js", "/own-english.js", "/own-replies.js", "/own-staff.js"}:  # Optional modules.
             code, _ = demo.ask(path, raw=True)
             self.assertIn(code, (200, 302), path)
         index = json.loads(answers["/img/bg/index.json"])

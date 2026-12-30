@@ -1,3 +1,11 @@
+#taskThread .ov-related {display:block;width:100%;min-height:44px;text-align:left;padding:10px 12px;margin:6px 0;background:var(--box);border-radius:var(--r-2);overflow-wrap:anywhere;white-space:pre-wrap}
+#taskThread .ov-related:hover {box-shadow:var(--rim)}
+#taskThread .ov-related small,#taskThread .ov-related span {display:block}
+.ov-assignments {display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}
+.ov-assignments button {min-height:40px;overflow-wrap:anywhere}
+.ov-assignments .as-count {padding:0 4px 0 0;border:0;background:none;box-shadow:none;color:var(--muted);font-size:var(--t-1)}
+.ov-assignments .as-count:hover {color:var(--ink);text-decoration:underline;text-underline-offset:3px}
+.as-needless {flex-basis:100%;margin:2px 0;color:var(--muted);font-size:var(--t-1);overflow-wrap:anywhere}
 /* Tasks: hub/static/overview.js. Each card and tag takes --space from its own data-space. */
 :is(#decisionCount,#tasksCount):empty {display:none}
 /* A full bar: two numbers of two digits still fit beside the five accounts, and on the smallest phone. */
@@ -14,11 +22,14 @@
 .workspace .ov-filter:is([data-fade=right],[data-fade=both]) {--fade-r:transparent}
 .ov-filter [data-space=all] {--space:var(--ink)}
 .ov-find {display:flex;align-items:center;gap:8px;flex:0 1 300px;padding:0 14px;border-radius:99px;background:var(--card);box-shadow:var(--sunk);color:var(--muted)}
+/* The way to all sessions stands beside the search, never behind a fold. Orange: some of them reached the limit for a change. */
+.ov-page .ov-sessions {flex:none;margin-left:auto}
+.ov-page :is(.ov-sessions b,.ov-worn[data-due]) {color:#ffab66;font-weight:650}
 .ov-find:focus-within {box-shadow:var(--sunk),0 0 0 1.5px var(--space)}
 .ov-page .ov-find input {margin:0;padding:9px 0;border:0;background:none;box-shadow:none;width:100%;font-size:var(--t-3);color:var(--ink);outline:0}
 
 .ov-body.cards {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(620px,100%),1fr));gap:16px;align-items:start}
-.ov-body.cards>.ov-group,.ov-card.host {grid-column:1/-1}
+.ov-body.cards>.ov-group {grid-column:1/-1}
 .ov-page .ov-card {container-type:inline-size;padding:18px 22px 20px;margin:0;min-width:0}
 .ov-card[data-path] {cursor:pointer}
 .ov-page .ov-card.open {margin-bottom:12px}
@@ -40,41 +51,52 @@
 .ov-page .ov-by.gold {color:var(--gold)}
 .ov-page time {font-size:inherit;color:inherit}
 
-/* Colours checked on the card surface. Grey is settled or resting work. */
-.ov-page {--done:#76808f;--working:#199e70;--review:#c98500;--queued:#3987e5;--yours:#f6c48b;--blocked:#e66767;--paused:#454c58}
-.ov-bar {display:flex;gap:2px;height:10px;margin:18px 0 10px;border-radius:99px;overflow:hidden}
-.ov-bar i {display:block;flex:0 1 0;min-width:4px}
-.ov-page [data-state=done] {--tone:var(--done)}
-.ov-page [data-state=working] {--tone:var(--working)}
-.ov-page [data-state=review] {--tone:var(--review)}
-.ov-page [data-state=queued] {--tone:var(--queued)}
-.ov-page [data-state=yours] {--tone:var(--yours)}
-.ov-page [data-state=blocked] {--tone:var(--blocked)}
-.ov-page [data-state=paused] {--tone:var(--paused)}
-.ov-page :is(.ov-bar i,.ov-dot) {background:var(--tone)}
-.ov-page :is(.ov-bar i,.ov-dot)[data-state=quiet] {background:repeating-linear-gradient(135deg,var(--working) 0 3px,#1c3a30 3px 6px)}
-.ov-counts {display:flex;flex-wrap:wrap;gap:4px 18px;font-size:var(--t-2);color:var(--soft)}
-.ov-counts>* {display:inline-flex;align-items:center;gap:7px}
-.ov-page .ov-counts button {background:none;padding:3px 0;color:inherit;font-size:var(--t-2)}
-.ov-page .ov-counts button:hover {color:white;text-decoration:underline;text-underline-offset:4px}
-.ov-counts b {color:var(--ink);font-weight:650;font-variant-numeric:tabular-nums}
-.ov-dot {width:10px;height:10px;border-radius:50%;flex:none}
+/* People first, on every card and page. Their number and the one beside Tasks are the same count. */
+.ov-page .ov-people {display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;min-height:44px;align-content:center;padding:4px 10px;margin:6px 0 0;background:none;box-shadow:none;border-radius:var(--r-2);text-align:left}
+.ov-page .ov-people:hover {background:var(--fill-2)}
+.ov-people b {font-size:var(--t-4);font-weight:650;color:#4fc79a}
+.ov-people[data-none] b {color:var(--soft)}
+.ov-people small {font-size:var(--t-2);color:var(--soft)}
+.ov-page .ov-room {margin:6px 8px 0;font-size:var(--t-3);color:var(--soft);max-width:52em}
+.ov-page .ov-alone {font-weight:500;color:var(--gold)}
 
-.ov-cols {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 24px;margin-top:14px}
-.ov-cols>.wide {grid-column:1/-1}
-.ov-cols>.wide .ov-few {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr));gap:0 24px}
+/* The whole of a project: the chats at the left and the helpers on top of them. */
+.ov-page .ov-roster {margin:6px 0 0;font-size:var(--t-3);font-weight:600;color:var(--ink)}
+.ov-page .ov-fixed {display:flex;flex-wrap:wrap;gap:2px 14px;margin:4px 0 0;color:var(--soft)}
+.ov-fixed [data-state=busy] {color:#4fc79a}
+.staff-plan .staff-whole {display:grid;gap:2px;margin:0;font-size:var(--t-4);color:var(--ink)}
+.staff-whole span {font-size:var(--t-2);color:var(--soft)}
+.staff-fixed>div {display:grid;grid-template-columns:minmax(0,1fr) auto 60px;align-items:baseline;gap:8px;min-height:30px;font-size:var(--t-3)}
+.staff-fixed span {font-size:var(--t-2);color:var(--soft)}
+.staff-fixed i {font-style:normal;text-align:right;color:var(--soft)}
+.staff-fixed i[data-state=busy] {color:#4fc79a}
+.staff-plan .staff-sum {grid-column:1/-1;color:var(--ink)}
+.staff-plan .staff-sum:empty {display:none}
+
+/* Two colours carry a meaning, checked on the card surface: green moves, gold waits for the owner. */
+.ov-page {--done:#76808f;--working:#199e70}
+/* How many tasks are in which of the five words. A number leads to its tasks. */
+.ov-lanes {display:grid;grid-template-columns:repeat(5,minmax(0,96px));gap:6px;margin:10px 0 6px;line-height:1.3}
+.ov-page .ov-lanes>* {display:flex;flex-direction:column;align-items:flex-start;justify-content:flex-start;gap:1px;min-width:0;min-height:52px;padding:6px 10px 7px;border-radius:var(--r-2);background:none;box-shadow:none;color:var(--muted);font-size:var(--t-1);font-weight:500;text-align:left;white-space:normal}
+.ov-page .ov-lanes>button {background:var(--fill-1);color:var(--soft)}
+.ov-page .ov-lanes>button:hover {background:var(--fill-2)}
+.ov-lanes b {font-size:var(--t-6);font-weight:650;line-height:1.15;font-variant-numeric:tabular-nums}
+.ov-lanes button b {color:var(--ink)}
+.ov-page .ov-lanes>button[data-lane=yours] {background:var(--light),#f6b36324;box-shadow:var(--rim);color:#ffd39b}
+.ov-lanes button[data-lane=yours] b {color:#ffd39b}
+/* Nothing moves in this project, and why. */
+.ov-page .ov-still {margin:6px 0 0;font-size:var(--t-3);color:var(--soft);overflow-wrap:anywhere}
+.ov-acts {display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:4px 8px 8px}
+.ov-tongue {grid-column:1/-1;text-align:right}
+
 .ov-page h3 {margin:10px 0 2px;font-size:var(--t-3);color:var(--soft);font-weight:600}
 .ov-page :is(h2,h3)>i {font-style:normal;font-weight:500;color:var(--muted);margin-left:8px;font-variant-numeric:tabular-nums}
 .ov-page button.ov-task {display:flex;align-items:flex-start;gap:11px;width:100%;padding:7px 8px;border-radius:var(--r-1);background:none;text-align:left;justify-content:flex-start;white-space:normal;color:var(--ink);line-height:1.5}
-.ov-cols .ov-line {flex-wrap:wrap;justify-content:flex-end}
-.ov-cols .ov-line .ov-task {flex-basis:100%}
 .ov-page button.ov-task:hover {background:var(--fill-1)}
 .ov-line {display:flex;align-items:flex-end;gap:6px}
 .ov-line .ov-task {flex:1}
 /* The row of a report, and the ways to open it below its words. */
 .ov-report .rp-ways {margin:2px 8px 10px 51px}
-.ov-card>.rp-ways {margin:8px 0 6px}
-.ov-line .say-this {margin-bottom:8px}
 .ov-page button.ov-decide {flex:none;margin-bottom:8px;min-height:30px;padding:5px 16px;border-radius:99px;background:var(--light),#f6b36324;box-shadow:var(--rim);color:#ffd39b;font-size:var(--t-2);font-weight:650;white-space:nowrap}
 .ov-task .portrait {width:32px;height:32px;border-radius:9px;margin-top:2px}
 .ov-task .portrait svg {width:17px;height:17px}
@@ -83,17 +105,32 @@
 .ov-hidden {font-style:normal;color:var(--muted);font-size:var(--t-1);margin-left:9px}
 .ov-what small {display:flex;flex-wrap:wrap;gap:0 12px;font-size:var(--t-1);margin-top:1px;color:var(--muted)}
 .ov-what .ov-note {display:block;color:#f0cf9f}
+.ov-what .ov-note.calm {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;color:var(--soft)}
 .ov-tag {color:var(--space);font-weight:600}
 .ov-state {flex:none;font-style:normal;font-size:var(--t-1);white-space:nowrap;color:var(--soft);margin-top:2px}
-.ov-page .ov-state::before {content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--tone);margin-right:7px}
-.ov-page .ov-state[data-state=quiet] {color:var(--muted)}
-.ov-page .ov-state[data-state=quiet]::before {background:none;box-shadow:inset 0 0 0 2px var(--working)}
-:is(.ov-cols .ov-state,.ov-line .ov-state[data-state=yours]) {display:none}
+.ov-helper .ov-state::before {content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--tone);margin-right:7px}
+.ov-helper .ov-state[data-state=quiet]::before {background:none;box-shadow:inset 0 0 0 2px var(--working)}
 .ov-page :is(.ov-rest,.ov-none) {font-size:var(--t-2);color:var(--muted);margin:4px 8px 0}
 
-/* Working now: one line for each worker, in two columns where there is room. */
+/* Behind the number beside Tasks: everyone at work, one short line each. */
+.ov-ones {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(330px,100%),1fr));gap:0 24px}
+.ov-page button.ov-one {display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-start;gap:0 9px;width:100%;min-width:0;min-height:40px;padding:4px 8px;border-radius:var(--r-1);background:none;color:var(--ink);text-align:left;font-size:var(--t-2)}
+.ov-page button.ov-one:hover {background:var(--fill-1)}
+.ov-one::before {content:"";flex:none;width:8px;height:8px;border-radius:50%;background:var(--working)}
+.ov-one b {flex:0 1 auto;max-width:60%;font-size:var(--t-3);font-weight:600}
+.ov-one>span.fade {flex:1 1 60px;color:var(--soft)}
+.ov-one .ov-tag {flex:none}
+.ov-one .ov-worn {flex:0 0 100%;padding-left:17px;font-size:var(--t-1);color:var(--soft)}
+/* Who works: one line for each worker, in two columns where there is room. */
 .ov-page .ov-tally {margin:2px 8px 6px;font-size:var(--t-2);color:var(--soft);font-variant-numeric:tabular-nums}
-.ov-cols .ov-tally {margin-left:0}
+/* Who works, who waits, who is done, how many places are free. Also on top of the window for setting the agents. */
+.ov-tiles {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:6px 0 8px;line-height:1.35}
+.ov-tiles span {display:flex;flex-direction:column;min-width:0;padding:8px 10px 9px;background:var(--fill-1);border-radius:var(--r-2)}
+.ov-tiles b {font-size:24px;font-weight:650;line-height:1.2;color:var(--ink);font-variant-numeric:tabular-nums}
+.ov-tiles i {font-style:normal;font-size:var(--t-3);font-weight:600;color:var(--ink)}
+.ov-tiles small {font-size:var(--t-1);color:var(--soft)}
+.ov-tiles [data-none] b {color:var(--muted)}
+.ov-tiles [data-kind=working]:not([data-none]) b {color:#4fc79a}
 .ov-crew {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(330px,100%),1fr));gap:0 24px}
 .ov-page .ov-crew .ov-task {display:flex;align-items:center;gap:11px;min-width:0;padding:6px 8px;line-height:1.5;color:var(--ink)}
 .ov-crew .ov-what {min-width:0}
@@ -102,9 +139,10 @@
 .ov-crew .portrait {margin-top:0}
 .ov-face {position:relative;flex:none}
 .ov-face::after {content:"";position:absolute;right:-2px;bottom:-2px;width:9px;height:9px;border-radius:50%;background:var(--working);box-shadow:0 0 0 2px #14181f}
-.ov-face[data-state=quiet]::after {background:#14181f;box-shadow:0 0 0 2px #14181f,inset 0 0 0 2px var(--working)}
+.ov-face[data-state=quiet]::after {background:var(--done)}
+.ov-face[data-state=board]::after {display:none}
 .ov-effort {flex:none;font-style:normal;font-size:var(--t-1);white-space:nowrap;padding:1px 9px;border-radius:99px;background:var(--fill-1);color:var(--soft)}
-.ov-effort:is([data-level=high],[data-level=xhigh],[data-level=max],[data-level=ultra]) {color:var(--ink);box-shadow:inset 0 0 0 1px #ffffff2e}
+.ov-effort:is([data-level=high],[data-level=xhigh],[data-level=max],[data-level=ultra],[data-level=persistent]) {color:var(--ink);box-shadow:inset 0 0 0 1px #ffffff2e}
 .ov-effort[data-level=""] {background:none;padding-inline:0;color:var(--muted)}
 .ov-lead {display:inline-flex;align-items:center;gap:8px;font-size:var(--t-2);color:var(--muted)}
 
@@ -113,11 +151,13 @@
 .ov-group .ov-by {margin:0 8px 4px}
 .ov-rows {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(560px,100%),1fr));gap:0 22px}
 .ov-page .ov-more {display:block;margin:6px auto 0;min-height:36px;padding:6px 16px;color:var(--soft)}
-/* Agents helping now, on a card and below its controller in the left list. */
+/* Attached helpers, on a card and below its controller in the left list. */
 .ov-help {margin-top:14px}
-.ov-page button.ov-fold {background:none;color:var(--soft);padding:6px 4px;font-size:var(--t-3);font-weight:600}
-.ov-fold b {color:var(--muted);font-weight:500;font-variant-numeric:tabular-nums}
-.ov-fold .i {width:16px;height:16px}
+.ov-page button:is(.ov-fold,.ov-info) {background:none;color:var(--soft);padding:6px 4px;font-size:var(--t-3);font-weight:600}
+.ov-page .ov-group.folded {padding-block:2px;margin-bottom:6px}
+.ov-group button.ov-fold,.ov-page button.ov-info {width:100%;min-height:44px;justify-content:flex-start;text-align:left;white-space:normal}
+.ov-fold :is(b,i) {font-style:normal;color:var(--muted);font-weight:500;font-variant-numeric:tabular-nums}
+:is(.ov-fold,.ov-info) .i {width:16px;height:16px}
 .ov-helper {display:flex;align-items:flex-start;justify-content:flex-start;gap:9px;padding:6px 8px;color:var(--ink);line-height:1.5}
 button.ov-helper {width:100%;background:none;border-radius:var(--r-1);text-align:left;white-space:normal}
 button.ov-helper:hover {background:var(--fill-1)}
@@ -125,8 +165,6 @@ button.ov-older {background:none;color:var(--muted);font-size:var(--t-2);padding
 .ov-help {--done:#76808f;--working:#199e70}
 .ov-helper [data-state=done] {--tone:var(--done)}
 .ov-helper [data-state=working] {--tone:var(--working)}
-.ov-helper .ov-state::before {content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--tone);margin-right:7px}
-.ov-helper .ov-state[data-state=quiet]::before {background:none;box-shadow:inset 0 0 0 2px var(--working)}
 /* In the left list: a card for each one that works, a thin line for each one that is done. */
 #hosted :is(.ov-helpers,.aide-ended) .push {font-size:var(--t-1)}
 #hosted .aide-ended {width:calc(100% - 14px);margin-left:14px;padding-block:6px;color:var(--muted);font-size:var(--t-1)}
@@ -141,28 +179,140 @@ button.ov-older {background:none;color:var(--muted);font-size:var(--t-2);padding
 .aide small>.fade {flex:1}
 .aide small>span+span {flex:none;color:var(--muted)}
 .aide[data-state=quiet] .aide-state {color:var(--gold)}
+.aide-rest {margin:4px 0 0;font-size:var(--t-1);color:var(--muted)}
 .aides.ended {gap:0;max-height:min(30vh,260px)}
 .aides.ended .aide {padding-block:4px}
 .aides.ended .aide b {font-weight:500;color:var(--soft)}
 .aides.ended .aide-state {color:var(--muted)}
-.ov-links {display:flex;gap:9px;margin:8px 8px 0}
-@container(max-width:740px) {
-  .ov-cols {grid-template-columns:minmax(0,1fr)}
-}
 @media(max-width:730px) {
-  .ov-filter,.ov-find {flex:1 1 100%}
+  .ov-filter {flex:1 1 100%}
+  .ov-find {flex:1 1 130px}
+  /* No room for it beside every name, but one that is due says so. */
+  .ov-one .ov-worn:not([data-due]) {display:none}
   .ov-page .full {display:none}
   .ov-page .short {display:inline}
   .workspace .ov-filter button {flex:1 0 auto;padding-inline:5px;font-size:var(--t-1)}
   .ov-page .ov-find input {font-size:16px}
   .ov-page .ov-card {padding:13px 13px 15px}
-  .ov-cols {grid-template-columns:minmax(0,1fr)}
   .ov-page button.ov-task {padding-inline:3px}
   .ov-crew .ov-what>b {-webkit-line-clamp:2}
   /* The question keeps the whole width, its buttons stand below. */
   .ov-line:has(.ov-decide) {flex-wrap:wrap;justify-content:flex-end}
   .ov-line:has(.ov-decide) .ov-task {flex-basis:100%}
   .ov-page .ov-now {font-size:16px}
-  .ov-counts {gap:3px 14px}
   .ov-page .ov-group {padding-inline:8px}
+  .ov-lanes {grid-template-columns:repeat(5,minmax(0,1fr));gap:4px}
+  .ov-page .ov-lanes>* {padding:6px 6px 7px}
 }
+
+/* Whether a project goes on by itself, and one line while nobody works. In Tasks and at the head of its chat. */
+.ov-going {display:flex;flex-wrap:wrap;align-items:center;gap:0 12px;margin:2px 0}
+.ov-going .lk-switch {margin-left:-6px}
+.ov-page .ov-going small {flex:1 1 240px;min-width:0;font-size:var(--t-2);color:var(--gold);overflow-wrap:anywhere}
+.conversation>.nobody {position:relative;z-index:1;align-self:flex-start;max-width:min(100% - 2*var(--pad),var(--column));margin:0 var(--pad);padding:6px 13px;border-radius:var(--r-2);
+  background:var(--ground);box-shadow:var(--feather);color:var(--gold);font-size:var(--t-2);line-height:1.5;overflow-wrap:anywhere}
+.conversation>.nobody:empty,#floating.line .nobody {display:none}
+
+/* Owner controls inside each project heading. */
+.ov-page .ov-staff {font-size:var(--t-2);padding:6px 12px;min-height:38px}
+.ov-ways {display:flex;align-items:center;gap:8px;margin-left:auto}
+.crew-line {display:flex;align-items:center;gap:4px}
+.crew-line .side-action {flex:1;min-width:0}
+.crew-line .ov-staff {flex:none;font-size:var(--t-1);padding:4px 11px;min-height:36px;white-space:nowrap}
+.staff-plan .staff-lead {grid-template-columns:minmax(0,1fr)}
+.staff-off {color:var(--gold);font-size:var(--t-3)}
+.staff-plan :is(.staff-order,.staff-why) {margin:0;font-size:var(--t-3);color:var(--soft)}
+.staff-plan .staff-why:empty {display:none}
+#sheet:has(.staff-plan) {width:min(860px,96vw)}
+.staff-plan {display:grid;gap:12px;line-height:1.48}
+.staff-plan :is(.staff-top,.staff-foot,.staff-quick) {display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+.staff-plan .staff-top label {display:flex;align-items:center;gap:10px}
+.staff-plan .staff-top input {width:22px;height:22px;accent-color:var(--space)}
+.staff-total {color:var(--space)}
+.staff-plan .staff-quick {justify-content:start}
+/* Large enough for a finger, also where the page makes other buttons smaller. */
+#sheet#sheet .staff-plan :is(button,select,.staff-row input) {height:44px}
+.staff-plan small,.staff-plan label span {color:var(--soft);font-size:var(--t-2)}
+.staff-plan label span {display:block}
+.staff-plan small:empty {display:none}
+.staff-plan .staff-row {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px 14px;align-items:center;min-width:0;padding:14px;background:var(--fill-1);border:1px solid var(--edge);border-radius:var(--r-2);margin:0}
+.staff-plan .staff-fixed {display:block}
+.staff-row[data-off=false] {border-color:var(--space)}
+.staff-plan :is(label,div) {min-width:0}
+.staff-who strong {display:block;font-size:var(--t-4)}
+.staff-plan .staff-row :is(input,select) {width:100%;min-width:0;max-width:100%;box-sizing:border-box;font-size:16px;min-height:44px;border-radius:10px;border:1px solid var(--edge);padding:6px 8px;background:var(--fill-1);color:var(--ink)}
+.staff-plan .staff-count {display:flex;align-items:center;gap:6px}
+.staff-plan .staff-count button {width:44px;height:44px;padding:0;border-radius:10px;font-size:22px;line-height:1;background:var(--fill-2,var(--fill-1))}
+.staff-plan .staff-count input {width:52px;text-align:center;font-weight:650;appearance:textfield;-moz-appearance:textfield}
+.staff-plan .staff-count input::-webkit-inner-spin-button {display:none}
+.staff-places,.staff-days {grid-column:1/-1}
+.staff-places {display:grid;gap:8px}
+.staff-places:empty {display:none}
+.staff-place {display:grid;grid-template-columns:minmax(78px,1fr) minmax(0,3fr);gap:8px;align-items:center}
+.staff-place[data-choices="2"] {grid-template-columns:minmax(72px,.7fr) minmax(0,1.35fr) minmax(0,1.1fr)}
+#sheet#sheet .staff-place select {padding-inline:9px 3px}
+.staff-place.head {margin-bottom:-4px;color:var(--soft);font-size:var(--t-2)}
+.staff-place b {font-size:var(--t-3);white-space:nowrap}
+.staff-place b i {display:block;font-style:normal;font-size:var(--t-1);font-weight:500;color:var(--gold)}
+.staff-plan summary {display:flex;flex-wrap:wrap;align-items:center;gap:2px 10px;padding-block:11px;cursor:pointer;color:var(--soft);font-size:var(--t-3)}
+.staff-plan summary small {font-weight:400}
+.staff-plan summary::before {content:"›";font-size:20px;transition:transform .15s}
+.staff-plan details[open]>summary::before {transform:rotate(90deg)}
+.staff-days>div {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.staff-plan .staff-day {display:grid;grid-template-columns:repeat(auto-fit,minmax(90px,1fr));gap:4px 8px;align-items:end}
+.staff-plan .staff-day b {grid-column:1/-1;font-size:var(--t-2)}
+.staff-help p {margin:0 0 8px;color:var(--soft);font-size:var(--t-2)}
+.staff-plan .staff-foot {position:sticky;bottom:0;z-index:1;padding:10px;border-radius:var(--r-2);background:var(--veiled);backdrop-filter:var(--frost);box-shadow:var(--rim)}
+@media(max-width:730px){
+ .ov-tiles span {padding:7px 7px 8px}
+ .staff-plan .staff-row {padding:12px}
+ .staff-plan .staff-top label {min-height:44px}
+ .staff-plan .staff-foot .primary {width:100%}
+}
+
+/* Messages that nobody arranged, and one task: hub/static/asked.js. */
+.as-new {display:flex;align-items:center;gap:8px;margin:6px 0;border-radius:var(--r-2);box-shadow:inset 0 0 0 1px var(--gold)}
+.ov-page :is(.as-new,.as-heard) .as-open {flex:1;display:block;min-width:0;min-height:44px;padding:9px 12px;background:none;box-shadow:none;border-radius:var(--r-2);color:var(--ink);text-align:left;white-space:normal;line-height:1.5}
+:is(.as-new,.as-heard) small {display:flex;flex-wrap:wrap;gap:0 12px;color:var(--muted);font-size:var(--t-1)}
+.as-new small b {color:var(--gold)}
+:is(.as-new,.as-heard) .as-words {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
+.ov-page .as-new>.soft:last-child {flex:none;min-height:44px;margin-right:8px;padding:6px 14px}
+.as-late {color:var(--gold);font-weight:600}
+.ov-what small .as-late {display:inline;font-size:inherit}
+
+#asked {display:grid;grid-template-columns:minmax(0,1fr);gap:14px;margin:8px 0 18px;font-size:var(--t-3);line-height:1.6;overflow-wrap:anywhere}
+#asked:empty {display:none}
+#asked :is(p,ol,h3) {margin:0;padding:0}
+.as-said {padding:10px 14px 12px;border-radius:var(--r-2);background:var(--box);box-shadow:var(--rim)}
+#asked .as-from {min-height:44px;padding:4px 0;background:none;box-shadow:none;color:var(--soft);font-size:var(--t-2)}
+.as-said .as-words {white-space:pre-wrap;color:var(--ink)}
+.as-said .as-words[data-short] {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:5;overflow:hidden}
+#asked :is(.as-acts,.as-said,.as-others) button {min-height:44px}
+.as-now {display:flex;flex-wrap:wrap;gap:0 16px;font-size:var(--t-4);color:var(--soft)}
+.as-now>span:first-child {flex-basis:100%;font-size:var(--t-5);font-weight:600;color:var(--ink)}
+.as-steps {list-style:none;display:grid;gap:2px}
+.as-steps li {display:grid;grid-template-columns:84px minmax(0,1fr);gap:0 10px;padding:8px 12px;border-radius:var(--r-1)}
+.as-steps li[data-mark=now] {background:var(--fill-2)}
+.as-steps i {font-style:normal;font-size:var(--t-2);line-height:inherit;color:var(--muted)}
+.as-steps li[data-mark=done] i:before {content:"✓ ";color:#7fd9a4}
+.as-steps li[data-mark=now] i {color:#a9ecca;font-weight:600}
+.as-steps li:not([data-mark=now]) b {font-weight:500}
+.as-steps li[data-mark=later] b {color:var(--soft)}
+.as-steps small {display:block;color:var(--muted);font-size:var(--t-1)}
+.as-result {padding:10px 14px 12px;border-radius:var(--r-2);box-shadow:inset 0 0 0 1px var(--line)}
+.as-result a {display:inline-flex;align-items:center;min-height:44px}
+.as-result>b {color:var(--soft);font-size:var(--t-2)}
+.as-acts,.as-others {display:flex;flex-wrap:wrap;gap:8px}
+.as-acts:empty {display:none}
+.as-effort {display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;color:var(--soft)}
+.as-effort select {min-height:44px;max-width:100%;font-size:16px}
+.as-effort small:empty {display:none}
+.as-others h3 {flex-basis:100%;font-size:var(--t-2);color:var(--soft);font-weight:600}
+.as-others button {max-width:100%;text-align:left;white-space:normal}
+.as-before {color:var(--muted)}
+.as-heard {margin-bottom:12px}
+.as-heard .as-open {width:100%}
+.as-heard .as-others {padding:0 12px}
+.as-heard .as-others h3 {margin:4px 0 0}
+.ov-page .as-heard .as-others button {min-height:44px}
+.as-ways {margin:0 8px 8px 51px}

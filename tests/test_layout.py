@@ -4,6 +4,7 @@ import re
 import unittest
 
 from hub import server
+from test_glass import _matches
 
 STATIC = Path(server.__file__).parent/"static"
 
@@ -146,27 +147,79 @@ def px(val):
 
 
 class Layout(unittest.TestCase):
+    def test_thumb_room_for_chat_text_and_links(self):
+        view = [{"tag": "main"}, {"tag": "section", "id": "thread"}, {"tag": "div", "id": "view"}]
+        agent = view + [{"tag": "div", "cls": {"dialogue"}}, {"tag": "div", "cls": {"bubble", "agent"}}]
+        for width in (360, 390, 430):
+            def style(chain):
+                return cascade(("ultra.css", "reports.css", "phone.css"), lambda sel: _matches(sel, chain), width, coarse=True)
+
+            with self.subTest(width=width, part="reply"):
+                self.assertEqual(style(agent).get("padding-left"), "0")
+                label = style(agent + [{"tag": "small"}])
+                self.assertEqual(label.get("margin-left"), "var(--indent)")
+                self.assertGreaterEqual(px(label.get("min-height", "0")), 29)
+            targets = [
+                agent + [{"tag": "span", "cls": {"words"}}, {"tag": "a"}],
+                agent + [{"tag": "div", "cls": {"chat-table"}}, {"tag": "td"}, {"tag": "a"}],
+                [{"tag": "dialog", "cls": {"media-preview"}}, {"tag": "div", "cls": {"row"}}, {"tag": "a"}],
+                view[:-1] + [{"tag": "div", "id": "notice"}, {"tag": "a"}],
+                view + [{"tag": "div", "cls": {"extraTools"}}, {"tag": "label", "cls": {"original"}}],
+                view + [{"tag": "div", "cls": {"reports-page"}}, {"tag": "article", "cls": {"dc-card"}}, {"tag": "textarea"}],
+            ]
+            for target in targets:
+                with self.subTest(width=width, target=target[-2:]):
+                    hit = style(target)
+                    self.assertGreaterEqual(px(hit.get("min-height", "0")), 44)
+                    self.assertGreaterEqual(px(hit.get("min-width", "0")), 44)
+                    if target[-1]["tag"] == "a":
+                        self.assertIn(hit.get("display"), ("inline-flex", "inline-block", "flex", "block"))
+
     def test_retired_widgets_have_no_rules(self):
-        old = (r"body\[data-view=briefing\]|\[data-pinned=true\]|"
+        old = (r"button#status\b|#topic (?:\.soft\b|\.meta span\+span|\.topic-name b\b)|"
+               r"\.compose-actions (?:#mic|button\[type=submit\]|small|\.primary)|\.chat-head (?:img|h2|:is\(img,h2\))|\.welcome img|"
+               r"\.stream::?(?:before|after)|\.choices button:first-child|#view \.welcome:before|"
+               r"nav a\b|\.brand(?: b\b|>div\b| svg\b)|aside:has\(#attention|"
+               r"\.(?:mark|numeric|source|alert|hidden)(?![\w-])|"
+               r"body\[data-view=briefing\]|\[data-pinned=true\]|"
                r"(?:#controllers|\.(?:skip|showBrief|gauge|g-track|g-scale|g-use|issue|"
-               r"chat-context|last-sync|account-link))(?![\w-])")
+               r"chibi\.hop|chat-context|last-sync|account-link))(?![\w-])")
         for name in ("app.css", "ultra.css", "floating.css"):
             with self.subTest(name=name):
                 self.assertEqual([s for _, s, _ in parse_rules(name) if re.search(old, s)], [])
 
     def test_no_wholly_overridden_declarations(self):
-        # Compare only identical selectors in the same media. Keep shared
-        # defaults if any selector still uses them, and fallbacks within a rule.
-        for name in ("app.css", "ultra.css"):
+        # The approval fixture also uses app.css alone. Check that layer separately.
+        # An unconditional rule wins in narrower media too, for the same selector and priority.
+        page = (STATIC/"ultra.html").read_text()
+        linked = re.findall(r'<link rel="stylesheet" href="/([\w.-]+\.css)"', page)
+        self.assertIn("phone.css", linked)
+        for group in (["app.css"], linked):
             later = set()
             dead = []
-            for media, head, props in reversed(parse_rules(name)):
-                for prop in props:
-                    keys = {(media, s, prop) for s in split_selectors(head)}
-                    if keys <= later:
-                        dead.append((head, prop))
-                    later.update(keys)
-            self.assertEqual(dead, [], name)
+            for name in reversed(group):
+                for media, head, props in reversed(parse_rules(name)):
+                    selectors = split_selectors(head)
+                    for prop, value in props.items():
+                        important = value.endswith("!important")
+                        if all((s, prop, media, important) in later or (s, prop, "", important) in later
+                               for s in selectors):
+                            dead.append((name, media, head, prop))
+                        later.update((s, prop, media, important) for s in selectors)
+            self.assertEqual(dead, [])
+
+    def test_nearby_rules_share_the_same_declarations(self):
+        for name in ("ultra.css", "phone.css", "ring.css"):
+            rules = parse_rules(name)
+            for (media, a, left), (other, b, right) in zip(rules, rules[1:]):
+                if media != other:
+                    continue
+                # Keep vendor selectors and progressive enhancements in separate blocks.
+                if "::-" in a+b or (":has(" in a) != (":has(" in b):
+                    continue
+                with self.subTest(name=name, first=a, second=b):
+                    self.assertNotEqual(a, b)
+                    self.assertNotEqual(left, right)
 
     def test_folded_shortcuts_scroll_in_short_windows(self):
         # Controller, six agents, pictures, tasks, search and settings at 962 x 600.
@@ -227,8 +280,25 @@ class Layout(unittest.TestCase):
         face = lambda s: s in (".sw-face", "header .sw-face", "header button") or bool(re.fullmatch(r"body>header :is\([^)]*\.sw-face[^)]*\)", s))
         for width in (731, 800, 1280, 1420):
             got = cascade(("switcher.css", "phone.css"), face, width, coarse=True)
-            self.assertGreaterEqual(max(px(got.get("width", "0")), px(got.get("min-width", "0"))), 40, width)
-            self.assertGreaterEqual(max(px(got.get("height", "0")), px(got.get("min-height", "0"))), 40, width)
+            self.assertGreaterEqual(max(px(got.get("width", "0")), px(got.get("min-width", "0"))), 44, width)
+            self.assertGreaterEqual(max(px(got.get("height", "0")), px(got.get("min-height", "0"))), 44, width)
+
+    def test_workspace_picker_uses_the_visible_height_while_typing(self):
+        for width in (360, 390, 430, 844):
+            got = cascade(("switcher.css", "phone.css"), lambda s: s in ("#spaces", ".typing #spaces"), width, coarse=True)
+            self.assertIn("var(--full)", got["max-height"])
+
+    def test_touch_labels_wrap_without_a_mouse_tooltip(self):
+        for selector in (".rp-way b", ".picked-file b"):
+            got = cascade(("app.css", "reports.css", "phone.css"), lambda s: s == selector, 360, coarse=True)
+            self.assertEqual(got.get("white-space"), "normal", selector)
+            self.assertEqual(got.get("overflow-wrap"), "anywhere", selector)
+
+    def test_touch_options_clear_the_agent_name(self):
+        for width in (360, 390, 430, 800, 844, 932):
+            room = cascade(("ultra.css", "phone.css"), lambda s: s == "#hosted .agent-entry .room", width, coarse=True)
+            button = cascade(("ultra.css",), lambda s: s == ".agent-entry .chat-options", width)
+            self.assertGreaterEqual(px(room["padding-right"]), px(button["right"]) + 44)
 
     def test_english_switcher_fits_short_names_at_tablet_widths(self):
         pill = lambda s: s in ("#switch", ":lang(en) #switch")
@@ -266,12 +336,13 @@ class Layout(unittest.TestCase):
         self.assertEqual(px(aides["margin-bottom"]), 0)
 
     def test_reports_filter_buttons_keep_finger_width_on_phones(self):
-        btn = lambda s: s in (".workspace.reports-page .rp-filter button", ".reports-page .rp-filter button") or bool(re.fullmatch(r"\.workspace :is\([^)]*\.rp-filter[^)]*\) button", s))
+        btn = lambda s: _matches(s, [{"tag": "main"}, {"tag": "div", "cls": {"workspace", "reports-page"}},
+                                     {"tag": "div", "cls": {"rp-filter"}}, {"tag": "button"}])
         bar = lambda s: s in (".workspace .rp-filter", ".rp-filter") or bool(re.fullmatch(r"\.workspace :is\([^)]*\.rp-filter[^)]*\)", s))
         for width in (360, 730):
             got = cascade(("ultra.css", "reports.css", "phone.css"), btn, width, coarse=True)
             row = cascade(("ultra.css", "reports.css", "phone.css"), bar, width, coarse=True)
-            self.assertGreaterEqual(px(got.get("min-width", "0")), 40, width)
+            self.assertGreaterEqual(px(got.get("min-width", "0")), 44, width)
             self.assertGreaterEqual(px(got["padding-left"]), 9, width)
             self.assertGreaterEqual(px(got["padding-right"]), 9, width)
             self.assertEqual(row["overflow-x"], "auto", width)
@@ -290,6 +361,32 @@ class Layout(unittest.TestCase):
         for width in (320, 360):
             sizes = [float(n)*(width/100 if unit == "vw" else 1) for n, unit in re.findall(r"([\d.]+)(px|vw)", track)]
             self.assertGreaterEqual(max(sizes) if track.startswith("max(") else sizes[0], 228, (width, phone))
+
+    def test_no_rule_makes_the_browser_style_the_whole_page_for_every_change(self):
+        # The browser keeps one list of what all the rules `X:has(…) Y` may change. A Y without a name puts the whole page on it, and an X that
+        # holds the chat makes every letter and every line of a chat ask for that list. A class in front of :has() switches a rule off cheaply.
+        def outside(selector):  # Without what stands in brackets.
+            while (short := re.sub(r"\([^()]*\)|\[[^\]]*\]", "", selector)) != selector:
+                selector = short
+            return selector
+
+        found = 0
+        demo = STATIC.parents[1]/"demo/page"
+        for name in sorted((*STATIC.glob("*.css"), *demo.glob("*.css"))):
+            for _, head, _ in parse_rules(name):
+                self.assertNotIn("body:has(", head, name)
+                for selector in re.split(r",(?![^()]*\))", head):
+                    plain = outside(re.sub(r":is\([^()]*\)", ".named", selector))
+                    if ":has" not in plain:
+                        continue
+                    found += 1
+                    parts = re.split(r"\s*[>+~]\s*|\s+", plain.strip())
+                    if ":has" not in parts[-1]:
+                        self.assertTrue(re.sub(r"::?[\w-]+", "", parts[-1]), (name, selector))
+                    for part in parts[:-1]:
+                        if ":has" in part and "(>" not in selector:
+                            self.assertNotRegex(part, r"^(body|html|:root|#thread|#view)(:|$)", (name, selector))
+        self.assertGreater(found, 20)
 
     def test_topic_padding_matches_content_gutter_on_phones(self):
         topic = lambda s: s in ("#topic", "#topic.row", "#thread #topic", "#thread #topic.row")

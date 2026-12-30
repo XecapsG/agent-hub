@@ -11,9 +11,11 @@ USUAL = [
     ("People and work", "Each project’s controller chooses who does the work", "Confirmed", "Pick a suitable AI for the difficulty and the quota left. The one who "
                                                                                             "builds is never the one who checks, and a checker never changes what "
                                                                                             "it checks.", "Owner"),
-    ("Cost and permissions", "Ask me first about these four", "Confirmed", "Going public, deleting finished work, spending money, or anything that "
-                                                                           "needs the administrator password: stop and ask first. Everything else "
-                                                                           "follows the plan, without asking at every step.", "Owner"),
+    ("Cost and permissions", "Ask only for a decision I need to make", "Confirmed", "Controllers choose existing rights and what to read within scope. Ask "
+                                                                                    "once only about publishing to the open internet, destructive steps "
+                                                                                    "such as deleting earlier work or changing a production database, new "
+                                                                                    "spending, administrator steps or taste or product choices only I can "
+                                                                                    "make. I perform administrator steps myself.", "Owner"),
     ("Handover", "When a quota runs out, someone else takes over", "Confirmed", "The controller keeps the goal, progress and next steps in its brief. "
                                                                                 "Another AI reads the brief first, then goes on from there instead of "
                                                                                 "starting over.", "Owner"),
@@ -29,9 +31,8 @@ FIELDS = ("category","title","status","body","source","note")
 
 
 def seed(db):
-    if not db.execute("SELECT 1 FROM general_rules LIMIT 1").fetchone():
-        db.executemany("INSERT OR IGNORE INTO general_rules VALUES(?,1,?,?,?,?,?,?,?,?)",
-                       [(i,*item,"First entry",time.time(),"hub") for i,item in enumerate(DEFAULTS,1)])
+    db.executemany("INSERT OR IGNORE INTO general_rules VALUES(?,1,?,?,?,?,?,?,?,?)",
+                   [(i,*item,"First entry",time.time(),"hub") for i,item in enumerate(DEFAULTS,1)])
 
 
 PROFILE = {
@@ -44,17 +45,18 @@ PROFILE = {
 
 
 def validate_profile(v):
-    require(isinstance(v,dict) and set(v)==set(PROFILE)|{"model","stop"}, "Please complete the assignment settings")
+    require(isinstance(v,dict) and set(v)==set(PROFILE)|{"model","stop"}, "Assignment settings incomplete. Nothing saved. Fill in the missing fields.")
     for key,options in PROFILE.items():
-        require(v[key] in options, "Unknown assignment option")
+        require(v[key] in options, "Unknown assignment option. Nothing saved. Choose another option.")
     model=string(v["model"],64).strip()
     stop=string(v["stop"],350).strip()
-    require(not model or re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._ /:+-]{0,63}",model),"Please enter a model name, not a link or a key")
-    require(not re.search(r"(?i)^(?:sk-|xai-|AIza|ghp_)|://|[A-Za-z0-9]{30,}",model),"Please do not enter credentials")
+    require(not model or re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._ /:+-]{0,63}",model),"Invalid model. Nothing saved. Enter just the model name without links or keys.")
+    require(not re.search(r"(?i)^(?:sk-|xai-|AIza|ghp_)|://|[A-Za-z0-9]{30,}",model),"Possible credentials found. Nothing saved. Remove credentials.")
     if v["mode"]=="Checked by script":
-        require(not model and v["provider"]=="Controller’s choice" and v["effort"]=="Default","A check by script has no model or effort")
+        require(not model and v["provider"]=="Controller’s choice" and v["effort"]=="Default","Script checks use no model. Nothing saved. Clear the model and "
+                                                                                              "reasoning effort.")
     if v["effort"] in ("xhigh","max"):
-        require(bool(stop),"Please say when to stop the highest effort or return to normal")
+        require(bool(stop),"No end set for the highest effort. Nothing saved. Specify when to return to normal.")
     return {**v,"model":model,"stop":stop}
 
 
@@ -84,9 +86,9 @@ def save(store, actor, payload, key=None):
         if key:
             current=db.execute("SELECT MAX(version) FROM general_rules WHERE id=?",(key,)).fetchone()[0]
             if not current:
-                raise Problem(404,"There is no such rule")
+                raise Problem(404,"Rule missing. Nothing changed. Refresh the rules.")
             if type(payload["version"]) is not int or payload["version"]!=current:
-                raise Problem(409,"The rule was changed somewhere else. Copy your changes, then refresh and compare.")
+                raise Problem(409,"A newer rule exists. Edits not saved. Copy your changes before checking the new version.")
             if not explicit:
                 old=db.execute("SELECT profile FROM rule_profiles WHERE id=? AND version=?",(key,current)).fetchone()
                 if old:
@@ -105,3 +107,55 @@ def save(store, actor, payload, key=None):
 
         key = create_once(db, actor, "rules", request, [values, profile], insert)
     return {"id":key,"version":version}
+
+
+def projects():
+    from . import shifts, targets
+    return [t.id for t in targets.shown() if t.kind == "controller" and t.ready and not shifts.kept(t)]
+
+
+def project_list(db, space):
+    return [dict(r) for r in db.execute("SELECT id,body,version FROM project_rules WHERE space=? ORDER BY id", (space,))]
+
+
+def project_text(db, space):
+    return "\n".join(f"- #{r['id']} {r['body']}" for r in project_list(db, space))
+
+
+def project_save(store, actor, payload):
+    """Change only one project's Hub rules. Publish the current list and the change together."""
+    space = payload.get("space")
+    require(space in projects())
+    action = payload.get("action")
+    require(action in ("add", "edit", "delete"))
+    fields = {"action", "space"} | ({"key"} if action == "add" else {"id", "version"})
+    require(set(payload) == (fields if action == "delete" else fields | {"body"}))
+    body = "" if action == "delete" else string(payload["body"], 1000, True).strip()
+    with store.db(True) as db:
+        def change():
+            rows = project_list(db, space)
+            if action != "add":
+                number, version = payload["id"], payload["version"]
+                require(type(number) is int and type(version) is int)
+                if not any(r["id"] == number and r["version"] == version for r in rows):
+                    raise Problem(409, "A newer rule exists. Edits not saved. Copy your changes before checking the new version.")
+                rows = [r for r in rows if r["id"] != number]
+            if body:
+                require(not any(r["body"] == body for r in rows), "Rule already exists. No duplicate added. Check the existing rule.")
+                require(sum(len(r["body"])+20 for r in rows)+len(body)+20 <= 12000, "Project rules too long. Nothing saved. Shorten the rules.")
+            if action == "add":
+                number = db.execute("INSERT INTO project_rules(space,body,version) VALUES(?,?,1)", (space,body)).lastrowid
+            elif action == "edit":
+                db.execute("UPDATE project_rules SET body=?,version=version+1 WHERE id=? AND space=?", (body,number,space))
+            else:
+                db.execute("DELETE FROM project_rules WHERE id=? AND space=?", (number,space))
+            text = (f"[HUB] Project rules changed in Settings ({action} #{number}). This list replaces the previous "
+                    "Settings list for this project. It grants no permissions or approvals.\n"+(project_text(db,space) or "(empty)"))
+            db.execute("INSERT INTO seat_messages(seat,role,author,final,text,at) VALUES(?,'owner','hub',0,?,?)",
+                       (space,text,time.time()))
+            return number
+
+        if action == "add":
+            key = string(payload["key"], 200, True)
+            return {"id":create_once(db,actor,"project-rule",key,[space,body],change)}
+        return {"id":change()}

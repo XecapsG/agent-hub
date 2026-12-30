@@ -12,6 +12,8 @@ The built-in rows come from `workspaces` in config/hub.json and are read once, a
   numbers), about, parent (makes the row an agent of that workspace), pictures (it publishes picture reviews, hub/pictures.py).
 - links: pages of the project for the left list, [{"label": "3D model", "url": "https://…"}], at most six, with `zh` for a Chinese name.
   pictures: "kept" keeps the picture reviews and takes their row out of that list.
+- glossary: words that mean something of their own in this project, told to the translator of the page (controller/chinese.py), such as
+  "A table is always a chart here". Empty by default. glossary_mark: a name for these terms. With it older translations stay when the terms change.
 - code: the module of the folder private/ with what only this one project needs, see hub/extras.py.
 - window: how many tokens a Codex session of its controller holds, 400000 without.
 
@@ -21,6 +23,7 @@ and a row that fails is left out.
 """
 from collections.abc import Mapping
 from contextlib import contextmanager
+from copy import copy
 from dataclasses import dataclass
 from importlib.util import find_spec
 import json
@@ -49,6 +52,7 @@ class Target:
     short: str = ""  # The title where room is scarce.
     pet: str = ""  # The character that stands for it, until the owner chooses another.
     links: tuple = ()  # Pages of its own that open in a new tab from the left list.
+    codex_scope: str = ""  # Added workspaces only. Never sent to an agent as a path.
     shelf: bool = True  # False: its picture reviews are kept, but no longer stand in the left list.
 
     @property
@@ -65,14 +69,16 @@ def built_in(row):
         raise ValueError("config/hub.json: "+row["id"]+" needs a colour like #ffb27a")
     code = row.get("code", "")
     if code and not (re.fullmatch("[a-z_]+", code) and find_spec("private") and find_spec("private."+code)):
-        raise ValueError(f"config/hub.json: {row['id']} asks for private/{code}.py, which this copy does not have. Leave `code` out for an ordinary workspace")
+        raise ValueError(f"config/hub.json: {row['id']} needs missing private/{code}.py")
     if not isinstance(row["folder"], str) or not row["folder"] or Path(row["folder"]).is_absolute() or ".." in Path(row["folder"]).parts:
-        raise ValueError(f"config/hub.json: the folder of {row['id']} is written from your home folder, such as projects/first-project")
+        raise ValueError(f"config/hub.json: the folder of {row['id']} is written from your home folder")
+    if not all(isinstance(row.get(key, ""), str) for key in ("glossary", "glossary_mark")) or len(row.get("glossary", "")) > 1000 or not re.fullmatch("[a-z0-9]*", row.get("glossary_mark", "")):
+        raise ValueError("config/hub.json: the glossary of "+row["id"]+" is one text of at most 1000 characters, its mark small letters and digits")
     links = row.get("links", [])
     if (not isinstance(links, list) or len(links) > 6 or not all(isinstance(l, dict) and set(l) <= {"label", "zh", "url"}
             and all(isinstance(l.get(k, ""), str) and len(l.get(k, "")) <= 40 for k in ("label", "zh")) and l.get("label")
             and re.fullmatch(r"https?://[^\s\"'<>]{1,300}", str(l.get("url", ""))) for l in links)):
-        raise ValueError("config/hub.json: a link of "+row["id"]+" needs a label of at most 40 characters and an address that begins with http")
+        raise ValueError("config/hub.json: a link of "+row["id"]+" needs a label of 1 to 40 characters and a web address")
     folder = Path(__file__).resolve().parent.parent if row["folder"] == "." else Path.home()/row["folder"]
     return Target(row["id"], "agent" if row.get("parent") else "controller", row.get("session", f"{row['title']} controller"),
                   row["title"], folder, row.get("parent"), row.get("about", ""), row.get("colour", ""), row.get("fill", ""),
@@ -161,7 +167,7 @@ class Registry(Mapping):
         finally:
             self.store, self.home = before
 
-    def added(self):
+    def added(self, *, wait=True):
         """One answer of the page asks for this table up to a hundred times. It is read again after any write, and after a second."""
         if self.store is None:
             return {}
@@ -170,11 +176,16 @@ class Registry(Mapping):
         now, mark = time.monotonic(), (self.store.path, self.home, self.store.stamp())
         last = self.last
         if not last or last[0] != mark or now-last[1] > 1:
-            last = self.last = mark, now, self.read()
+            last = self.last = mark, now, self.read(wait=wait)
         return dict(last[2])
 
-    def read(self):
-        with self.store.db() as db:
+    def read(self, *, wait=True):
+        store = self.store
+        if not wait:
+            # Optional lookups can skip a busy database. Other threads keep their usual timeout.
+            store = copy(store)
+            store.patience = 0
+        with store.db() as db:
             rows = db.execute("SELECT * FROM projects WHERE state IN ('opening','open') ORDER BY opened,id").fetchall()
             guests = db.execute("SELECT * FROM bridges WHERE closed IS NULL ORDER BY opened,id").fetchall()
         taken = {t.folder for t in BUILT_IN.values()}
@@ -184,8 +195,11 @@ class Registry(Mapping):
             if not usable(row) or folder in taken or folder.is_symlink():
                 continue
             taken.add(folder)
+            scope = row["codex_scope"] if "codex_scope" in row.keys() else ""
+            if scope == "project" and not (row["fresh"] == 1 and row["made"] == 1):
+                scope = ""
             found[row["id"]] = Target(row["id"], "controller", f"{row['title']} controller", row["title"], folder,
-                                      colour=COLOURS[row["colour"]], fill=FILLS[row["colour"]], ready=row["state"] == "open")
+                                      colour=COLOURS[row["colour"]], fill=FILLS[row["colour"]], ready=row["state"] == "open", codex_scope=scope)
         homes = {t.id: t for t in (*BUILT_IN.values(), *found.values()) if t.kind == "controller" and t.ready}
         for row in guests:
             if connected(row) and row["parent"] in homes and row["id"] not in found:
@@ -242,7 +256,7 @@ def workspaces():
 def workspace(ident):
     """The id as given, when it names an open workspace. Commands and addresses pass it on unchecked."""
     if ident not in workspaces():
-        raise Problem(404, "There is no such workspace, or it was closed.")
+        raise Problem(404, "There is no such open workspace. Nothing loaded. Check the workspace list.")
     return ident
 
 
@@ -251,6 +265,30 @@ def folders():
     found = {t.folder.name: (t.id, t.title) for t in shown() if t.kind == "controller"}
     titles = dict(found.values())
     return {**found, **{name: (ident, titles[ident]) for name, ident in MORE.items() if ident in titles}}
+
+
+def at(path):
+    """The workspace that a folder on this computer belongs to: it lies in the folder of its controller, or in a Git worktree of that one."""
+    from .shifts import ACTING
+    path = Path(path).resolve()
+    if path.is_relative_to(ACTING):
+        return None  # A stand-in copy lies in the Hub and belongs to another project.
+    known = {t.folder.resolve(): t.id for t in TARGETS.values() if t.kind == "controller"}
+    known |= {BUILT_IN[ident].folder.resolve().parent/name: ident for name, ident in MORE.items()}
+    inside = lambda path: known.get(next((place for place in (path, *path.parents) if place in known), None))
+    for place in (path, *path.parents):
+        if (place/".git").is_file():
+            try:
+                line = (place/".git").read_text(errors="replace")[:4096].strip()
+            except OSError:
+                break
+            git = (place/line.removeprefix("gitdir: ")).resolve()
+            if line.startswith("gitdir: ") and git.parent.name == "worktrees" and git.parent.parent.name == ".git" and (found := inside(git.parents[2])):
+                return found
+            break
+        if (place/".git").exists():
+            break
+    return inside(path)
 
 
 def folder_id(folder):
@@ -303,9 +341,10 @@ def private(folder, rules=None):
 
 def script():
     """The part of the table the page needs, as a module. No folder leaves the server."""
-    from .extras import extra
+    from .extras import extra, owner_pages
+    saved = getattr(owner_pages(), "EXPORTS", ())  # The chats that the owner can save as a file.
     rows = [{"id": t.id, "kind": t.kind, "title": t.title, "name": t.called, "parent": t.parent, "about": t.about, "colour": t.colour,
              "fill": t.fill, "ai": t.ai, "short": t.short, "pet": t.pet,
              **({"links": t.links} if t.links else {}), **({} if t.shelf else {"shelf": False}),
-             **({"page": extra(t.id).page} if t.id in CODED else {})} for t in shown()]
+             **({"page": extra(t.id).page} if t.id in CODED else {}), **({"exports": True} if t.id in saved else {})} for t in shown()]
     return "export const targets="+json.dumps(rows)+";\nexport const providers="+json.dumps(page(SETTINGS["usage"]["hide"]))+";\n"

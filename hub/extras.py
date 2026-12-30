@@ -6,10 +6,24 @@ Hub names a project or looks into private/ by itself.
 """
 from functools import cache
 from importlib import import_module
+from importlib.util import find_spec
 
 from .names import SLUG
 from .store import Problem
 from .targets import BUILT_IN, CODED, ROWS
+
+
+@cache
+def has_owner_pages():
+    return bool(CODED and find_spec("private.owner_pages"))
+
+
+@cache
+def owner_pages():
+    """Optional shortcuts provided by this installation. No private addresses enter the page bundle."""
+    if has_owner_pages():
+        return import_module("private.owner_pages")
+    return None
 
 
 class Project:
@@ -18,6 +32,7 @@ class Project:
     # How a project shows that a worker runs while its board is silent. window: a tmux session whose windows are named exactly like
     # the workers. services: user services as (prefix, pattern of the ticket, what the ticket adds). Both end with the worker.
     window, services = "", ()
+    units = ""  # What the names of all its other user services begin with. An AI found in one of them works for this project.
     # Programs of the project that start an AI and stay above it, with its name and its ticket side by side in their line:
     # `starter.py run folder codex:name TICKET`.
     starters = ()
@@ -25,6 +40,7 @@ class Project:
     folders = frozenset(("docs", "hub", "tests", "controller", "tools"))  # Where the files of a submission may lie.
     tools = ()  # Pages of its own, read with read().
     page = {}  # What hub/static/ultra.js has to know about them.
+    keeps_going = False  # Whether the Hub wakes its controller when nobody works, until the owner chooses it in Tasks. See hub/going.py.
 
     def __init__(self, target):
         self.id, self.target = target.id, target
@@ -51,11 +67,11 @@ class Project:
 
     def read(self, cfg, tool):
         """The content of one of its tools."""
-        raise Problem(404, "Unknown page of this workspace")
+        raise Problem(404, "Workspace link missing. Nothing opened. Open it from the workspace list.")
 
     def original(self, cfg, pin, image, model=False):
         """A picture or model of its archive: the kind and the bytes or open file."""
-        raise Problem(404, "There is no such file in the archive")
+        raise Problem(404, "Archive entry missing. Nothing opened. Check the archive list.")
 
     def receipts(self, home):
         """Use of paid services by provider, in the form of hub/usage.py save_sample."""

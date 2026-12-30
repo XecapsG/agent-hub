@@ -26,7 +26,7 @@ globalThis.document = {
   body: { querySelectorAll: () => [] },
   createTreeWalker: () => ({ nextNode: () => null }),
   addEventListener() {},
-  createElement: () => ({ className: "", innerHTML: "", addEventListener() {}, querySelector: () => null }),
+  createElement: () => ({ className: "", dataset: {}, innerHTML: "", outerHTML: "", setAttribute(){}, addEventListener() {}, querySelector: () => null }),
 };
 const base = {
   space: "journal", at: NOW - 60, behind: false, running: "Working",
@@ -85,7 +85,7 @@ class BriefSummary(unittest.TestCase):
                     shutil.copy(STATIC/name, root/name)
                 (root/"targets.js").write_text('export const targets=[],providers=[{maker:"claude",name:"Claude"}];')
                 (root/"floating.js").write_text('export const sayThis=()=>"";')
-                (root/"reports.js").write_text('export const reportLinks=()=>"";')
+                (root/"places.js").write_text('export const reportLinks=()=>"";')
                 (root/"package.json").write_text('{"type":"module"}')
                 page_words(root)
                 cfg = json.dumps({"lang": lang, "state": "Not a repository", "dataset": dataset, "goal": GOAL, "title": TITLE})

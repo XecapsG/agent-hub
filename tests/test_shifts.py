@@ -53,9 +53,11 @@ class ShiftTests(unittest.TestCase):
         (self.root/"config").mkdir()
         (self.root/"config/hub.json").write_text('{"owners": ["owner"], "sign_in": "tailscale"}')
         self.lists = self.root/"config/stand-in.json"
-        self.lists.write_text(json.dumps({"host": {"folders": [], "files": []}}))
+        self.lists.write_text(json.dumps({"host": {"full": {}}}))
         self.enterContext(patch.object(closed, "LISTS", self.lists))
         self.enterContext(patch.object(shifts, "KEPT", frozenset()))
+        # A switch needs the program of the other side. The computer of a stranger may have none.
+        self.enterContext(patch.object(accounts, "installed", return_value=Path(__file__)))
         self.cfg = {"owners": ["owner"]}
         self.store = Store(self.root/"data/hub.sqlite3")
         self.store.cache_put(shifts.ABLE+"host", 1000, shifts.PIPES)
@@ -84,7 +86,7 @@ class ShiftTests(unittest.TestCase):
         self.assertEqual(self.post("/controller/shift", dict(body, op="finish"))[1]["holder"], "claude")
 
     def test_returning_to_claude_works_when_stand_in_config_breaks_or_forbids_it(self):
-        good = json.dumps({"host": {"folders": [], "files": []}})
+        good = json.dumps({"host": {"full": {}}})
         cases = (("removed", "{}", frozenset()),
                  ("bad json", "{", frozenset()),
                  ("bad schema", '{"host": {"folders": [], "files": [], "typo": 1}}', frozenset()),
@@ -225,12 +227,22 @@ class ShiftTests(unittest.TestCase):
             self.assertEqual((note["kind"], note["reset"]), ("quota", int(now)+3600))
             self.assertIsNone(shifts.suggestion(self.store, now=now+3600))
 
+    def test_the_owner_can_allow_codex_for_a_project_that_was_for_claude_alone(self):
+        settings = {"claude_only": ["host", "diary"], "codex_too": ["host"]}
+        self.assertEqual(shifts.only_claude(settings), {"diary"})
+        with patch.object(shifts, "KEPT", frozenset({"host"})):
+            self.assertFalse(shifts.offered("host"))
+        with patch.object(shifts, "KEPT", shifts.only_claude(settings)), patch.dict(targets.SETTINGS, settings):
+            self.assertTrue(shifts.offered("host"))
+            # Everybody else stays out: the translation, the files and the public pages still ask `claude_only`.
+            self.assertTrue(targets.private(targets.BUILT_IN["host"].folder.name))
+
     def test_offered_honours_claude_only_by_folder_name_and_aliases(self):
         home = self.root/"home"
         home.mkdir()
         (home/"Secret_Diary").mkdir()
         first = targets.Target("first", "controller", "First Project controller", "First Project", home/"first-project")
-        self.lists.write_text(json.dumps({"first": {"folders": [], "files": []}, "alpha-notes": {"folders": [], "files": []}}))
+        self.lists.write_text(json.dumps({"first": {"full": {}}, "alpha-notes": {"full": {}}}))
         self.store.cache_put(shifts.ABLE+"first", 1000, True)
         with self.store.db(True) as db:
             db.execute("INSERT INTO projects(id,title,folder,fresh,purpose,model,effort,colour,state,at,actor,opened,changed) "

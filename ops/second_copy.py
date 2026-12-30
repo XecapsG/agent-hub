@@ -288,7 +288,33 @@ def manifest(folder, day=None):
     return data
 
 
+# Table, column, and the independent checksum on old originals, when present.
+PICTURE_COLUMNS = (
+    ("report_pictures", "data", "sha256"), ("report_pictures", "preview", None),
+    ("ask_pictures", "data", "sha256"), ("ask_pictures", "preview", None),
+    ("seat_files", "data", None),
+)
+
+
+def picture_keys(db):
+    """Shared by the daily job and this standalone restore. Never treat old BLOBs as names."""
+    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    keys = set()
+    for table, column, checksum in PICTURE_COLUMNS:
+        if table not in tables:
+            continue
+        for key, digest in db.execute(f"SELECT {column},{checksum or column} FROM {table} "
+                                      f"WHERE typeof({column}) NOT IN ('blob','null')"):
+            if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{64}", key) or key != digest:
+                raise sqlite3.DatabaseError("Bad picture reference")
+            keys.add(key)
+    return keys
+
+
 def check_files(db, files):
+    for key in picture_keys(db):
+        record = files.get("data/objects/"+key)
+        require(record and record[1] == key, "Missing or changed picture")
     # Older databases predate these tables. Unsent uploads can expire after the daily snapshot.
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if "uploads" in tables:
@@ -321,7 +347,7 @@ def verify(folder, files, linked=None, *, git=GIT, env=None):
             db.execute("SELECT 1 FROM seat_messages LIMIT 1")
             require(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
                     and not db.execute("PRAGMA foreign_key_check").fetchone()
-                    and not db.execute("SELECT 1 FROM sqlite_master WHERE name IN ('devices','device_code','device_home')").fetchone(),
+                    and not db.execute("SELECT 1 FROM sqlite_master WHERE name IN ('devices','device_code','device_home','project_access')").fetchone(),
                     "Bad daily database")
             check_files(db, files)
     except sqlite3.Error:
@@ -355,17 +381,27 @@ def publish(root, disk, units, day, previous):
         stage = Path(tmp)/final.name
         stage.mkdir(mode=0o700)
         files, linked = {}, {}
-        for name, src in sources(root, units):
+
+        def add(name, src):
             dest = stage/name
-            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             prior = None
-            if name in old and name.startswith(("data/uploads/", "data/client/", "data/films/", "data/wallpapers/")):
+            if name in old and name.startswith(("data/objects/", "data/uploads/", "data/client/", "data/films/", "data/wallpapers/")):
                 path = previous/name
                 if path.resolve() == path and path.is_file():
                     prior = path, old[name]
             files[name] = transfer(src, dest, prior)
             if prior and dest.stat().st_nlink > 1:
                 linked[name] = src
+            return dest
+
+        for name, src in sources(root, units):
+            dest = add(name, src)
+            if name.startswith("data/backups/"):
+                # Only the files named by this finished day. No stray files or later messages.
+                with closing(sqlite3.connect(dest.as_uri()+"?mode=ro&immutable=1", uri=True)) as db:
+                    for key in picture_keys(db):
+                        add("data/objects/"+key, src.parent/"objects"/key)
         files["hub.bundle"] = bundle(root, stage/"hub.bundle")
         data = dict(format="hub-copy-1", day=stage.name, inode=stage.stat().st_ino, files=files)
         save(stage/LIST, data)
@@ -487,7 +523,7 @@ def restore(disk, day, into):
         stage.mkdir(mode=0o700)
         for name, src in actual.items():
             dest = stage/name
-            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             require(transfer(src, dest, reserve=False) == files[name], "Damaged file")
         save(stage/LIST, data)
         verify(stage, files)
@@ -508,7 +544,7 @@ def main():
     if args.restore:
         day, into = args.restore
         restore(disk, day, Path(into).absolute())
-        print("Checked. Follow the recovery guide in the README or docs/recover.md to clone hub.bundle and install the daily database. Keep workers off.")
+        print("Checked. Follow the recovery guide in the README to clone hub.bundle and install the daily database. Keep workers off.")
     else:
         root = Path(__file__).resolve().parents[1]
         with reader(root/"config/hub.json") as f:

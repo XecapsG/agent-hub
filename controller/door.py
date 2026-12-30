@@ -16,7 +16,7 @@ import time
 from urllib.parse import urlsplit
 
 from hub import devices, qr
-from hub.config import either, listen
+from hub.config import either, english, listen
 from hub.names import BRAND, ORIGIN, SLUG, WAY
 from hub.server import ASSETS, MOVED, PUBLIC, STATIC, Handler, entry, named, serve as run, versioned
 from hub.store import Problem, require
@@ -27,8 +27,8 @@ DAYS = 400  # That long a browser keeps the cookie at most. Every visit starts t
 # one, so a crowd of silent ones does not keep the owner out: a browser says who it is within a moment.
 STRANGERS, PATIENCE = 200, 60
 SLOW = 20000  # Bytes a second. A device that sends its request more slowly than this, on the whole, is cut off.
-BUSY = "The database is busy. Try again."
-ASTRAY = "Open the Hub at the address in config/hub.json. A proxy has to pass on Host and X-Forwarded-Proto: https."
+BUSY = "Database busy. Result unconfirmed. Reload the page."
+ASTRAY = "Address or proxy mismatch. Page not opened. Use the address in sign-in settings."
 LOOK = 3  # Seconds until a device that was removed in the terminal is cut off.
 # What a stranger may read: the sign-in page and the icons. A browser asks for the manifest without a cookie.
 OPEN = {**PUBLIC, "/login": ("login.html", "text/html"), "/login.css": ("login.css", "text/css"), "/login.js": ("login.js", "text/javascript"),
@@ -187,7 +187,7 @@ class DeviceHandler(OwnerHandler):
         except Problem as exc:
             self.reply(exc.status, {"error": str(exc), **exc.extra})
         except (ValueError, RecursionError):
-            self.reply(400, {"error": "Invalid input"})
+            self.reply(400, {"error": "Invalid input. Nothing submitted. Check the form entries."})
         except sqlite3.Error:
             extra = {"uncertain": False, "recorded": False} if urlsplit(self.path).path == "/controller/consult" else {}
             self.reply(503, {"error": BUSY, **extra})
@@ -210,7 +210,7 @@ class DeviceHandler(OwnerHandler):
         else:
             right = site == ["same-origin"] and h.get_all("Origin") == [door.origin] and h.get_all("X-Hub") == ["1"]
         if not right:
-            raise Problem(403, "Only requests from the pages of this site are accepted.")
+            raise Problem(403, "Request from another page blocked. Nothing changed. Reopen from this site.")
 
     def parse_request(self):
         # The one of http.server. The one of hub/server.py in between asks for the login of Tailscale.
@@ -225,7 +225,7 @@ class DeviceHandler(OwnerHandler):
                 if self.command != "GET" or path != "/login" and path not in MOVED and not self.page(path):
                     raise
                 # For a person who is still setting it up.
-                self.reply(403, str(exc).encode(), "text/plain")
+                self.reply(403, (str(exc) if self.headers.get("Accept-Language", "zh").lower().startswith("zh") else english(str(exc))).encode(), "text/plain")
                 return False
             if self.command == "GET" and path in OPEN:
                 filename, mime = OPEN[path]
@@ -274,7 +274,7 @@ class DeviceHandler(OwnerHandler):
         require(set(body) == {"code"} and isinstance(body["code"], str))
         key = devices.redeem(self.server.store, body["code"], self.headers.get("User-Agent", ""), self.door.keys(self.headers))
         if not key:
-            raise Problem(403, "This code is wrong, used up or older than ten minutes. Get a new one.")
+            raise Problem(403, "Code invalid, used or expired. Sign-in failed. Get a new code.")
         self.extra = [self.door.baked(key)]
         self.reply(200, {})
 
@@ -340,11 +340,11 @@ def serve(store, cfg, tcp=None):
 
 def command(store, cfg, args, out=sys.stdout):
     """`bin/hub login`: a link for a new device, the list, or the way to throw one out. Works without the server and any device."""
-    require(WAY == "device", "This server does not use bin/hub login: sign_in in config/hub.json is not device.")
+    require(WAY == "device", "Device login is off. No link created. Check sign_in in config/hub.json.")
     listen(ORIGIN, cfg["owners"])
     devices.prepare(store)
     if args.remove is not None:
-        require(args.remove == "all" or re.fullmatch("[1-9][0-9]{0,15}", args.remove), "Give a number from --list, or all.")
+        require(args.remove == "all" or re.fullmatch("[1-9][0-9]{0,15}", args.remove), "Invalid device number. No device removed. Check bin/hub login --list.")
         devices.remove(store, None if args.remove == "all" else int(args.remove))
     if args.remove or args.list:
         rows = [f"{row['id']}  {row['name']}  last used {time.strftime('%Y-%m-%d %H:%M', time.localtime(row['used']))}" for row in devices.listing(store)]

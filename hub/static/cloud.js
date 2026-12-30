@@ -1,30 +1,42 @@
 import {tr} from "./lang.js";
-import {bytes,esc,when} from "./ui.js";
+import {age,bytes,esc,when} from "./ui.js";
 
 const errors={
-  kind:tr`This app has the wrong type. Create it again and choose Web application.`,file:tr`This is not the file of a Google app. Choose the JSON file you just downloaded.`,address:tr`This app does not have the address above. Create it again and put the address into the redirect URIs.`,
-  api:tr`The Google Drive API is not enabled for this app yet. Press Enable, and the cloud copy resumes automatically.`,
-  login:tr`Connect Google again.`,denied:tr`Sign-in was denied.`,expired:tr`The code expired. Connect again.`,
-  google:tr`Google could not complete the request. Check your connection and client details.`,free:tr`Free up space in Google Drive so 20 GB stays free after the copy.`,
-  daily:tr`Upload stopped by the 5 GB daily limit.`,large:tr`The cloud copy is over 25 GB. Check the list.`,
-  large_history:tr`Old and new files exceed 25 GB. Press “Pause copy” and review retained copies with the host controller.`,
-  full:tr`The local disk is full. Free some space. The backup will retry on its next run.`,
-  source:tr`Check that the second copy and other files are complete and readable.`,disk:tr`Check the backup disk and local files.`,
-  restic:tr`Encrypted backup failed locally. Check restic and the recovery key.`,verify:tr`Cloud and local files differ. Check the backup folder.`,
-  delete:tr`Cleanup stopped because it would remove over a third of the files.`,settings:tr`Check cloud copy settings.`,
-  restore_key:tr`Restore the local key file from your saved key. Keep it private.`,
-  key:tr`Save the recovery key and check the last group.`,paused:tr`Cloud copy is paused.`
+  kind:tr`Wrong app type. Not connected. Create a web application.`,file:tr`Wrong app file. Nothing imported. Choose the Google JSON file just downloaded.`,address:tr`App missing the address above. Not connected. Add it to the app’s redirect addresses.`,
+  api:tr`Google Drive API disabled. Backup incomplete. Press Enable.`,
+  login:tr`Cloud connection expired. Backup unconfirmed. Reconnect Google Drive.`,denied:tr`Sign-in denied. No connection made. Check account access.`,expired:tr`Code expired. No connection made. Reconnect Google Drive.`,
+  google:tr`Cloud request failed. Result unknown. Check the network.`,free:tr`Cloud space low. Backup incomplete. Check that 20 GB would remain free after backup.`,
+  daily:tr`Upload stopped at the 5 GB daily limit. Wait for the limit to reset.`,large:tr`Backup exceeds 25 GB. Nothing uploaded. Check the list.`,
+  large_history:tr`Old and new files exceed 25 GB. Backup incomplete. Review retained copies with the host controller.`,
+  full:tr`Local disk full. Backup incomplete. Check free space.`,
+  source:tr`Backup check failed. Completeness unknown. Check that the second copy and other files are readable.`,disk:tr`Local files unreadable. Backup incomplete. Check the backup disk.`,
+  restic:tr`Local encrypted backup failed. Copy unconfirmed. Check restic and the recovery key.`,verify:tr`Cloud and local files differ. Backup unconfirmed. Check the backup folder.`,
+  delete:tr`Over a third of files marked for cleanup. Cleanup stopped. Check the file list.`,settings:tr`Cloud backup failed. Result unconfirmed. Check cloud backup settings.`,
+  restore_key:tr`Local key unavailable. Backup incomplete. Restore the local key file from the original key. Never share it.`,
+  key:tr`Recovery key unconfirmed. Backup not started. Check the last group of the saved key.`,paused:tr`Cloud copy is paused.`
 };
 // Google sends the owner back to the page with an answer in the address. ultra.js takes it out of there at once.
 let answer=null;
 export const cameBack=found=>{answer=found;};
 const button=(action,text)=>`<button type="button" class="soft" data-cloud-action="${action}">${text}</button>`;
 
-export function cloudRow(){
-  if(!document.documentElement.dataset.cloud)return [];
-  const box=document.createElement("details");
+const HERE=document.documentElement.dataset;
+const send=body=>fetch("/api/cloud",{method:"POST",headers:{"X-Hub":"1","Content-Type":"application/json"},body:JSON.stringify(body)});
+// The last good copy, or what is wrong with it, for the first screen of the settings.
+export async function backupLine(){
+  if(!HERE.cloud)return tr`No cloud copy is set up here`;
+  const response=await send({action:"status"});
+  if(!response.ok)throw response;
+  const s=await response.json(),wrong=errors[s.fault||s.error]||s.connected&&s.late&&tr`No new cloud copy for three days`;
+  if(wrong)return {wrong:true,text:wrong};
+  if(!s.connected)return tr`The cloud copy is not connected`;
+  return s.paused?{wrong:true,text:errors.paused}:tr`Cloud copy: ${s.good?age(s.good):tr`none yet`}`;
+}
+export function backupPart(){
+  const box=document.createElement("section");
+  if(!HERE.cloud){box.innerHTML=`<p>${tr`No cloud copy is set up here`}</p>`;return [box];}
   box.id="cloud";
-  box.innerHTML=`<summary>${tr`Cloud copy`}</summary><div></div><small role="status"></small>`;
+  box.innerHTML=`<div></div><small role="status"></small>`;
   const panel=box.querySelector("div"),note=box.querySelector("small");
   let generation=0,timer,busy=false;
   function clear(){
@@ -34,13 +46,6 @@ export function cloudRow(){
     note.textContent="";
     busy=false;
   }
-  box.ontoggle=()=>{
-    clear();
-    const found=answer;
-    if(!box.open)return;
-    answer=null;
-    if(found)run("return",found);else run("status");
-  };
   document.getElementById("sheet").addEventListener("close",clear,{once:true});
 
   async function run(action,extra={},following=false,said=""){
@@ -48,15 +53,14 @@ export function cloudRow(){
     clearTimeout(timer);
     const current=++generation;
     const later=(op,data)=>{timer=setTimeout(()=>{
-      if(current===generation&&box.isConnected&&box.open)run(op,data,true);
+      if(current===generation&&box.isConnected)run(op,data,true);
     },2000);};
     const picker=panel.querySelector('input[name="app"]');
     if(picker)picker.disabled=true;
     busy=true;
     note.textContent=tr`Checking cloud copy…`;
     try{
-      const response=await fetch("/api/cloud",{method:"POST",headers:{"X-Hub":"1","Content-Type":"application/json"},
-        body:JSON.stringify({action,...extra})});
+      const response=await send({action,...extra});
       if(!response.ok)throw response;
       const s=await response.json();
       if(current!==generation||!box.isConnected)return;
@@ -110,14 +114,14 @@ export function cloudRow(){
         <li>${s.confirmed?tr`Recovery key confirmed.`:tr`Save the recovery key.`} ${key}</li>${s.client?s.web?`
         <li>${link("apis/library/drive.googleapis.com?project="+encodeURIComponent(s.project),tr`Enable the Google Drive API`)}${tr`: press Enable. Nothing to do if it is already on.`}</li>
         <li>${button("connect",tr`Connect`)}</li>`:`
-        <li>${tr`Your Google app is saved. If Google says access blocked, press Publish app first.`} ${link("auth/audience",tr`Open the Audience page`)}</li>
+        <li>${tr`Google settings saved. If Google denies access, first check the Publish app option.`} ${link("auth/audience",tr`Open the Audience page`)}</li>
         <li>${button("connect",tr`Connect`)}</li>`:own}</ol>
         <details><summary>${s.client?tr`Use another Google app`:tr`Connect with a client ID and secret`}</summary>${s.client?`<ol>${own}</ol>`:""}${fields}${button("typed",tr`Connect`)}</details>`;
       note.textContent=said;
       panel.dataset.shown=String(s.shown);
     }catch(error){
       if(current!==generation)return;
-      note.textContent=tr`That did not work. Please try again.`;
+      note.textContent=tr`Action incomplete. Result unknown. Check the latest record.`;
       // Read back the outcome after a dropped poll. Never repeat a change.
       if(error?.status>=400&&error.status<500)return;
       if(action==="return"||following)later("status");
@@ -132,7 +136,7 @@ export function cloudRow(){
     const value=name=>panel.querySelector('input[name="'+name+'"]').value.trim();
     if(op==="copy"){
       try{await navigator.clipboard.writeText(panel.querySelector("strong,code").textContent);note.textContent=tr`Copied`;}
-      catch{note.textContent=tr`Select the text to copy it.`;}
+      catch{note.textContent=tr`Copy failed. Original kept. Select the text to copy it.`;}
     }else if(op==="save"){
       const link=document.createElement("a");
       link.href=URL.createObjectURL(new Blob([panel.querySelector("code").textContent],{type:"text/plain"}));
@@ -148,7 +152,7 @@ export function cloudRow(){
     else if(op==="typed"){
       for(const name of ["client_id","client_secret"]){
         if(!value(name)){
-          note.textContent=(name==="client_id"?tr`Client ID`:tr`Client secret`)+" · "+tr`Please fill this in.`;
+          note.textContent=(name==="client_id"?tr`Client ID`:tr`Client secret`)+" · "+tr`Required field empty. Nothing submitted. Fill in this field.`;
           panel.querySelector('input[name="'+name+'"]').focus();
           return;
         }
@@ -167,7 +171,10 @@ export function cloudRow(){
     if(busy)return;
     const current=++generation;
     const content=file.size<20000?await file.text().catch(()=>""):"";
-    if(current===generation&&box.isConnected&&box.open)run("app",{file:content});
+    if(current===generation&&box.isConnected)run("app",{file:content});
   };
+  const found=answer;
+  answer=null;
+  if(found)run("return",found);else run("status");
   return [box];
 }

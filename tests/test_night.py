@@ -53,8 +53,37 @@ class Night(unittest.TestCase):
         # A hook in another process has confirmed the first 300.
         log.held.update(range(1, 302))
         self.assertEqual(log.claim()["id"], 302)
-        self.assertEqual(len(log._waiting()[1]), 3)
+        self.assertEqual(len(log._waiting()[1]), 5)  # The chat twice, the time and the two that still wait.
         self.assertIsNone(log.waiting())
+
+    def test_poll_drops_even_a_short_list_of_confirmed_receipts(self):
+        log = seat.Log(self.store)
+        with self.store.db(True) as db:
+            db.executemany("INSERT INTO seat_messages(role,text,at,final,delivered) VALUES('owner','a',?,1,?)",
+                           [(i, i) for i in range(40)] + [(41, None)])
+        log.held.update(range(1, 42))
+        self.assertIsNone(log.claim())
+        self.assertEqual(log.held, {41})
+
+    def test_hourly_pass_reuses_only_an_unchanged_verified_day(self):
+        sampler = dashboard.Sampler(self.store, {})
+        with patch.object(self.store, "_check_backup", wraps=self.store._check_backup) as check:
+            for _ in range(24):
+                sampler.backup_pass()
+            self.assertLessEqual(check.call_count, 2)
+            checked = check.call_count
+            today = self.store.backup()
+            self.assertEqual(check.call_count, checked+1)
+        sampler.backup_pass()
+        journal = Path(str(today)+"-journal")
+        journal.touch()
+        with self.assertRaises(sqlite3.DatabaseError):
+            sampler.backup_pass()
+        journal.unlink()
+        sampler.backup_pass()
+        today.write_bytes(b"")
+        with self.assertRaises(sqlite3.DatabaseError):
+            sampler.backup_pass()
 
     def test_two_uploads_share_the_limit(self):
         def other(size):

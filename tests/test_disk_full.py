@@ -117,10 +117,11 @@ class Full(unittest.TestCase):
         self.store = Store(self.store.path)
         with self.subTest(reason="repeat"):
             self.assertEqual(publish(8), [])
+            self.assertEqual(storage.warnings(self.store, start+8*day, day="next"), [])
         self.assertTrue(storage.warnings(self.store, start+8*day))
         self.assertFalse(sample(9, 2000)["warning"])
-        sample(10, 400)
-        self.assertTrue(publish(10))
+        self.assertFalse(sample(10, 400)["warning"])  # The sudden swing rules out a date.
+        self.assertEqual(publish(10), [])
 
     def test_picture_waits_without_ending_the_terminal(self):
         from controller import terminal
@@ -129,7 +130,7 @@ class Full(unittest.TestCase):
         term.screen = Mock(return_value="")
         term.until = Mock(return_value=True)
         number = term.log.add("owner", "picture", [b"test"])
-        with (patch.object(terminal.hook, "catch_up"), patch.object(terminal, "field", return_value=""),
+        with (patch.object(terminal.hook, "catch_up"), patch.object(terminal, "field", side_effect=lambda _: term.typed[1] if term.typed else ""),
               patch.object(terminal.contexts, "live", return_value={"busy": True}),
               patch.object(terminal.media, "mime", return_value="image/png"),
               patch.object(seat, "INBOX", self.root/"pictures")):

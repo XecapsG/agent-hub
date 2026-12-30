@@ -7,19 +7,21 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from controller import desk, renewal, seat, terminal
-from hub import health, shifts
+from hub import health, notes, shifts
+from empty_db import fresh_store
 from hub.store import Problem, Store
 
 
 class Handover(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.store = Store(self.root/"test.db")
+        self.store = fresh_store(self.root/"test.db")
         self.pin = self.root/"session"
         self.old = str(uuid.uuid4())
         self.pin.write_text(self.old)
         self.enterContext(patch.object(seat, "pin", return_value=self.pin))
         self.enterContext(patch.object(seat, "root", return_value=self.root))
+        self.enterContext(patch("controller.startup.renew"))
         self.chat = desk.Desk("host", self.store)
         self.chat.sid = self.old
         self.chat.write = Mock()
@@ -160,6 +162,21 @@ class Handover(unittest.TestCase):
             renewal.check(self.chat)
         self.assertEqual(self.pin.read_text(), self.old)
 
+    def test_controller_note_during_shutdown_keeps_the_pinned_session(self):
+        self.ask(self.ready())
+        for _ in range(2):
+            renewal.check(self.chat)
+        with self.assertRaises(renewal.Change):
+            renewal.check(self.chat)
+        with self.store.db(True) as db:
+            number = notes.enqueue(db, "unknown", "host", "One", time.time())["id"]
+        self.assertIsNone(renewal.prepare(self.store, "host", True))
+        self.assertEqual(self.pin.read_text(), self.old)
+        item = self.chat.log.claim()
+        self.assertEqual((item["id"], item["author"]), (number, "hub"))
+        self.chat.log.arrived(number)
+        self.assertIsNone(seat.Log(self.store).claim())
+
     def test_late_turn(self):
         self.ask(self.ready())
         for _ in range(2):
@@ -208,6 +225,20 @@ class Handover(unittest.TestCase):
         self.assertIn("next.md", self.chat.write.call_args.args[0])
         self.assertEqual(self.chat.write.call_args.kwargs["mark"], "[HUB] Shift 0: ")
         self.assertTrue(self.chat.log.more()["newSince"])
+
+    def test_early_offer_waits_for_the_owner_and_requires_a_file(self):
+        with self.assertRaises(Problem):
+            renewal.ready(self.store, "host", "missing.md", early=True)
+        self.assertFalse(self.chat.log.more()["sessionReady"])
+        renewal.ready(self.store, "host", "next.md", early=True)
+        ticket = self.chat.log.more()["sessionReady"]
+        self.assertTrue(ticket)
+        for _ in range(4):
+            renewal.check(self.chat)
+        self.assertEqual(self.chat.log.more()["sessionReady"], ticket)
+        self.assertEqual(self.pin.read_text(), self.old)
+        self.ask(ticket)
+        self.change()
 
     def test_only_the_owner_offer_can_queue_a_change(self):
         with self.assertRaises(Problem):
@@ -263,7 +294,7 @@ class Handover(unittest.TestCase):
 
         store = shifts.Seated(self.store.path, "host")
         with patch.object(seat, "own_store", return_value=store), patch.object(seat, "LOCKS", root), \
-                patch.object(desk, "folder", return_value=root), patch.object(desk.signal, "signal"), \
+                patch.object(desk, "folder", return_value=root), patch.object(desk.signal, "signal"), patch.object(desk, "CLAUDE", Path(__file__)), \
                 patch.object(desk.handover, "brief", return_value="Brief"), patch.object(FakeDesk, "brief", return_value="Start"), \
                 patch.object(time, "sleep"):
             desk.work("host", FakeDesk)

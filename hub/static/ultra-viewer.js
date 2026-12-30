@@ -37,7 +37,7 @@ export function thumbnails(root,post){
       seen.get(key).then(url=>{
         if(live.signal.aborted)return;
         const img=new Image();img.alt=tr`Quick look thumbnail`;img.src=url;node.replaceChildren(img);
-      }).catch(()=>{if(!live.signal.aborted)node.textContent=tr`No thumbnail`;});
+      }).catch(()=>{if(!live.signal.aborted)node.textContent=tr`Thumbnail unavailable. Nothing shown. Reload later.`;});
     }
   });
   live.clean.push(()=>observer.disconnect());
@@ -51,7 +51,7 @@ function modelView(canvas,bytes,scope){
   const doc=JSON.parse(new TextDecoder().decode(new Uint8Array(bytes,20,n)));
   if(doc.buffers.length!==1||doc.buffers[0].uri||raw.getUint32(24+n,true)!==0x004e4942)throw Error();
   const gl=canvas.getContext("webgl2",{antialias:true});
-  if(!gl)throw new Error(tr`WebGL 2 is not turned on in this browser.`);
+  if(!gl)throw new Error(tr`Browser graphics disabled. No preview. Check graphics settings.`);
   scope.clean.push(()=>gl.getExtension("WEBGL_lose_context")?.loseContext());
   const program=gl.createProgram();
   function shader(type,code){
@@ -122,7 +122,7 @@ export function viewer(t,key,post,review){
   dialog.onclick=null;
   dialog.onclose=close;
   if(index<0){
-    dialog.innerHTML=`<div class="row wrap"><span class="fill">${tr`The versions do not match, so there is no preview.`}</span><button id="dismiss">${tr`Close`}</button></div>`;
+    dialog.innerHTML=`<div class="row wrap"><span class="fill">${tr`Versions differ. No preview. Reload the page.`}</span><button id="dismiss">${tr`Close`}</button></div>`;
     dialog.querySelector("#dismiss").onclick=()=>dialog.close();
     dialog.onclick=e=>{if(e.target===dialog)dialog.close();};
     dialog.showModal();return;
@@ -155,8 +155,8 @@ export function viewer(t,key,post,review){
       asset(item,item.models[0],"model").then(bytes=>{
         if(live.signal.aborted)return;
         modelView(stage.querySelector("canvas"),bytes,live);
-        stage.querySelector("p").textContent=tr`Drag to rotate, scroll to zoom. For a first look at the shape only, without materials or scene.`;
-      }).catch(()=>{if(!live.signal.aborted)stage.textContent=tr`This model has no preview here, or WebGL 2 is off in the browser.`;});
+        stage.querySelector("p").textContent=tr`Drag to rotate. Scroll to zoom. Shape preview only, without materials or scene transforms.`;
+      }).catch(()=>{if(!live.signal.aborted)stage.textContent=tr`Browser or model lacks preview support. Nothing shown. Open the original file.`;});
       return;
     }
     // Start the first two comparison rows together. Verify later originals as they come into view.
@@ -174,7 +174,7 @@ export function viewer(t,key,post,review){
     }
     function photo(row,i){
       const box=document.createElement("div");stage.append(box);
-      if(row.images[i]===undefined){box.textContent=tr`No matching view`;return;}
+      if(row.images[i]===undefined){box.textContent=tr`No matching view in this version. Choose another view`;return;}
       box.textContent=tr`Checking the original…`;
       const load=()=>asset(row,row.images[i],"preview").then(blob=>{
         if(live.signal.aborted)return;
@@ -182,7 +182,7 @@ export function viewer(t,key,post,review){
         img.alt=(row.views?.[i]||tr`Picture`)+" · "+row.version;
         img.src=live.url(blob);img.onclick=()=>stage.classList.toggle("full");
         box.replaceChildren(img);
-      }).catch(()=>{if(!live.signal.aborted)box.textContent=tr`The original could not be verified or is too large to preview.`;});
+      }).catch(()=>{if(!live.signal.aborted)box.textContent=tr`Image unverified or too large. Nothing shown. Open the original file.`;});
       if(observer&&i>=2){waiting.set(box,load);observer.observe(box);}
       else load();
     }

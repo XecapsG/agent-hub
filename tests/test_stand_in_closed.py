@@ -1,5 +1,7 @@
-"""Codex stand-in: config gate, copy exclusions, shift fencing, sandbox checks, MCP flags, and streaming deltas."""
+"""Codex stand-in: config gate, sign-ins, shift fencing, sandbox checks, MCP flags, and streaming deltas."""
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
+import errno
 import io
 import json
 import os
@@ -8,6 +10,7 @@ import queue
 import shutil
 import subprocess
 import tempfile
+import threading
 import tomllib
 import unittest
 from unittest import mock
@@ -24,17 +27,12 @@ def git(cwd, *args):
     subprocess.run(["git", "-c", "user.name=A", "-c", "user.email=a@example.invalid", *args], cwd=cwd, check=True, capture_output=True)
 
 
-class Case(unittest.TestCase):
-    def test_git_writer_cannot_start(self):
-        child = mock.Mock()
-        with mock.patch.object(subprocess, "Popen", return_value=child), \
-                mock.patch.object(stand_in.threading.Thread, "start", side_effect=RuntimeError):
-            with self.assertRaises(RuntimeError):
-                stand_in.clean_commit(self.root, [("100644 blob abc", "file")], [])
-        child.stdin.close.assert_called_once()
-        child.stdout.close.assert_called_once()
-        child.wait.assert_called_once()
+def reach(rows, path):
+    """What holds for a path: its own row or that of the nearest folder. Below /tmp, where a test may lie, a write needs no row of its own."""
+    return next(rows[str(p)] for p in (Path(path), *Path(path).parents) if str(p) in rows)
 
+
+class Case(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.home = self.root/"home"
@@ -49,6 +47,7 @@ class Case(unittest.TestCase):
         self.enterContext(targets.TARGETS.attached(self.store, self.home))
         self.enterContext(mock.patch.object(closed, "LISTS", self.lists))
         self.enterContext(mock.patch.object(stand_in, "ACTING", self.acting))
+        self.enterContext(mock.patch.object(shifts, "ACTING", self.acting))
         self.enterContext(mock.patch.object(seat, "ROOT", self.hub_root))
         self.enterContext(mock.patch.object(stand_in, "load_config", lambda: config.load_config(self.hub_root)))
         self.enterContext(mock.patch.object(handover, "load_config", lambda: config.load_config(self.hub_root)))
@@ -57,6 +56,8 @@ class Case(unittest.TestCase):
         self.enterContext(mock.patch.object(stand_in, "SYSTEM_SETTINGS", ()))
         self.enterContext(mock.patch.dict(os.environ, {"CODEX_HOME": str(self.codex_home)}))
         self.write_hub(["owner@example.com"])
+        # A look for sign-in files goes on beside the work, see known_keys(). It would still write while the folder is taken away.
+        self.addCleanup(lambda: [t.join(10) for t in threading.enumerate() if t.name.endswith("(later)")])
 
     def write_hub(self, owners):
         (self.hub_root/"config/hub.json").write_text(json.dumps({"owners": owners, "sign_in": "device"}))
@@ -76,12 +77,46 @@ class Case(unittest.TestCase):
         path.write_bytes(content if isinstance(content, bytes) else content.encode())
         return path
 
-    def copied(self, place):
-        return {p.relative_to(place["files"]).as_posix() for p in place["files"].rglob("*")
-                if (p.is_file() or p.is_symlink()) and ".git" not in p.parts}
+    def legacy(self):
+        """An earlier duty left a bare repo and a linked worktree."""
+        place = stand_in.workplace("alpha", 1)
+        place["tmp"].mkdir(parents=True)
+        seed = self.root/"seed"
+        self.put(seed, "a.txt", "one\n")
+        git(seed, "init", "-q")
+        git(seed, "add", ".")
+        git(seed, "commit", "-qm", "base")
+        git(seed, "clone", "-q", "--bare", str(seed), str(place["repo"]))
+        git(place["repo"], "worktree", "add", "-q", "-b", place["branch"], str(place["files"]), "HEAD")
+        base = stand_in.git("-C", seed, "rev-parse", "HEAD").stdout.strip()
+        self.put(place["home"], "ready", f"{base} - 100 0")
+        return place
 
 
 class GateAndShiftTests(Case):
+    def test_a_copy_policy_cannot_start_or_replace_a_duty(self):
+        self.add_project()
+        self.lists.write_text('{"alpha":{"folders":[],"files":[]}}')
+        self.assertFalse(shifts.offered("alpha"))
+        self.assertFalse(shifts.can_enable("alpha"))
+        with self.assertRaises(stand_in.Refused):
+            stand_in.prepare("alpha", 1)
+        self.assertFalse(self.acting.exists())
+
+    def test_full_policy_needs_no_copy_options_and_keeps_sealed_files_closed(self):
+        folder = self.add_project()
+        self.put(folder, "sealed/token.key")
+        self.put(folder, ".env")
+        self.lists.write_text('{"alpha":{"full":{"list":true,"closed":["sealed"]}}}')
+        self.assertTrue(shifts.offered("alpha"))
+        with mock.patch.object(os, "scandir", wraps=os.scandir) as scan:
+            self.assertEqual(shifts.sign_ins("alpha"), [".env"])
+        self.assertNotIn(folder/"sealed", [Path(call.args[0]) for call in scan.call_args_list])
+        place = stand_in.prepare("alpha", 1, ["sealed/token.key"])
+        self.assertEqual(place["files"], folder)
+        self.assertEqual(place["given"], [])
+        self.assertEqual([p.name for p in place["home"].iterdir()], ["full"])
+
     def test_offered_rejects_unlisted_malformed_private_and_agent(self):
         self.add_project("alpha")
         self.assertFalse(shifts.offered("alpha"))
@@ -90,16 +125,16 @@ class GateAndShiftTests(Case):
             shifts.ask(self.store, "owner@example.com", "alpha", "codex", 0)
         self.assertEqual(caught.exception.status, 400)
 
-        self.lists.write_text('{"other": {"folders": [], "files": []}}')
+        self.lists.write_text('{"other": {"full": {}}}')
         self.assertFalse(shifts.offered("alpha"))
-        for bad in ("{", '{"alpha": {"folders": [], "files": [], "extra": 1}}', '{"alpha": {"folders": ["../out"], "files": []}}',
-                    '{"alpha": {"folders": [], "files": ["a/b"]}}', '{"alpha": {"folders": [], "files": [], "also": {"take": ["*.txt"], "not": []}}}',
-                    '{"alpha": {"folders": [], "files": [], "names": "yes"}}'):
+        for bad in ("{", '{"alpha": {"full": {}, "extra": 1}}', '{"alpha": {"full": {}, "sealed": ["../out"]}}',
+                    '{"alpha": {"full": {}, "hidden": ["a/b"]}}', '{"alpha": {"full": {}, "keys": ["*.txt"]}}',
+                    '{"alpha": {"full": {}, "also": {}}}', '{"alpha": {"full": {}, "names": true}}'):
             self.lists.write_text(bad)
             self.assertIsNone(closed.closed("alpha"), bad)
             self.assertFalse(shifts.offered("alpha"), bad)
 
-        self.lists.write_text('{"alpha": {"folders": [], "files": []}, "worker": {"folders": [], "files": []}}')
+        self.lists.write_text('{"alpha": {"full": {}}, "worker": {"full": {}}}')
         self.assertTrue(shifts.offered("alpha"))
         with mock.patch.object(shifts, "KEPT", frozenset(("alpha",))):
             self.assertFalse(shifts.offered("alpha"))
@@ -149,9 +184,9 @@ class GateAndShiftTests(Case):
         with self.assertRaises(shifts.Relieved):
             codex_seat.note(state="ending")
 
-    def test_handover_redacts_new_project_and_tracks_careful_changes(self):
+    def test_handover_redacts_new_project_and_tracks_changes(self):
         folder = self.add_project("alpha")
-        self.lists.write_text(json.dumps({"alpha": {"folders": [], "files": [], "careful": ["deploy"]}}))
+        self.lists.write_text(json.dumps({"alpha": {"full": {}}}))
         self.put(folder, "AGENTS.md", "rules\n")
         self.put(folder, "deploy/run.sh", "echo ok\n")
         self.put(folder, "src/app.py", "x = 1\n")
@@ -167,7 +202,7 @@ class GateAndShiftTests(Case):
         self.assertIn("SecretApp", text)
         self.assertIn("secret-app", text)
         self.assertNotIn("TOP-SECRET-DESCRIPTION", text)
-        self.assertIn(place["branch"], text)
+        self.assertIn(str(folder), text)
 
         (place["files"]/"deploy/run.sh").write_text("echo changed\n")
         (place["files"]/"src/app.py").write_text("x = 2\n")
@@ -187,54 +222,29 @@ class GateAndShiftTests(Case):
         back = handover.returning(self.store, "alpha", row)
         self.assertIn("Prepared draft fix.", back)
         self.assertIn("draft fix", back)
-        self.assertIn("It changed these of them: deploy/run.sh", back)
+        self.assertIn("deploy/run.sh", back)
 
 
 class PrepareTests(Case):
     def test_link_after_lookup(self):
         folder = self.add_project()
-        self.lists.write_text('{"alpha": {"folders": [], "files": []}}')
+        self.lists.write_text('{"alpha": {"full": {}}}')
         self.assertTrue(shifts.offered("alpha"))
         folder.rename(self.home/"moved")
         folder.symlink_to("moved")
         with self.assertRaises(stand_in.Refused):
             stand_in.prepare("alpha", 1)
 
-    def test_move_during_copy(self):
-        folder = self.add_project()
-        self.put(folder, "note.txt")
-        self.lists.write_text('{"alpha": {"folders": [], "files": []}}')
-        listing = stand_in.lying
-
-        def move(source, repo):
-            result = listing(source, repo)
-            source.rename(self.home/"moved")
-            self.put(source, "note.txt", "another project")
-            return result
-
-        with mock.patch.object(stand_in, "lying", move), self.assertRaises(stand_in.Refused):
-            stand_in.prepare("alpha", 1)
-        self.assertFalse((stand_in.workplace("alpha", 1)["home"]/"ready").exists())
-
-    def test_ready_disk_full(self):
+    def test_duty_record_survives_a_full_disk(self):
         self.add_project()
-        self.lists.write_text(json.dumps({"alpha": {"folders": [], "files": [], "names": True}}))
-        ready = stand_in.workplace("alpha", 1)["home"]/"ready"
-        write = Path.write_text
-
-        def full(path, text, **options):
-            if path == ready:
-                write(path, "")
-                raise OSError(28, "full")
-            return write(path, text, **options)
-
-        with mock.patch.object(Path, "write_text", full), mock.patch("os.replace", side_effect=OSError(28, "full")), self.assertRaises(OSError):
+        self.lists.write_text('{"alpha":{"full":{}}}')
+        with mock.patch("os.replace", side_effect=OSError(28, "full")), self.assertRaises(OSError):
             stand_in.prepare("alpha", 1)
-        self.assertTrue(stand_in.intact(stand_in.prepare("alpha", 1)))
+        self.assertEqual(stand_in.prepare("alpha", 1)["base"], "-")
 
-    def test_restart_rechecks_permission_before_reusing_a_copy(self):
+    def test_restart_rechecks_permission(self):
         self.add_project()
-        self.lists.write_text(json.dumps({"alpha": {"folders": [], "files": []}}))
+        self.lists.write_text(json.dumps({"alpha": {"full": {}}}))
         place = stand_in.prepare("alpha", 1)
         self.lists.write_text("{}")
         with self.assertRaises(stand_in.Refused):
@@ -246,174 +256,6 @@ class PrepareTests(Case):
         with self.assertRaises(stand_in.Refused):
             stand_in.prepare("alpha", 1)
         self.assertFalse(self.acting.exists())
-
-    def test_prepare_excludes_closed_paths_also_not_symlinks_and_git_history(self):
-        folder = self.add_project("alpha")
-        self.put(folder, "old-secret.txt", "OLD-HISTORY-SECRET\n")
-        git(folder, "add", "old-secret.txt")
-        git(folder, "commit", "-q", "-m", "add secret")
-        git(folder, "rm", "-q", "old-secret.txt")
-        git(folder, "commit", "-q", "-m", "remove secret")
-
-        self.lists.write_text(json.dumps({
-            "alpha": {
-                "folders": ["closed_dir", "notes"],
-                "files": ["local.cfg"],
-                "also": {"take": ["notes/*.md", "ignored/*.txt"], "not": ["notes/secret.md", "docs/private/**"]},
-            }
-        }))
-        outside = self.home/"outside.txt"
-        outside.write_text("OUTSIDE-SECRET\n")
-        for name, body in (
-            (".gitignore", "ignored/\n*.tmp\n"), ("keep.txt", "hello\n"), (".env", "API_KEY=secret\n"),
-            ("secrets/key.txt", "secret\n"), ("sub/server.pem", "pem\n"), ("closed_dir/a.txt", "closed\n"),
-            ("sub/local.cfg", "cfg\n"), ("docs/private/x.txt", "not\n"), ("notes/ok.md", "reopened\n"),
-            ("notes/secret.md", "blocked\n"), ("ignored/reopened.txt", "from ignored\n"),
-            ("ignored/skip.tmp", "temp\n"), ("ignored/token.txt", "tok\n"),
-        ):
-            self.put(folder, name, body)
-        (folder/"notes/link.md").symlink_to(outside)
-        (folder/"notes/inner_link.md").symlink_to(folder/"keep.txt")
-        (folder/"ignored/link.txt").symlink_to(outside)
-
-        self.assertEqual(closed.closed("alpha").more(folder), {"notes/ok.md", "ignored/reopened.txt"})
-        place = stand_in.prepare("alpha", 1)
-        self.assertEqual(self.copied(place), {".gitignore", "keep.txt", "notes/ok.md", "ignored/reopened.txt"})
-        self.assertEqual(place["added"], 2)
-
-        count = subprocess.run(["git", "-C", str(place["repo"]), "rev-list", "--count", place["branch"]], capture_output=True, text=True, check=True).stdout.strip()
-        self.assertEqual(count, "1")
-        objects = subprocess.run(["git", "-C", str(place["repo"]), "rev-list", "--all", "--objects"], capture_output=True, text=True, check=True).stdout
-        self.assertNotIn("old-secret.txt", objects)
-
-    def test_prepare_excludes_secret_words_and_catches_race(self):
-        folder = self.add_project("alpha")
-        self.write_hub(["Alice@example.com"])
-        links = self.hub_root/config.PRIVATE_LINKS
-        links.write_text(json.dumps({"alpha": {"doc": "https://docs.example/view#SecretTokenKey123456"}}))
-        self.lists.write_text(json.dumps({"alpha": {"folders": [], "files": [], "names": True}}))
-
-        words = closed.secret_words(config.load_config(self.hub_root), links)
-        self.assertIn(b"alice@example.com", words)
-        self.assertIn(b"https://docs.example/view#secrettokenkey123456", words)
-        self.assertIn(b"secrettokenkey123456", words)
-
-        self.put(folder, "clean.txt", "nothing private here\n")
-        self.put(folder, "has_owner.txt", "Contact alice@example.com\n")
-        self.put(folder, "has_key.txt", "key=SecretTokenKey123456\n")
-        (folder/"link_owner").symlink_to("../alice@example.com/x")
-
-        place = stand_in.prepare("alpha", 1)
-        self.assertEqual(self.copied(place), {"clean.txt"})
-
-        links.write_text("{broken")
-        with self.assertRaises(stand_in.Refused):
-            stand_in.prepare("alpha", 2)
-
-        links.unlink()
-        with mock.patch.object(stand_in, "holds", return_value=False), self.assertRaises(stand_in.Refused):
-            stand_in.prepare("alpha", 3)
-
-    def test_short_and_non_ascii_owner_names_work_and_filter(self):
-        links = self.hub_root/config.PRIVATE_LINKS
-
-        # Two-character non-ASCII owner name (6 UTF-8 bytes), without and with private-links.json.
-        self.write_hub(["\u5f20\u4e09"])
-        self.assertEqual(closed.secret_words(config.load_config(self.hub_root), links), ["\u5f20\u4e09".encode()])
-        folder = self.add_project("alpha")
-        self.lists.write_text(json.dumps({"alpha": {"folders": [], "files": [], "names": True}}))
-        self.put(folder, "clean.txt", "plain text\n")
-        self.put(folder, "named.txt", "contact:\u5f20\u4e09!\n")
-        self.assertEqual(self.copied(stand_in.prepare("alpha", 1)), {"clean.txt"})
-
-        links.write_text(json.dumps({"alpha": {"doc": "https://docs.example/a#LongPrivateKey9999"}}))
-        self.assertEqual(self.copied(stand_in.prepare("alpha", 2)), {"clean.txt"})
-        links.unlink()
-
-        # Short ASCII owner name without private-links.json matches whole words only.
-        self.write_hub(["bob"])
-        self.assertEqual(closed.secret_words(config.load_config(self.hub_root), links), [b"bob"])
-        folder2 = self.add_project("beta", "Beta")
-        self.lists.write_text(json.dumps({"beta": {"folders": [], "files": [], "names": True}}))
-        self.put(folder2, "prose.txt", "bobby and kabob stay\n")
-        self.put(folder2, "author.txt", "Owner: Bob\n")
-        self.put(folder2, "path.txt", "/srv/bob/notes\n")
-        self.assertEqual(self.copied(stand_in.prepare("beta", 1)), {"prose.txt"})
-
-        # Two-character ASCII owner name with private-links.json plus git-grep whole-word check.
-        self.write_hub(["me"])
-        links.write_text(json.dumps({"beta": {"doc": "https://docs.example/a#LongPrivateKey9999"}}))
-        self.put(folder2, "readme.txt", "name and time and README\n")
-        self.put(folder2, "personal.txt", "ask me later\n")
-        copied = self.copied(stand_in.prepare("beta", 2))
-        self.assertIn("readme.txt", copied)
-        self.assertNotIn("personal.txt", copied)
-
-        with mock.patch.object(stand_in, "holds", return_value=False), self.assertRaises(stand_in.Refused):
-            stand_in.prepare("beta", 3)
-        (folder2/"personal.txt").unlink()
-        self.assertIn("readme.txt", self.copied(stand_in.prepare("beta", 4)))
-
-    def test_non_ascii_and_punctuated_short_owner_names_match_substrings(self):
-        folder = self.add_project("alpha")
-        self.lists.write_text(json.dumps({"alpha": {"folders": [], "files": [], "names": True}}))
-
-        # One-character CJK owner name (3 UTF-8 bytes) must match inside identifier-like text too.
-        self.write_hub(["\u738b"])
-        self.put(folder, "clean.txt", "plain text\n")
-        self.put(folder, "prefixed.txt", "user_\u738b\n")
-        self.put(folder, "suffixed.txt", "\u738b123\n")
-        self.put(folder, "mid.txt", "id=1\u738b\n")
-        self.assertEqual(self.copied(stand_in.prepare("alpha", 1)), {"clean.txt"})
-        with mock.patch.object(stand_in, "holds", return_value=False), self.assertRaises(stand_in.Refused):
-            stand_in.prepare("alpha", 2)
-
-        # Short punctuated ASCII handle must match as a substring, not require word boundaries.
-        folder2 = self.add_project("beta", "Beta")
-        self.lists.write_text(json.dumps({"beta": {"folders": [], "files": [], "names": True}}))
-        self.write_hub(["@me"])
-        self.put(folder2, "prose.txt", "name and time and ask me\n")
-        self.put(folder2, "handle.txt", "alice@me\n")
-        self.put(folder2, "caps.txt", "Contact @ME here\n")
-        self.assertEqual(self.copied(stand_in.prepare("beta", 1)), {"prose.txt"})
-        with mock.patch.object(stand_in, "holds", return_value=False), self.assertRaises(stand_in.Refused):
-            stand_in.prepare("beta", 2)
-
-    def test_cased_non_ascii_owner_names_fold_in_any_locale(self):
-        folder = self.add_project("alpha")
-        self.lists.write_text(json.dumps({"alpha": {"folders": [], "files": [], "names": True}}))
-        self.write_hub(["\u00c5sa", "\u00d6l", "\u042f\u043d"])
-        self.put(folder, "clean.txt", "ordinary words\n")
-        self.put(folder, "asa.txt", "Owner: \u00c5sa\n")
-        self.put(folder, "ol.txt", "user_\u00d6l\n")
-        self.put(folder, "yan.txt", "by \u042f\u043d\n")
-        self.put(folder, "bin.dat", b"\xff\xfeOwner: "+"\u00c5sa\n".encode())
-
-        for n, locale in enumerate(("C", "C.UTF-8"), 1):
-            with mock.patch.dict(os.environ, {"LC_ALL": locale}):
-                self.assertEqual(self.copied(stand_in.prepare("alpha", n)), {"clean.txt"}, locale)
-        with mock.patch.dict(os.environ, {"LC_ALL": "C"}), mock.patch.object(stand_in, "holds", return_value=False), self.assertRaises(stand_in.Refused):
-            stand_in.prepare("alpha", 3)
-
-    def test_prepare_allows_empty_or_fully_excluded_project(self):
-        self.add_project("alpha")
-        self.lists.write_text(json.dumps({"alpha": {"folders": [], "files": [], "names": True}}))
-        place = stand_in.prepare("alpha", 1)
-        self.assertEqual(self.copied(place), set())
-        self.assertEqual(place["source"], "")
-        self.assertTrue((place["home"]/"ready").is_file())
-        self.assertFalse((place["home"]/"index").exists())
-        self.assertTrue(stand_in.intact(place))
-        with mock.patch.object(shifts, "KEPT", {"alpha"}), self.assertRaises(stand_in.Refused):
-            stand_in.prepare("alpha", 1)
-
-        folder2 = self.add_project("beta", "Beta")
-        self.lists.write_text(json.dumps({"beta": {"folders": ["secret"], "files": [], "names": True}}))
-        self.put(folder2, ".env", "API_KEY=1\n")
-        self.put(folder2, "secret/a.txt", "private\n")
-        place2 = stand_in.prepare("beta", 1)
-        self.assertEqual(self.copied(place2), set())
-        self.assertTrue(stand_in.intact(place2))
 
 
 class ConfigAndFlagsTests(Case):
@@ -447,13 +289,12 @@ class ConfigAndFlagsTests(Case):
             stand_in.connectors()
 
     def test_flags_quotes_mcp_server_names_and_proof_checks_codex_home(self):
-        self.add_project("alpha")
-        self.codex_home.mkdir(parents=True)
+        self.whole_role({})
         cfg = self.codex_home/"config.toml"
         cfg.write_text('[mcp_servers.plain]\ncommand="x"\n[mcp_servers."docs.example"]\ncommand="x"\n'
                        '[mcp_servers."my server"]\ncommand="x"\n[mcp_servers."a=b"]\ncommand="x"\n')
         desk = stand_in.StandIn("alpha", shifts.Seated(self.db_path, "alpha"))
-        place = stand_in.workplace("alpha", 1)
+        place = stand_in.prepare("alpha", 1)
 
         args = desk.flags(place)
         self.assertEqual(args[::2], ["-c"]*(len(args)//2))
@@ -467,7 +308,7 @@ class ConfigAndFlagsTests(Case):
         args2 = desk.flags(place)
         self.assertFalse(any(row.startswith("mcp_servers") for row in args2[1::2]))
 
-        ok = subprocess.CompletedProcess([], 0, stdout=f"{place['files']}\ntried\n")
+        ok = subprocess.CompletedProcess([], 0, stdout=f"{place['files']}\n{place['files']}/.git/HEAD\ntried\n")
         with mock.patch.object(stand_in.subprocess, "run", return_value=ok) as run:
             desk.proof(place, args2)
         self.assertIn(str(cfg), run.call_args.args[0])
@@ -477,9 +318,590 @@ class ConfigAndFlagsTests(Case):
             with mock.patch.object(stand_in.subprocess, "run", return_value=bad), self.assertRaises(stand_in.Refused):
                 desk.proof(place, args2)
 
-    def test_relative_codex_home_resolves_for_connectors_proof_and_spawn(self):
+    def whole_role(self, full):
+        folder = self.add_project("alpha")
+        self.put(folder, "art/plan.txt")
+        self.put(folder, "sealed/test-1.txt")
+        self.lists.write_text(json.dumps({"alpha": {"sealed": ["art"], "full": full}}))
+        self.codex_home.mkdir(parents=True, exist_ok=True)
+        (self.codex_home/"auth.json").write_text("{}")
+        with self.store.db(True) as db:
+            shifts.begin(db, "alpha", "codex", "owner", "owner@example.com", now=100.0)
+        return folder, stand_in.StandIn("alpha", shifts.Seated(self.db_path, "alpha"))
+
+    def test_a_failed_trial_names_its_reason_and_only_a_change_gets_a_second_one(self):
+        folder, desk = self.whole_role({"list": True})
+        good = [folder, f"{folder}/.git/HEAD", "tried"]
+        self.put(self.home, ".ssh/id")
+
+        def start(*answers, code=0, change=lambda: None):
+            key, other = self.put(folder, "a/.env"), self.put(folder, "b/.env")
+            place, trials = stand_in.prepare("alpha", 1), []
+
+            def run(*args, **more):
+                said = answers[min(len(trials), len(answers)-1)]
+                trials.append(1)
+                if len(trials) == 1:
+                    change()
+                rows = [str(row).replace("KEY", str(key)).replace("OTHER", str(other)) for row in said or ()]
+                return subprocess.CompletedProcess([], 0 if said else code, stdout="".join(f"{row}\n" for row in rows))
+            with mock.patch.object(desk, "command", side_effect=lambda place: [*desk_mod.TIED, "codex", "app-server", *flags(place)]), \
+                    mock.patch.object(stand_in.subprocess, "run", side_effect=run), mock.patch("sys.stderr", io.StringIO()):
+                try:
+                    desk.limited(place)
+                except stand_in.Refused as exc:
+                    return len(trials), str(exc)
+            return len(trials), "good"
+
+        def flags(place):
+            stand_in.wide("alpha", place)
+            return []
+
+        def away():
+            (folder/"a/.env").unlink()
+        limits, unknown, moving = "Read limits not active", "Trial run unfinished. Read limits unconfirmed", "Restricted files keep changing. Try again later"
+        # The keys come from a list here: a look at the project would use the replaced program.
+        with mock.patch.object(windows, "keys", side_effect=lambda root, *more: [path for path in sorted(root.rglob(".env"))]), \
+                mock.patch.object(Path, "home", return_value=self.home):
+            self.assertEqual(start(good), (1, "good"))
+            self.assertEqual(start([*good, "KEY"]), (1, limits))
+            self.assertEqual(start([*good, "empty KEY"]), (1, limits))  # It is there and opens, so the limit does not work.
+            self.assertEqual(start([*good[:1], "empty KEY", *good[1:]], change=away), (1, "good"))
+            self.assertEqual(start([*good[:1], "KEY", *good[1:]], good, change=away), (2, "good"))  # Read before it went: a new list decides.
+            self.assertEqual(start([*good[:1], "KEY", "OTHER", *good[1:]], good, change=away), (1, limits))
+            self.assertEqual(start([*good[:1], f"{self.home}/.ssh", *good[1:]], good, change=away), (1, limits))
+            self.assertEqual(start(None, code=1), (1, unknown))
+            self.assertEqual(start(good[:1], code=1), (1, unknown))
+            self.assertEqual(start(None, good, code=1, change=away), (2, "good"))
+            self.assertEqual(start(None, None, code=1, change=away), (2, unknown))
+            self.assertEqual(start(None, [*good, "OTHER"], code=1, change=away), (2, limits))
+            with mock.patch.object(stand_in, "mark", side_effect=lambda path: object()):
+                self.assertEqual(start(None, None, code=1), (2, moving))
+
+    def test_whole_role_flags_keep_a_unicode_project_name(self):
+        folder, desk = self.whole_role({"list": True})
+        renamed = self.home/"Board 🚀"
+        folder.rename(renamed)
+        with self.store.db(True) as db:
+            db.execute("UPDATE projects SET folder=? WHERE id='alpha'", (renamed.name,))
+        with mock.patch.object(Path, "home", return_value=self.home):
+            place = stand_in.prepare("alpha", 1)
+            flags = tomllib.loads("\n".join(desk.flags(place)[1::2]))
+        self.assertEqual(flags["projects"], {str(renamed): {"trust_level": "untrusted"}})
+        self.assertEqual(flags["permissions"][stand_in.FULL]["filesystem"][str(renamed)], "write")
+
+    def test_full_role_picker_leaves_room_for_choices_after_editable_templates(self):
+        folder, _ = self.whole_role({"list": True})
+        for i in range(40):
+            sample = (".env.example", ".ENV.SAMPLE", ".env.template")[i % 3]
+            self.put(folder, f"apps/{i}/{sample}", "")
+        self.put(folder, "site/.env", "")
+        self.assertEqual(shifts.sign_ins("alpha"), ["site/.env"])
+        # Do not reinterpret a choice already made for a running duty.
+        self.assertTrue(closed.closed("alpha").key("apps/0/.env.example"))
+        # The default picker follows the same rule without a project list.
+        self.assertEqual(closed.Closed().sign_ins(folder), ["site/.env"])
+
+    def test_the_whole_role_shuts_keys_and_the_projects_own_list(self):
+        disk = self.root/"disk"
+        (disk/"old").mkdir(parents=True)
+        folder, desk = self.whole_role({"list": True, "write": [str(disk)], "names": ["serial-code.txt"], "closed": [str(disk/"users*")]})
+        for name in (".env", ".env.example", "app/login.txt", "app/serial-code.txt", "app/plain.txt", "exams/one.txt", "work/exams.txt"):
+            (folder/name).parent.mkdir(exist_ok=True)
+            (folder/name).write_text("x")
+        for name in ("users.json", "server.key", "old/part.txt"):
+            (disk/name).write_text("x")
+        (folder/"moved").symlink_to(disk/"old")
+        (folder/"away").symlink_to(self.home)
+        (folder/"ops").mkdir()
+        (folder/"ops/closed-paths.txt").write_text("# Exams\n/exams\nmoved/part.txt\n/away\n/.git\n")
+        with mock.patch.object(Path, "home", return_value=self.home):
+            # Nobody has looked through the other disk yet. The start does not wait for that, and the disk stays closed.
+            with mock.patch.object(stand_in.threading, "Thread") as beside:
+                rows = stand_in.wide("alpha", stand_in.prepare("alpha", 1))
+            self.assertNotIn(str(disk), rows)
+            beside.call_args.kwargs["target"]()
+            place = stand_in.prepare("alpha", 1, [".env", "app/plain.txt"])
+            rows = stand_in.wide("alpha", place)
+            shut = {str(path.relative_to(self.root)) for path in place["shut"]}
+            own = folder.relative_to(self.root)
+            self.assertEqual(shut, {f"{own}/.env", f"{own}/app/login.txt", f"{own}/app/serial-code.txt", f"{own}/exams", "disk/users.json", "disk/server.key", "disk/old/part.txt"})
+            self.assertEqual(place["given"], [".env"])  # Ticked for this duty. A plain file is no key.
+            self.assertEqual([rows[str(p)] for p in (folder/".env", folder/".git", folder/"exams", str(disk/"server.key"))], ["read", "write", "deny", "deny"])
+            tried = stand_in.apart("alpha", place)
+            self.assertNotIn(folder/".env", tried)
+            self.assertIn(folder/"exams", tried)
+            # The other disk is not searched again at each start, the project itself is.
+            (folder/"app/new.key").write_text("x")
+            with mock.patch.object(windows, "keys", wraps=windows.keys) as search:
+                again = stand_in.shut_in("alpha", stand_in.prepare("alpha", 1))
+            self.assertEqual([call.args[0] for call in search.call_args_list], [folder.resolve()])
+            self.assertLessEqual({folder/"app/new.key", disk/"server.key"}, set(again))
+            (folder/"ops/closed-paths.txt").write_text("/exams/gone\n")
+            place = stand_in.prepare("alpha", 1)
+            with self.assertRaises(stand_in.Refused):
+                stand_in.wide("alpha", place)
+
+    def test_the_whole_role_closes_every_file_that_the_window_lists(self):
+        folder, _ = self.whole_role({"list": True})
+        for name in ("api_token", "deploy/kubeconfig", "site.env", "example.env", "x/credentials.yaml", "token", "vault.kdbx", "secrets/a", "plain.txt",
+                     "shop-service-account.json", "rclone.conf", "office.ovpn", "app/release.keystore"):
+            self.put(folder, name)
+        with mock.patch.object(Path, "home", return_value=self.home):
+            rows = stand_in.wide("alpha", stand_in.prepare("alpha", 1))
+        listed = {name for name in shifts.sign_ins("alpha") if name != "example.env"}
+        self.assertEqual(len(listed), 11)
+        self.assertEqual({name for name in listed if "deny" not in (rows.get(str(folder/name)), rows.get(str((folder/name).parent)))}, set())
+        self.assertNotIn(str(folder/"example.env"), rows)
+
+    def test_a_ticked_file_in_a_closed_folder_opens_alone(self):
+        folder, _ = self.whole_role({"list": True})
+        for name in ("secrets/one", "secrets/two", "secrets/in/three", "secrets/in/four", "secrets/in/deep/five"):
+            self.put(folder, name)
+        (folder/"secrets/link").symlink_to(folder)
+        with mock.patch.object(Path, "home", return_value=self.home):
+            place = stand_in.prepare("alpha", 1, ["secrets/in/three"])
+            rows = stand_in.wide("alpha", place)
+            tried = stand_in.apart("alpha", place)
+        shut = [folder/"secrets"/name for name in ("in/deep", "in/four", "one", "two")]
+        self.assertEqual(place["shut"], shut)
+        self.assertLessEqual(set(shut), set(tried))
+        self.assertEqual(rows[str(folder/"secrets/in/three")], "read")
+        self.assertNotIn(str(folder/"secrets"), rows)
+
+    def test_only_paths_are_closed_because_one_pattern_makes_every_command_slow(self):
+        folder, _ = self.whole_role({"list": True})
+        for name in ("app/.env", "app/site.key", ".env"):
+            self.put(folder, name)
+        place = stand_in.prepare("alpha", 1)
+        rows = stand_in.wide("alpha", place)
+        self.assertEqual({rows[str(folder/name)] for name in ("app/.env", "app/site.key", ".env")}, {"deny"})
+        self.assertFalse([name for name in rows if set("*?[") & set(name)])
+
+    def test_a_closed_folder_that_vanished_starts_the_program_again(self):
+        me = object.__new__(stand_in.StandIn)
+        gone = self.root/"tmp-build"
+        gone.mkdir()
+        me.shut, me.full, me.begun = [gone/"a/one.key", self.root/"never.key"], True, True
+        me.store = mock.Mock(**{"duty.return_value": {"state": "on"}})
+        self.assertFalse(me.astray())
+        gone.rmdir()
+        self.assertFalse(me.astray())  # Codex bears one of them.
+        me.shut.append(gone/"b/two.key")
+        self.assertTrue(me.astray())
+        with self.assertRaises(ConnectionError):
+            me.step()
+
+    def test_the_projects_own_list_cannot_shrink_during_a_duty(self):
+        folder, _ = self.whole_role({"list": True})
+        for name in ("exams/one.txt", "later/two.txt", "deep/held-1/x.txt"):
+            self.put(folder, name)
+        self.put(folder, "ops/closed-paths.txt", "/exams\nheld*\n")
+
+        def shut(number):
+            with mock.patch.object(Path, "home", return_value=self.home):
+                return {str(path.relative_to(folder)) for path in stand_in.shut_in("alpha", stand_in.prepare("alpha", number))}
+        self.assertEqual(shut(1), {"exams", "deep/held-1"})
+        (folder/"ops/closed-paths.txt").write_text("/later\n")
+        self.assertEqual(shut(1), {"exams", "deep/held-1", "later"})
+        (folder/"ops/closed-paths.txt").unlink()  # An older branch has no list yet.
+        self.assertEqual(shut(1), {"exams", "deep/held-1"})
+        self.assertEqual(shut(2), set())
+
+    def test_the_open_folders_of_the_account_keep_their_sign_ins_and_the_windows_of_others(self):
+        folder, _ = self.whole_role({})
+        for name in stand_in.HARMFUL:
+            self.put(self.home, name)
+        window = self.root/"seat-window"
+        window.touch()
+        with mock.patch.object(Path, "home", return_value=self.home), mock.patch.object(stand_in.glob, "glob", return_value=[str(window)]) as search:
+            place = stand_in.prepare("alpha", 1)
+            rows, tried = stand_in.wide("alpha", place), stand_in.apart("alpha", place)
+        self.assertEqual({rows[str(path)] for path in (window, *(self.home/name for name in stand_in.HARMFUL))}, {"deny"})
+        self.assertEqual((rows[str(self.home/".cargo")], rows[str(self.home/".cache")]) if (self.home/".cargo").exists() else None, ("read", "write"))
+        self.assertLessEqual({self.home/name for name in stand_in.HARMFUL}, set(tried))
+        self.assertIn(mock.call(f"/tmp/tmux-{os.getuid()}/{stand_in.SEAT}-*"), search.call_args_list)
+
+    def test_wide_project_batches_small_task_folders(self):
+        folder, _ = self.whole_role({"list": True})
+        self.put(folder, windows.LIST, "result.txt\n")
+        expected = {self.put(folder, f"out/build/tasks/{i}/result.txt") for i in range(768)}
+        place = stand_in.prepare("alpha", 1)
+        with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            self.assertEqual(set(stand_in.shut_in("alpha", place)), expected)
+        searches = [call for call in run.call_args_list if call.args[0][0] == "find"]
+        self.assertLessEqual(len(searches), 4*windows.SEARCHES)
+
+    def test_failed_scan_stops_queued_searches(self):
+        folder, _ = self.whole_role({"list": True})
+        for i in range(24):
+            self.put(folder, f"out/build/tasks/{i}/plan.txt")
+        first = subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"")
+        error = subprocess.CompletedProcess([], 2, stdout=b"", stderr=b"read failed")
+        for failure in (error, subprocess.TimeoutExpired("find", 300)):
+            place = stand_in.prepare("alpha", 1)
+            with self.subTest(failure=failure), mock.patch.object(windows, "SEARCHES", 1), \
+                    mock.patch.object(subprocess, "run", side_effect=[first, failure, first, first]) as run:
+                with self.assertRaises(stand_in.Refused):
+                    stand_in.shut_in("alpha", place)
+                self.assertNotIn("shut", place)
+                self.assertEqual(run.call_count, 2)
+
+    def test_archive_paths_are_resolved_once_per_start(self):
+        disk = self.root/"disk"
+        report = self.put(disk, "reports/last.txt")
+        self.whole_role({"write": [str(disk)], "closed": [str(report), str(disk/"reports/*.txt")]})
+        place = stand_in.prepare("alpha", 1)
+        resolve, seen = Path.resolve, []
+
+        def count(path):
+            if path == report:
+                seen.append(path)
+            return resolve(path)
+
+        with mock.patch.object(Path, "resolve", count):
+            self.assertEqual(stand_in.shut_in("alpha", place), [report])
+        self.assertEqual(len(seen), 1)
+
+    def test_whole_role_keeps_git_and_exceptions_under_shared_roots(self):
+        disk = self.root/"disk"
+        (disk/"cache").mkdir(parents=True)
+        (disk/"view").mkdir()
+        folder, desk = self.whole_role({"write": [str(disk), str(disk/"cache")],
+                                       "read": [str(disk/"view")], "closed": ["sealed", "sealed/*"]})
+        with mock.patch.object(Path, "home", return_value=self.home):
+            place = stand_in.prepare("alpha", 1)
+            rows = stand_in.wide("alpha", place)
+            self.assertEqual([reach(rows, p) for p in (disk, disk/"view", folder/".git", folder/"sealed")],
+                             ["write", "read", "write", "deny"])
+            self.assertNotIn(str(disk/"cache"), rows)
+            self.assertNotIn(str(folder/"sealed/test-1.txt"), rows)
+            self.assertIn(folder/"sealed", stand_in.apart("alpha", place))
+
+    def test_a_controller_with_the_whole_role_works_in_the_project_itself(self):
+        disk = self.root/"disk"
+        disk.mkdir()
+        guide = self.root/"guide"
+        guide.mkdir()
+        other = self.add_project("beta", "Beta")
+        folder, desk = self.whole_role({"read": [str(guide), str(self.root/"absent")], "write": [str(self.root/"dis*")], "closed": ["sealed/test-*"], "note": "Keep it green."})
+        with mock.patch.object(Path, "home", return_value=self.home):
+            place = stand_in.prepare("alpha", 1)
+            self.assertEqual(place["files"], folder.resolve())
+            self.assertFalse((place["home"]/"files").exists())
+            opened = stand_in.wide("alpha", place)
+            self.assertEqual(opened[str(guide)], "read")
+            self.assertNotIn(str(self.root/"absent"), opened)
+            self.assertIn(other, stand_in.apart("alpha", place))
+            self.assertEqual([reach(opened, p) for p in (folder, folder/".git", disk, str(folder/"sealed/test-1.txt"))], ["write", "write", "write", "deny"])
+            self.assertFalse({"/", ":root", str(self.home), str(self.hub_root/"data"), str(self.codex_home)} & set(opened))
+            rows = desk.flags(place)[1::2]
+            self.assertIn('web_search="live"', rows)
+            self.assertIn(f"permissions.{stand_in.FULL}.network={{enabled=true}}", rows)
+            self.assertIn('approval_policy="never"', rows)
+            closed_ = [str(p) for p in stand_in.apart("alpha", place)]
+            self.assertIn(str(self.codex_home/"auth.json"), closed_)
+            self.assertIn(str(folder/"sealed/test-1.txt"), closed_)
+            self.assertNotIn(str(folder), closed_)
+            git(folder, "add", "art")
+            git(folder, "commit", "-qm", "first")
+            # Both have to hold: the project opens for writing, and nothing closed can be read.
+            for out, good in (([folder, folder/".git/HEAD", "tried"], True), ([folder, "tried"], False),
+                              ([folder, self.codex_home/"auth.json", folder/".git/HEAD", "tried"], False)):
+                done = subprocess.CompletedProcess([], 0, stdout="".join(f"{line}\n" for line in out))
+                with mock.patch.object(stand_in.subprocess, "run", return_value=done), \
+                        contextlib.nullcontext() if good else self.assertRaises(stand_in.Refused):
+                    desk.proof(place, [])
+            done = subprocess.CompletedProcess([], 1, stdout=f"{folder}\n{folder}/.git/HEAD\ntried\n")
+            with mock.patch.object(stand_in.subprocess, "run", return_value=done), self.assertRaises(stand_in.Refused):
+                desk.proof(place, [])
+
+    def test_refused_controller_archives_only_a_fresh_empty_chat(self):
+        folder, desk = self.whole_role({})
+        place = stand_in.prepare("alpha", 1)
+        bad = {"thread": {"id": "one", "cwd": str(folder), "status": {"type": "idle"}, "turns": []}}
+        for prior, turns, archive in ((None, [], True), (None, [{"id": "other"}], False), ("one", [], False)):
+            desk.row = {**desk.store.duty(), "thread": prior}
+            with self.subTest(prior=prior, turns=turns), mock.patch.object(desk, "call", side_effect=[
+                    bad, {"data": turns}, stand_in.Refused("archive failed")]) as call:
+                with self.assertRaises(stand_in.Refused) as caught:
+                    desk.open(place)
+                self.assertNotIn("archive failed", str(caught.exception))
+                self.assertEqual([c.args[0] for c in call.call_args_list], ["thread/resume"] if prior else
+                                 ["thread/start", "thread/turns/list"] + ["thread/archive"]*archive)
+                if archive:
+                    self.assertEqual(call.call_args.kwargs, {"threadId": "one"})
+                self.assertIsNone(desk.thread)
+
+    def test_the_whole_role_has_to_be_confirmed_and_says_so(self):
+        folder, desk = self.whole_role({"note": "Keep it green."})
+        desk.row = desk.store.duty()
+        place = stand_in.prepare("alpha", 1)
+        good = {"thread": {"id": "one"}, "activePermissionProfile": {"id": stand_in.FULL}, "approvalPolicy": "never", "sandbox": {"networkAccess": True}}
+        for change in ({"activePermissionProfile": {"id": "standin"}}, {"approvalPolicy": "on-request"}, {"sandbox": {"networkAccess": False}}):
+            with mock.patch.object(desk, "call", return_value={**good, **change}), self.assertRaises(stand_in.Refused):
+                desk.open(place)
+        with mock.patch.object(desk, "call", return_value=good) as call:
+            desk.open(place)
+        self.assertEqual(call.call_args.kwargs["permissions"], stand_in.FULL)
+        role = call.call_args.kwargs["developerInstructions"]
+        self.assertIn(str(folder), role)
+        self.assertIn(desk_mod.AI_LANGUAGE, role)
+        self.assertTrue(role.endswith("Keep it green."))
+        self.assertNotIn("do not take over the project", role)
+        self.assertTrue(shifts.view(self.store, "alpha")["full"])
+
+    def test_return_keeps_copy_after_widening(self):
         self.add_project("alpha")
-        self.codex_home.mkdir(parents=True)
+        copy = self.legacy()["files"]
+        self.put(copy, "draft.txt")
+        git(copy, "add", "draft.txt")
+        git(copy, "commit", "-qm", "copy-draft")
+        self.lists.write_text('{"alpha":{"full":{}}}')
+        place = stand_in.prepare("alpha", 1)
+        self.assertTrue(place["widened"])
+        self.assertEqual(stand_in.wide("alpha", place)[str(copy.parent)], "read")
+        self.assertIn(str(copy), handover.before(place))
+        brief = handover.changes("alpha", {"id": 1})
+        self.assertIn("copy-draft", brief)
+        self.assertIn(str(copy), brief)
+        check = next(line for line in brief.splitlines() if line.endswith("--check"))
+        subprocess.run(["bash", "-c", check], cwd=place["files"], capture_output=True, check=True)
+        self.assertFalse((place["files"]/"draft.txt").exists())
+
+    def test_the_whole_role_begins_a_conversation_of_its_own(self):
+        self.whole_role({})
+        desk = stand_in.StandIn("alpha", shifts.Seated(self.db_path, "alpha"))
+        desk.store.note(state="on", began=101.0, told=101.0, thread="limited")
+        (self.acting/"alpha-1").mkdir(parents=True, exist_ok=True)
+        (self.acting/"alpha-1/ready").write_text("abc - 100 0")
+        asked = []
+
+        def call(method, patience=20, **params):
+            asked.append((method, params.get("threadId")))
+            return {"thread": {"id": params.get("threadId") or "whole", "turns": []}, "activePermissionProfile": {"id": stand_in.FULL},
+                    "approvalPolicy": "never", "sandbox": {"networkAccess": True}}
+
+        for expected in (("thread/start", None), ("thread/resume", "whole")):
+            desk.row, place = desk.store.duty(), stand_in.prepare("alpha", 1)
+            with mock.patch.object(desk, "call", call), mock.patch.object(desk, "once") as once:
+                turns = desk.open(place)
+            self.assertEqual(asked[0], expected)
+            self.assertEqual(once.called, expected[1] is None)
+            asked.clear()
+            said = []
+            with mock.patch.object(desk, "say_to", lambda text, ident: said.append((ident, text))):
+                desk.begin(place, turns)
+            self.assertEqual(said[0][0], "shift-1")
+            self.assertIn("in the project itself", said[0][1])
+            self.assertNotIn("acting controller", said[0][1])
+            self.assertEqual("Another Codex session" in said[0][1], expected[1] is None)
+        self.assertIn("in place already", handover.changes("alpha", {"id": 1}))
+
+    def test_two_tabs_start_one_shift(self):
+        self.add_project()
+        self.lists.write_text('{"alpha":{"full":{}}}')
+        self.store.cache_put(shifts.ABLE+"alpha", 1, True)
+        gate = threading.Barrier(2)
+
+        def ask(_):
+            gate.wait(timeout=10)
+            try:
+                return shifts.ask(self.store, "owner@example.com", "alpha", "codex", 0)["number"]
+            except Problem as exc:
+                return exc.status
+
+        with ThreadPoolExecutor(2) as pool:
+            self.assertEqual(sorted(pool.map(ask, range(2))), [1, 409])
+
+    def test_role_removed_during_start(self):
+        _, desk = self.whole_role({})
+        place = stand_in.prepare("alpha", 1)
+        for entry in ('{"folders":[],"files":[]}', '{"folders":[],"files":[],"ful":{}}'):
+            self.lists.write_text('{"alpha":' + entry + '}')
+            with self.subTest(entry=entry), self.assertRaises(stand_in.Refused):
+                desk.flags(place)
+
+    def test_project_folder_must_still_be_there(self):
+        folder, _ = self.whole_role({})
+        project = targets.TARGETS["alpha"]
+        folder.rename(self.home/"moved")
+        with mock.patch.object(stand_in, "TARGETS", {"alpha": project}):
+            with self.subTest(kind="absent"), self.assertRaises(stand_in.Refused):
+                stand_in.prepare("alpha", 1)
+            folder.symlink_to("moved")
+            with self.subTest(kind="link"), self.assertRaises(stand_in.Refused):
+                stand_in.prepare("alpha", 2)
+
+    def test_project_openings_exclude_credentials_and_git(self):
+        self.add_project()
+        entry = {"full": {}}
+        for bad in ([".ssh"], ["credentials"], [".git"], "private"):
+            self.lists.write_text(json.dumps({"alpha": {**entry, "open": bad}}))
+            self.assertFalse(shifts.offered("alpha"), bad)
+
+    def test_the_owner_hands_over_single_sign_in_files_for_one_duty(self):
+        folder = self.add_project("alpha")
+        self.put(folder, ".gitignore", "/private/\n.env\n")
+        for name in ("app.py", ".env", "private/access/login", "private/talk.txt", "sealed/link.key", "data.sqlite3", "node_modules/x/token", "keys/a b.key", ".git/id_rsa"):
+            self.put(folder, name)
+        (folder/"fake.key").symlink_to(self.root/"elsewhere")
+        entry = {"full": {"list": True, "closed": ["sealed", "private/access"]},
+                 "open": ["private"], "keys": ["private/access/**"]}
+        self.lists.write_text(json.dumps({"alpha": entry}))
+        self.assertEqual(shifts.sign_ins("alpha"), [".env", "keys/a b.key", "private/access/login"])
+        self.assertEqual(stand_in.prepare("alpha", 90)["given"], [])
+        self.store.cache_put(shifts.ABLE+"alpha", 1000, True)
+        for bad in (["sealed/link.key"], ["data.sqlite3"], ["../x"], [".env", ".env"], ".env", [1]):
+            with self.assertRaises(Problem):
+                shifts.ask(self.store, "owner", "alpha", "codex", 0, keys=bad)
+        number = shifts.ask(self.store, "owner", "alpha", "codex", 0, keys=[".env", "keys/a b.key"])["number"]
+        with self.store.db() as db:
+            given = json.loads(shifts.current(db, "alpha")["given"])
+        place = stand_in.prepare("alpha", number, given)
+        self.assertEqual(place["given"], [".env", "keys/a b.key"])
+        self.assertEqual(place["files"], folder)
+        self.assertEqual(stand_in.prepare("alpha", number, given)["given"], given)
+        old = self.put(self.legacy()["files"], ".env")
+        stand_in.take_back(self.store, "alpha")
+        self.assertFalse(old.exists())
+        self.assertTrue((folder/".env").exists())
+        # The next duty begins without them again, and the whole role needs no list.
+        with self.store.db() as db:
+            self.assertEqual(db.execute("SELECT given FROM shifts WHERE id=?", (number,)).fetchone()[0], '[".env", "keys/a b.key"]')
+        self.lists.write_text(json.dumps({"alpha": {**entry, "full": {}}}))
+        self.assertEqual(shifts.sign_ins("alpha"), [])
+
+    def test_return_never_removes_a_project_sign_in_through_a_link(self):
+        folder = self.add_project()
+        original = self.put(folder, ".env")
+        with self.store.db(True) as db:
+            number = shifts.begin(db, "alpha", "codex", "owner", "owner", given=[".env"])
+        old = stand_in.workplace("alpha", number)["files"]
+        old.parent.mkdir(parents=True)
+        old.symlink_to(folder)
+        stand_in.take_back(self.store, "alpha")
+        self.assertTrue(original.is_file())
+
+    def test_inner_project_has_no_parent_commit(self):
+        folder, desk = self.whole_role({})
+        (folder/".git").rename(self.root/"unused")
+        git(self.home, "init", "-q", "-b", "main")
+        git(self.home, "commit", "-qm", "outer-work", "--allow-empty")
+        place = stand_in.prepare("alpha", 1)
+        git(self.home, "commit", "-qm", "outer-update", "--allow-empty")
+        self.assertEqual(place["base"], "-")
+        self.assertNotIn("outer-update", handover.changes("alpha", desk.store.duty()))
+
+    def test_unconfirmed_thread_cannot_gain_rights_from_new_entry(self):
+        from controller import renewal
+        from hub import engines
+        _, desk = self.whole_role({})
+        desk.store.note(state="on", thread="one", model="gpt-fake", told=1)
+        self.assertFalse(shifts.view(self.store, "alpha")["full"])
+        with self.store.db() as db:
+            self.assertIsNone(renewal.current(db, "alpha"))
+        with self.assertRaises(Problem):
+            engines.save(self.store, "owner", "alpha", "gpt-fake", "low", "gpt-fake/medium")
+
+    def test_role_change_while_on_duty(self):
+        _, desk = self.whole_role({})
+        self.assertTrue(shifts.view(self.store, "alpha")["full"])
+        place = stand_in.prepare("alpha", 1)
+        desk.store.note(state="on", thread="one", began=101)
+        for suffix in ('"ful": {}', ''):
+            self.lists.write_text('{"alpha":{' + suffix + '}}')
+            with self.subTest(suffix=suffix, check="view"):
+                view = shifts.view(self.store, "alpha")
+                self.assertTrue(view["offered"])
+                self.assertTrue(view["full"])
+            with self.subTest(suffix=suffix, check="restart"):
+                with self.assertRaises(stand_in.Refused):
+                    stand_in.prepare("alpha", 1)
+                self.assertTrue((place["home"]/"full").is_file())
+        shifts.ask(self.store, "owner@example.com", "alpha", "claude", 1)
+        view = shifts.ask(self.store, "owner@example.com", "alpha", "claude", 1)
+        self.assertFalse(view["full"])
+
+    def test_return_lists_only_commits_during_duty(self):
+        folder, desk = self.whole_role({})
+        git(folder, "add", "art")
+        git(folder, "commit", "-qm", "earlier-work")
+        place = stand_in.prepare("alpha", 1)
+        desk.row = desk.store.duty()
+        self.assertIn(place["base"][:12], handover.opening(self.store, "alpha", desk.row, place))
+        git(folder, "add", "sealed")
+        git(folder, "commit", "-qm", "later-work")
+        self.assertEqual(stand_in.prepare("alpha", 1)["base"], place["base"])
+        report = handover.changes("alpha", desk.row)
+        self.assertIn("later-work", report)
+        self.assertNotIn("earlier-work", report)
+
+    def test_first_commit_during_duty(self):
+        folder, desk = self.whole_role({})
+        stand_in.prepare("alpha", 1)
+        git(folder, "add", "art")
+        git(folder, "commit", "-qm", "initial-work")
+        self.assertIn("initial-work", handover.changes("alpha", desk.store.duty()))
+
+    def test_stop_after_open_does_not_spend_a_start(self):
+        _, desk = self.whole_role({})
+        info = {"data": [], "thread": {"id": "one"}, "activePermissionProfile": {"id": stand_in.FULL},
+                "approvalPolicy": "never", "sandbox": {"networkAccess": True}}
+        with mock.patch.object(desk, "proof"), mock.patch.object(desk, "spawn"), mock.patch.object(desk, "read"), \
+                mock.patch.object(desk, "call", return_value=info), mock.patch.object(desk, "post"), \
+                mock.patch.object(desk, "say_to", side_effect=lambda *_: setattr(desk, "stopping", True)):
+            desk.start()
+        self.assertTrue(desk.stopping)
+        self.assertEqual(desk.store.duty()["tries"], 0)
+
+    def test_oversized_start_explains_the_command_limit(self):
+        _, desk = self.whole_role({"list": True})
+        with mock.patch.object(Path, "home", return_value=self.home), \
+                mock.patch.object(desk, "proof", side_effect=OSError(errno.E2BIG, "Argument list too long")) as proof, \
+                mock.patch.object(desk, "spawn") as spawn, self.assertRaises(shifts.Relieved):
+            desk.start()
+        proof.assert_called_once()
+        spawn.assert_not_called()
+        duty = desk.store.take()
+        self.assertEqual(duty["holder"], "claude")
+        path = "ops/closed-paths.txt"
+        self.assertEqual(duty["why"], f"Startup command too long. Check project access and {path}. Keep all restrictions")
+
+    def test_return_during_start(self):
+        _, desk = self.whole_role({})
+
+        def change(*args):
+            shifts.ask(self.store, "owner@example.com", "alpha", "claude", 1)
+
+        with mock.patch.object(desk, "proof", change), mock.patch.object(desk, "spawn") as spawn:
+            spawn.side_effect = AssertionError("started after return")
+            with self.assertRaises(shifts.Relieved):
+                desk.start()
+            spawn.assert_not_called()
+
+    def test_return_before_opening(self):
+        _, desk = self.whole_role({})
+        desk.row = desk.store.duty()
+        place = stand_in.prepare("alpha", 1)
+
+        def return_during_brief(*args):
+            shifts.ask(self.store, "owner@example.com", "alpha", "claude", 1)
+            return "Start"
+
+        with mock.patch.object(handover, "opening", return_during_brief), mock.patch.object(desk, "say_to") as send:
+            with self.assertRaises(shifts.Relieved):
+                desk.begin(place, [])
+            send.assert_not_called()
+
+    def test_a_misspelt_whole_role_is_no_role(self):
+        self.add_project("alpha")
+        for full in (None, [], {"read": ["relative"]}, {"writes": []}, {"write": ["relative"]}, {"write": ["/a/../b"]}, {"closed": ["/etc"]}, {"note": 1}, {"read": "/a"}):
+            self.lists.write_text(json.dumps({"alpha": {"full": full}}))
+            self.assertIsNone(closed.closed("alpha"), full)
+
+    def test_relative_codex_home_resolves_for_connectors_proof_and_spawn(self):
+        self.whole_role({})
         cfg = self.codex_home/"config.toml"
         cfg.write_text('[mcp_servers."rel.srv"]\ncommand="x"\n')
         rel = os.path.relpath(self.codex_home, os.getcwd())
@@ -490,8 +912,8 @@ class ConfigAndFlagsTests(Case):
             self.assertEqual(stand_in.settings(), cfg)
             self.assertEqual(stand_in.connectors(), ["rel.srv"])
             desk = stand_in.StandIn("alpha", shifts.Seated(self.db_path, "alpha"))
-            place = stand_in.workplace("alpha", 1)
-            ok = subprocess.CompletedProcess([], 0, stdout=f"{place['files']}\ntried\n")
+            place = stand_in.prepare("alpha", 1)
+            ok = subprocess.CompletedProcess([], 0, stdout=f"{place['files']}\n{place['files']}/.git/HEAD\ntried\n")
             with mock.patch.object(stand_in.subprocess, "run", return_value=ok) as run:
                 desk.proof(place, desk.flags(place))
             self.assertIn(str(cfg), run.call_args.args[0])
@@ -499,8 +921,7 @@ class ConfigAndFlagsTests(Case):
 
     def test_connectors_reads_system_configs_and_fails_closed(self):
         self.assertEqual(DEFAULT_SYSTEM, (Path("/etc/codex/config.toml"), Path("/etc/codex/managed_config.toml")))
-        self.add_project("alpha")
-        self.codex_home.mkdir(parents=True)
+        self.whole_role({})
         (self.codex_home/"config.toml").write_text('[mcp_servers.user_srv]\ncommand="x"\n')
         etc = self.root/"etc-codex"
         etc.mkdir()
@@ -511,7 +932,7 @@ class ConfigAndFlagsTests(Case):
         with mock.patch.object(stand_in, "SYSTEM_SETTINGS", (sys_cfg, managed_cfg)):
             self.assertEqual(stand_in.connectors(), ["managed = srv", "sys.srv", "user_srv"])
             desk = stand_in.StandIn("alpha", shifts.Seated(self.db_path, "alpha"))
-            args = desk.flags(stand_in.workplace("alpha", 1))
+            args = desk.flags(stand_in.prepare("alpha", 1))
             mcp_row, = [row for row in args[1::2] if row.startswith("mcp_servers")]
             self.assertEqual(tomllib.loads(mcp_row), {"mcp_servers": {
                 "managed = srv": {"enabled": False}, "sys.srv": {"enabled": False}, "user_srv": {"enabled": False}}})
@@ -528,7 +949,6 @@ class ConfigAndFlagsTests(Case):
         folder = self.add_project("alpha")
         task = folder/"task"
         task.mkdir()
-        place = stand_in.workplace("alpha", 1)
         fake_codex = self.home/".local/lib/codex/bin/codex"
         local_node = self.home/".local/bin/node"
         home_node = self.home/"bin/node"
@@ -548,58 +968,24 @@ class ConfigAndFlagsTests(Case):
         with mock.patch.object(Path, "home", return_value=self.home), mock.patch.object(stand_in, "CODEX", fake_codex), \
              mock.patch.object(windows, "STUDIOS", {"alpha": (folder, None)}):
             for shared in (local_node, home_node, flat_node, home_shim, local_shim, share_shim):
-                with mock.patch.object(stand_in.shutil, "which", return_value=str(shared)):
-                    rules = stand_in.rights(place)
                 with mock.patch.object(windows.shutil, "which", return_value=str(shared)):
-                    w_rules = windows.closed_options("alpha", task)["config"]["permissions"][windows.PROFILE]["filesystem"]
-                for got in (rules, w_rules):
-                    self.assertEqual(got.get(str(shared)), "read", shared)
-                    self.assertNotIn(str(self.home/".local"), got, shared)
-                    self.assertNotIn(str(self.home/".local/share"), got, shared)
-                    self.assertNotIn(str(self.home), got, shared)
-                    self.assertNotIn(str(self.home.parent), got, shared)
+                    got = windows.closed_options("alpha", task)["config"]["permissions"][windows.PROFILE]["filesystem"]
+                self.assertEqual(got.get(str(shared)), "read", shared)
+                self.assertNotIn(str(self.home/".local"), got, shared)
+                self.assertNotIn(str(self.home/".local/share"), got, shared)
+                self.assertNotIn(str(self.home), got, shared)
+                self.assertNotIn(str(self.home.parent), got, shared)
             for dedicated, expected in ((nvm_node, nvm_node.parents[1]), (linked_node, nvm_node.parents[1]),
                                         (asdf_shim, asdf_shim.parents[1]), (mise_shim, mise_shim.parents[1])):
-                with mock.patch.object(stand_in.shutil, "which", return_value=str(dedicated)):
-                    rules = stand_in.rights(place)
                 with mock.patch.object(windows.shutil, "which", return_value=str(dedicated)):
-                    w_rules = windows.closed_options("alpha", task)["config"]["permissions"][windows.PROFILE]["filesystem"]
-                for got in (rules, w_rules):
-                    self.assertEqual(got.get(str(expected)), "read", dedicated)
-                    self.assertNotIn(str(self.home/".local"), got, dedicated)
-                    self.assertNotIn(str(self.home/".local/share"), got, dedicated)
+                    got = windows.closed_options("alpha", task)["config"]["permissions"][windows.PROFILE]["filesystem"]
+                self.assertEqual(got.get(str(expected)), "read", dedicated)
+                self.assertNotIn(str(self.home/".local"), got, dedicated)
+                self.assertNotIn(str(self.home/".local/share"), got, dedicated)
 
-    def test_worktree_git_pointers_are_read_only_proved_and_checked_on_handover(self):
-        folder = self.add_project("alpha")
-        self.lists.write_text(json.dumps({"alpha": {"folders": [], "files": []}}))
-        self.put(folder, "a.txt", "one\n")
-        place = stand_in.prepare("alpha", 1)
-
-        # rights() and flags() keep .git, commondir, and gitdir read-only inside their writable parents.
-        rules = stand_in.rights(place)
-        self.assertEqual(rules[str(place["files"])], "write")
-        self.assertEqual(rules[str(place["repo"]/"worktrees/files")], "write")
-        for path in stand_in.fixed(place):
-            self.assertEqual(rules[str(path)], "read", path)
-        desk = stand_in.StandIn("alpha", shifts.Seated(self.db_path, "alpha"))
-        args = desk.flags(place)
-        fs_row, = [row for row in args[1::2] if row.startswith(f"permissions.{stand_in.PROFILE}.filesystem=")]
-        parsed = tomllib.loads(fs_row)["permissions"][stand_in.PROFILE]["filesystem"]
-        for path in stand_in.fixed(place):
-            self.assertEqual(parsed[str(path)], "read", path)
-
-        # proof() passes the three metadata paths after "--" and refuses if any of them was writable.
-        ok = subprocess.CompletedProcess([], 0, stdout=f"{place['files']}\ntried\n")
-        with mock.patch.object(stand_in.subprocess, "run", return_value=ok) as run:
-            desk.proof(place, args)
-        cmd = run.call_args.args[0]
-        tail = cmd[cmd.index("try")+1:]
-        sep = tail.index("--")
-        self.assertEqual(tail[sep+1:], [str(p) for p in stand_in.fixed(place)])
-        for path in stand_in.fixed(place):
-            bad = subprocess.CompletedProcess([], 0, stdout=f"{place['files']}\n{path}\ntried\n")
-            with mock.patch.object(stand_in.subprocess, "run", return_value=bad), self.assertRaises(stand_in.Refused):
-                desk.proof(place, args)
+    def test_old_worktree_git_pointers_are_checked_on_handover(self):
+        self.add_project()
+        place = self.legacy()
 
         # TRY itself catches a writable target without altering its contents (and allows a read-only file for non-root).
         probe = self.root/"probe-meta"
@@ -708,22 +1094,18 @@ class RuntimeLimitsTests(Case):
         seated = shifts.Seated(self.db_path, "alpha")
         desk = stand_in.StandIn("alpha", seated)
         desk.row = seated.duty()
-        place = stand_in.workplace("alpha", desk.row["id"])
-        box = {"type": "workspaceWrite", "networkAccess": False, "writableRoots": [str(place["files"]), *stand_in.writable(place)],
-               "excludeSlashTmp": True, "excludeTmpdirEnvVar": True}
+        self.lists.write_text('{"alpha":{"full":{}}}')
+        place = stand_in.prepare("alpha", desk.row["id"])
+        box = {"networkAccess": True}
         good = {"thread": {"id": "thr-1"}, "model": "gpt-5", "reasoningEffort": "high",
-                "activePermissionProfile": {"id": stand_in.PROFILE}, "approvalPolicy": "never", "sandbox": box}
+                "activePermissionProfile": {"id": stand_in.FULL}, "approvalPolicy": "never", "sandbox": box}
 
         relaxed = (
             {**good, "activePermissionProfile": {"id": "other"}},
             {**good, "activePermissionProfile": None},
             {**good, "approvalPolicy": "on-request"},
-            {**good, "sandbox": {**box, "type": "dangerFullAccess"}},
-            {**good, "sandbox": {**box, "networkAccess": True}},
-            {**good, "sandbox": {k: v for k, v in box.items() if k != "networkAccess"}},
-            {**good, "sandbox": {**box, "writableRoots": [*box["writableRoots"], str(self.home/"alpha")]}},
-            {**good, "sandbox": {**box, "excludeSlashTmp": False}},
-            {**good, "sandbox": {**box, "excludeTmpdirEnvVar": False}},
+            {**good, "sandbox": {"networkAccess": False}},
+            {**good, "sandbox": {}},
         )
         for bad in relaxed:
             with mock.patch.object(desk, "call", return_value=bad), self.assertRaises(stand_in.Refused):
@@ -746,7 +1128,7 @@ class RuntimeLimitsTests(Case):
     def test_check_connectors_and_start_refuse_enabled_mcp_servers(self):
         folder = self.add_project("alpha")
         self.put(folder, "keep.txt", "ok\n")
-        self.lists.write_text(json.dumps({"alpha": {"folders": [], "files": []}}))
+        self.lists.write_text(json.dumps({"alpha": {"full": {}}}))
         self.codex_home.mkdir(parents=True)
         (self.codex_home/"config.toml").write_text('[mcp_servers."docs.example"]\ncommand="x"\n')
         with self.store.db(True) as db:
@@ -820,7 +1202,7 @@ class RuntimeLimitsTests(Case):
             {"id": 1, "result": {"decision": "decline"}},
             {"id": 2, "result": {"decision": "decline"}},
             {"id": 3, "result": {"permissions": {}, "scope": "turn"}},
-            {"id": 4, "error": {"code": -32601, "message": "not available to an acting controller"}},
+            {"id": 4, "error": {"code": -32601, "message": "not available under this project's access limits"}},
         ])
 
     def test_streaming_deltas_do_not_queue_or_write_sqlite(self):
@@ -891,15 +1273,3 @@ class RuntimeLimitsTests(Case):
             desk.report()
             self.assertEqual(writes.call_count, 3)
             self.assertFalse(contexts.live(self.store, "alpha")["busy"])
-
-
-class Exceptions(unittest.TestCase):
-    def test_explicit_take_cannot_reopen_a_closed_parent(self):
-        rule = closed.Closed(paths=["work"], take=["work/**"], never=["work/**/draft"])
-        self.assertFalse(rule.shut("work/ready/a.txt"))
-        self.assertTrue(rule.shut("work/a/draft/page.txt"))
-        self.assertTrue(rule.shut("work/a/private/page.txt"))
-
-
-if __name__ == "__main__":
-    unittest.main()

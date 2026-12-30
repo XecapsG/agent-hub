@@ -58,7 +58,7 @@ def folder(store):
 
 def named(title):
     """One line of at most 30 characters that is also a good name for a file."""
-    require(isinstance(title, str), "Invalid input")
+    require(isinstance(title, str), "Invalid input. Nothing submitted. Check the form entries.")
     kept = "".join(c if c.isprintable() and c not in '\\/:*?"<>|' else " " for c in title[:200])
     return " ".join(kept.split())[:30].strip() or "My wallpaper"
 
@@ -66,19 +66,19 @@ def named(title):
 def webp(value, least, most):
     """The bytes of one file and its size, which its own first bytes tell."""
     from controller import media
-    require(isinstance(value, str), "Invalid input")
+    require(isinstance(value, str), "Invalid input. Nothing submitted. Check the form entries.")
     data = base64.b64decode(value, validate=True)
     size = media.size(data) if media.mime(data) == "image/webp" else None
-    require(size and min(size) >= 16 and least <= max(size) <= most, "The format or the size of this picture is not right.")
+    require(size and min(size) >= 16 and least <= max(size) <= most, "Picture format or size unsupported. Nothing added. Choose another picture.")
     return data, size
 
 
 def add(store, body):
-    require(isinstance(body, dict) and set(body) == {"title", "large", "small", "raw"} and isinstance(body["raw"], str), "Invalid input")
+    require(isinstance(body, dict) and set(body) == {"title", "large", "small", "raw"} and isinstance(body["raw"], str), "Invalid input. Nothing submitted. Check the form entries.")
     title, raw = named(body["title"]), base64.b64decode(body["raw"], validate=True)
     large, (width, height) = webp(body["large"], LEAST, LONG)
     small, (narrow, low) = webp(body["small"], 1, SMALL)
-    require(len(raw) == RAW and abs(narrow/low*height/width-1) < .05, "Invalid input")
+    require(len(raw) == RAW and abs(narrow/low*height/width-1) < .05, "Invalid input. Nothing submitted. Check the form entries.")
     row = {"id": "own-"+secrets.token_hex(6), "title": title, "shape": "l" if width >= height else "p", "ratio": round(width/height, 3),
            "palette": json.dumps(palette(raw)), "size": len(large)+len(small), "at": time.time()}
     place, made = folder(store), []
@@ -100,7 +100,7 @@ def add(store, body):
             with store.db(True) as db:
                 count, used = db.execute("SELECT count(*),coalesce(sum(size),0) FROM wallpapers").fetchone()
                 if count >= MOST or used+row["size"] > ROOM:
-                    raise Problem(413, f"There is no room for more pictures of your own (at most {MOST}, 1 GB together).")
+                    raise Problem(413, f"Wallpaper limit reached ({MOST} pictures or 1 GB). Nothing added. Check the gallery.")
                 db.execute("INSERT INTO wallpapers VALUES(:id,:title,:shape,:ratio,:palette,:size,:at)", row)
                 inserted = True
         except BaseException:

@@ -1,4 +1,4 @@
-"""The morning report: one report a day at a fixed time, asked for by the owner on 2026-12-23.
+"""The morning report: one report a day at a fixed time.
 
 Half an hour before, each controller whose project moved is asked for its own lines (`bin/hub morning`). At the hour the Hub puts them together
 with what it knows itself, so the report also comes when nobody answers. Lines that come later are added to it. `--owe` keeps a result that the
@@ -13,7 +13,7 @@ import re
 import time
 from zoneinfo import ZoneInfo
 
-from . import asks, overview, plugins, shifts, usage
+from . import asks, overview, plugins, reports, shifts, usage
 from .deliveries import fingerprint
 from .extras import extra
 from .names import SETTINGS
@@ -23,7 +23,7 @@ from .targets import HUB, TARGETS, workspace, workspaces
 PARTS = {"done": "Finished and checked", "tried": "Tried, and what came out", "stuck": "Stuck or late, and why", "today": "Today", "waits": "Waits for you"}
 NEWS, OWED, QUOTA = "Reports of the last day", "Results you were promised and do not have yet", "Quota"
 SILENT, BROKEN = "The controller gave no lines. This is what its board says.", "Its board could not be read, so finished and stuck work is missing here."
-HEADS = {**{title: part for part, title in PARTS.items()}, NEWS: "news", OWED: "owed", QUOTA: "quota", "Storage": "storage"}
+HEADS = {**{title: part for part, title in PARTS.items()}, "Running": "running", NEWS: "news", OWED: "owed", QUOTA: "quota", "Storage": "storage"}
 # The lines that this program puts around the words of others, by the part in which they stand. text() writes them, rows() reads them.
 STAMP = r"(?P<when>\w+ \d+, [\d:]+|\d{4}-\d\d-\d\dT\d\d:\d\d[+-]\d\d:\d\d)"
 AROUND = {"storage": [("growth", r"(?P<project>.+) since yesterday / in seven days · (?P<changes>.+)"),
@@ -58,9 +58,9 @@ def coming(now):
 def lines(given):
     found = {}
     for part, rows in given.items():
-        require(part in PARTS and len(rows) <= MANY, f"At most {MANY} lines in each part.")
+        require(part in PARTS and len(rows) <= MANY, f"Too many lines. No report saved. Keep at most {MANY} lines per part.")
         rows = [r.strip() for r in rows]
-        require(all(r and len(r) <= LINE and r.isprintable() for r in rows), f"One sentence in a line, at most {LINE} characters.")
+        require(all(r and len(r) <= LINE and r.isprintable() for r in rows), f"Line not saved. Use one sentence per line of at most {LINE} characters.")
         if rows:
             found[part] = rows
     require(found, "Write at least one line.")
@@ -84,9 +84,9 @@ def write(store, cfg, actor, space, given, now=None):
 
 def owe(store, space, title, ask=None, now=None):
     workspace(space)
-    require(title.strip() and len(title) <= LINE and title.isprintable(), f"One sentence in a line, at most {LINE} characters.")
+    require(title.strip() and len(title) <= LINE and title.isprintable(), f"Line not saved. Use one sentence per line of at most {LINE} characters.")
     with store.db(True) as db:
-        require(ask is None or db.execute("SELECT 1 FROM asks WHERE id=?", (ask,)).fetchone(), "There is no such question.")
+        require(ask is None or db.execute("SELECT 1 FROM asks WHERE id=?", (ask,)).fetchone(), "Question missing. Nothing changed. Check the question list.")
         return {"owed": db.execute("INSERT INTO owed(space,title,ask,at) VALUES(?,?,?,?)", (space, title.strip(), ask, now or time.time())).lastrowid}
 
 
@@ -94,7 +94,7 @@ def paid(store, number, now=None, *, space=None):
     with store.db(True) as db:
         done = db.execute("UPDATE owed SET closed=? WHERE id=? AND closed IS NULL AND (? IS NULL OR space=?)",
                           (now or time.time(), number, space, space)).rowcount
-    require(done, "There is no such entry, or it is closed already.")
+    require(done, "Entry missing or closed. Nothing changed. Check the current list.")
     return {"paid": number}
 
 
@@ -116,7 +116,7 @@ def span(store, day, now):
 def told(store, since, until=None):
     """Titles of the reports in that span, by project."""
     with store.db() as db:
-        rows = db.execute("SELECT id,space,title FROM reports INDEXED BY reports_at WHERE at>? AND (? IS NULL OR at<=?) "
+        rows = db.execute(f"SELECT id,space,title FROM reports INDEXED BY reports_at WHERE at>? AND (? IS NULL OR at<=?) AND {reports.REAL} "
                           "AND NOT EXISTS (SELECT 1 FROM morning_days WHERE report=reports.id) "
                           "ORDER BY id", (since, until, until)).fetchall()
     found = {}
@@ -196,6 +196,10 @@ def text(store, day, now, seen):
                     del given["waits"]
     since, until = span(store, day, now)
     news, open_ = told(store, since, until), asked(store, boards)
+
+    def task_name(task):
+        return task["title"] or task["id"]
+
     parts, silent = [], []
     for row in spaces:
         space = row["space"]
@@ -204,14 +208,17 @@ def text(store, day, now, seen):
             continue  # It closed while the boards were being read.
         name = target.title
         given = own.get(space, {})
-        finished = [t["title"] for t in row.get("finished", ()) if since < t.get("at", until) <= until]
-        facts = {"done": finished, "stuck": [t["title"] for t in row.get("stops", ())]}
+        finished = [task_name(t) for t in row.get("finished", ()) if since < t.get("at", until) <= until]
+        facts = {"done": finished, "stuck": [task_name(t) for t in row.get("stops", ())]}
         body = []
         for part, title in PARTS.items():
             rows = given.get(part, facts.get(part, []))
             if part == "waits":
                 rows = rows + open_.get(space, [])
             body += bullets(title, rows, first=part in facts)
+            if part == "done":
+                # Plans for today are not evidence that work has started.
+                body += bullets("Running", [task_name(t) for t in row.get("working", ())], first=True)
         body += bullets(NEWS, news.get(space, []))
         if row.get("problem"):  # Silence would read as "nothing new".
             body = ["", BROKEN, *body]
@@ -322,7 +329,7 @@ def run(store, cfg, actor, args):
     given = {part: getattr(args, part) for part in PARTS if getattr(args, part)}
     require(bool(given)+bool(args.owe)+(args.paid is not None)+args.show == 1, "Give one of these: your lines, --owe, --paid or --show.")
     require(args.paid is not None or args.show or args.space, "Name the workspace.")
-    require(bool(SETTINGS["morning"]) or not (given or args.show), "config/hub.json has no `morning`, so there is no morning report.")
+    require(bool(SETTINGS["morning"]) or not (given or args.show), "Morning report off. No report created. Check the morning settings in config/hub.json.")
     if args.show:
         now = time.time()
         return {"day": coming(now), "text": text(store, coming(now), now, facts(store, cfg, now)), "owed": owed(store)}

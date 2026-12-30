@@ -14,8 +14,8 @@ def current_task(store, cfg, space, fields):
     uid = string(fields.get("id"), 30, True)
     card = tasks.detail(store, cfg, space, uid)
     if card["revision"] != fields.get("revision"):
-        raise Problem(409, "The task or its delivery has changed. Please refresh and check the new version")
-    require(not card["held"] and card["state"] not in ("paused","done"), "It is paused or finished, so no work can start here")
+        raise Problem(409, "Task or delivery changed. Nothing submitted. Check the latest version.")
+    require(not card["held"] and card["state"] not in ("paused","done"), "Work paused or complete. Nothing started. Check the original task.")
     return card
 
 
@@ -34,19 +34,19 @@ def prepare(store, cfg, space, fields):
         card = current_task(store, cfg, space, fields)
         recipient = string(fields["recipient"], 68)
         require(not recipient or recipient in roster["executor"] or recipient == card["owner"],
-                "Only workers of this project can be named here. For a review, use the review button of this version")
+                "Role cannot do this work. No work assigned. Choose a worker role in this project.")
         packet = handoff_packet(card, action)
         packet.update(recipient=recipient or None, message=string(fields["message"], 2000, True))
         instruction = ("Please add the following message to the shared notes of this same task. Check its version, the roles and any hold, and make "
                        "no copy of it. Contact the named worker once, and only if one is named. Connect nobody and start no review. If there is no "
                        "place for such notes, report that. ")
         if action == "decision":
-            require(card["decision"] and not recipient, "See the original task for what to decide")
+            require(card["decision"] and not recipient, "Decision details missing. Nothing submitted. Check the original task.")
             packet["question"] = card["decision"]
             instruction = ("Only record this choice in the original task of this project, after checking its version and the open question. "
                            "It approves no permission, signs for nobody, lifts no hold and starts nothing. ")
         if action == "revise":
-            require(not recipient and card["delivery"] and card["state"] == "review", "This version has no delivery")
+            require(not recipient and card["delivery"] and card["state"] == "review", "Delivery missing for this version. Nothing submitted. Check the delivery version.")
             verify(store, cfg, card, card["delivery"]["pin"])
             instruction = ("Please check this version of the task, its evidence, signatures and holds, then ask for changes in the project’s own way. "
                            "Sign for nobody and overwrite no earlier version. ")
@@ -56,14 +56,14 @@ def prepare(store, cfg, space, fields):
         require(set(fields) == (keys | {"reviewer"} if action == "review" else keys))
         card = current_task(store, cfg, space, fields)
         item = card["delivery"]
-        require(item and item["pin"] == fields["pin"] and not card.get("conflict"), "The version of the delivery does not match")
-        require(card["state"] == "review", "Please finish the delivery in the project’s workbench first")
+        require(item and item["pin"] == fields["pin"] and not card.get("conflict"), "Delivery version differs. Nothing submitted. Check the latest delivery.")
+        require(card["state"] == "review", "Delivery missing. Nothing submitted. File the delivery on the project board.")
         packet = handoff_packet(card, action)
         if action == "archive":
-            require(not card["decision"], "Answer the open decision first")
+            require(not card["decision"], "Decision pending. Work did not advance. Check the pending decision.")
             review = card.get("review")
             require(review and review["pin"] == item["pin"] and review["verdict"] == "pass",
-                    "This version has no independent review")
+                    "This version lacks an independent review. Work did not advance. Check the review record.")
             packet["review"] = review
             instruction = ("This only asks the project’s own workbench to archive this version. Check the current batch, version, evidence hashes, "
                            "independent signatures, holds and open decisions in one step. Stop if anything is missing or does not match. Sign for "
@@ -71,7 +71,7 @@ def prepare(store, cfg, space, fields):
         else:
             reviewer = fields["reviewer"]
             require(reviewer in roster["reviewer"] and reviewer not in card["ineligible"],
-                    "Please choose an independent reviewer")
+                    "Independent reviewer missing. No review assigned. Select an independent reviewer.")
             packet["reviewer"] = reviewer
             instruction = ("Call on the named reviewer once, in this project’s own way. A new session gets only the brief and references to the "
                            "files in question, no chat history. Check the version, evidence hashes, independence, the project’s rules for signing "
@@ -85,7 +85,7 @@ def prepare(store, cfg, space, fields):
         card = current_task(store, cfg, space, fields)
         executor = fields["executor"]
         require(executor in roster["executor"] and executor not in (card["owner"], card["reviewer"]),
-                "Please choose a successor who is neither the current worker nor the reviewer")
+                "Replacement already assigned to work or review. No handover. Choose another person.")
         packet = handoff_packet(card, "handoff")
         if card["delivery"]:
             verify(store,cfg,card,card["delivery"]["pin"])
@@ -98,27 +98,27 @@ def prepare(store, cfg, space, fields):
     require(set(fields) in (create_keys, create_keys | {"requestedModel"}) and fields["action"] == "create")
     requested = fields.get("requestedModel")
     if "requestedModel" in fields:
-        require(requested in ("Claude", "Gemini", "Codex") and not fields["executor"], "Let the controller find a role for this model")
+        require(requested in ("Claude", "Gemini", "Codex") and not fields["executor"], "Role cannot use this model. No work assigned. Ask the controller to match a role.")
     goal = string(fields["goal"], 200, True).strip()
-    require(all(ch.isprintable() for ch in goal), "Please write the goal in one line")
+    require(all(ch.isprintable() for ch in goal), "Invalid goal. Nothing submitted. Write the task goal on one line.")
     executor, reviewer = fields["executor"], fields["reviewer"]
-    require(executor == "" or executor in roster["executor"], "Please choose a worker of this project")
-    require(reviewer == "" or reviewer in roster["reviewer"] and reviewer != executor, "The reviewer must be independent")
+    require(executor == "" or executor in roster["executor"], "Invalid assignee. No work assigned. Choose a worker from this project.")
+    require(reviewer == "" or reviewer in roster["reviewer"] and reviewer != executor, "Reviewer not independent. No review assigned. Choose another reviewer.")
     due = None
     if fields["due"] != "":
         try:
             instant = datetime.fromisoformat(string(fields["due"], 40))
-            require(instant.tzinfo is not None and instant.timestamp() > time.time(), "Please choose a due time in the future")
+            require(instant.tzinfo is not None and instant.timestamp() > time.time(), "Deadline passed. Nothing saved. Choose a future time.")
             due = instant.astimezone(timezone.utc).isoformat(timespec="seconds")
         except (ValueError, OverflowError, OSError) as exc:
-            raise Problem(400, "The due time is not valid") from exc
+            raise Problem(400, "Invalid deadline. Nothing saved. Choose the time again.") from exc
     intent = {"goal":goal, "dueAt":due, "executor":executor or None, "reviewer":reviewer or None}
     if requested:
         intent["requestedModel"] = requested
     uid = "HUB-" + fingerprint([space, intent])[:12].upper()
     data = tasks.board(store, cfg, space)
     if any(t.get("id") == uid or t.get("association") == uid for t in data["tasks"] if isinstance(t, dict)):
-        raise Problem(409, "The project’s workbench already has this task. Please refresh")
+        raise Problem(409, "Task already exists. No duplicate added. Reload the board.")
     via = ("Enter it in the host’s existing plan with the id below as its tag. Assign nothing to other projects. "
            if space == "host" else "Enter it only through this project’s own way of assigning work. Keep the id below and make no copy. " if space in CODED
            else f"Enter it on this project’s task board, {tasks.BOARD}. Keep the id below and make no copy. ")
@@ -149,7 +149,7 @@ def lookup(store, actor, space, request, digest=None):
     if not record:
         return None
     if digest and digest != record["digest"]:
-        raise Problem(409, "This request number is already used for something else")
+        raise Problem(409, "Request number already used for other content. Nothing submitted. Check the original request.")
     _, receipt = store.cache(record["ref"])
     return {**(receipt or {"delivery": "unknown", "space": space}), "request": request}
 

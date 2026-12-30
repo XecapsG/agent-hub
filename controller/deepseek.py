@@ -17,7 +17,7 @@ import time
 from urllib import error, request
 
 from hub import usage
-from hub.names import SLUG
+from hub.names import SETTINGS, SLUG
 
 KEY = Path.home()/".config"/(SLUG+"-hub")/"deepseek.key"
 ASK = "https://api.deepseek.com/user/balance"
@@ -83,8 +83,34 @@ def kept():
         return False
 
 
+def translation_path():
+    return KEY.with_name("deepseek-translate.key")
+
+
+def translation_kept():
+    """A dedicated translation connection never silently falls back to the shared credential."""
+    path = translation_path()
+    try:
+        return stat.S_ISREG(path.lstat().st_mode)
+    except FileNotFoundError:
+        return False if SETTINGS.get("translation_flash_only") else kept()
+    except OSError:
+        return False
+
+
+def translation_read():
+    path = translation_path()
+    if SETTINGS.get("translation_flash_only") or os.path.lexists(path):
+        return _read(path)
+    return read()
+
+
 def read():
-    with open(os.open(KEY, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)) as file:
+    return _read(KEY)
+
+
+def _read(path):
+    with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)) as file:
         info = os.fstat(file.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise PermissionError("others can read the key")

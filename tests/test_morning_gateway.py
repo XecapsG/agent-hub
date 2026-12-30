@@ -77,7 +77,7 @@ class MorningTests(unittest.TestCase):
     def test_show_without_morning_config_raises_problem_instead_of_keyerror(self):
         base = dict(space=None, done=[], tried=[], stuck=[], today=[], waits=[], owe=None, ask=None, paid=None, show=False)
         with patch.dict(morning.SETTINGS, {"morning": {}}):
-            with self.assertRaisesRegex(Problem, "no `morning`"):
+            with self.assertRaisesRegex(Problem, "Morning report off. No report created"):
                 morning.run(self.store, {}, "cli/test", SimpleNamespace(**{**base, "show": True}))
             # --owe and --paid stay usable when morning reports are not configured.
             owed = morning.run(self.store, {}, "cli/test", SimpleNamespace(**{**base, "space": "host", "owe": "Promised result"}))

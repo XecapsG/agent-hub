@@ -262,7 +262,9 @@ class HeavyTests(unittest.TestCase):
         second = subprocess.Popen([TOOL, "true"], env=env, stderr=subprocess.PIPE, text=True)
         second.stderr.readline()
         end = time.monotonic()+20
-        while (line := queue(proc(), folder)) and not (line["running"] and line["running"][0][0]) and time.monotonic() < end:
+        # Both locks must have reached the same sample. The running PID may
+        # already be visible a tick before the waiting ticket appears.
+        while (line := queue(proc(), folder)) and not (line["running"] and line["running"][0][0] and line["waiting"]) and time.monotonic() < end:
             time.sleep(.02)
         # The job took over the process of the tool, so its number is the one the caller knows.
         self.assertEqual([[pid for pid, _ in line[k]] for k in ("running", "waiting")], [[first.pid], [second.pid]])

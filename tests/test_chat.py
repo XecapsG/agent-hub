@@ -120,6 +120,7 @@ HARNESS = """export function setup(targets){
   const bar=mkEl("div");bar.hidden=true;
   globalThis.document={
     documentElement:{lang:"zh",dataset:{}},
+    body:{classList:{add(){},remove(){}}},
     hidden:false,
     addEventListener:listen(docListeners),
     dispatchEvent:ev=>fire(docListeners)(ev.type,ev),
@@ -170,6 +171,40 @@ class RepeatedSendTests(unittest.TestCase):
         self.store = Store(self.root/"hub.sqlite3")
         self.log = seat.Log(self.store, "host")
 
+    def test_two_tickets_one_picture_then_slash_to_app_server(self):
+        from controller import stand_in
+        gate = gateway.Gateway(lambda p: seat.serve(self.log, "thread", p))
+        tickets = [gate.status("owner")["ticket"] for _ in range(3)]
+        body = {"model": "", "effort": "", "text": "", "images": [PNG_URL], "request": "a"*36}
+        turns = [next(gate.send("owner", {**body, "ticket": t}))["turn"] for t in tickets[:2]]
+        self.assertEqual(turns[0], turns[1])
+        long = "/"+"a"*15999
+        next(gate.send("owner", {**body, "text": long, "images": [], "request": "b"*36, "ticket": tickets[2]}))
+        d = stand_in.StandIn("host", self.store)
+        d.thread = "thread"
+        d.row = {"effort": stand_in.EFFORT}
+        with patch.object(d, "call", return_value={"turn": {"id": "a"}}) as send:
+            d.send(d.log.claim())
+            d.send(d.log.claim())
+            self.assertIsNone(d.log.claim())
+        first, second = send.call_args_list
+        self.assertEqual(first.kwargs["input"][0]["url"], PNG_URL)
+        self.assertEqual(second.kwargs["input"][-1]["text"], long)
+        self.assertNotEqual(first.kwargs["clientUserMessageId"], second.kwargs["clientUserMessageId"])
+
+    def test_repeated_translation_keeps_changed_original(self):
+        request = "1"*36
+        body = {"text": "Go", "said": "Start", "request": request}
+        self.assertTrue(next(seat.serve(self.log, "s", body))["accepted"])
+        self.assertTrue(next(seat.serve(self.log, "s", body))["accepted"])
+        changed = {**body, "said": "Continue"}
+        handler = gateway.OwnerHandler.__new__(gateway.OwnerHandler)
+        handler.server = SimpleNamespace(store=self.store)
+        with patch.object(gateway, "opus", return_value=True):
+            self.assertTrue(json.loads(handler.stored("host", changed)).get("already"))
+        self.assertTrue(next(seat.serve(self.log, "s", changed)).get("already"))
+        self.assertEqual(len(self.log.page()["turns"]), 1)
+
     def test_repeated_checks_images_and_files(self):
         req_img = "-".join(("1"*8, "1"*4, "1"*4, "1"*4, "1"*12))
         mid = self.log.add("owner", "", [PNG_URL], ref="send/"+req_img)
@@ -204,6 +239,28 @@ class RepeatedSendTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("node"), "needs node")
 class ChatPageTests(unittest.TestCase):
+    def test_delivery_reason_survives_typing_and_clears_on_receipt(self):
+        out = self.run_chat("""
+import {setup} from "./harness.mjs";
+const env=setup(JSON.parse(process.argv[2]));
+document.documentElement.lang="en";
+globalThis.fetch=async()=>env.json({binding:"one",state:"idle",ticket:"t",models:{},deliveryWait:"draft"});
+const {startChats,chat}=await import("./chat.js");
+startChats();await env.flush();
+const panel=chat(),text=panel.querySelector("textarea"),box=panel.querySelector(".delivery-wait");
+text.value="Later";text.oninput();
+const lines=[box.textContent];
+for(const deliveryWait of ["cover","question","turn","compact","handover","receipt","refused","quota",null]){
+  env.watches.at(-1).push({state:"active",deliveryWait});
+  await env.flush();
+  lines.push(box.textContent);
+}
+console.log(JSON.stringify(lines));
+""")
+        for line, word in zip(out, ["draft", "covered", "question", "turn", "compacting", "handover", "receipt", "did not take", "quota"]):
+            self.assertIn(word, line.lower())
+        self.assertEqual(out[-1], "")
+
     def test_ready_session_in_chat(self):
         for language, width in (("zh", 390), ("en", 390), ("zh", 1440), ("en", 1440)):
             out = self.run_chat("""
@@ -362,6 +419,121 @@ edit("first");
 await env.flush();
 console.log(JSON.stringify([sends.map(s=>s.text),text.value]));
 """)
+
+    def test_pressing_send_preserves_an_active_draft_and_posts_once(self):
+        self.assertEqual(self.send_case("""
+globalThis.matchMedia=q=>({matches:q==="(pointer:coarse)"});
+const send=panel.querySelector("button[type=submit]");
+// A tap focuses the button on mouse down unless the page prevents that default.
+function press(on=send){
+  const event=new Event("mousedown",{cancelable:true});
+  Object.defineProperty(event,"target",{value:on});
+  form.onmousedown?.(event);
+  if(!event.defaultPrevented)document.activeElement=send;
+}
+document.activeElement=text;
+press();
+await Promise.all([form.onsubmit(),form.onsubmit()]);
+if(document.activeElement!==text)throw Error("Send took focus from the draft");
+// Send is disabled now, so a second tap reaches the row around it.
+press(send.parentElement);
+if(document.activeElement!==text)throw Error("The second tap took focus from the draft");
+document.activeElement=null;
+press();
+if(document.activeElement!==send)throw Error("Send blocked focus without an active draft");
+"""), [["first"], ""])
+
+    def test_offline_file_replacement_does_not_travel_on_the_first_click(self):
+        self.assertEqual(self.send_case("""
+const tray=__pickers.host;
+const pick=id=>{tray.has=true;tray.list=[new File([id],"a.pdf",{lastModified:1})];tray.files=[id];tray.controls();};
+pick("a");
+env.fireWin("offline");
+let finish;
+check=()=>new Promise(r=>{finish=r;});
+await form.onsubmit();
+pick("b");
+finish(env.json(status));
+"""), [[], "first"])
+
+    def test_ready_file_wakes_an_offline_send(self):
+        self.assertEqual(self.send_case("""
+env.fireWin("offline");
+let finish;
+check=()=>new Promise(r=>{finish=r;});
+await form.onsubmit();
+const tray=__pickers.host;
+tray.loading=true;tray.controls();
+finish(env.json(status));
+await env.flush();
+tray.loading=false;tray.controls();
+"""), [["first"], ""])
+
+    def test_heartbeat_after_acceptance_does_not_hold_the_composer(self):
+        self.assertEqual(self.send_case(r"""
+let stream;
+reply=()=>new Response(new ReadableStream({start(c){
+  stream=c;
+  signal.addEventListener("abort",()=>c.error(new DOMException("lost","AbortError")));
+}}));
+const pending=form.onsubmit();
+await env.flush();
+stream.enqueue(new TextEncoder().encode('{"accepted":true,"turn":"m1"}\n'));
+await env.flush();
+const clocks=()=>[...env.timers].filter(([,t])=>t.ms>=20000&&t.ms<21000);
+const first=clocks();
+stream.enqueue(new TextEncoder().encode('{"waiting":true}\n'));
+await env.flush();
+if(first.length && clocks().some(([id])=>!first.some(([i])=>i===id)))throw Error("accepted send kept alive");
+for(const [,t] of first)env.fireTimer(t.ms);
+await pending;
+"""), [["first"], ""])
+
+    def test_long_paste_is_whole_or_refused(self):
+        self.assertEqual(self.send_case("""
+let blocked=false;
+const paste=words=>text.onpaste?.({clipboardData:{getData:()=>words},preventDefault(){blocked=true;}});
+text.selectionStart=0;text.selectionEnd=5;
+paste("x".repeat(16001));
+if(!blocked||!panel.querySelector(".chat-info").textContent)throw Error("would silently cut the paste");
+blocked=false;
+const exact="/"+"x".repeat(15999);
+paste(exact);
+if(blocked)throw Error("the whole message fits");
+edit(exact);await form.onsubmit();
+"""), [["/"+"x"*15999], ""])
+
+    def test_accepted_steer_has_no_confirmation_prompt(self):
+        self.assertEqual(self.send_case("""
+status={...status,standing:true,model:"m",models:{m:{label:"M",levels:["high"]}},effort:"high"};
+env.fireWin("online");await env.flush();
+reply=()=>env.ndjson({accepted:true,steered:true,turn:"m2"});
+await form.onsubmit();
+const hint=panel.querySelector(".chat-info").textContent;
+if(hint!==""" + json.dumps("Added to the current task.") + """)throw Error(hint);
+"""), [["first"], ""])
+
+    def test_long_send_explains_the_wait_even_with_heartbeats(self):
+        self.assertEqual(self.send_case(r"""
+const box=panel.querySelector(".send-wait"),tray=__pickers.host;
+tray.loading=true;tray.controls();
+env.fireTimer(40000);
+const upload=box.textContent;
+if(!upload)throw Error("silent upload");
+tray.loading=false;tray.controls();
+let stream;
+reply=()=>new Response(new ReadableStream({start(c){stream=c;}}));
+const sent=form.onsubmit();
+await env.flush();
+stream.enqueue(new TextEncoder().encode('{"waiting":true}\n'));
+await env.flush();
+env.fireTimer(40000);
+if(!box.textContent||box.textContent===upload)throw Error("silent receipt wait");
+stream.enqueue(new TextEncoder().encode('{"accepted":true,"turn":"m1"}\n'));
+stream.close();
+await sent;
+if(box.textContent)throw Error("stale warning");
+"""), [["first"], ""])
 
     def test_accepted_send_with_no_end_unlocks_without_retry(self):
         self.assertEqual(self.send_case("""
@@ -532,6 +704,25 @@ await form.onsubmit();await env.flush();
 finish(env.json({...status,state:"active",activeTurn:"m1"}));
 """)[1], "")
 
+    def test_reload_waits_for_a_send_during_connection_check(self):
+        page = (STATIC/"ultra.js").read_text()
+        blocked = page[page.index("function blocked("):page.index("// Unsent words are stored")]
+        self.assertEqual(self.send_case("""
+const unsent=()=>[panel],replaced=new Set(),view={querySelector:()=>null},attachmentsBlock=()=>false;
+const tr=()=>"wait",lower=s=>s.toLowerCase();
+panel.querySelector("#mic").getAttribute=()=>"false";
+let finish;
+check=()=>new Promise(r=>{finish=r;});
+env.fireWin("online");
+const pending=form.onsubmit();
+""" + blocked + """
+if(!blocked("update")||!blocked("reload",true))throw Error("send can be lost during status check");
+edit("changed");
+finish(env.json(status));
+await pending;
+if(blocked("update"))throw Error("cancelled send still blocking");
+"""), [[], "changed"])
+
     def test_edit_while_checking_needs_another_click(self):
         self.assertEqual(self.send_case("""
 let finish;
@@ -646,6 +837,22 @@ cancel.onclick();
 if(!cancel.hidden||wait.textContent)throw Error("still queued");
 finish(env.json(status));
 """), [[], "first"])
+
+    def test_picture_progress_stops_at_the_reply(self):
+        self.assertEqual(self.send_case("""
+const tray=__pickers.host,info=panel.querySelector(".chat-info");
+Object.assign(tray,{has:true,values:["image"]});tray.controls();
+let tick,finish;
+globalThis.setInterval=fn=>{tick=fn;return 100;};
+globalThis.clearInterval=id=>{if(id===100)tick=null;};
+reply=()=>new Promise(resolve=>{finish=resolve;});
+const done=form.onsubmit();await env.flush();
+const start=info.textContent;
+tick?.();
+if(!info.textContent||info.textContent===start)throw Error("no progress while sending pictures");
+finish(env.ndjson({accepted:true,turn:"m1"}));await done;
+if(tick)throw Error("progress still running");
+"""), [["first"], ""])
 
     def test_shortcut_binds_files_and_text_to_current_turn_once(self):
         self.assertEqual(self.send_case("""
@@ -842,7 +1049,7 @@ for(const delay of [500,1000,2000])env.autoMs.add(delay);
 globalThis.XMLHttpRequest=class{
   constructor(){this.upload={};}
   open(){} setRequestHeader(){}
-  send(){this.responseText='{"id":"next"}';this.status=200;this.onload();this.onloadend();}
+  send(){this.responseText='{"id":"0123456789abcdef","size":3,"name":"next.txt"}';this.status=200;this.onload();this.onloadend();}
 };
 globalThis.fetch=async(url,opts)=>{
   if(url.endsWith("/status"))return env.json({agent:"Claude",binding:"one",state:"idle",media:true,
@@ -864,7 +1071,7 @@ const before=[sent.length,text.value];
 await form.onsubmit();await env.flush();
 console.log(JSON.stringify([before,sent,text.value]));
 """, real_media=True)
-        self.assertEqual(out, [[3, "first"], [[], [], [], ["next"]], ""])
+        self.assertEqual(out, [[3, "first"], [[], [], [], ["0123456789abcdef"]], ""])
 
     def test_changed_send_uploads_a_fresh_copy_only_after_already(self):
         out = self.run_chat("""
@@ -884,7 +1091,7 @@ globalThis.XMLHttpRequest=class{
   open(){} setRequestHeader(){}
   send(file){
     uploaded.push(file.name);
-    this.responseText=JSON.stringify({name:file.name,id:"upload"+uploaded.length});
+    this.responseText=JSON.stringify({name:file.name,size:file.size,id:String(uploaded.length).padStart(16,"0")});
     this.status=200;this.onload();this.onloadend();
   }
 };
@@ -902,7 +1109,7 @@ console.log(JSON.stringify({uploaded,before,files:sent.map(b=>b.files),numbers:s
 """, real_media=True)
         self.assertEqual(out["before"], [1, "edited"])
         self.assertEqual(out["uploaded"], ["doc.pdf", "doc.pdf"])
-        self.assertEqual(out["files"], [["upload1"], ["upload2"]])
+        self.assertEqual(out["files"], [["0000000000000001"], ["0000000000000002"]])
         self.assertEqual(out["numbers"][0], "first")
         self.assertNotEqual(out["numbers"][1], "first")
         self.assertEqual(out["left"], "")
@@ -1083,6 +1290,39 @@ console.log(JSON.stringify({afterTabReturn,afterTimer}));
         self.assertEqual(out["afterTabReturn"], {"statusDuring1": 1, "statusCount": 2, "watchCount": 2, "watchOpen": True, "hasKeepalive": True})
         self.assertEqual(out["afterTimer"], {"fired": 1, "statusDuring2": 2, "statusCount": 3, "hasKeepalive": True})
 
+    def test_file_waits_for_confirmation_and_checks_before_sending_again(self):
+        out = self.run_chat("""
+import {setup} from "./harness.mjs";
+const env=setup([]);
+document.documentElement.lang="en";
+const {sender,uploads}=await import("./uploads.js");
+let ticket="",xhr,bytes=0,label;
+const old=document.createElement;
+document.createElement=tag=>{const el=old(tag);if(tag==="small")label=el;return el;};
+globalThis.XMLHttpRequest=class{
+  upload={};headers={};open(){}setRequestHeader(k,v){this.headers[k]=v;}
+  send(file){bytes+=file.size;xhr=this;}
+};
+const u=uploads(sender("host",()=>ticket),()=>u.rows(false));
+u.add([new File(["abc"],"file.heic")]);
+const waiting=label.textContent;
+ticket="one";env.fireTimer(1000);await env.flush();
+const key=xhr.headers["X-Upload"];
+xhr.upload.onprogress({loaded:3,total:3});
+const confirming=label.textContent;
+xhr.onabort();xhr.onloadend();await env.flush();
+const retrying=label.textContent;
+env.fireTimer(2000);await env.flush();
+xhr.status=200;xhr.responseText=JSON.stringify({id:"0123456789abcdef",name:"file.heic",size:3});xhr.onload();xhr.onloadend();
+await env.flush();
+console.log(JSON.stringify([bytes,waiting,confirming,retrying,u.ids(),!!key&&key===xhr.headers["X-Upload"]]));
+""")
+        self.assertEqual(out[0], 3)
+        self.assertIn("connection", out[1])
+        self.assertIn("confirm", out[2])
+        self.assertIn("retry", out[3])
+        self.assertEqual(out[4:], [["0123456789abcdef"], True])
+
     def test_upload_deadline_survives_clock_changes(self):
         self.assertEqual(self.run_chat("""
 const {sender}=await import("./uploads.js");
@@ -1118,7 +1358,7 @@ globalThis.XMLHttpRequest=class{
   upload={};open(){} setRequestHeader(){} abort(){aborts++;}
   send(file){
     if(file.name==="gone")throw Error("file unavailable");
-    this.status=200;this.responseText='{"id":"1"}';this.onload();this.onloadend();
+    this.status=200;this.responseText=JSON.stringify({id:"0123456789abcdef",name:file.name,size:file.size});this.onload();this.onloadend();
   }
 };
 const results=[];
@@ -1140,7 +1380,7 @@ globalThis.XMLHttpRequest=class{
   upload={};
   open(){}
   setRequestHeader(k,v){if(k==="X-Name")sent=decodeURIComponent(v);}
-  send(){this.status=200;this.responseText='{"id":"0123456789abcdef"}';this.onload();this.onloadend();}
+  send(file){this.status=200;this.responseText=JSON.stringify({id:"0123456789abcdef",name:file.name,size:file.size});this.onload();this.onloadend();}
 };
 await sender("host",()=>"ticket")({name:"📷"+"a".repeat(195)+".jpg"},new AbortController().signal,()=>{});
 console.log(JSON.stringify(sent));
@@ -1172,7 +1412,7 @@ globalThis.XMLHttpRequest=class{
     xhrTickets.push(ticket);
     queueMicrotask(()=>{
       if(this.aborted)return;
-      if(ticket==="t2"){this.status=200;this.responseText='{"id":"0123456789abcdef","name":"doc.pdf"}';}
+      if(ticket==="t2"){this.status=200;this.responseText='{"id":"0123456789abcdef","name":"doc.pdf","size":10}';}
       else{this.status=409;this.responseText='{"error":"Please connect again."}';}
       this.onloadend?.();
       this.onload?.();
@@ -1238,7 +1478,7 @@ globalThis.XMLHttpRequest=class{
   send(){
     queueMicrotask(()=>{
       if(this.aborted)return;
-      this.status=200;this.responseText='{"id":"0123456789abcdef","name":"doc.pdf"}';
+      this.status=200;this.responseText='{"id":"0123456789abcdef","name":"doc.pdf","size":12}';
       this.onloadend?.();
       this.onload?.();
     });
@@ -1289,7 +1529,7 @@ globalThis.XMLHttpRequest=class{
     xhrTickets.push(ticket);
     queueMicrotask(()=>{
       if(this.aborted)return;
-      if(ticket==="t2"){this.status=200;this.responseText='{"id":"0123456789abcdef","name":"bg.pdf"}';}
+      if(ticket==="t2"){this.status=200;this.responseText='{"id":"0123456789abcdef","name":"bg.pdf","size":10}';}
       else{this.status=409;this.responseText='{"error":"Please connect again."}';}
       this.onloadend?.();
       this.onload?.();
@@ -1373,6 +1613,7 @@ document.addEventListener("replaced",e=>replaced.add(e.detail));
 chat.startChats();await env.flush();
 const panel=chat.chat(),unsent=()=>[panel],picker=globalThis.__pickers.host;
 panel.querySelector("#mic").getAttribute=()=>"false";
+panel.querySelector(".chat-back").hidden=true;  // The initial state in the chat form.
 panel.querySelector(".attachment-tray").childElementCount=1;
 picker.has=true;picker.safe=true;picker.controls();
 """ + blocked + """
@@ -1548,7 +1789,7 @@ globalThis.XMLHttpRequest=class{
     queueMicrotask(()=>{
       if(this.aborted)return;
       if(ticket==="t2"){
-        this.status=200;this.responseText='{"id":"abcdef0123456789","name":"big.bin"}';
+        this.status=200;this.responseText='{"id":"abcdef0123456789","name":"big.bin","size":50000000}';
         this.onloadend?.();this.onload?.();
       }else{
         this.onloadend?.();this.onerror?.();

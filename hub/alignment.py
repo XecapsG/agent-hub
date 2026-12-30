@@ -13,7 +13,8 @@ import time
 from .collaboration import board, cards, task_order
 from .config import english
 from .names import room
-from .store import Problem, require, string
+from . import seal
+from .store import OWNED, Problem, require, string
 from .system import project_time
 from .targets import workspace
 from .work import PRIVATE
@@ -39,15 +40,17 @@ def label(value):
 
 
 def named(store, cfg, space, idents):
+    idents = list(idents)
+    require(all(isinstance(i, str) for i in idents))
     idents = list(dict.fromkeys(idents))
     require(len(idents) <= TASKS, f"Name at most {TASKS} tasks at a time.")
     if not idents:
         return []
-    known = {t["id"]: {"id": t["id"], "title": t["title"]} for t in listed(store, cfg, space, time.time())}
+    known = {t["id"]: {"id": t["id"], "title": t["title"]} for t in listed(store, cfg, space, time.time(), selected=idents)}
     if space == "host":
         return [known.get(i) or label(i) for i in idents]
     missing = [str(i)[:40] for i in idents if i not in known]
-    require(not missing, "Not on the task board: "+", ".join(missing[:5]))
+    require(not missing, "Not on the task board. Nothing linked. Check bin/hub todo list.")
     return [known[i] for i in idents]
 
 
@@ -61,14 +64,55 @@ def words(text):
     return f"Assigned task: {goal}" if isinstance(goal, str) else text
 
 
+def thread(store, space, task, card):
+    """Only stored links, for the owner's page. Never guess an origin from the time."""
+    from controller.seat import Log
+    from . import asks, todos
+    uid = card["id"]
+    number = todos.own(space, uid)
+    with todos.snapshot(store) as db:
+        items = asks.for_task(db, space, task, card)
+        for r in db.execute("""SELECT id,title,summary,at FROM reports WHERE space=? AND tasks!='[]'
+                            AND EXISTS (SELECT 1 FROM json_each(tasks) WHERE json_extract(value,'$.id')=?)""", (space, uid)):
+            items.append({"kind": "report", "id": r["id"], "text": r["title"], "at": r["at"],
+                          "summary": r["summary"] if len(r["summary"]) <= 220 else r["summary"][:219]+"…"})
+        origin = db.execute("SELECT message FROM task_origins WHERE space=? AND task=?", (space, uid)).fetchone()
+        first = origin and origin[0]
+        log = Log(store, space)
+        for r in db.execute(f"""SELECT id,text,said,at FROM seat_messages WHERE seat=? AND role='owner' AND {OWNED}
+                            AND id IN (SELECT ? UNION SELECT message FROM todo_log WHERE todo=? AND message IS NOT NULL)""",
+                            (space, first, number)):
+            text = r["said"] or words(log.words(r["id"], r["text"])[0])
+            items.append({"kind": "origin" if r["id"] == first else "message", "id": r["id"], "at": r["at"], "text": text})
+    return sorted(items, key=lambda i: (-i["at"], i["kind"], -i["id"] if isinstance(i["id"], int) else 0))
+
+
+def references(db, space, messages):
+    """Task ids for a page of the chat. A note can link the original message a second time."""
+    if not messages:
+        return {}
+    from . import todos
+    ids = json.dumps(messages)
+    rows = db.execute("""SELECT message,task FROM task_origins WHERE space=? AND message IN (SELECT value FROM json_each(?))
+                        UNION SELECT message,?||todo FROM todo_log WHERE todo IS NOT NULL
+                        AND message IN (SELECT value FROM json_each(?)) ORDER BY 1,2""", (space, ids, todos.name("", space), ids))
+    valid = r"T?[1-9][0-9]{0,17}" if space == "host" else r"[a-zA-Z0-9_-]{1,30}"
+    links = {}
+    for message, ident in rows:
+        if re.fullmatch(valid, ident):
+            links.setdefault(message, []).append(ident)
+    # In the order in which they were made. T9 comes before T10.
+    return {message: sorted(found, key=lambda ident: (len(ident), ident)) for message, found in links.items()}
+
+
 def linked(store, cfg, space, now, page=None):
     """Tasks by message id. None collects the tasks that no message explains."""
+    from . import todos
     sent = {}
     if space == "host" and page is not None:
-        from .todos import snapshot
         # A later note can point to a task whose first message is on another page.
         ids = json.dumps([item["id"] for item in page])
-        with snapshot(store) as db:
+        with todos.snapshot(store) as db:
             later = db.execute("""SELECT DISTINCT message,todo FROM todo_log
                 WHERE message IN (SELECT value FROM json_each(?)) AND todo IS NOT NULL""", (ids,)).fetchall()
             fixed = dict(db.execute("""SELECT task,message FROM task_origins WHERE space='host' AND message IS NULL
@@ -84,15 +128,15 @@ def linked(store, cfg, space, now, page=None):
         tasks = listed(store, cfg, space, now)
         with store.db() as db:
             fixed = {r["task"]: r["message"] for r in db.execute("SELECT task,message FROM task_origins WHERE space=?", (space,))}
-            later = db.execute("SELECT DISTINCT message,todo FROM todo_log WHERE message IS NOT NULL AND todo IS NOT NULL").fetchall() if space == "host" else ()
+            later = db.execute("SELECT DISTINCT message,todo FROM todo_log WHERE message IS NOT NULL AND todo IS NOT NULL").fetchall()
             # Look up only the times the board needs, newest id first when two messages share a time.
             for task in tasks:
                 at = task["created"]
                 if space != "host" and at and at not in sent and task["id"] not in fixed:
-                    row = db.execute("SELECT id FROM seat_messages INDEXED BY seat_origin WHERE seat=? AND role='owner' AND author IS NULL "
+                    row = db.execute("SELECT id FROM seat_messages INDEXED BY seat_voice_at WHERE seat=? AND role='owner' AND "+OWNED+" "
                                      "AND at<=? ORDER BY at DESC,id DESC LIMIT 1", (space, at)).fetchone()
                     sent[at] = row and row["id"]
-    placed = defaultdict(list)
+    placed, plans = defaultdict(list), {}
     if space == "host":
         plans = {t["id"]: t for t in tasks}
         tasks = [plans.get(i) or {"id": i, "title": i, "created": None} for i in fixed]
@@ -101,7 +145,7 @@ def linked(store, cfg, space, now, page=None):
         placed[fixed.get(task["id"], sent.get(task["created"]))].append(task)
     known = {t["id"]: t for t in tasks}
     for row in later:
-        tid = f"T{row['todo']}"
+        tid = todos.name(row["todo"], space)
         task = known.get(tid) or (plans.get(tid) and {**plans[tid], "confirmed": True})
         if task and task not in placed[row["message"]]:
             placed[row["message"]].append(task)
@@ -110,16 +154,18 @@ def linked(store, cfg, space, now, page=None):
 
 def messages(store, space, before, size):
     from controller.seat import Log
+    from .todos import needless
     log = Log(store, space)
-    rows = log.rows("m.role='owner' AND m.author IS NULL AND m.id<?", (before or 1 << 62,), "DESC", size+1)
+    rows = log.rows(f"m.role='owner' AND {OWNED} AND m.id<?", (before or 1 << 62,), "DESC", size+1)
     with store.db() as db:
         ids = [row["id"] for row in rows[:size]]
+        rest = needless(db, ids)
         notes = {r["message"]: r["understood"] for r in db.execute(f"SELECT message,understood FROM message_notes WHERE message IN ({','.join('?'*len(ids))})", ids)}
     items = []
     for row in rows[:size]:
         shown = log.view(row)["messages"][0]
         items.append({"id": row["id"], "at": row["at"], "text": words(shown["text"]), "said": shown.get("said", ""),
-                      "files": len(shown.get("files", ())), "understood": notes.get(row["id"], "")})
+                      "files": len(shown.get("files", ())), "understood": notes.get(row["id"], ""), "nothing": rest.get(row["id"], [])})
     return items, items[-1]["id"] if len(rows) > size else None
 
 
@@ -145,9 +191,10 @@ def others(store, cfg, space):
 
 def place(db, actor, space, message, idents, now):
     """Store which message led to these tasks. Message 0 means that no message did."""
-    if message and not db.execute("SELECT 1 FROM seat_messages WHERE id=? AND seat=? AND role='owner' AND author IS NULL", (message, space)).fetchone():
+    if message and not (message := seal.number_here(db, space, message)):
         raise Problem(404, f"This project has no such message from the owner. Run bin/hub align {space} to see the numbers.")
     db.executemany("INSERT OR REPLACE INTO task_origins VALUES(?,?,?,?,?)", [(space, i, message or None, now, actor) for i in idents])
+    return message
 
 
 def align(store, cfg, actor, space, message, idents=(), understood=None):
@@ -155,13 +202,13 @@ def align(store, cfg, actor, space, message, idents=(), understood=None):
     workspace(space)
     require(type(message) is int and message >= 0)
     require(idents or message and understood is not None, "Give --task, or --understood for one message.")
-    require(message or understood is None, "Work that no message asked for cannot have --understood.")
+    require(message or understood is None, "No source message. Nothing marked. Leave out --understood.")
     if understood is not None:
         understood = string(understood, 2000).strip()
-        require(len(understood) <= UNDERSTOOD and understood.isprintable(), f"--understood is one sentence of at most {UNDERSTOOD} characters.")
+        require(len(understood) <= UNDERSTOOD and understood.isprintable(), f"Note not saved. Write --understood as one sentence of at most {UNDERSTOOD} characters.")
     tasks, now = named(store, cfg, space, idents), time.time()
     with store.db(True) as db:
-        place(db, actor, space, message, [t["id"] for t in tasks], now)
+        message = place(db, actor, space, message, [t["id"] for t in tasks], now)
         if understood is not None:
             db.execute("INSERT OR REPLACE INTO message_notes VALUES(?,?,?,?)", (message, understood, now, actor))
         confirmed = [r["task"] for r in db.execute("SELECT task FROM task_origins WHERE space=? AND message=? ORDER BY at,task",
@@ -179,7 +226,7 @@ def recent(store, cfg, space):
 def route(store, cfg, method, path):
     match = re.fullmatch(r"/api/alignment/([a-z0-9-]{1,24})(?:/(others)|/before/([1-9][0-9]{0,17}))?", path)
     if not match or method != "GET":
-        raise Problem(404, "There is nothing at this address")
+        raise Problem(404, "Page not found. Nothing opened. Check the link on the home page.")
     workspace(match[1])
     if match[2]:
         return others(store, cfg, match[1])

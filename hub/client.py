@@ -9,6 +9,7 @@ import re
 import stat
 import time
 
+from . import standing
 from .names import SLUG
 from .store import Problem
 from .targets import shown
@@ -84,7 +85,6 @@ def status(store, now=None):
         else:
             state = seat.Log(store, target.id).state()["state"] if seat.alive(target.id) else "offline"
         with store.db() as db:
-            last = db.execute("SELECT at FROM seat_messages WHERE seat=? AND role='agent' AND final=1 ORDER BY id DESC LIMIT 1",
-                              (target.id,)).fetchone()
+            last = standing.last(store, db, target.id)
         rows.append({"id": target.id, "title": target.title, "state": state, "answered": last["at"] if last else None})
     return {"at": now or time.time(), "targets": rows}

@@ -17,12 +17,14 @@ import re
 import shlex
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 
 from hub import config, providers
+from hub.command import Parser
 from hub.config import ROOT, either
 
 SETTINGS = ROOT/"config/hub.json"
@@ -71,7 +73,7 @@ def yes(question, default=True):
             return True
         if given.lower() in ("n", "no"):
             return False
-        raise ValueError("Please type y or n.")
+        raise ValueError("Choice not recognized or saved. Type y or n.")
     return ask(question+" (y/n)", "y" if default else "n", fits)
 
 
@@ -130,15 +132,15 @@ def scrub():
 
 def linux():
     if sys.platform != "linux":
-        there = "macOS" if sys.platform == "darwin" else sys.platform
-        raise Stop(f"Agent Hub runs on Linux (or Windows with WSL 2), not {there}.")
+        system = "macOS" if sys.platform == "darwin" else sys.platform
+        raise Stop(f"Setup could not start on {system}. Use Linux or WSL 2 on Windows.")
 
 
 def computer():
     head(1, "This computer")
     linux()
     if os.getuid() == 0:
-        raise Stop("Run this as your usual user, not as root: the AIs can do whatever this user can.")
+        raise Stop("Administrator account detected. Setup did not start. Run setup as your usual user.")
     services = managed()
     rows = [(True, "Python "+sys.version.split()[0], ""),
             (bool(shutil.which("git")), "git", "the AIs keep their steps with it, and updates of the Hub need it: "+"https://git-scm.com/downloads/linux"),
@@ -214,13 +216,13 @@ def known_language(text):
     if re.fullmatch(r"[^\W\d_]{2,}( [^\W\d_]+){0,3}", text):
         # The page speaks two languages, the AIs any.
         return ("zh" if text.lower().endswith("chinese") else "en"), text
-    raise ValueError("Type 1, 2 or the name of a language.")
+    raise ValueError("Language not recognized or saved. Type 1, 2 or the name of a language.")
 
 
 def a_name(text):
     if text and len(text) <= 80 and text.isprintable():
         return text
-    raise ValueError("Write your name on one line, up to 80 characters.")
+    raise ValueError("Invalid name. Nothing saved. Write your name on one line, up to 80 characters.")
 
 
 def a_folder(text):
@@ -229,21 +231,21 @@ def a_folder(text):
     try:
         path = Path(text).expanduser()
     except RuntimeError:
-        raise ValueError("Unknown home folder. Use a full path or ~/projects.") from None
+        raise ValueError("Unknown home folder. Nothing saved. Use a full path.") from None
     if not path.is_absolute() or not path.is_dir():
-        raise ValueError("Enter the full path of an existing folder, such as ~/projects.")
+        raise ValueError("Invalid folder. Nothing saved. Enter the full path of an existing folder, such as ~/projects.")
     path = path.resolve()
     if path.is_relative_to(ROOT):
-        raise ValueError("This is the folder of the Hub itself. Choose the one that holds your projects.")
+        raise ValueError("Hub folder selected. Nothing saved. Choose the folder that holds your projects.")
     if not os.access(path, os.W_OK):
-        raise ValueError("This folder cannot be written to.")
+        raise ValueError("Folder is read-only. Nothing saved. Choose a writable folder.")
     return str(path)
 
 
 def an_address(text):
     local = config.listen(text.rstrip("/"), ["me"])
     if local and not free(port := int(local.split(":")[1])):
-        raise ValueError(f"Port {port} is unavailable. Choose another port.")
+        raise ValueError(f"Port {port} is unavailable. Nothing saved. Choose another port.")
     return text.rstrip("/")
 
 
@@ -288,7 +290,7 @@ def settings():
     say("   "+"This goes into config/hub.json:")
     shown(printed({key: value for key, value in data.items() if before.get(key) != value}))
     if not yes("Write it?"):
-        raise Stop("Nothing was written. The next steps need these settings.")
+        raise Stop("Settings missing. Nothing was written. Run bin/hub setup again.")
     write(SETTINGS, printed(data))
     say("   ✓ "+"wrote config/hub.json")
 
@@ -296,7 +298,8 @@ def settings():
 # ---- 3. the AIs
 
 def role(row):
-    return {providers.CONTROLLER: "can be a controller", providers.STAND_IN: "helper, can also stand in",
+    controller = "can be a controller"
+    return {providers.CONTROLLER: controller, providers.STAND_IN: controller,
             providers.HELPER: "helper only"}[row.role]
 
 
@@ -325,11 +328,11 @@ def service_issue(row, stand, program, services):
     if not services or not program or row.id == "deepseek":
         return ""
     if program.parent not in providers.folders(row):
-        return f"It is {program}, where the services do not look. Please link it into ~/.local/bin."
+        return "Service cannot find the program. Not connected. Please link it into ~/.local/bin."
     if row.status and stand != "unknown":
         from . import accounts
         if accounts.phase(accounts.probe(row.id, program, path=service_path())) != stand:
-            return f"{program} did not run with the PATH of the services. If it needs node, link node into ~/.local/bin or install the standalone binary."
+            return "Service could not run the program. Not connected. If it needs node, link node into ~/.local/bin."
     return ""
 
 
@@ -352,29 +355,39 @@ def sign_in(row, program):
         subprocess.run([str(program), *row.login.split()], env={**os.environ, **accounts.FILE_SIGN_IN})
     except KeyboardInterrupt:
         pass
-    except OSError as exc:
-        say("   "+"It did not start: "+type(exc).__name__)
+    except OSError:
+        say("   "+"Sign-in did not start. Account unchanged. Check the installation.")
     say()
 
 
-def deepseek_key():
+def deepseek_key(*, translate=False):
     from . import deepseek
-    say("     "+f"Make a key at https://platform.deepseek.com/. It is not shown while you type. DeepSeek is asked once for the balance, which is free. Then the key is kept in {deepseek.KEY}, which only you can read.")
+    destination = deepseek.translation_path() if translate else deepseek.KEY
+    if translate:
+        say("This key is for translation only. Other DeepSeek settings stay unchanged.")
+    say("     "+f"Make a key at https://platform.deepseek.com/. It is not shown while you type. DeepSeek is asked once for the balance, which is free. Then the key is kept in {destination}, which only you can read.")
     for _ in range(3):
         key = getpass.getpass("     "+"Key (Enter skips): ").strip()
         if not key:
             return
         if not deepseek.SHAPE.fullmatch(key):
-            say("     "+"This does not look like a key.")
+            say("     "+"Invalid key format. Nothing saved. Check the key.")
             continue
         try:
             amount, currency, *others = deepseek.ask(key)
         except deepseek.Refused:
-            say("     "+"DeepSeek does not accept this key. It was not kept.")
+            say("     "+"DeepSeek did not accept this key. It was not kept. Check the key.")
             continue
         except (OSError, ValueError):
-            say("     "+"DeepSeek did not answer, so the key was not kept. Run bin/hub setup deepseek later.")
+            if translate:
+                say("DeepSeek did not answer. Nothing saved. Retry bin/hub setup translate later.")
+            else:
+                say("     "+"DeepSeek did not answer, so the key was not kept. Run bin/hub setup deepseek later.")
             return
+        if translate:
+            deepseek.put(destination, key)
+            say("Saved the key for translation. Shared settings unchanged.")
+            return True
         deepseek.keep(key)
         deepseek.note(amount, currency, *others)
         say("   ✓ "+f"kept, balance {amount:.2f} {currency}")
@@ -410,7 +423,7 @@ def connect(row, services=False, asked=False):
         from . import accounts
         say("     "+"To sign in, run: "+accounts.command(row, program))
     if services and program and program.parent not in providers.folders(row):
-        say("     "+f"It is {program}, where the services do not look. Please link it into ~/.local/bin.")
+        say("     "+"Service cannot find the program. Not connected. Please link it into ~/.local/bin.")
         if stand in ("ready", "unknown"):
             return "outside"
     return stand
@@ -570,7 +583,7 @@ def copy_setup():
     if not data["copy_folder"]:
         return
     if not all(isinstance(p, str) and re.fullmatch(r"/[\w./-]+", p) for p in (str(ROOT), data["copy_folder"])):
-        raise Stop(copy_text("Use full paths without spaces or special characters for the Hub and copy."))
+        raise Stop(copy_text("Invalid backup path. Nothing written. Use full paths without spaces or special characters."))
     disk = Path(data["copy_folder"])
     timer = SLUG+"-copy.timer"
     files = {}
@@ -580,7 +593,7 @@ def copy_setup():
         if not os.path.lexists(path):
             files[path] = text
         elif path.is_symlink() or path.read_text() != text:
-            raise Stop(copy_text("Kept a different unit at ")+str(path))
+            raise Stop(copy_text("Service file conflict. Original kept. Check the backup service settings."))
     try:
         if (not disk.exists() and disk.resolve() == disk and not disk.is_relative_to(ROOT)
                 and copy.mounted(ROOT, disk.parent) and copy.private_parent(disk.parent)):
@@ -594,7 +607,7 @@ def copy_setup():
     for path, text in files.items():
         write(path, text, exclusive=True)
     if workspaces.systemctl("daemon-reload") or workspaces.systemctl("enable", "--now", timer):
-        raise Stop(copy_text("Could not start the daily timer. Check ")+timer)
+        raise Stop(copy_text("Daily timer failed to start. Backup not scheduled. Check timer status."))
     say(copy_text("Daily copy in ")+str(disk))
 
 
@@ -626,7 +639,7 @@ def units():
         if not path.exists():
             new[path] = text
         elif f"WorkingDirectory={quoted(ROOT)}\n" not in path.read_text().replace("%h", quoted(Path.home())):
-            raise Stop(f"{path} belongs to a Hub in another folder. It was not touched. To use both, give this one another `slug` in config/hub.json.")
+            raise Stop("This service belongs to a Hub in another folder. It was not touched. Set another `slug` in config/hub.json.")
     if new:
         say("   "+"The page and the chats run in the background. That needs these service files:")
         for path, text in new.items():
@@ -637,7 +650,7 @@ def units():
         for path, text in new.items():
             write(path, text, exclusive=True)
         if workspaces.systemctl("daemon-reload"):
-            raise Stop("Service files written. Run systemctl --user daemon-reload. Once it succeeds, run bin/hub setup again.")
+            raise Stop("Service files written, but reload failed. Run systemctl --user daemon-reload. If it succeeds, run bin/hub setup again.")
         say("   ✓ "+"written")
     return page
 
@@ -705,7 +718,7 @@ def begin(store, cfg, services, ready, outside=False):
     head(4, "Your first project")
     if not ready:
         say("   – "+("Skipped for now: link Claude into ~/.local/bin so the services find it, then run bin/hub setup again." if outside else
-                     "Skipped for now: only Claude can be the controller today. Install it and sign in, then run bin/hub setup again."))
+                     "Skipped for now. This setup flow requires Claude. Install it and sign in, then run bin/hub setup again."))
     elif not controllers() and not begun(store):
         new_project(store, cfg)
     rows, chats, unfinished = begun(store), [], []
@@ -754,18 +767,18 @@ def begin(store, cfg, services, ready, outside=False):
         local = re.fullmatch(r"http://127\.0\.0\.1:([0-9]+)", where)
         if local and not free(int(local[1])):
             if where != cfg["address"]:
-                raise Stop(f"Port {local[1]} is unavailable. Check --tcp in {page} and the proxy settings.")
-            raise Stop(f"Port {local[1]} is unavailable. Choose another port in config/hub.json and run bin/hub setup again.")
+                raise Stop(f"Port {local[1]} is unavailable. Page not started. Check --tcp and the proxy settings.")
+            raise Stop(f"Port {local[1]} is unavailable. Page not started. Choose another port in config/hub.json.")
         workspaces.systemctl("reset-failed", page)
     if enable_page:
         why = f"journalctl --user -u {page} -n 20"
         if workspaces.systemctl("enable", "--now", page):
-            raise Stop(f"{page} did not start. The reason: "+why)
+            raise Stop(f"{page} did not start. Settings kept. Check logs with "+why)
     if down:
         limit = time.monotonic()+20
         while not answers(where):
             if time.monotonic() > limit:
-                raise Stop(f"{page} started, but the page does not answer. The reason: "+why)
+                raise Stop(f"{page} started but did not answer. Settings kept. Check logs with "+why)
             time.sleep(.3)
         say("   ✓ "+"the page is running")
     try:
@@ -823,8 +836,8 @@ def check():
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="hub setup", description="Set up the Hub step by step. Run it again at any time: it does only what is missing.")
-    parser.add_argument("provider", nargs="?", choices=[row.id for row in providers.PROVIDERS]+["gemini"], help="Connect only this AI")
+    parser = Parser(prog="hub setup", description="Set up the Hub step by step. Run it again at any time: it does only what is missing.")
+    parser.add_argument("provider", nargs="?", choices=[row.id for row in providers.PROVIDERS]+["gemini", "translate"], help="Connect only this AI")
     parser.add_argument("--check", action="store_true", help="Show what is there and what is missing, change nothing")
     args = parser.parse_args(argv)
     try:
@@ -833,10 +846,12 @@ def main(argv=None):
             check()
             return 0
         if not sys.stdin.isatty():
-            raise Stop("bin/hub setup asks questions, so it needs a terminal. To see only what is missing: bin/hub setup --check")
+            raise Stop("Setup needs a terminal. Nothing started. Run bin/hub setup in a terminal.")
         if args.provider:
             if given().get("page") in ("en", "zh"):
                 config.spoken = given()["page"]
+            if args.provider == "translate":
+                return 0 if deepseek_key(translate=True) else 1
             connections(providers.BY_ID.get(args.provider) or providers.BY_MAKER[args.provider], services=None)
             return 0
         services = computer()
@@ -852,13 +867,16 @@ def main(argv=None):
         say("\n"+"Stopped. What is done stays. Run bin/hub setup again to go on.")
         return 130
     except subprocess.TimeoutExpired:
-        say("Timed out. Check systemctl --user status before running bin/hub setup again.")
+        say("Service timed out. Start unconfirmed. Check systemctl --user status.")
         return 1
     except (Stop, ValueError) as exc:
-        say("\n"+str(exc))
+        message = str(exc)
+        if len(message) >= 140 or not message.isprintable():
+            message = "Setup incomplete. Progress unconfirmed. Run bin/hub setup --check."
+        say("\n"+message)
         return 1
-    except OSError as exc:
-        say("\n"+"Not finished: "+f"{type(exc).__name__} {exc.filename or ''}".strip())
+    except (OSError, sqlite3.Error):
+        say("\n"+"Setup could not read or write files. Saving is unconfirmed. Check folder permissions.")
         return 1
 
 

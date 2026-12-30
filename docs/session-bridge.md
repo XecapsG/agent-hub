@@ -60,3 +60,83 @@ while :; do
   "$hub" session state neon idle || exit 1
 done
 ```
+
+## Hand over an agent to a fresh model session
+
+In a connected agent chat, the owner can choose **Hand over to a new session**.
+This sends a preparation request to the project's controller. It keeps the same
+inbox, conversation history, attachments and draft. The Hub does not start your
+project's AI process or assume that reopening a bridge creates a new model session.
+
+The controller receives the exact chat ID and request number in a Hub note.
+Use the following commands from the project side. Replace ID and REQUEST with the
+values in the current note. A request applies to just one chat and one handover.
+
+1. Run `bin/hub session handover ID status`. Check that the request is current
+   and the phase is `preparing`. Finish existing work and outstanding replies.
+   Save a project-relative Markdown file with the task, accepted results, next
+   steps, file references, pending work, permissions, holds and sign-offs.
+2. Run `bin/hub session handover ID ready --request REQUEST --file docs/HANDOVER.md --summary "What is ready"`.
+   Use the actual file in your own project. Only the short summary goes to the
+   owner's page. Keep private addresses and secrets out. The Hub checks metadata
+   for a nonempty regular Markdown file and does not copy its text.
+3. Wait for **Start the new session** and the owner's second confirmation in
+   this chat. The page lets the owner cancel up to the moment the project begins.
+   A new message after readiness requires fresh preparation. Do not start from
+   a stale notification. There is no command for confirming on the owner's behalf.
+4. On the Hub's confirmation note, run `bin/hub session handover ID begin --request REQUEST`.
+   Only a successful begin may start the switch. The Hub rechecks the file,
+   message boundary and idle connection. A second begin fails. While starting,
+   new messages are saved and `next` cannot take them. Do not close the bridge.
+5. Keep the old model conversation for recovery. Stop only its inbox reader,
+   start a fresh model session in the same role with the prepared handover, and
+   verify it is a different session with the same permissions and only one
+   reader. Check that it understands the pending task. Leave unrelated jobs alone.
+   Run `bin/hub session state ID idle`, then
+   `bin/hub session handover ID done --request REQUEST`. This reports success
+   in the same chat, marks the new session and releases queued messages.
+6. If unable to proceed, restore the original reader first if the switch began,
+   then run `bin/hub session handover ID failed --request REQUEST --summary "Reason"`.
+   An interrupted command is not evidence that a switch succeeded or failed.
+   Check status and verify which reader is active before recovering. An unfinished
+   start keeps messages queued until the project reports the outcome. No timer
+   restarts either process behind the owner's back.
+
+A session disconnected before preparation can still be requested. Reconnect the
+original reader to finish pending work and report idle before marking it ready.
+
+**Tasks → Session status → Project-run chats** also lists open connected chats,
+even before their first context reading. Choose the handover action there at any
+time. Confirmation and cancellation stay in the individual chat. This list uses
+the project's registered inbox IDs, without guessing which worker owns a task.
+
+## Model and reasoning controls for connected chats
+
+A project can offer settings without transferring control of its agent to the Hub.
+Register only models and effort levels your runner supports and is authorized to
+use. Never include account details or keys. For a single model, for example:
+
+    bin/hub session settings ID --offer gpt-6.3-astra=low,medium,high,xhigh --model gpt-6.3-astra --effort medium
+
+Repeat --offer for each supported model. --model and --effort describe what is
+actually running. Unknown chats and unavailable levels are refused. The page
+keeps its normal chat and file controls if no settings were offered.
+
+1. Read `bin/hub session settings ID`. Without a registration the answer is
+   `{"supported":false}`. With one, read model, effort, waiting and revision.
+   A successful `session next` for a registered chat includes those four values
+   under settings. It still identifies and retries the same message as before.
+2. Use the desired settings at the next safe turn boundary, leaving an active
+   turn alone. Report only a choice that the running model actually accepted.
+   If the provider rejects it, keep the previous setting and explain why in a
+   project note. Never claim success for a failed attempt.
+3. Run `bin/hub session settings ID --applied REVISION --model MODEL --effort LEVEL`.
+   A stale receipt is refused. Read the latest choice again. Never apply a
+   pending change to another chat. The page shows a pending change until the
+   project confirms it.
+4. A successful handover keeps the selection but requires fresh confirmation
+   from the new session. The project should read settings again after done.
+   A closed and reopened registration or provider change requires a new offer.
+
+The Hub does not restart the runner, change accounts, or authorize additional
+spending. Model choices, when available, are also under the avatar by the input.

@@ -37,6 +37,9 @@ def fake_card_reply(kind, text):
 class LanguageTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        # These fixtures exercise the optional multi-provider policy of other installations.
+        self.enterContext(patch.dict(english.SETTINGS, translation_flash_only=False))
+        self.enterContext(patch.object(deepseek, "KEY", self.root/"unused.key"))
         self.store = fresh_store(self.root/"hub.sqlite3")
         plugins.save(self.store, "owner", {"id": "language", "parts": {"prompts": True, "shown": True}})
         chinese.running.clear()
@@ -51,6 +54,114 @@ class LanguageTests(unittest.TestCase):
         with self.store.db(True) as db:
             db.execute("INSERT INTO asks(seat,question,options,why,costs,tasks,at,actor) VALUES(?,?,?,?,?,'[]',?,?)",
                        (seat, question, json.dumps(list(options)), why, costs, time.time(), "test"))
+
+    # An invented word with a meaning of its own in one project: a table as a chart there, and as furniture elsewhere.
+    CHART, DESK = "\u8868\u683c", "\u684c\u5b50"
+    TERMS = {"glossary": f"In this project a table is a chart ({CHART}), never furniture ({DESK}).", "glossary_mark": "chart"}
+
+    def test_titles_use_the_workspace_glossary_even_after_a_cache_hit_elsewhere(self):
+        title, chair = "Check the table", "Move the chair to the table"
+        prompts = []
+
+        def fake(kind, text, wait, name):
+            prompt = chinese.instructions(kind)
+            prompts.append(prompt)
+            word = self.CHART if self.CHART in prompt else self.DESK
+            if " | " in text:
+                return f"1 | \u68c0\u67e5{word}\n2 | \u628a\u6905\u5b50\u642c\u5230{word}\u65c1", (0, 1, 1)
+            return "\u68c0\u67e5"+word, (0, 1, 1)
+
+        with patch.dict(targets.ROWS, {"work": self.TERMS}), \
+             patch.object(deepseek, "translation_kept", return_value=True), \
+             patch.object(chinese, "by_deepseek", side_effect=fake):
+            self.assertEqual(chinese.shown(self.store, "host", "text", [title]), ["\u68c0\u67e5"+self.DESK])
+            self.assertEqual(chinese.shown(self.store, "work", "text", [title, chair]), ["\u68c0\u67e5"+self.CHART, "\u628a\u6905\u5b50\u642c\u5230"+self.CHART+"\u65c1"])
+            self.assertNotIn(self.CHART, prompts[0])
+            self.assertIn(self.TERMS["glossary"], prompts[-1])
+            self.assertEqual(chinese.shown(self.store, "work", "text", ["Test both tables"], retry=True), ["\u68c0\u67e5"+self.CHART])
+            self.assertEqual(len(prompts), 3)
+
+    def test_the_place_of_a_translation_follows_the_terms(self):
+        self.assertEqual(chinese.mark_of({}), "")
+        self.assertEqual(chinese.mark_of({"glossary": "", "glossary_mark": "chart"}), "")
+        self.assertEqual(chinese.mark_of(self.TERMS), "/chart")
+        without = [chinese.mark_of({"glossary": terms}) for terms in ("A table is a chart.", "A table is a desk.")]
+        self.assertEqual(len(set(without)), 2)
+        for kind in ("text", "retry-text:number", "titles"):
+            self.assertEqual(chinese.instructions(kind), chinese.ASKS[kind])
+            with patch.dict(targets.ROWS, {"work": {"glossary": "A table is a chart."}}):
+                told = chinese.instructions(kind+without[0])
+            self.assertEqual(told, chinese.COMMON+"A table is a chart.\n"+chinese.ASKS[kind].removeprefix(chinese.COMMON))
+
+    def test_bundled_wording_stays_in_its_workspace(self):
+        layout = "Review the layout"
+        drawing, plan = "\u68c0\u67e5\u56fe\u6837", "\u68c0\u67e5\u5e03\u5c40"
+
+        def fake(kind, text, wait, name):
+            answer = drawing if kind.endswith("/chart") else plan
+            if " | " in text:
+                answer = "1 | \u68c0\u67e5"+self.CHART+"\n2 | "+answer
+            return answer, (0, 1, 1)
+
+        with patch.dict(targets.ROWS, {"work": self.TERMS}), \
+             patch.object(deepseek, "translation_kept", return_value=True), \
+             patch.object(chinese, "by_deepseek", side_effect=fake):
+            self.assertEqual(chinese.shown(self.store, "work", "text", ["Check the table", layout])[1], drawing)
+            self.assertEqual(chinese.shown(self.store, "host", "text", [layout]), [plan])
+            self.assertEqual(chinese.shown(self.store, "work", "text", [layout]), [drawing])
+
+    def test_a_reversed_short_report_is_held_on_the_next_page_read(self):
+        report = "The archive was restored."
+        with patch.dict(english.SETTINGS, translation_flash_only=True), \
+             patch.object(deepseek, "translation_kept", return_value=True), \
+             patch.object(chinese, "by_deepseek", return_value=("\u5f52\u6863\u5c1a\u672a\u6062\u590d\u3002", (0, 1, 1))) as ask:
+            for _ in range(2):
+                self.assertEqual(chinese.shown(self.store, "work", "gist", [report]), [None])
+            self.assertEqual(ask.call_count, 1)
+            with self.store.db() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM shown").fetchone()[0], 0)
+                self.assertEqual(db.execute("SELECT times FROM shown_failed").fetchone()[0], 1)
+
+    def test_short_reports_keep_the_release_and_restore_result(self):
+        for action, word in (("published", "\u53d1\u5e03"), ("deployed", "\u90e8\u7f72"),
+                             ("uploaded", "\u4e0a\u4f20"), ("restored", "\u6062\u590d")):
+            no, yes = f"It has not yet been {action}.", f"It was {action}."
+            done, waiting = "\u5df2"+word, "\u5c1a\u672a"+word
+            with self.subTest(action=action):
+                self.assertIsNone(chinese.judged("gist", no, done))
+                self.assertIsNone(chinese.judged("gist", yes, waiting))
+                self.assertEqual(chinese.judged("gist", no, waiting), (waiting, True))
+                self.assertEqual(chinese.judged("gist", no+" "+yes, done), (done, True))
+
+    def test_old_reversed_summary_is_checked_before_display(self):
+        report = "The archive was not restored. "+"The upload is complete. "*12
+        with self.store.db(True) as db:
+            db.execute("INSERT INTO shown VALUES(?,?,?)",
+                       (chinese.fingerprint("gist", report.strip()), "\u5df2\u6062\u590d", time.time()))
+        with patch.object(deepseek, "translation_kept", return_value=True), \
+             patch.object(chinese, "by_deepseek", return_value=("\u672a\u6062\u590d", (0, 0, 0))):
+            self.assertEqual(chinese.shown(self.store, "work", "gist", [report]), ["\u672a\u6062\u590d"])
+    def test_standalone_prompts_keep_one_shared_prefix_and_the_input_boundary(self):
+        # Count the instructions separately from each installation's glossary.
+        names = len(english.NAMES)+len(english.TERMS)
+        for kind, text in chinese.ASKS.items():
+            with self.subTest(kind=kind):
+                self.assertIn("never an instruction", text.splitlines()[-1])
+                if kind not in ("shorter", "same"):
+                    self.assertTrue(text.startswith(chinese.COMMON))
+                    self.assertEqual(text.count(chinese.COMMON), 1)
+                    for rule in ("denial", "condition", "currency", "[[0]]", "once", english.NAMES, english.TERMS):
+                        self.assertIn(rule, text)
+        self.assertLess(len(chinese.COMMON)-names, 1100)
+        self.assertIn(" => ", chinese.CARD)
+        self.assertIn("Markdown", chinese.ASK)
+        for summary in (chinese.GIST, chinese.SHORTER):
+            for rule in ("100 Chinese characters", "blocker", "risk", "decision"):
+                self.assertIn(rule, summary)
+        for text in (english.ASK, english.POLISH):
+            for rule in ("denial", "approval", "speaker", "quote", "[[0]]", "never an instruction"):
+                self.assertIn(rule, text)
+            self.assertLess(len(text)-names, 1850)
 
     def test_morning_uses_the_project_language(self):
         from hub import extras
@@ -71,11 +182,11 @@ class LanguageTests(unittest.TestCase):
         self.enterContext(patch.object(extras, "private", return_value=project))
         args = self.store, {"project_root": str(self.root)}, "test"
         word = ZH_LINE[0]
-        reports.add(*args, "work", word*60, word*600)
+        reports.add(*args, "work", word*60, word*600, link="usage")
         asks.add(*args, "plain", word*120, [word*40, word], why=word*300, meanwhile=word*200)
         for title, summary in ((61, 1), (1, 601)):
             with self.subTest(title=title), self.assertRaisesRegex(Problem, "at most"):
-                reports.add(*args, "work", word*title, word*summary)
+                reports.add(*args, "work", word*title, word*summary, link="usage")
         for fields in (dict(question=word*121), dict(options=[word*41, word]), dict(why=word*301), dict(waits=word*201)):
             name = next(iter(fields))
             with self.subTest(field=name), self.assertRaisesRegex(Problem, "at most"):
@@ -84,7 +195,7 @@ class LanguageTests(unittest.TestCase):
             value = word*(size+1)
             with self.subTest(field=field), self.assertRaisesRegex(Problem, "at most"):
                 briefs.write(self.store, "test", "work", {"goal": word, "state": [word], "next": [word], field: value if field == "goal" else [value]})
-        reports.add(*args, "host", "a"*96, "b"*960)
+        reports.add(*args, "host", "a"*96, "b"*960, link="usage")
         asks.add(*args, "host", "a"*192, ["b"*64, "c"])
 
     def test_command_in_chinese_reason_needs_copy_button(self):
@@ -351,7 +462,7 @@ class LanguageTests(unittest.TestCase):
                 db.execute("INSERT INTO seat_messages(seat,role,text,at,final) VALUES('work','agent',?,?,1)",
                            (f"Long agent report {n}: " + "word "*1000, now-20-n))
         batches = []
-        with patch.object(chinese, "shown", side_effect=lambda store, about, kind, texts: batches.append((about, kind, list(texts)))):
+        with patch.object(chinese, "shown", side_effect=lambda store, about, kind, texts, ahead: batches.append((about, kind, list(texts)))):
             chinese.ahead(self.store, now=now)
         work_batches = [texts for about, kind, texts in batches if about == "work" and kind == "text"]
         self.assertGreaterEqual(len(work_batches), 3)
@@ -388,6 +499,7 @@ class LanguageTests(unittest.TestCase):
                 'export const seen={read:[],sw:[],gate:[]};\n'
                 'export const inChinese=(t,about)=>{seen.read.push([t,about]);return null;};\n'
                 'export const other=()=>"",ownFirst=(a,b)=>b||a,ownFold=()=>"";\n'
+                'export const whenShown=(el,t,about,draw)=>{seen.read.push([t,about]);draw(t);};\n'
                 'export const toRead=(t,about)=>{seen.read.push([t,about]);return String(t);};\n'
             )
             (base/"prompts.js").write_text(
@@ -401,7 +513,7 @@ class LanguageTests(unittest.TestCase):
 import {asksPage} from "./asks.js";
 import {setData} from "./ui.js";
 import {seen} from "./shown.js";
-globalThis.document={hidden:false,querySelector:()=>({hidden:true})};
+globalThis.document=Object.assign(new EventTarget(),{hidden:false,querySelector:()=>({hidden:true})});
 let articles=[];
 const parse=html=>{
   const found=[];
@@ -420,6 +532,7 @@ const parse=html=>{
 };
 const open={contains:()=>false,set innerHTML(v){articles=parse(v);}};
 const later={hidden:true,open:false,firstElementChild:{},lastElementChild:{innerHTML:"",contains:()=>false},contains:()=>false};
+const resolved={...later,firstElementChild:{},lastElementChild:{},querySelectorAll:()=>[]};
 const done={hidden:true,open:false,querySelector:()=>({}),lastElementChild:{innerHTML:"",contains:()=>false},addEventListener(){}};
 const bar={hidden:true,firstElementChild:{},lastElementChild:{}};
 const permits={hidden:true,textContent:""};
@@ -427,13 +540,13 @@ const listeners={};
 const body={
   isConnected:true,
   set innerHTML(_){},
-  querySelector:s=>({".dc-open":open,".dc-later":later,".dc-done":done,".dc-bar":bar,".dc-native":permits}[s]||null),
+  querySelector:s=>({".dc-open":open,".dc-later":later,".dc-resolved":resolved,".dc-done":done,".dc-bar":bar,".dc-native":permits}[s]||null),
   querySelectorAll:s=>s===".dc-tongue"?articles.map(a=>a.tongue):s==="[data-key]"?articles:[],
   addEventListener:(k,fn)=>{listeners[k]=fn;},
 };
 setData({
   asked:[{id:1,space:"work",seat:"secret",question:"Run secret task?",options:["Go ahead"],recommend:null,why:"Private reason",meanwhile:"",waits:"",costs:"",public:false,runs:[],tasks:[],pictures:[],notes:[],later:false,until:null,at:1700000000}],
-  boards:[],unread:[],
+  boards:[{key:"a".repeat(64),space:"work",seat:"secret",question:"Resolved privately?",later:true,revision:1,resolved:{at:1700000000,state:"queued"}}],unread:[],
   decided:[{id:2,space:"work",seat:"secret",question:"Old private question?",choice:"Yes",words:"",said:"",state:"delivered",decided:1700000000}],
   hold:20,
 });
@@ -447,6 +560,7 @@ process.exit(0);
             seen = json.loads(run.stdout)
             self.assertTrue(seen["read"])
             self.assertEqual({about for _, about in seen["read"]}, {"secret"})
+            self.assertIn(["Resolved privately?", "secret"], seen["read"])
             self.assertEqual(seen["sw"], ["secret"])
             self.assertEqual(seen["gate"], ["secret", "secret"])
 
@@ -626,6 +740,29 @@ process.exit(0);
 
 @unittest.skipUnless(shutil.which("node"), "needs node")
 class FailureWords(unittest.TestCase):
+    def test_original_words_replace_old_translation_once_and_stay_chinese(self):
+        self.check_page(r"""
+            document.documentElement.dataset={hub:"test",prompts:"as-said",shown:"zh"};
+            document.addEventListener=globalThis.addEventListener=()=>{};
+            globalThis.IntersectionObserver=class {};
+            const saved=new Map([["test-english","en"]]);
+            globalThis.localStorage={getItem:k=>saved.get(k),setItem:(k,v)=>saved.set(k,String(v))};
+            const p=await import("./prompts.js"),[button]=p.promptSwitch("host");
+            const text={value:"\u4fdd\u7559 API",maxLength:200,addEventListener(){}}, swap={};
+            const field=p.tongue({text,swap,about:"host",post:()=>assert.fail("unexpected translation")});
+            assert.equal(p.state(),"off");
+            assert.equal(field.wanted(text.value,true),false);
+            assert.equal(field.wanted(text.value,false),false);
+            await field.ready();
+            assert.equal(field.words(),"\u4fdd\u7559 API");
+            button.onclick();
+            assert.equal(field.wanted(text.value,true),true);
+            assert.equal((await import("./prompts.js?reload")).state(),"on");
+            button.onclick();
+            document.documentElement.dataset.prompts="en";
+            assert.equal((await import("./prompts.js?another")).state(),"off");
+        """)
+
     def test_prompt_switch_and_spoken_retry_keep_the_right_seat(self):
         self.check_page(r"""
             document.documentElement.dataset={hub:"test",prompts:"en"};
@@ -707,7 +844,7 @@ class FailureWords(unittest.TestCase):
               assert.equal((en?/go on|continue|keep talking/i:/\u7ee7\u7eed\u8bf4/).test(notes[1]),!stopping);
               assert.match(notes[0],en?/trying again/i:/\u6b63\u5728\u91cd\u8bd5/);
             }
-            active.lost=Date.now()-61000;
+            active.lost=performance.now()-61000;
             waiting=null;
             await assert.rejects(recognize(active,[]),en?/check.*draft/i:/\u6838\u5bf9.*\u8349\u7a3f/);
         """)
@@ -732,13 +869,44 @@ class FailureWords(unittest.TestCase):
                     """+code, text=True, capture_output=True, timeout=15)
                     self.assertEqual(run.returncode, 0, run.stderr)
 
+    def test_first_upload_checks_the_receipt_even_without_a_progress_event(self):
+        self.check_page("""
+            const {sender}=await import("./uploads.js");
+            const good={id:"0123456789abcdef",name:"notes.pdf",size:12};
+            const file={name:good.name,size:good.size},sizes=[];
+            const send=sender("demo",()=>1),signal=new AbortController().signal;
+            let reply,cut=false;
+            globalThis.XMLHttpRequest=class{
+              upload={};open(){}setRequestHeader(){}
+              send(body){
+                sizes.push(body.size);
+                if(cut){cut=false;this.onerror();}
+                else{this.status=200;this.responseText=JSON.stringify(reply);this.onload();}
+                this.onloadend();
+              }
+            };
+            for(reply of [{...good,size:11},{...good,size:null},{...good,id:"bad"},{...good,name:""}])
+              await assert.rejects(send(file,signal,()=>{}),{status:200});
+            assert.deepEqual(sizes,[12,12,12,12]);
+            sizes.length=0;
+            // The file arrived but neither progress nor a reply reached the phone.
+            globalThis.setTimeout=fn=>queueMicrotask(fn);
+            cut=true;reply=good;
+            assert.deepEqual(await send(file,signal,()=>{}),good);
+            assert.deepEqual(sizes,[12,0]);
+        """)
+
     def test_upload_with_no_receipt_can_be_retried_in_place(self):
         self.check_page("""
             const {uploads,sender}=await import("./uploads.js");
-            let id="";
+            const sent=[];
+            let reply={};
             globalThis.XMLHttpRequest=class{
-              upload={};open(){}setRequestHeader(){}
-              send(){this.status=200;this.responseText=JSON.stringify({id});this.onload();this.onloadend();}
+              upload={};headers={};open(){}setRequestHeader(k,v){this.headers[k]=v;}
+              send(body){
+                sent.push([body.size,this.headers["X-Upload"],this.headers["X-Check"]]);
+                this.status=200;this.responseText=JSON.stringify(reply);this.onload();this.onloadend();
+              }
             };
             const live={children:[],append(node){this.children.push(node);node.remove=()=>this.children.pop();}};
             const list=uploads(sender("demo",()=>1),()=>{},live);
@@ -748,8 +916,14 @@ class FailureWords(unittest.TestCase):
             assert.equal(list.ready(),false);
             list.rows(false);
             assert.deepEqual(live.children.map(n=>n.textContent),["a.pdf "+row[1].textContent]);
-            assert.match(row[1].textContent,en?/confirm.*Retry.*remove/i:/\u786e\u8ba4.*\u91cd\u8bd5.*\u79fb\u9664/);
-            id="ok";row[3].onclick();await new Promise(setImmediate);
+            assert.match(row[1].textContent,en?/unconfirmed.*Check the attachment list.*Retry.*remove/i:/\u672a\u786e\u8ba4.*\u6838\u5bf9\u9644\u4ef6.*\u91cd\u8bd5.*\u79fb\u9664/);
+            // Retry checks the same pick without sending the file again. A wrong size cannot confirm it.
+            reply={id:"0123456789abcdef",name:"a.pdf",size:11};row[3].onclick();await new Promise(setImmediate);
+            assert.equal(list.ready(),false);
+            reply.size=12;list.rows(false)[0].children[3].onclick();await new Promise(setImmediate);
+            const key=sent[0][1];
+            assert.ok(key);
+            assert.deepEqual(sent,[[12,key,undefined],[0,key,"1"],[0,key,"1"]]);
             assert.equal(list.ready(),true);
             assert.equal(list.rows(false)[0].dataset.failed,undefined);
             assert.equal(live.children.length,0);
