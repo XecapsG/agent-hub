@@ -73,7 +73,7 @@ class MorningTests(unittest.TestCase):
 
     def report(self, space, title, when, store=None):
         with (store or self.store).db(True) as db:
-            return db.execute("INSERT INTO reports(space,title,summary,tasks,link,links,at,actor,digest) VALUES(?,?,'ok','[]','','[]',?,'test',?)",
+            return db.execute("INSERT INTO reports(space,title,summary,tasks,link,links,at,actor,digest) VALUES(?,?,'ok','[]','usage','[]',?,'test',?)",
                               (space, title, when, f"{space}:{title}:{when}")).lastrowid
 
     def published(self, day):

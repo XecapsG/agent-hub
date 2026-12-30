@@ -1,5 +1,4 @@
 /* Reports and Requests: hub/static/reports.js. Each block takes --space from its own data-space. */
-#reportCount[hidden] {display:none}
 
 .reports-page {font-size:var(--t-4);line-height:1.7}
 .rp-bar {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 18px;margin-bottom:14px}
@@ -9,16 +8,18 @@
 
 .reports-page .rp-day {font-size:var(--t-4);color:var(--muted);font-weight:600;margin:18px 0 10px}
 .rp-card {padding:18px 22px 20px;margin-bottom:16px}
-.rp-where {display:flex;align-items:center;gap:10px;color:var(--space);font-size:var(--t-3)}
+.rp-where {margin-top:6px;display:flex;align-items:center;gap:10px;color:var(--space);font-size:var(--t-3)}
 .rp-where>small {margin-left:auto;font-size:var(--t-2)}
 .rp-new {font-style:normal;font-size:var(--t-1);font-weight:700;line-height:1;padding:4px 8px;border-radius:99px;background:var(--red);color:#fff}
-.reports-page .rp-card h3 {font-size:var(--t-6);line-height:1.4;margin:8px 0 6px;color:var(--ink);font-weight:650}
-.reports-page .rp-card>p {font-size:var(--t-read);line-height:1.75;max-width:44em}
+.reports-page .rp-card h3 {font-size:var(--t-6);line-height:1.4;margin:0 0 6px;overflow-wrap:anywhere;color:var(--ink);font-weight:650}
+.reports-page :is(.rp-card,.dc-detail,.rp-details)>p {white-space:pre-wrap;overflow-wrap:anywhere;font-size:var(--t-read);line-height:1.75;max-width:44em}
 /* What an English report comes to, in Chinese. The report itself stays as it was written. */
-.reports-page .rp-card>.rp-gist {margin:0 0 12px;padding-left:12px;border-left:3px solid var(--space);color:var(--ink)}
+.reports-page .rp-details>.rp-gist {margin:0 0 12px;padding-left:12px;border-left:3px solid var(--space);color:var(--ink)}
 .rp-gist:has(>:empty) {display:none}
 /* The morning report: a part for each project. */
-.rp-morning {font-size:var(--t-read);line-height:1.65;max-width:48em;overflow-wrap:anywhere}
+.rp-short b {color:var(--space);margin-right:6px}
+.rp-short small {color:var(--muted)}
+.rp-short,.rp-morning {font-size:var(--t-read);line-height:1.65;max-width:48em;overflow-wrap:anywhere}
 .rp-morning :is(p,ul) {margin:4px 0 10px}
 .rp-morning ul {padding-left:20px}
 .reports-page .rp-morning section {margin:0;padding:0}
@@ -29,7 +30,7 @@
 @media(hover:none) {.reports-page .rp-to {min-height:34px;margin-block:-3px;padding:4px 13px}}
 .rp-morning li {margin:3px 0}
 .rp-pictures {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:14px;align-items:start}
-.rp-pictures:has(>:nth-child(odd):last-child)>:first-child {grid-column:1/-1}
+.rp-pictures:has(>:nth-child(odd):last-child)>.rp-picture:first-child {grid-column:1/-1}
 .reports-page button.rp-picture {display:block;width:100%;padding:0;border:0;background:var(--well);border-radius:16px;overflow:hidden;aspect-ratio:var(--shape,16/10);max-height:min(68dvh,900px);cursor:zoom-in;color:var(--muted)}
 .rp-picture img {display:block;width:100%;height:100%;object-fit:contain}
 .picture-viewer.plain :is([data-step="-1,0"],[data-step="1,0"],[data-verdict]) {display:none}
@@ -46,8 +47,9 @@
 .rp-way small {flex:none;font-size:var(--t-1);color:var(--soft)}
 .rp-way i {flex:none;font-style:normal;color:color-mix(in srgb,var(--space) 60%,white)}
 .rp-older {display:flex;margin:4px auto 16px;min-height:38px}
-.rp-old,.ta-others {margin-top:26px;color:var(--soft)}
+.rp-old,.rp-bare,.ta-others {margin-top:26px;color:var(--soft)}
 .reports-page summary {width:fit-content;font-size:var(--t-3);padding:4px 0}
+.reports-page .rp-details>summary {min-height:40px;line-height:32px;cursor:pointer;color:var(--space)}
 .rp-old p {font-size:var(--t-3);margin-top:6px}
 
 .ta-guide {font-size:var(--t-3);color:var(--soft);margin:8px 0 0;max-width:60em}
@@ -95,8 +97,17 @@
 .reports-page .dc-native {display:flex;width:100%;justify-content:flex-start;margin:6px 0;min-height:42px;color:var(--gold)}
 .dc-refresh:not(:empty) {margin:6px 4px;font-size:var(--t-2);color:var(--soft)}
 .dc-open>.empty {font-size:var(--t-4);margin:26px 4px}
-:is(.dc-card>p,.dc-runs)>.ta-how {margin-left:0}
-.reports-page .dc-card>p {margin-top:8px}
+.dc-card[data-key] {padding-block:6px;margin-bottom:8px}
+.reports-page .dc-detail>summary {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 10px;width:100%;min-height:44px;list-style:none;cursor:pointer;overflow-wrap:anywhere}
+.dc-detail>summary::-webkit-details-marker {display:none}
+.dc-detail>summary::before {content:none!important}
+.dc-detail>summary::after {content:"";grid-column:2;grid-row:1/3;width:7px;height:7px;margin:0 4px;border-right:2px solid;border-bottom:2px solid;transform:rotate(45deg);color:var(--soft)}
+.dc-detail[open]>summary::after {transform:rotate(225deg)}
+.dc-detail[open] {padding-bottom:10px}
+.dc-preview {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;font-size:var(--t-4);font-weight:600;line-height:1.45;color:var(--ink)}
+.dc-detail[open] .dc-preview {display:none}
+:is(.dc-card>p,.dc-detail>p,.dc-runs)>.ta-how {margin-left:0}
+.reports-page :is(.dc-card,.dc-detail)>p {margin-top:8px}
 .reports-page .dc-until {font-size:var(--t-3);color:var(--soft)}
 .reports-page .dc-until[data-late=true] {color:var(--gold)}
 .reports-page .dc-card.dc-ready {box-shadow:var(--rim),0 0 0 1.5px color-mix(in srgb,var(--space) 60%,transparent)}
@@ -106,7 +117,7 @@
 .dc-tags .dc-money {background:#f3bd8326;color:var(--gold)}
 .dc-tags .dc-told {background:color-mix(in srgb,var(--space) 20%,transparent);color:var(--space)}
 .dc-tags .dc-aged {background:none;box-shadow:inset 0 0 0 1px #ffffff24;color:var(--muted);font-weight:500}
-.reports-page .dc-card.dc-wanted {scroll-margin-top:12px;box-shadow:var(--rim),0 0 0 1.5px color-mix(in srgb,var(--gold) 70%,transparent)}
+.reports-page .dc-wanted {scroll-margin-top:12px;box-shadow:var(--rim),0 0 0 1.5px color-mix(in srgb,var(--gold) 70%,transparent)}
 .reports-page .dc-note {white-space:pre-line}
 .dc-runs {display:grid;overflow-wrap:anywhere;gap:8px;margin:10px 0}
 .dc-runs>div {display:flex;align-items:center;gap:10px;padding:8px 8px 8px 14px;border-radius:14px;background:var(--drop)}
@@ -137,13 +148,23 @@
 .dc-acts button:disabled {opacity:.55}
 .reports-page .dc-acts .dc-send {background:var(--light),var(--space);color:#10101c;font-weight:600;padding-inline:20px}
 .reports-page .dc-acts .dc-send:disabled {opacity:.55;background:var(--drop);color:var(--soft)}
-.dc-bar {position:sticky;bottom:-28px;display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:14px;padding:12px 14px 12px 20px;border-radius:var(--r-pane);background:var(--box) var(--light);backdrop-filter:var(--frost);box-shadow:var(--float);font-size:var(--t-4)}
+.dc-bar {position:sticky;display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:14px;padding:12px 14px 12px 20px;border-radius:var(--r-pane);background:var(--box) var(--light);backdrop-filter:var(--frost);box-shadow:var(--float);font-size:var(--t-4)}
 .dc-bar button {min-height:42px;padding-inline:22px}
 .dc-settled {position:relative;display:flex;align-items:center;justify-content:space-between;gap:14px;padding:8px 0 8px 20px;margin-top:10px}
 .dc-settled::before {content:"";position:absolute;left:2px;top:17px;width:8px;height:8px;border-radius:50%;background:var(--space)}
 .reports-page .dc-settled p {font-size:var(--t-4);margin:0}
 .reports-page .dc-answer {color:var(--ink);font-weight:600}
 .dc-settled button {min-height:38px}
+.dc-resolved .dc-settled {padding:14px;gap:12px;background:var(--box);border-radius:var(--r-2)}
+.dc-resolved .dc-settled::before {display:none}
+.dc-resolved .dc-settled p {margin:6px 0;color:var(--ink)}
+.dc-resolved .dc-settled>div {min-width:0;overflow-wrap:anywhere}
+.dc-resolved .dc-reopen {flex:none}
+.dc-resolved .dc-settled small {color:var(--soft)}
+@media(max-width:500px){
+  .reports-page .rp-links .dc-acts:has(.dc-resolve) {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .reports-page .rp-links .dc-acts:has(.dc-resolve) button {padding-inline:6px}
+}
 @media(max-width:730px) {
   .reports-page .rp-tabs button {padding-inline:8px;font-size:var(--t-4)}
   .reports-page button.dc-option {flex-wrap:wrap}

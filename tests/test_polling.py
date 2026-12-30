@@ -88,6 +88,53 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(self.log.reached()[key], {"step": "stopped"})
         self.assertEqual(self.log.page()["turns"][0]["messages"][0]["step"], "stopped")
 
+    def test_history_excerpt_keeps_the_hit_after_expanding_letters(self):
+        self.log.add("owner", "Stra\u00dfe " * 80 + "Last phrase")
+        hit, = self.log.reading(find="last PHRASE")["rows"]
+        self.assertIn("Last phrase", hit["text"])
+
+    def test_day_search_and_direct_jump_in_a_large_chat(self):
+        from controller import uploads
+        store = Store(self.root/"old.sqlite")
+        log = seat.Log(store)
+        with store.db(True) as db:
+            db.executemany("INSERT INTO seat_messages(id,seat,role,text,at,final) VALUES(?,'host','owner',?,?,1)",
+                           ((i*2, f"Message {i}", NOW+i*60) for i in range(1,12001)))
+            db.execute("UPDATE seat_messages SET said='Old RIVER %_' WHERE id IN (2,4,8)")
+            db.execute("UPDATE seat_messages SET text=? WHERE id=6", ("Body\n"+uploads.HEAD+"secret-path",))
+            db.execute("INSERT INTO uploads VALUES('f','host','f',1,'s',?,6,0)", (NOW,))
+            db.execute("INSERT INTO seat_messages(id,seat,role,text,at,final) VALUES(5,'other','agent','RIVER %_',?,1)", (NOW+120,))
+        gate = gateway.Gateway(lambda p: seat.serve(log, "thread", p) if p else iter([{"thread":"thread","canFind":True}]))
+        ticket = gate.status("owner")["ticket"]
+
+        def read(**data):
+            reply, = gate.stream("owner", "history", {"ticket":ticket, **data})
+            self.assertIsNone(getattr(store.reading, "db", None))
+            return reply
+
+        day = dict(start=str((NOW+120)*1000), end=str((NOW+240)*1000), before="")
+        with patch.object(log, "view", side_effect=AssertionError("opened media")):
+            result = read(find="river %_", **day)
+            self.assertEqual([r["id"] for r in result["rows"]], ["4"])
+            self.assertIn("RIVER", result["rows"][0]["text"])
+            self.assertEqual(read(find="secret-path", **day)["rows"], [])
+            self.assertEqual(read(around="5")["rows"], [])
+            for n in (2,12000,24000):
+                context = read(around=str(n))
+                self.assertEqual([int(r["id"]) for r in context["rows"]], list(range(max(2,n-24), min(24000,n+24)+1,2)))
+                self.assertEqual((context["earlier"],context["later"]), (n>26,n<23976))
+                self.assertNotIn("secret-path", str(context))
+            first = read(find="message", start="", end="", before="")
+            self.assertEqual(len(first["rows"]), 12)
+            second = read(find="message", start="", end="", before=first["before"])
+            self.assertEqual([int(r["id"]) for r in first["rows"]+second["rows"]], list(range(24000,23952,-2)))
+        for bad in ({"around":"0"}, {"around":"-1"}, {"around":4}, {"around":"4","cursor":""},
+                    dict(day,find="x"*161), dict(day,find="x",end=""), dict(day,find="x",before="abc")):
+            with self.assertRaises(Problem):
+                read(**bad)
+        with self.assertRaises(Problem):
+            next(gate.stream("other", "history", {"ticket":ticket,"around":"4"}))
+
     def test_gateway_validates_and_forwards_since_alongside_mode(self):
         seen = []
 
@@ -148,6 +195,42 @@ class WatchTests(unittest.TestCase):
             self.assertIn("syncedAt", next(watch))
             self.assertIsNone(getattr(self.store.reading, "db", None))
             self.assertLessEqual(opened.call_count, 2)
+
+    def test_silent_watch_reports_wait_within_fifty_seconds(self):
+        clock = [0]
+        def sleep(seconds):
+            clock[0] += seconds
+        with patch("time.time", side_effect=lambda: NOW+clock[0]), patch("time.monotonic", side_effect=lambda: clock[0]), \
+                patch("time.sleep", side_effect=sleep), patch.object(self.log, "holds", return_value=True):
+            self.log.add("owner", "Check")
+            self.log.delay("cover")
+            clock[0] = 9
+            watch = seat.follow(self.log, "s")
+            self.assertIsNone(next(watch)["deliveryWait"])
+            while clock[0] < 49:
+                if clock[0] >= 29:
+                    self.log.delay("cover")
+                state = next(watch)
+                if state.get("deliveryWait"):
+                    break
+            self.assertEqual((clock[0], state["deliveryWait"]), (49, "cover"))
+            watch.close()
+
+    def test_receipt_survives_eighty_progress_lines_in_one_watch(self):
+        number = self.log.add("owner", "More")
+        self.log.claim()
+        with patch.object(self.log, "holds", return_value=True), patch.object(seat.time, "sleep"):
+            watch = seat.follow(self.log, "seat")
+            next(watch)
+            with self.log.store.db(True) as db:
+                db.executemany("INSERT INTO seat_messages(seat,role,text,at,final) VALUES('host','agent','note',?,0)",
+                               [(NOW+n,) for n in range(85)])
+            for _ in range(86):
+                next(watch)
+            self.log.arrived(number)
+            self.log.add("agent", "Done")
+            self.assertEqual(next(watch)["message"].get("step"), "seen")
+            watch.close()
 
     def test_background_watch_skips_page_and_suppresses_turns(self):
         for n in range(5):
@@ -265,7 +348,7 @@ class WatchTests(unittest.TestCase):
           const docListeners={}, winListeners={};
           function makeEl(){
             const sub={};
-            const el={className:"",dataset:{},style:{},value:"",textContent:"",hidden:false,disabled:false,readOnly:false,maxLength:16000,isConnected:false,children:[],options:[],
+            const el={className:"",classList:{toggle(){}},dataset:{},style:{},value:"",textContent:"",hidden:false,disabled:false,readOnly:false,maxLength:16000,isConnected:false,children:[],options:[],
               setAttribute(){},remove(){},replaceChildren(...xs){this.children=xs;this.options=xs;},addEventListener(){},dispatchEvent(){},
               querySelector:s=>sub[s]||=makeEl(),querySelectorAll:()=>[]};
             return el;
@@ -500,7 +583,7 @@ class WatchTests(unittest.TestCase):
           globalThis.clearTimeout=id=>{timers.delete(id);};
           function makeEl(){
             const sub={};
-            return {className:"",dataset:{},style:{},value:"",textContent:"",hidden:false,disabled:false,readOnly:false,maxLength:16000,isConnected:false,children:[],options:[],
+            return {className:"",classList:{toggle(){}},dataset:{},style:{},value:"",textContent:"",hidden:false,disabled:false,readOnly:false,maxLength:16000,isConnected:false,children:[],options:[],
               setAttribute(){},remove(){},replaceChildren(...xs){this.children=xs;this.options=xs;},addEventListener(){},dispatchEvent(){},
               querySelector:s=>sub[s]||=makeEl(),querySelectorAll:()=>[]};
           }
@@ -606,10 +689,10 @@ class IdleAndTimerJsTests(unittest.TestCase):
     def test_turning_a_screen_with_one_wallpaper_shape(self):
         out = run_node({
             "backgrounds.js": STATIC/"backgrounds.js", "lang.js": STATIC/"lang.js",
-            "ui.js": "export const esc=String;",
+            "ui.js": "export const esc=String,fold=()=>{};",
             "motion.js": "export const moving=()=>{},allowed=()=>true;",
             "phone.js": "export const askFilms=()=>{},onSun=()=>{},small=()=>false,sunny=()=>false,wantsFilms=()=>false;",
-            "glass.js": "export const through=()=>({strong:1,share:()=>1});",
+            "glass.js": "export let reads=0;export const through=()=>{reads++;return {strong:1,share:()=>1};};",
             "look.js": """
               export const usual={},save=()=>{},startLook=async()=>{},onLook=()=>{};
               export const index={pictures:[{id:"sky",l:{x:50,y:50,ratio:2}}],defaults:{pixel:"sky"}};
@@ -617,10 +700,10 @@ class IdleAndTimerJsTests(unittest.TestCase):
             """,
         }, """
           let resize;
-          globalThis.innerWidth=1440;
-          const style={setProperty(){},removeProperty(){}};
+          globalThis.innerWidth=1440;globalThis.innerHeight=800;
+          const style={setProperty(){},removeProperty(){},getPropertyValue:()=>""};
           const wall={style,dataset:{},classList:{add(){},remove(){}},appendChild:x=>x};
-          globalThis.document={documentElement:{lang:"en",style},querySelector:()=>wall,
+          globalThis.document={documentElement:{lang:"en",style,dataset:{hub:"agents"},classList:{contains:()=>false,remove(){}}},querySelector:()=>wall,
             createElement:()=>({getBoundingClientRect:()=>({height:20}),remove(){}}),addEventListener(){}};
           globalThis.getComputedStyle=()=>({fontSize:"16px",getPropertyValue:()=>"16px",
             backgroundSize:"1440px 720px",backgroundPosition:"0px 0px"});
@@ -634,9 +717,10 @@ class IdleAndTimerJsTests(unittest.TestCase):
           await new Promise(r=>setImmediate(r));
           const modes=[wall.dataset.art];
           for(const width of [390,1440]){globalThis.innerWidth=width;resize();modes.push(wall.dataset.art);}
-          console.log(JSON.stringify(modes));
+          // A picture is read once for each size of the window. Reading it again would stop a phone.
+          console.log(JSON.stringify([modes,(await import("./glass.js")).reads]));
         """)
-        self.assertEqual(out, ["full", "top", "full"])
+        self.assertEqual(out, [["full", "top", "full"], 2])
 
     def test_scene_callbacks_and_slow_frames_belong_to_one_wallpaper(self):
         out = run_node({
@@ -825,7 +909,7 @@ class IdleAndTimerJsTests(unittest.TestCase):
         stubs = {
             "rules.js": STATIC/"rules.js",
             "lang.js": 'export const roundPercent=(n,d=0)=>n.toFixed(d),formats={clock:{format:()=>""},time:{format:()=>""},day:{format:()=>""}}, many=(n,a,b)=>n===1?a:b, number={format:String}, say=x=>String(x??""), tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b);',
-            "ui.js": search_helper()+'export const age=()=>"0 s ago", api=async()=>({}), esc=String, opt=()=>"", when=()=>"", notice=()=>{};',
+            "ui.js": search_helper()+'export const age=()=>"0 s ago", api=async()=>({}), esc=String, fold=()=>null, opt=()=>"", when=()=>"", notice=()=>{};',
             "drafts.js": "export const formDraft=()=>({found:false,sent(){}});",
             "targets.js": 'export const providers=[{id:"claude",maker:"claude",name:"Claude"}], targets=[{id:"host",kind:"controller",name:"Host"}];',
             "shown.js": 'export const alsoCalled=()=>"", other=()=>"", toRead=x=>x;',
@@ -1038,15 +1122,15 @@ class IdleAndTimerJsTests(unittest.TestCase):
         out = run_node(stubs, entry)
         self.assertEqual(out, {"reduced": 0, "playing": "idle", "visibleTimers": 1, "afterTickHidden": 0, "afterVisHidden": 0, "resumed": 1})
 
-    def test_overview_js_sends_have_and_guards_flex_grow(self):
+    def test_overview_js_sends_have_and_draws_a_long_list_in_parts(self):
         stubs = {
             "overview.js": STATIC/"overview.js",
             "lang.js": 'export const many=(n,a,b)=>n===1?a:b, say=x=>String(x??""), starter=x=>x||"", tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b);',
-            "ui.js": search_helper()+'export const calls=[]; export async function api(p,m="GET",d=null,h={}){calls.push([p,m,h]); if(globalThis.hold)return hold(); return h["X-Have"]?{at:1020,stamp:h["X-Have"],same:true}:{at:1000,stamp:"a".repeat(64),working:2,agents:2,helpers:{},spaces:[{space:"host",questions:0,counts:{working:2},total:2,working:[],yours:0,calls:[],today:0,finished:[],stuck:0,stops:[],unsure:0,items:[],crew:{rows:[],total:0,idle:0,told:0,ais:{},efforts:{},lead:null}}]};} export const scrollStrip=()=>{}, age=()=>"1 s ago", esc=x=>String(x??""), when=()=>"now";',
+            "ui.js": search_helper()+'export const calls=[]; export async function api(p,m="GET",d=null,h={}){calls.push([p,m,h]); if(globalThis.hold)return hold(); return h["X-Have"]?{at:1020,stamp:h["X-Have"],same:true}:{at:1000,stamp:"a".repeat(64),working:2,agents:2,helpers:{},spaces:[{space:"host",questions:0,counts:{working:2},total:2,working:[],yours:0,calls:[],today:0,finished:[],stuck:0,stops:[],unsure:0,items:[],crew:{rows:[],total:0,idle:0,told:0,ais:{},efforts:{},lead:null}}]};} export const scrollStrip=()=>{}, age=()=>"1 s ago", esc=x=>String(x??""), when=()=>"now", hours=String;',
             "attention.js": "export const decisionCounts=()=>({});",
             "faces.js": 'export const face=()=>{globalThis.faces++;return "";};',
             "floating.js": 'export const sayThis=()=>"";',
-            "reports.js": 'export const reportLinks=()=>{globalThis.links++;return "";};',
+            "places.js": 'export const reportLinks=()=>{globalThis.links++;return "";};', "asked.js": 'export const ended=t=>["done","dropped"].includes(t.group),facts=()=>[],outcome=()=>"",forgotten=()=>"";',
             "rules.js": 'export const controllerStatus=()=>({state:"idle"});',
             "targets.js": 'export const providers=[], targets=[{id:"host",kind:"controller",title:"Host"}];',
             "shown.js": 'export const alsoCalled=()=>"", inChinese=()=>"", toRead=x=>x;',
@@ -1055,13 +1139,11 @@ class IdleAndTimerJsTests(unittest.TestCase):
           Date.now=()=>1005000;
           let interval;globalThis.setInterval=fn=>interval=fn;
           globalThis.localStorage={getItem:()=>null,setItem(){}};
-          let flexWrites=0, flexVal="", bounds=0;
-          const part={dataset:{n:"2"},style:{get flexGrow(){return flexVal;},set flexGrow(v){flexWrites++;flexVal=String(v);}}};
-          let writes=0;
+          let writes=0, bounds=0;
           const listeners={}, tasksCount={textContent:""}, tasksButton={title:"",setAttribute(){writes++;}};
           const hosted={addEventListener(){}};
           const body={parentElement:{scrollTop:0,getBoundingClientRect:()=>{bounds++;return {top:0};}},children:[],classList:{toggle(){}},
-            insertBefore(n){this.children.push(n);},querySelectorAll:s=>s===".ov-bar [data-n]"?[part]:[],contains:()=>false};
+            insertBefore(n){this.children.push(n);},querySelectorAll:()=>[],contains:()=>false};
           const input={};
           const root={className:"",innerHTML:"",isConnected:true,addEventListener(t,f){this[t]=f;},
             querySelector:s=>s===".ov-body"?body:input};
@@ -1075,9 +1157,9 @@ class IdleAndTimerJsTests(unittest.TestCase):
           await new Promise(r=>setImmediate(r));
           tasksPage("",()=>"");
           await new Promise(r=>setImmediate(r));
-          const writesAfterFirst=flexWrites,initialLabelWrites=writes;
+          const initialLabelWrites=writes;
           for(const fn of listeners.workstatus||[])fn();
-          const count=String(tasksCount.textContent),writesAfterRedraw=flexWrites;
+          const count=String(tasksCount.textContent);
           writes=0;
           document.hidden=true;interval();document.hidden=false;
           interval();await new Promise(r=>setImmediate(r));
@@ -1097,26 +1179,25 @@ class IdleAndTimerJsTests(unittest.TestCase):
           globalThis.hold=()=>new Promise(resolve=>replies.push(resolve));
           globalThis.faces=globalThis.links=0;
           for(const value of ["r","ro","row"]){input.value=value;input.oninput();}
-          const rows=n=>Array.from({length:n},(_,id)=>({id:String(id),title:"row "+id,at:id,group:"done"}));
+          const rows=n=>Array.from({length:n},(_,id)=>({id:String(id),title:"row "+id,at:id,group:"done",lane:"done"}));
           for(const reply of replies)reply({stamp:"ok",tasks:rows(400),items:rows(300)});
           await new Promise(r=>setImmediate(r));
           const cost=[replies.length,faces,links];
           globalThis.getSelection=()=>"";
           root.click({target:{closest:s=>s.includes("data-open")?{dataset:{open:"all/done"}}:null}});
           const full=body.children.find(n=>n.dataset.key==="all/done").innerHTML;
-          console.log(JSON.stringify({atTop,cost,ordered:full.indexOf("row 399")>=0&&full.indexOf("row 399")<full.indexOf("row 0"),idle,initialLabelWrites,calls,count,writesAfterFirst,writesAfterRedraw,seen:seen.map(Number)}));
+          console.log(JSON.stringify({day:String(new Date(Date.now()).setHours(0,0,0,0)/1000),atTop,cost,ordered:full.indexOf("row 399")>=0&&full.indexOf("row 399")<full.indexOf("row 0"),idle,initialLabelWrites,calls,count,seen:seen.map(Number)}));
         """
         out = run_node(stubs, entry)
         self.assertEqual(out["atTop"], 0)
         self.assertTrue(out["ordered"])
         self.assertEqual(out["cost"], [1, 10, 10])
-        self.assertEqual(out["calls"][0], ["overview", "GET", {}])
-        self.assertEqual(out["calls"][1], ["overview", "GET", {"X-Have": "a"*64}])
+        self.assertEqual(out["calls"][0], ["overview", "GET", {"X-Day-Start": out["day"]}])
+        self.assertEqual(out["calls"][1], ["overview", "GET", {"X-Day-Start": out["day"], "X-Given": "1", "X-Have": "a"*64}])
         self.assertEqual(out["count"], "2")
         self.assertEqual(out["seen"], [3,5,5])
         self.assertEqual(out["initialLabelWrites"], 1)
         self.assertEqual(out["idle"], 0)
-        self.assertEqual((out["writesAfterFirst"], out["writesAfterRedraw"]), (1, 1))
 
     def test_ultra_js_guards_hidden_timer_updates_titles_in_place_and_sends_have(self):
         stubs = {
@@ -1142,31 +1223,31 @@ class IdleAndTimerJsTests(unittest.TestCase):
                 return {space:"host",stamp:"s1",rows:globalThis.boardRows||[],total:0,prefs:{tools:[],pins:[],hidden:{},last:0}};
               }
             """,
-            "rules.js": 'export const agentFor=()=>"Claude", controllerStatus=()=>({state:"idle"}), linkFor=()=>undefined, newSession=()=>"", sessionNote=()=>"", standingIn=()=>false;',
+            "rules.js": 'export const agentFor=()=>"Claude", controllerStatus=()=>({state:"idle"}), linkFor=()=>undefined, newSession=()=>"", sessionNote=()=>"", standingIn=()=>false, settingsRules=()=>document.createElement("details");',
             "targets.js": 'export const providers=[{id:"claude",maker:"claude",name:"Claude",bar:"Claude"},{id:"codex",maker:"codex",name:"Codex",bar:"Codex"}], targets=[{id:"host",kind:"controller",title:"Host",name:"Host controller"}];',
             "media.js": "export const richText=()=>{};",
-            "chat.js": 'export const attachmentsBlock=()=>false, chat=()=>null, noteOf=()=>"", panelOf=()=>null, startChats=()=>{};',
-            "overview.js": 'export const crewLine=()=>"", helpersBox=()=>"", helping=()=>0, showHelpers=()=>{}, startOverview=()=>{}, tasksPage=()=>null, who=()=>"";',
+            "chat.js": 'export const attachmentsBlock=()=>false, chat=()=>null, noteOf=()=>"", panelOf=()=>null, startChats=()=>{}, arrived=()=>Promise.resolve(), warm=()=>{};',
+            "overview.js": 'export const agoText=()=>"", crewLine=()=>"", helpersBox=()=>"", helping=()=>0, showHelpers=()=>{}, startOverview=()=>{}, taskThread=()=>{}, tasksPage=()=>null, who=()=>"", attached=()=>false;',
             "attention.js": "export const decisionCounts=()=>({});",
             "ultra-host.js": "export const hostView=async()=>({});",
             "ultra-viewer.js": "export const dispose=()=>{}, thumbnails=()=>{}, viewer=()=>{};",
             "newproject.js": "export const newProject=()=>{};",
-            "shift.js": "export const shiftDialog=async()=>{};",
+            "shift.js": "export const shiftDialog=async()=>{}, awayLine=()=>{};",
             "pictures.js": "export const picturesPage=async()=>null;",
+            "asks.js": "",
             "putaway.js": "export const pushable=()=>{};",
             "prompts.js": "export const gate=()=>({}), promptSwitch=()=>[], tongue=()=>({}), tongueOf=()=>({});",
             "drafts.js": "export const all=()=>[], forget=()=>{}, kept=()=>true, read=()=>null, ready=Promise.resolve(), write=()=>{};",
             "backgrounds.js": "export const background=()=>{}, startBackgrounds=()=>{};",
-            "faces.js": 'export const avatar=()=>"", face=()=>"", looksPanel=()=>null, picked=()=>"", seat=()=>{}, styleSheet=()=>new CSSStyleSheet();',
+            "faces.js": 'export const agentPath=``, avatar=()=>"", face=()=>"", picked=()=>"", seat=()=>{}, styleSheet=()=>new CSSStyleSheet();',
             "brief.js": 'export const briefCard=async()=>({data:{lines:{}},html:()=>""}), briefPage=async()=>null, freshly=()=>"";',
             "health.js": "export const healthPage=async()=>null;",
-            "reports.js": 'export const backTo=()=>{}, placeOf=()=>0, reportsPage=async()=>null, tabName=()=>"";',
-            "floating.js": 'export const sayThis=()=>"", startFloating=()=>({talk(){},settings(){},fresh:()=>false,head(){},page(){}});',
-            "desktop.js": "export const desktopRow=()=>[], startDesktop=()=>{};",
-            "devices.js": "export const devicesRow=()=>[];",
-            "cloud.js": "export const cameBack=()=>{},cloudRow=()=>[];",
-            "plugins.js": "export const pluginsPanel=()=>null;",
-            "switcher.js": "export let paints=0; export const startSwitcher=()=>({show(){},paint(){paints++;}});",
+            "reports.js": "export const reportsPage=async()=>null;", "places.js": 'export const backTo=()=>{}, placeOf=()=>0, tabName=()=>"", settingsPath=()=>null;',
+            "floating.js": 'export const closePath=``, sayThis=()=>"", startFloating=()=>({talk(){},settings(){},fresh:()=>false,head(){},page(){}});',
+            "desktop.js": "export const startDesktop=()=>{};",
+            "cloud.js": "export const cameBack=()=>{};",
+            "settings.js": "export const startSettings=()=>()=>{};", "asked.js": "export const follow=()=>{},standing=()=>'';",
+            "switcher.js": "export let paints=0; export const plusPath=``, startSwitcher=()=>({show(){},paint(){paints++;}});",
             "shown.js": 'export const alsoCalled=()=>"", called=()=>"", other=()=>"", renew=()=>{}, toRead=x=>x, whenShown=()=>{};',
             "phone.js": "export const sunSwitch=()=>{};",
         }
@@ -1181,6 +1262,7 @@ class IdleAndTimerJsTests(unittest.TestCase):
           globalThis.clearTimeout=()=>{};
           globalThis.CSSStyleSheet=class{replaceSync(){}};
           globalThis.ResizeObserver=class{observe(){}};
+          globalThis.MutationObserver=class{observe(){}};
           globalThis.matchMedia=()=>({matches:true,onchange:null});
           globalThis.localStorage={getItem:()=>null,setItem(){}};
           globalThis.sessionStorage={getItem:()=>null,setItem(){},removeItem(){}};
@@ -1300,7 +1382,8 @@ class IdleAndTimerJsTests(unittest.TestCase):
         self.assertIn("Current", out["latest"])
         self.assertIn("80% left", out["latest"])
         self.assertIn("50°", out["heat"])
-        self.assertEqual(out["warning"], [" ⚠ Low space", True, " ⚠ Low space", "#storage"])
+        warning = " ⚠ Low disk space. Saving may stop. Check storage use."
+        self.assertEqual(out["warning"], [warning, True, warning, "#storage"])
         self.assertEqual(out["hiddenRetry"], 0)
         self.assertEqual(out["minute"], [1,1])
         self.assertEqual(out["hiddenDelta"], [0, 0, 0])
@@ -1364,8 +1447,8 @@ class IdleAndTimerJsTests(unittest.TestCase):
           Object.defineProperty(globalThis,"navigator",{value:{userAgent:"agents-desktop/1.0"}});
           globalThis.document={documentElement:{dataset:{hub:"agents"}},addEventListener(){},
             createElement:()=>({firstChild:{},lastChild:{},setAttribute(){}}),querySelector:()=>({before:b=>button=b})};
-          globalThis.addEventListener=()=>{};
-          let reply;
+          let unload,reply;
+          globalThis.addEventListener=(name,fn)=>{if(name==="beforeunload")unload=fn;};
           globalThis.setTimeout=(fn,ms)=>{
             if(ms>0&&ms<1000)queueMicrotask(()=>{if(ms>=100)reply?.();fn();});
           };
@@ -1379,12 +1462,25 @@ class IdleAndTimerJsTests(unittest.TestCase):
           if(!opts.small)globalThis.agentsUpdate={read:async()=>({state:"ready"}),install:async()=>++installed};
           const {startDesktop}=await import("./desktop.js");
           startDesktop({settle:async()=>!opts.blocked,waits:()=>opts.busy?"busy":"",keep:()=>!opts.unsaved,toast(){}});
-          if(opts.small)line.onmessage({data:"leaving"});
-          else if(opts.double)await Promise.all([button.onclick(),button.onclick()]);
-          else await button.onclick();
-          if(installed&&!button.disabled)throw Error("can restart twice");
-          console.log(JSON.stringify([installed,!!reason,saved?.items]));
+          if(opts.quit){
+            const event={defaultPrevented:false,preventDefault(){this.defaultPrevented=true;}};
+            unload(event);
+            console.log(JSON.stringify(event.defaultPrevented));
+          }else{
+            if(opts.small)line.onmessage({data:"leaving"});
+            else if(opts.double)await Promise.all([button.onclick(),button.onclick()]);
+            else await button.onclick();
+            if(installed&&!button.disabled)throw Error("can restart twice");
+            console.log(JSON.stringify([installed,!!reason,saved?.items]));
+          }
         """)
+
+    def test_native_quit_or_reload_warns_in_either_window(self):
+        for small in (True, False):
+            for cause in ("full", "unsaved", "busy", "safe"):
+                with self.subTest(small=small, cause=cause):
+                    blocked = self.restart_case({"quit": True, "small": small, cause: True})
+                    self.assertEqual(blocked, cause != "safe")
 
     def test_small_window_reports_unsaved_words(self):
         self.assertEqual(self.restart_case(dict(small=True, unsaved=True)), [0, True, None])
@@ -1492,6 +1588,17 @@ class IdleAndTimerJsTests(unittest.TestCase):
           console.log(JSON.stringify([row.className,row.children[1].textContent,!!log.querySelector(".piece")]));
         """), ["bubble agent", "done", False])
 
+    def test_failed_note_is_visible_and_leaves_the_question_open(self):
+        out = self.timeline_case("""
+          feed.live({turn:"m1",message:{id:"1",role:"owner",text:"Question",step:"seen",at:start,since:start,during:true}});
+          feed.live({turn:"m2",message:{id:"2",role:"agent",by:"hub",notice:true,text:"Not delivered",at:start+1,final:false}});
+          const before=[!!log.querySelector(".piece"),log.querySelector(".agent").textContent.includes("Not delivered"),
+                        !!log.querySelector(".follows")];
+          feed.live({turn:"m3",message:{id:"3",role:"agent",text:"Answer",at:start+2,final:true,answers:[1]}});
+          console.log(JSON.stringify([...before,log.querySelector(".follows")?.textContent.includes("Question")]));
+        """)
+        self.assertEqual(out, [False, True, False, True])
+
     def test_late_owner_row_precedes_answer(self):
         self.assertEqual(self.timeline_case("""
           feed.live({turn:"m2",message:{id:"2",role:"agent",text:"yes",at:start,final:true}});
@@ -1499,12 +1606,115 @@ class IdleAndTimerJsTests(unittest.TestCase):
           console.log(JSON.stringify(log.children.filter(c=>c.className==="chat-item").map(c=>c.firstChild.className)));
         """), ["bubble owner", "bubble agent"])
 
+    def test_a_handoff_never_asks_to_wait_and_the_answer_after_it_counts(self):
+        # The turn it went into confirms it only at its end. A receipt that really is missing has its own line over the field.
+        out = self.timeline_case("""
+          feed.working(true);
+          feed.live({turn:"m1",message:{id:"1",role:"owner",text:"next",step:"sent",during:true,at:start,since:start}});
+          const before=said();
+          feed.live({turn:"m2",message:{id:"2",role:"agent",text:"yes",final:true,answers:[1],at:start+1}});
+          console.log(JSON.stringify([before,said()]));
+        """)
+        self.assertEqual(out[0], "Delivered · will answer after the current work")
+        self.assertIn("answer ↓", out[1])
+
     def test_answer_at_delivery_is_not_early(self):
         self.assertEqual(self.timeline_case("""
           feed.live({turn:"m1",message:{id:"1",role:"owner",text:"ready?",at:start,step:"seen",since:start}});
           feed.live({turn:"m2",message:{id:"2",role:"agent",text:"yes",at:start,final:true}});
           console.log(JSON.stringify([!!log.querySelector(".follows"),!!log.querySelector(".own")]));
         """), [False, False])
+
+    def test_chat_reader_day_link_excerpt_and_place(self):
+        out = run_node({"chat-history.js": STATIC/"chat-history.js", "lang.js": STATIC/"lang.js",
+                        "chat.js": "export const panelOf=()=>new EventTarget(), readChat=(...args)=>globalThis.read(...args);"}, r"""
+          process.env.TZ="America/Los_Angeles";
+          function node(tag){
+            return Object.assign(new EventTarget(),{tag,children:[],dataset:{},isConnected:true,scrollTop:0,value:"",
+              append(x){this.children.push(x);if(typeof x==="object")x.parentNode=this;},
+              replaceChildren(){this.children=[];this.scrollTop=0;},blur(){},focus(){},remove(){},
+              getBoundingClientRect(){
+                const top=this.parentNode?this.parentNode.children.indexOf(this)*100-this.parentNode.scrollTop:0;
+                return {top,bottom:top+400};
+              }});
+          }
+          globalThis.document={documentElement:{lang:"en"},createElement:node};
+          globalThis.location={origin:"https://example.test",pathname:"/ultra"};
+          const nodes=new Map(),get=s=>{if(!nodes.has(s))nodes.set(s,node(s));return nodes.get(s);};
+          const root=get(".chat-history"),sheet=node("sheet"),list=get(".matches"),view=get(".passage"),copy=get(".copy-part");
+          root.querySelector=get;sheet.open=true;
+          node("div").append(copy);
+          const written=[];
+          Object.defineProperty(globalThis,"navigator",{value:{clipboard:{writeText:t=>written.push(t)}}});
+          const midnight=new Date("2026-11-01T00:00:00").getTime(),calls=[];
+          globalThis.read=async(target,q)=>{
+            calls.push([target,q]);
+            if(!q.around)return {rows:[{id:"100",at:midnight,text:"<sample>"}]};
+            return {earlier:true,later:true,rows:Array.from({length:25},(_,i)=>{
+              const n=Number(q.around)+i-12;
+              return {id:String(n),at:n<100?midnight-1:midnight,role:"owner",text:"<line "+n+">"};
+            })};
+          };
+          const {openHistory}=await import("./chat-history.js");
+          await openHistory({target:"host",sheet,panel:root,modal(){}});
+          get("[type=date]").value="2026-11-01";get("[type=search]").value="line";
+          await get("form").onsubmit({preventDefault(){}});
+          list.scrollTop=73;await list.children[0].onclick();
+          const items=()=>view.children.filter(e=>e.tag==="article"),found=items().find(e=>e.className==="found");
+          const headings=view.children.filter(e=>e.tag==="h3").length;
+          await found.children[0].children[1].onclick();
+          for(const item of [items()[13],found]){
+            const field=item.children[0].children[0].children[0];field.checked=true;field.onchange();
+          }
+          await copy.onclick();
+          view.scrollTop=0;
+          const was=items()[0].getBoundingClientRect().top;
+          await view.children[0].onclick();
+          const moved=items()[12].getBoundingClientRect().top-was,kept=items().length;
+          get(".back-results").onclick();
+          console.log(JSON.stringify({headings,moved,kept,written,calls,place:list.scrollTop}));
+        """)
+        self.assertEqual(out["calls"][1], ["host", {"find": "line", "start": "1793516400000",
+                                                   "end": "1793606400000", "before": ""}])
+        self.assertEqual(out["calls"][2:], [["host", {"around":"100"}], ["host", {"around":"88"}]])
+        self.assertEqual((out["headings"],out["moved"],out["kept"],out["place"]), (2,0,25,73))
+        link, text = out["written"]
+        self.assertEqual(link, "https://example.test/ultra#chat/host/100")
+        self.assertEqual([s for s in text.splitlines() if s.startswith("<")], ["<line 100>", "<line 101>"])
+
+    def test_earlier_page_preserves_the_visible_note_inside_an_open_fold(self):
+        out = self.timeline_case("""
+          const note=n=>({id:"m"+n,messages:[{id:String(n),role:"agent",final:false,text:"note"+n,at:start+n}]});
+          feed.page({turns:[note(3),note(4),note(5)],cursor:"earlier"});
+          const fold=log.querySelector(".piece"),body=fold.querySelector(".piece-notes");
+          fold.open=true;
+          log.scrollHeight=900;log.scrollTop=100;
+          welcome.getBoundingClientRect=()=>({top:0,bottom:0});
+          fold.getBoundingClientRect=()=>({top:-log.scrollTop,bottom:400-log.scrollTop});
+          for(const item of body.children)item.getBoundingClientRect=()=>{
+            const top=40+body.children.indexOf(item)*50-log.scrollTop;
+            return {top,bottom:top+50};
+          };
+          const visible=body.children[1],before=visible.getBoundingClientRect().top;
+          feed.page({turns:[note(1),note(2)]},true);
+          console.log(JSON.stringify([visible.getBoundingClientRect().top-before,fold.open,body.children.length]));
+        """)
+        self.assertEqual(out, [0, True, 5])
+
+    def test_reading_late_in_a_long_chat_needs_few_layout_reads(self):
+        out = self.timeline_case("""
+          let reads=0;
+          welcome.getBoundingClientRect=()=>({top:0,bottom:0});
+          for(let i=0;i<12000;i++){
+            const item=makeEl("div");
+            item.getBoundingClientRect=()=>{reads++;return {top:i-11989,bottom:i-11988};};
+            log.append(item);
+          }
+          log.scrollHeight=12000;log.scrollTop=11000;
+          feed.began(start);
+          console.log(JSON.stringify(reads));
+        """)
+        self.assertLess(out, 20)
 
     def test_note_before_later_question_keeps_its_place(self):
         self.assertEqual(self.timeline_case("""
@@ -1526,10 +1736,130 @@ class IdleAndTimerJsTests(unittest.TestCase):
         self.assertEqual(self.timeline_case("""
           for(const id of ["1","2"])feed.live({turn:"m"+id,message:{
             id,role:"owner",text:"ask"+id,step:"seen",at:start,since:start+Number(id)}});
-          feed.live({turn:"m3",message:{id:"3",role:"agent",text:"yes",at:start+1,final:true}});
+          feed.live({turn:"m3",message:{id:"3",role:"agent",text:"yes",at:start+1,final:true,answers:[1]}});
           const list=log.querySelector(".follows");
           console.log(JSON.stringify([list.children.length,list.textContent.includes("ask1"),list.textContent.includes("ask2")]));
         """), [3, True, False])
+
+    # Marks of the owner's messages below, by number. "" is none.
+    MARKS = """
+          const ask=(n,more)=>feed.live({turn:"m"+n,message:{id:String(n),role:"owner",text:"ask"+n,step:"seen",at:start+n*10,since:start+n*10+1,...more}});
+          const say=(n,more)=>feed.live({turn:"m"+n,message:{id:String(n),role:"agent",text:"text"+n,at:start+n*10,final:false,...more}});
+          const marks=()=>log.children.filter(el=>el.querySelector(".owner")).map(el=>el.querySelector(".said")?.textContent||"");
+          const last=()=>log.children.filter(el=>el.querySelector(".agent")).at(-1);
+    """
+
+    def test_two_questions_and_an_answer_to_one(self):
+        out = self.timeline_case(self.MARKS+"""
+          feed.working(true);ask(1);ask(2,{during:true});say(3,{open:true,answers:[1]});
+          const during=marks();
+          feed.working(false);say(4,{final:true,answers:[]});
+          const ended=[marks(),last().querySelector(".follows")?.textContent||"",!!last().querySelector(".own")];
+          // The other one stays open through later work, until something names it.
+          ask(5);say(6,{final:true,answers:[5]});say(7,{final:true,answers:[]});
+          const later=marks();
+          ask(8);say(9,{final:true,answers:[2,8]});
+          console.log(JSON.stringify([during,ended,later,marks()]));
+        """)
+        after = "May not be answered yet · See what came after ↓"
+        self.assertEqual(out[0][0], "See the answer ↓")
+        self.assertIn("Seen", out[0][1])
+        self.assertEqual(out[1:], [[["See the answer ↓", after], "", False], ["See the answer ↓", after, ""], ["See the answer ↓"]*2+["", "See the answer ↓"]])
+
+    def test_an_answer_that_names_no_message_clears_none(self):
+        out = self.timeline_case(self.MARKS+"""
+          ask(1);ask(2);ask(3);say(4,{final:true,answers:[]});
+          const [head,...rows]=last().querySelector(".follows").children.map(li=>li.textContent);
+          const before=[marks(),head,rows.length,!!last().querySelector(".own")];
+          // The answer changes: now it is known what it was for.
+          say(4,{final:true,answers:[1,3]});
+          console.log(JSON.stringify([before,marks(),last().querySelector(".follows").textContent.includes("ask2")]));
+        """)
+        after = "May not be answered yet · See what came after ↓"
+        self.assertEqual(out, [[[after]*3, "Written after these 3 messages. It does not say which one it answers", 3, False], ["See the answer ↓", after, "See the answer ↓"], False])
+
+    def test_three_messages_answered_in_one_text_and_a_decision(self):
+        out = self.timeline_case(self.MARKS+"""
+          ask(1);ask(2);ask(3);ask(4,{text:"[DECISION] 7: yes"});say(5,{final:true,answers:[1,2,3]});
+          const list=last().querySelector(".follows");
+          console.log(JSON.stringify([marks(),list.children.length,list.textContent.includes("DECISION")]));
+        """)
+        self.assertEqual(out, [["See the answer ↓"]*3+[""], 4, False])
+
+    def test_pieces_leave_completed_exchanges_alone_until_an_older_row_changes(self):
+        out = self.timeline_case("""
+          const row=n=>({id:"m"+n,messages:[{id:String(n),at:start+n,text:"row"+n,
+            ...n%3===1?{role:"owner",step:"seen",since:start+n}:{role:"agent",final:n%3===0,...n%3===0&&{answers:[n-2]}}}]});
+          feed.page({turns:Array.from({length:300},(_,i)=>row(i+1))});
+          const fold=log.querySelector(".piece");
+          fold.open=true;
+          let visits=0;
+          const answers=log.children.filter(el=>el.firstChild?.className==="bubble agent");
+          for(const answer of answers){
+            const label=answer.firstChild.firstChild,find=label.querySelector;
+            label.querySelector=function(s){visits++;return find.call(this,s);};
+          }
+          for(let n=301;n<=330;n++){
+            if(n%3===1)feed.working(true);
+            feed.live({turn:"m"+n,message:row(n).messages[0]});
+            if(n%3===0)feed.working(false);
+          }
+          const before=[answers.length,visits,fold===log.querySelector(".piece"),fold.open];
+          feed.live({turn:"m1",message:{...row(1).messages[0],during:true,text:"updated"}});
+          const fixed=answers[0].querySelector(".follows")?.textContent.includes("updated");
+          globalThis.cancelAnimationFrame=()=>{};
+          feed.clear();
+          feed.page({turns:[row(1),row(2),row(3)]});
+          console.log(JSON.stringify([before,fixed,log.children.slice(2).map(el=>el.className)]));
+        """)
+        self.assertEqual(out, [[100, 0, True, True], True, ["chat-item", "piece", "chat-item"]])
+
+    def test_pieces_keep_delayed_questions_and_the_following_answer(self):
+        out = self.timeline_case("""
+          const answer=n=>feed.live({turn:"m"+n,message:{id:String(n),role:"agent",at:start+n,text:"reply"+n,final:true,answers:n===4?[2]:[]}});
+          answer(1);
+          feed.live({turn:"m2",message:{id:"2",role:"owner",step:"seen",at:start+2,since:start+4,during:true,text:"late"}});
+          for(const n of [3,4,5,6])answer(n);
+          const answers=log.children.filter(el=>el.firstChild?.className==="bubble agent");
+          console.log(JSON.stringify([!!answers[1].querySelector(".follows")?.textContent.includes("late"),
+            answers[2].querySelector(".follows")?.textContent.includes("late"),
+            !!answers[3].querySelector(".own"),!!answers[4].querySelector(".own")]));
+        """)
+        self.assertEqual(out, [False, True, False, True])
+
+    def test_pieces_session_divider_follows_a_note_that_becomes_an_answer(self):
+        out = self.timeline_case("""
+          const push=(n,final)=>feed.live({turn:"m"+n,message:{id:String(n),role:"agent",at:start+n,text:"row"+n,final}});
+          const order=()=>log.children.slice(2).map(el=>el.className);
+          feed.began(start+3);
+          push(1,true);push(2,false);push(3,false);push(3,true);
+          const changed=order();
+          push(4,true);
+          const continued=order();
+          feed.began(start+2);
+          console.log(JSON.stringify([changed,continued,order()]));
+        """)
+        expected = ["chat-item", "piece", "new-session", "chat-item"]
+        self.assertEqual(out, [expected, expected+["chat-item"], ["chat-item", "new-session", "piece", "chat-item", "chat-item"]])
+
+    def test_a_sent_message_stands_at_once_and_only_once(self):
+        out = self.timeline_case("""
+          const row=(n,role,text,more)=>feed.live({turn:"m"+n,message:{id:String(n),role,text,at:start+n,...more}});
+          const texts=()=>log.children.slice(2).map(el=>el.querySelector(".bubble")?.children[1].textContent||el.className);
+          row(1,"agent","before",{final:true});
+          feed.accepted("m3","mine","");
+          const sent=texts();
+          row(2,"agent","in between",{final:true});
+          const between=texts();
+          row(3,"owner","mine",{step:"stored"});
+          const kept=texts();
+          // The watch was faster than the answer to the sending.
+          row(4,"owner","next",{step:"stored"});
+          feed.accepted("m4","next","");
+          console.log(JSON.stringify([sent,between,kept,texts()]));
+        """)
+        kept = ["before", "in between", "mine"]
+        self.assertEqual(out, [["before", "mine"], kept, kept, kept+["next"]])
 
     def test_pieces_schedules_soon_and_long_marks_with_real_timeline(self):
         out = self.timeline_case("""
@@ -1613,31 +1943,32 @@ class IdleAndTimerJsTests(unittest.TestCase):
                 return {space:"host",stamp:"s1",rows:[],total:0,prefs:{tools:[],pins:[],hidden:{},last:0}};
               }
             """,
-            "rules.js": 'export const agentFor=()=>"Claude", controllerStatus=()=>({state:"idle"}), linkFor=()=>undefined, newSession=()=>"", sessionNote=()=>"", standingIn=()=>false;',
+            "rules.js": 'export const agentFor=()=>"Claude", controllerStatus=()=>({state:"idle"}), linkFor=()=>undefined, newSession=()=>"", sessionNote=()=>"", standingIn=()=>false, settingsRules=()=>document.createElement("details");',
             "targets.js": 'export const providers=[{id:"claude",maker:"claude",name:"Claude",bar:"Claude"}], targets=[{id:"host",kind:"controller",title:"Host",name:"Host controller"}];',
             "media.js": "export const richText=()=>{};",
-            "chat.js": 'export const attachmentsBlock=()=>false, chat=()=>null, noteOf=()=>"", panelOf=()=>null, startChats=()=>{};',
-            "overview.js": 'export const crewLine=()=>"", helpersBox=()=>"", helping=()=>0, showHelpers=()=>{}, startOverview=()=>{}, tasksPage=()=>null, who=()=>"";',
+            "chat.js": 'export const attachmentsBlock=()=>false, chat=()=>null, noteOf=()=>"", panelOf=()=>null, startChats=()=>{}, arrived=()=>Promise.resolve(), warm=()=>{};',
+            "overview.js": 'export const agoText=()=>"", crewLine=()=>"", helpersBox=()=>"", helping=()=>0, showHelpers=()=>{}, startOverview=()=>{}, taskThread=()=>{}, tasksPage=()=>null, who=()=>"", attached=()=>false;',
             "attention.js": "export const decisionCounts=()=>({});",
             "ultra-host.js": "export const hostView=async()=>({});",
             "ultra-viewer.js": "export const dispose=()=>{}, thumbnails=()=>{}, viewer=()=>{};",
             "newproject.js": "export const newProject=()=>{};",
-            "shift.js": "export const shiftDialog=async()=>{};",
+            "shift.js": "export const shiftDialog=async()=>{}, awayLine=()=>{};",
             "pictures.js": "export const picturesPage=async()=>null;",
+            "asks.js": "",
             "putaway.js": "export const pushable=()=>{};",
             "prompts.js": "export const gate=()=>({}), promptSwitch=()=>[], tongue=()=>({}), tongueOf=()=>({});",
             "drafts.js": "export const all=()=>[], forget=()=>{}, kept=()=>true, read=()=>null, ready=Promise.resolve(), write=()=>{};",
             "backgrounds.js": "export const background=()=>{}, startBackgrounds=()=>{};",
-            "faces.js": 'export const avatar=()=>"", face=()=>"", looksPanel=()=>null, picked=()=>"", seat=()=>{}, styleSheet=()=>new CSSStyleSheet();',
+            "faces.js": 'export const agentPath=``, avatar=()=>"", face=()=>"", picked=()=>"", seat=()=>{}, styleSheet=()=>new CSSStyleSheet();',
             "brief.js": 'export const briefCard=async()=>({data:{lines:{}},html:()=>""}), briefPage=async()=>null, freshly=()=>"";',
             "health.js": "export const healthPage=async()=>null;",
-            "reports.js": 'export let hooks=null; export const backTo=()=>{}, placeOf=()=>0, tabName=()=>"Reports", reportsPage=async o=>{hooks=o;return {className:""};};',
-            "floating.js": 'export const sayThis=()=>"", startFloating=()=>({talk(){},settings(){},fresh:()=>false,head(){},page(){}});',
-            "desktop.js": "export const desktopRow=()=>[], startDesktop=()=>{};",
-            "devices.js": "export const devicesRow=()=>[];",
-            "cloud.js": "export const cameBack=()=>{},cloudRow=()=>[];",
-            "plugins.js": "export const pluginsPanel=()=>null;",
-            "switcher.js": "export const startSwitcher=()=>({show(){},paint(){}});",
+            "places.js": 'export const backTo=()=>{}, placeOf=()=>0, tabName=()=>"Reports", settingsPath=()=>null;',
+            "reports.js": 'export let hooks=null; export const reportsPage=async o=>{hooks=o;return {className:""};};',
+            "floating.js": 'export const closePath=``, sayThis=()=>"", startFloating=()=>({talk(){},settings(){},fresh:()=>false,head(){},page(){}});',
+            "desktop.js": "export const startDesktop=()=>{};",
+            "cloud.js": "export const cameBack=()=>{};",
+            "settings.js": "export const startSettings=()=>()=>{};", "asked.js": "export const follow=()=>{},standing=()=>'';",
+            "switcher.js": "export const plusPath=``, startSwitcher=()=>({show(){},paint(){}});",
             "shown.js": 'export const alsoCalled=()=>"", called=()=>"", other=()=>"", renew=()=>{}, toRead=x=>x, whenShown=()=>{};',
             "phone.js": "export const sunSwitch=()=>{};",
         }
@@ -1651,6 +1982,7 @@ class IdleAndTimerJsTests(unittest.TestCase):
           globalThis.clearTimeout=()=>{};
           globalThis.CSSStyleSheet=class{replaceSync(){}};
           globalThis.ResizeObserver=class{observe(){}};
+          globalThis.MutationObserver=class{observe(){}};
           globalThis.matchMedia=()=>({matches:true,onchange:null});
           globalThis.localStorage={getItem:()=>null,setItem(){}};
           globalThis.sessionStorage={getItem:()=>null,setItem(){},removeItem(){}};
@@ -1788,7 +2120,7 @@ class OverviewAndDashboardTests(unittest.TestCase):
             m4 = db.execute("INSERT INTO seat_messages(seat,role,text,at,final) VALUES('host','owner','four',?,1)", (NOW-50,)).lastrowid
             db.execute("INSERT INTO message_notes VALUES(?,?,?,?)", (m3, "Checked backups", NOW-100, self.login))
             db.execute("INSERT INTO task_origins VALUES('host',?,?,?,?)", (str(plan["id"]), m2, NOW-200, self.login))
-            db.execute("INSERT INTO reports(space,title,summary,tasks,link,links,at,actor,digest) VALUES('host','Weekly report','All good','[]','','[]',?,?,?)",
+            db.execute("INSERT INTO reports(space,title,summary,tasks,link,links,at,actor,digest) VALUES('host','Weekly report','All good','[]','usage','[]',?,?,?)",
                        (NOW-150, self.login, "d1"))
         todos.add(self.store, self.login, ["Host task"], message=m1)
         todos.change(self.store, self.login, "start", ["T1"], message=m4)
@@ -1816,7 +2148,7 @@ class OverviewAndDashboardTests(unittest.TestCase):
             with self.store.db() as db:
                 sql, = [q for q in self.store.sql if q.startswith("SELECT m.id,m.at,n.understood")]
                 details = " ".join(r["detail"] for r in db.execute("EXPLAIN QUERY PLAN "+sql))
-                self.assertIn("seat_origin", details)
+                self.assertIn("seat_voice_at", details)
                 self.assertIn("todo_messages (message=?)", details)
                 self.assertEqual(details.count("origin_messages (space=? AND message=?"), 2, details)
                 sql, = [q for q in self.store.sql if q.startswith("SELECT task,message FROM task_origins") and "message IN (" in q]
@@ -1898,7 +2230,7 @@ class OverviewAndDashboardTests(unittest.TestCase):
             code1, short = self.http("/api/ultra/host/dashboard", ["X-Short: 1"])
             code2, same = self.http("/api/ultra/host/dashboard", ["X-Short: 1", f"X-Have: {short['stamp']}"])
         self.assertEqual((code1, code2), (200, 200))
-        expected = {"at", "hardware", "issues", "quota", "payer", "build", "code", "revision", "opening", "reports", "asks", "spaces", "stamp"}
+        expected = {"at", "hardware", "issues", "quota", "payer", "build", "code", "revision", "opening", "away", "reports", "asks", "spaces", "desks", "stamp"}
         if machine.LACKS:
             self.assertEqual(short["lacks"], machine.LACKS)
             expected.add("lacks")

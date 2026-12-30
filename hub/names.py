@@ -37,6 +37,10 @@ fits(isinstance(BRAND, str) and BRAND.strip() == BRAND != "" and BRAND.isprintab
      "`brand` is one short name without markup")
 fits(isinstance(SLUG, str) and re.fullmatch(r"[a-z][a-z0-9]{0,15}", SLUG), "`slug` has small letters and digits only, at most 16")
 fits(isinstance(SETTINGS["language"], str) and re.fullmatch(r"[^\W\d_]+( [^\W\d_]+){0,3}", SETTINGS["language"]), "`language` is the name of a language, such as English")
+fits(isinstance(SETTINGS["no_keys"], list) and all(
+    isinstance(row, dict) and isinstance(row.get("name"), str) and row["name"] and isinstance(row.get("sizes"), list) and all(
+        isinstance(pair, list) and len(pair) == 2 and type(pair[0]) is int and type(pair[1]) in (int, type(None)) for pair in row["sizes"])
+    for row in SETTINGS["no_keys"]), '`no_keys` has rows such as {"name": "*_token", "sizes": [[100, 120]]}')
 
 
 def translated():
@@ -49,7 +53,7 @@ def translated():
     return json.loads(row[0])["shown"] if row else SETTINGS["shown"] == "zh"
 
 
-LANGUAGE = "English" if translated() else SETTINGS["language"]
+LANGUAGE = "English" if SETTINGS["language"] == "English" or translated() else SETTINGS["language"]
 
 
 def room(size, language=None):

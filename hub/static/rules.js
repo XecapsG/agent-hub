@@ -1,6 +1,6 @@
 import {serverNow} from "./clock.js";
 import {formats,many,number,roundPercent,say,tr} from "./lang.js";
-import {searchFor,age,api,esc,opt,when,notice} from "./ui.js";
+import {searchFor,age,api,esc,fold,opt,when,notice} from "./ui.js";
 import * as drafts from "./drafts.js";
 import {providers,targets} from "./targets.js";
 import {alsoCalled,other,toRead} from "./shown.js";
@@ -24,7 +24,7 @@ const makers=Object.fromEntries(providers.map(p=>[p.maker,p.name]));
 // A session that a project connects itself names its model in the table.
 const guest=id=>targets.find(t=>t.id===id)?.ai;
 export const agentFor=id=>sessions.get(id)?.agent||makers[guest(id)]||"Claude";
-export const standingIn=id=>sessions.get(id)?.duty?.holder==="codex";
+export const standingIn=id=>sessions.get(id)?.duty?.holder==="codex"&&!sessions.get(id).duty.full;
 // How such a session is, in words. A reading that is too old counts as unknown. Undefined for every other chat.
 export function linkFor(id){
   if(!guest(id))return undefined;
@@ -65,7 +65,9 @@ function duration(stamp){
 }
 const count=n=>Number.isSafeInteger(n) && n>=0?number.format(n):tr`unknown`;
 function windowReading(stats){
-  const {reportedWindow:w,reportedAt:at,lastInput:n,expectedWindow:expected,cached}=stats||{};
+  const {reportedWindow:w,reportedAt:at,lastInput,lastTotal,lastInputIsTotal,expectedWindow:expected,cached}=stats||{};
+  const totalOnly=lastInputIsTotal===true || lastInput==null && Number.isSafeInteger(lastTotal);
+  const n=totalOnly?lastTotal:lastInput;
   const hasWindow=Number.isSafeInteger(w) && w>0;
   const elapsed=serverNow()/1000-at;
   const fresh=hasWindow && stats.currentReceipt!==false && !cached && Number.isFinite(at) && elapsed>=-30 && elapsed<=600;
@@ -74,15 +76,19 @@ function windowReading(stats){
     tr` (${roundPercent(100*n/w,1)}%)`:"";
   const status=mismatch?tr`Differs from the plan`:!fresh?(hasWindow?tr`Last record, waiting for an update`:tr`Waiting for current data`):
     expected?tr`As planned`:tr`No plan to compare with yet`;
-  const input=tr`Last read ${count(n)}${ratio}`;
+  const input=totalOnly?tr`Last total usage ${count(n)}${ratio}`:tr`Last read ${count(n)}${ratio}`;
   const stamp=Number.isFinite(at)?tr`recorded ${when(at)}`:"";
   const brief=hasWindow?(fresh?(tr`Context`+" "):(tr`Last known context`+" "))+count(w)+(mismatch?(" · "+tr`Differs from the plan`):""):tr`Context size not confirmed`;
   return {status,input,stamp,brief,mismatch,fresh};
 }
 function contextLabel(stats,reading){
   if(!stats)return tr`Waiting for the controller to connect`;
-  const lines=[tr`Planned setting ${count(stats.targetWindow)}`+" · "+tr`about ${count(stats.expectedWindow)} readable`,
-    tr`Compaction planned at ${count(stats.compactTarget)}`];
+  const lines=[],plan=[];
+  const known=n=>Number.isSafeInteger(n)&&n>0;
+  if(known(stats.targetWindow))plan.push(tr`Planned setting ${count(stats.targetWindow)}`);
+  if(known(stats.expectedWindow))plan.push(tr`about ${count(stats.expectedWindow)} readable`);
+  if(plan.length)lines.push(plan.join(" · "));
+  if(known(stats.compactTarget))lines.push(tr`Compaction planned at ${count(stats.compactTarget)}`);
   if(stats.approvalCheck==="mismatch")lines.push(tr`Current permissions differ from the plan. Check the start settings first`);
   if(stats.approvalCheck==="workspace")lines.push(tr`Can only write in the workspace, with automatic review on`);
   if(stats.approvalCheck==="unknown")lines.push(tr`Current permissions not verified yet`);
@@ -95,7 +101,8 @@ function contextLabel(stats,reading){
     const gap=stats.gapSeconds;
     if(Number.isSafeInteger(gap))lines.push(tr`The last two at the same context size were ${Math.floor(gap/60)} min ${gap%60} s apart`);
     if(Number.isSafeInteger(stats.before) || Number.isSafeInteger(stats.after))
-      lines.push(tr`Read before and after the last compaction: ${count(stats.before)} → ${count(stats.after)}`);
+      lines.push(Object.hasOwn(stats,"lastTotal")?tr`Usage before and after the last compaction: ${count(stats.before)} → ${count(stats.after)}`:
+        tr`Read before and after the last compaction: ${count(stats.before)} → ${count(stats.after)}`);
   }
   return lines.join("\n");
 }
@@ -103,7 +110,8 @@ function contextLabel(stats,reading){
 export function sessionNote(id){
   const s=sessions.get(id);
   if(!s?.checked)return "";
-  return [tr`Last checked ${formats.clock.format(s.checked)}${s.contextStats?" · "+windowReading(s.contextStats).brief:""}`,newSession(id)].filter(Boolean).join("\n");
+  const reading=s.contextStats&&windowReading(s.contextStats);
+  return [tr`Last checked ${formats.clock.format(s.checked)}${reading?" · "+reading.brief:""}`,reading?.stamp&&reading.input,newSession(id)].filter(Boolean).join("\n");
 }
 // A new session in an old chat, for a day. The chat itself keeps a line where it began, see timeline.js.
 export function newSession(id){
@@ -139,7 +147,8 @@ export function paintSessions(){
 setInterval(()=>{if(!document.hidden)paintSessions();},5000);
 
 const labels={scope:tr`Scope`,mode:tr`Mode`,provider:tr`Provider / tool`,effort:tr`Starting effort`,context:tr`Context scope`};
-const efforts={low:tr`Low`,medium:tr`Medium`,high:tr`High`,xhigh:tr`Very high`,max:tr`Max`};
+const efforts={low:"Low",medium:"Medium",high:"High",xhigh:"Very high",max:"Max"};
+const searchLevels={low:tr`Low`,medium:tr`Medium`,high:tr`High`,xhigh:tr`Very high`,max:tr`Max`};
 // Title, mode, effort, context, text. The server knows the three in the middle by these names.
 const starter=[
   [tr`Bulk checks`,"Checked by script","Default","Smallest excerpt",tr`When input and output are clear and the check can be repeated, prefer a script with a fixed result.`],
@@ -201,38 +210,6 @@ function formProfile(form,item,profiles){
     return {...profile,model:script?"":model.value.trim(),stop:stop.value.trim()};
   }};
 }
-function studioReference(root,data,edit){
-  const area=root.querySelector(".routing");
-  if(!data.profiles){area.hidden=true;return;}
-  area.innerHTML=`<div class="section-head"><h2>${tr`Assignment settings`}</h2><a href="#accounts">${tr`See AI accounts ↗`}</a></div>
-    <p>${tr`Pick a type of task to start a rule from, then set the scope, provider, model, effort and context. The controller checks the recommendation and uses it for new tasks.`}</p>
-    <div class="toolbar"></div>
-    <div class="grid studio-rules"></div>`;
-  for(const [title,mode,effort,context,body] of starter){
-    const btn=document.createElement("button");
-    btn.textContent=title+" · "+(mode==="Checked by script"?tr`script`:efforts[effort]||say(effort));
-    btn.onclick=()=>edit({title,body,category:tr`Assignment`,status:"On trial",source:tr`Server Hub`+" · "+tr`assignment template`,
-      profile:{scope:"All projects",mode,effort,context,provider:"Controller’s choice"}});
-    area.querySelector(".toolbar").append(btn);
-  }
-  for(const studio of data.studios||[]){
-    const card=document.createElement("article");
-    card.className="card";
-    const link=studio.url?'<a target="_blank" rel="noopener noreferrer" href="'+esc(studio.url)+'">'+tr`Project rules ↗`+"</a>":"";
-    card.innerHTML=('<div class="row"><h3>'+esc(studio.name)+"</h3>"+link+"</div><small>"+tr`Project’s own text`+" · "+tr`read only`+"</small>");
-    if(!studio.rules.length)card.append(" "+tr`The project rules cannot be read right now`);
-    for(const rule of studio.rules){
-      const details=document.createElement("details");
-      details.open=rule.id==="tiers";
-      details.innerHTML=("<summary>"+toRead(rule.title,studio.key)+"</summary><small>"+esc(say(rule.scope))+" · "+esc(say(rule.status))+" · "+esc(rule.date)+"</small><p>"+toRead(rule.body,studio.key)+'</p><button type="button">'+tr`Start a rule from this`+"</button>");
-      details.querySelector("button").onclick=()=>edit({category:tr`Assignment`,title:rule.title,body:rule.body,status:"To be confirmed",
-        source:studio.name+" · "+rule.id+" · "+rule.date,profile:{scope:studio.name}});
-      card.append(details);
-    }
-    area.querySelector(".studio-rules").append(card);
-  }
-}
-
 function editor(item,reload,profiles,toast,root){
   const dialog=document.createElement("dialog");
   dialog.className="rule-editor";
@@ -296,64 +273,163 @@ function editor(item,reload,profiles,toast,root){
 }
 
 const sourceLabel=source=>source;
-export function rulesPage(data,reload,toast){
-  const edit=item=>editor(item,reload,data.profiles,toast,root);
-  const root=document.createElement("div");
+// How many rules there are, for the first screen of the settings.
+export async function rulesLine(){
+  const data=await api("rules"),own=Object.values(data.projectRules||{}).flat().length;
+  return tr`${data.items.filter(r=>r.status!=="Archived").length} for all projects`+(own?" · "+tr`${own} of yours for projects`:"");
+}
+// One list. The choice above it says whose rules stand there: those for everybody, or those of one project. Words in the search look
+// through all of them. `project`: whose rules come first.
+export function rulesPage(data,reload,toast,project="host"){
+  const root=document.createElement("div"),studios=data.studios||[],own=data.projectRules||{},published={},wide=studios.length||Object.keys(own).length;
+  const edit=item=>editor(item,()=>reload(space),data.profiles,toast,root);
+  let space=project!=="host"&&(own[project]||studios.some(t=>t.key===project))?project:"",status="",request=0;
   root.className="rules-page";
-  root.innerHTML=`<section><div class="section-head"><p>${tr`Working agreements shared by all projects. Exceptions and special requirements stay in the workbench of each project.`}</p><button class="primary">${tr`+ New rule`}</button></div>
-    <div class="toolbar"><input type="search" placeholder="${tr`Search titles, text or sources`}" aria-label="${tr`Search rules`}">
-    <select aria-label="${tr`Filter rules`}"><option>${tr`Current rules`}</option>${states.map(s=>opt(s,say(s))).join("")}</select>
-    ${data.guide?`<a href="${esc(data.guide)}" target="_blank" rel="noopener noreferrer">${tr`Assignment and handover guide ↗`}</a>`:""}
-    ${data.review?`<a href="${esc(data.review)}" target="_blank" rel="noopener noreferrer">${tr`Token saving guide ↗`}</a>`:""}</div>
-    <div class="stack rule-list"></div>
-  </section>
-  <section class="routing"></section>
-  <section id="controller-context">
-    <div class="section-head"><h2>${tr`How much each controller can read at once`}</h2><small>${tr`In tokens`} · ${tr`click to open the chat`}</small></div>
-    <div class="grid">${controllers.map(({id,name})=>
-      '<a class="card rule-session" data-target="'+id+'" data-context="'+id+'" href="'+routeFor(id)+'"><span>'+name+" ↗</span><b>"+tr`Checking…`+'</b><small></small><div class="window-report">'+tr`Context size reported by the AI`+'<strong class="window-size"></strong><span class="window-state"></span></div><small class="context-stats"></small></a>').join("")}</div>
-    <p class="meta">${tr`The context size is how much can be read at once. The percentage only covers what was read last. How much is left right now is not known.`}</p>
-    <p class="meta">${tr`After a reconnect, or when data is older than 10 minutes, the last record is shown. The length of a chat includes waiting time and says nothing about cost.`}</p>
-    <p class="meta">${tr`When a chat gets too long, the AI compacts older content into a summary. This only shows what was seen while the Hub was connected, up to 128 in the last 32 days. Some may be missing.`}</p>
-  </section>`;
-  const search=root.querySelector('input[type=search]'),filter=root.querySelector('select');
-  studioReference(root,data,edit);
-  const list=root.querySelector(".rule-list");
-  function draw(){
-    list.replaceChildren();
-    const matches=searchFor(search.value);
-    for(const item of data.items){
-      if(filter.selectedIndex?item.status!==filter.value:item.status==="Archived")continue;
-      if(!matches([item.title,item.category,item.source,sourceLabel(item.source),item.body,alsoCalled(item.title,"host"),alsoCalled(item.body,"host"),...Object.values(item.profile||{}),efforts[item.profile?.effort]]))continue;
-      const card=document.createElement("article");
-      card.className="card rule-entry";
-      const own={item:"rule/"+item.id},title=toRead(item.title,"host",own),body=toRead(item.body,"host",own);
-      card.innerHTML=`<div class="row"><small>${esc(item.category)} · ${tr`version ${item.version}`}</small>
-        ${other(own.item)}<span class="pill" data-status="${esc(item.status)}">${esc(say(item.status))}</span></div>
-        <h3>${title}</h3>${tags(item.profile)}<p>${body}</p>
-        <div class="row"><small>${tr`Source`} · ${tr`${esc(sourceLabel(item.source))} · updated ${when(item.updated)}`}</small>
-        <div><button>${tr`Earlier versions`}</button> <button>${tr`Edit`}</button></div></div>
-        <div class="rule-history" hidden></div>`;
-      const [history,revise]=card.querySelectorAll("button:not(.other)");
-      revise.onclick=()=>edit(item);
-      history.onclick=async()=>{
-        const block=card.querySelector(".rule-history");
-        if(!block.hidden){block.hidden=true;history.textContent=tr`Earlier versions`;return;}
-        try{
-          const result=await api("rules/"+item.id);
-          block.innerHTML=result.history.map(v=>"<div><b>"+tr`version ${v.version}`+" · "+esc(say(v.status))+" · "+toRead(v.title,"host")+"</b>"+tags(v.profile)+"<p>"+toRead(v.body,"host")+"</p><small>"+when(v.updated)+" · "+esc(sourceLabel(v.source))+" · "+(v.note==="First entry"?esc(say(v.note)):toRead(v.note,"host"))+"</small></div>").join("");
-          block.hidden=false;
-          history.textContent=tr`Hide history`;
-        }catch(e){notice(e.message);}
-      };
-      list.append(card);
-    }
-    if(!list.children.length)list.textContent=tr`No rules match.`;
+  root.innerHTML=`<div class="toolbar">${wide?`<select data-scope aria-label="${tr`Whose rules`}"></select>`:""}<input type="search" placeholder="${tr`Search titles, text or sources`}" aria-label="${tr`Search rules`}"><button type="button" class="primary">${tr`+ New rule`}</button></div>
+    <div class="rule-own"></div><div class="stack rule-list"></div>`;
+  const scope=root.querySelector("[data-scope]"),search=root.querySelector("input[type=search]"),slot=root.querySelector(".rule-own"),list=root.querySelector(".rule-list");
+  const nameOf=id=>controllers.find(t=>t.id===id)?.title||studios.find(t=>t.key===id)?.name||id;
+  const current=()=>data.items.filter(r=>status?r.status===status:r.status!=="Archived");
+  // What a project publishes itself. Its full page also carries the history, and only a rule that counts has a version there.
+  const publishes=id=>controllers.find(t=>t.id===id)?.page?.tools?.policy;
+  const rulesOf=id=>published[id]||(studios.find(t=>t.key===id)?.rules||[]);
+  async function read(id){
+    if(published[id]||!publishes(id))return;
+    published[id]=rulesOf(id);
+    try{published[id]=(await api("ultra/"+id+"/tools/policy")).rows.filter(r=>r.version);}
+    catch(error){delete published[id];notice(error.message);}
   }
-  search.oninput=draw;
-  filter.onchange=draw;
-  root.querySelector(".primary").onclick=()=>edit(null);
-  draw();
+  const kinds={
+    all:r=>({r,text:r.title,meta:[r.category,...r.status==="Confirmed"?[]:[say(r.status)]],words:[r.title,r.category,r.source,sourceLabel(r.source),r.body,alsoCalled(r.title,"host"),alsoCalled(r.body,"host"),
+      ...Object.values(r.profile||{}),searchLevels[r.profile?.effort],efforts[r.profile?.effort]],inside:general,at:"host",item:"rule/"+r.id}),
+    own:id=>r=>({r,text:r.body,meta:[tr`Yours for ${nameOf(id)}`],words:[r.body,nameOf(id)],inside:mine(id),at:id}),
+    project:id=>r=>({r,text:r.title||r.scope||r.id,meta:[nameOf(id),r.id],words:[nameOf(id),r.id,r.title,r.scope,r.body,r.source,r.status,alsoCalled(r.title,id),alsoCalled(r.body,id)].map(v=>v||""),inside:foreign(id),at:id})
+  };
+  function general(r,box){
+    const item={item:"rule/"+r.id};
+    box.innerHTML=`${tags(r.profile)}<p>${toRead(r.body,"host",item)}</p><small>${esc(say(r.status))} · ${tr`version ${r.version}`} · ${tr`${esc(sourceLabel(r.source))} · updated ${when(r.updated)}`}</small>
+      <div class="row">${other(item.item)}<button type="button">${tr`Edit`}</button><button type="button">${tr`Earlier versions`}</button></div><div class="rule-history" hidden></div>`;
+    const [revise,history]=box.querySelectorAll("button:not(.other)"),block=box.querySelector(".rule-history");
+    revise.onclick=()=>edit(r);
+    history.onclick=async()=>{
+      if(!block.hidden){block.hidden=true;history.textContent=tr`Earlier versions`;return;}
+      try{
+        const result=await api("rules/"+r.id);
+        block.innerHTML=result.history.map(v=>"<div><b>"+tr`version ${v.version}`+" · "+esc(say(v.status))+" · "+toRead(v.title,"host")+"</b>"+tags(v.profile)+"<p>"+toRead(v.body,"host")+"</p><small>"+when(v.updated)+" · "+esc(sourceLabel(v.source))+" · "+(v.note==="First entry"?esc(say(v.note)):toRead(v.note,"host"))+"</small></div>").join("");
+        block.hidden=false;
+        history.textContent=tr`Hide history`;
+      }catch(e){notice(e.message);}
+    };
+  }
+  const mine=id=>(r,box)=>{
+    box.innerHTML=`<p>${esc(r.body)}</p><div class="row"><button type="button">${tr`Edit`}</button><button type="button">${tr`Delete`}</button></div><small role="alert"></small>`;
+    const [revise,remove]=box.querySelectorAll("button");
+    revise.onclick=()=>write(id,r);
+    remove.onclick=()=>{if(confirm(tr`Delete this project rule?`+"\n"+r.body))save(id,"delete",r,"",box.querySelector("[role=alert]"));};
+  };
+  const foreign=id=>(r,box)=>{
+    const {url,name}=studios.find(t=>t.key===id)||{};
+    box.innerHTML=`<p>${toRead(r.body||"",id)}</p><small>${esc([r.status&&say(r.status),r.scope&&say(r.scope),r.date,r.source].filter(Boolean).join(" · "))}</small>
+      <div class="row">${data.profiles?`<button type="button">${tr`Start a rule from this`}</button>`:""}${publishes(id)?`<a href="#tool/${esc(id)}/policy">${tr`View project rules and revision history ↗`}</a>`:""}${url?`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${tr`Project rules ↗`}</a>`:""}</div>`;
+    const copy=box.querySelector("button"),link=box.querySelector("a[href^='#']");
+    if(copy)copy.onclick=()=>edit({category:tr`Assignment`,title:r.title,body:r.body,status:"To be confirmed",source:[name||nameOf(id),r.id,r.date].filter(Boolean).join(" · "),profile:{scope:name}});
+    if(link)link.onclick=()=>link.closest("dialog")?.close();
+  };
+  function draw(){
+    if(scope){
+      const ids=controllers.map(t=>t.id).filter(id=>own[id]?.length||id!=="host"&&(own[id]||rulesOf(id).length));
+      scope.innerHTML=[["",tr`For all projects`,current().length],...ids.map(id=>[id,nameOf(id),(own[id]||[]).length+rulesOf(id).length])].map(([id,name,n])=>opt(id,name+" · "+n,id===space)).join("");
+    }
+    const query=search.value.trim(),matches=searchFor(search.value),wanted=query?controllers.map(t=>t.id):space?[space]:[],seen=new Map();
+    const rows=[...query||!space?current().map(kinds.all):[],...wanted.flatMap(id=>[...(own[id]||[]).map(kinds.own(id)),...rulesOf(id).map(kinds.project(id))])];
+    list.replaceChildren();
+    for(const {r,text,meta,words,inside,at,item} of rows){
+      if(!matches(words))continue;
+      // The same words from two places stand here once, with both names.
+      const twin=seen.get(r.body);
+      if(twin){twin.textContent+=" · "+meta[0];continue;}
+      const entry=document.createElement("details"),box=document.createElement("div"),head=document.createElement("summary");
+      entry.className="card rule-entry";
+      head.innerHTML=`<b>${toRead(text,at,item?{item}:undefined)}</b><small></small>`;
+      const small=head.querySelector("small");
+      small.textContent=meta.filter(Boolean).join(" · ");
+      seen.set(r.body,small);
+      entry.append(head,box);
+      entry.ontoggle=()=>{if(entry.open&&!box.childElementCount)inside(r,box);};
+      list.append(entry);
+    }
+    if(!list.children.length)list.textContent=query||!space?tr`No rules match.`:studios.some(t=>t.key===space)?tr`Project rules unavailable. Nothing loaded. Reload later.`:tr`No rules added here for this project yet.`;
+  }
+  // A rule of the owner for one project. The controller there hears of it.
+  function write(id,r){
+    const place=r?r.id+"/"+r.version:"new",form=document.createElement("form");
+    form.className="stack";
+    form.innerHTML=`<textarea rows="3" required maxlength="1000" aria-label="${tr`Rule text`}" placeholder="${tr`Rule text`}"></textarea><small>${tr`The controller of ${esc(nameOf(id))} is told, and every later handover carries it.`}</small>
+      <div class="row"><button class="primary">${r?tr`Save version`:tr`+ New rule`}</button><button type="button">${tr`Cancel`}</button></div><small role="alert"></small>`;
+    const input=form.querySelector("textarea");
+    let key=crypto.randomUUID();
+    form.dataset.place=place;
+    input.value=r?.body||"";
+    input.oninput=()=>{key=crypto.randomUUID();};
+    form.querySelector("[type=button]").onclick=()=>slot.replaceChildren();
+    form.onsubmit=e=>{e.preventDefault();save(id,r?"edit":"add",r,input.value.trim(),form.querySelector("[role=alert]"),key);};
+    slot.replaceChildren(form);
+    input.focus();
+  }
+  async function save(id,action,r,body,error,key){
+    root.inert=true;error.textContent="";
+    try{
+      const result=await api("project-rules","POST",{space:id,action,...r?{id:r.id,version:r.version}:{key},...action==="delete"?{}:{body}}),items=own[id];
+      if(action==="delete")items.splice(items.indexOf(r),1);
+      else if(r){r.body=body;r.version++;}
+      else items.push({id:result.id,body,version:1});
+      slot.replaceChildren();
+      draw();
+    }catch(e){error.textContent=e.message;}
+    finally{root.inert=false;}
+  }
+  // Seldom wanted: old rules, the long guides, and a form that is filled in already.
+  root.append(fold(tr`More`,()=>{
+    const box=document.createElement("div");
+    box.className="stack";
+    box.innerHTML=`<label>${tr`Status`}<select data-status>${opt("",tr`Current rules`)+states.map(s=>opt(s,say(s),s===status)).join("")}</select></label>
+      ${data.guide?`<a href="${esc(data.guide)}" target="_blank" rel="noopener noreferrer">${tr`Assignment and handover guide ↗`}</a>`:""}
+      ${data.review?`<a href="${esc(data.review)}" target="_blank" rel="noopener noreferrer">${tr`Token saving guide ↗`}</a>`:""}
+      ${data.profiles?`<div class="routing"><small>${tr`Write an assignment rule from a template`}</small><div class="toolbar"></div></div>`:""}`;
+    box.querySelector("[data-status]").onchange=e=>{status=e.target.value;space="";draw();};
+    const templates=box.querySelector(".toolbar");
+    if(templates)for(const [title,mode,effort,context,body] of starter){
+      const btn=document.createElement("button");
+      btn.type="button";
+      btn.textContent=title+" · "+(mode==="Checked by script"?tr`script`:efforts[effort]||say(effort));
+      btn.onclick=()=>edit({title,body,category:tr`Assignment`,status:"On trial",source:tr`Hub`+" · "+tr`assignment template`,
+        profile:{scope:"All projects",mode,effort,context,provider:"Controller’s choice"}});
+      templates.append(btn);
+    }
+    return box;
+  }));
+  const choose=async()=>{
+    const turn=++request,ids=search.value.trim()?controllers.map(t=>t.id):[space];
+    draw();
+    if(ids.every(id=>published[id]||!publishes(id)))return;
+    await Promise.all(ids.map(read));
+    if(turn===request)draw();
+  };
+  search.oninput=choose;
+  if(scope)scope.onchange=()=>{space=scope.value;search.value="";slot.replaceChildren();choose();};
+  root.querySelector(".primary").onclick=()=>space?write(space):edit(null);
+  choose();
+  return root;
+}
+// What each controller reports about the size of its own session, below the sizes that are set.
+export function reportedSizes(){
+  const root=document.createElement("div");
+  root.id="controller-context";
+  root.innerHTML=`<h2>${tr`Controller context limits`}</h2><div class="grid">${controllers.map(({id,name})=>
+      '<a class="card rule-session" data-target="'+id+'" data-context="'+id+'" href="'+routeFor(id)+'"><span>'+name+" ↗</span><b>"+tr`Checking…`+'</b><small></small><div class="window-report">'+tr`Context size reported by the AI`+'<strong class="window-size"></strong><span class="window-state"></span></div><small class="context-stats"></small></a>').join("")}</div>
+    <p class="meta">${tr`The context size is how much can be read at once. The percentage uses the last input count, or total usage if that is all the AI reported. The remaining space is unknown.`}</p>
+    <p class="meta">${tr`After reconnecting or 10 minutes without updates, you see the last reading. Time includes waits and cannot predict cost.`}</p>
+    <p class="meta">${tr`Long chats get compacted. Up to 128 compactions appear over 32 days. Offline events may be missing.`}</p>`;
   requestAnimationFrame(paintSessions);
   return root;
 }

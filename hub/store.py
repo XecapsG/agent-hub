@@ -3,6 +3,7 @@ import errno
 from hashlib import sha256
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -11,7 +12,7 @@ import time
 from contextlib import closing, contextmanager
 from datetime import date
 
-from . import machine
+from . import machine, objects
 from .markdown import progress, render
 
 STATUSES = ("Idea", "Planned", "In progress", "Done", "On hold")
@@ -39,6 +40,9 @@ CREATE TABLE IF NOT EXISTS claude_calls (
  model TEXT NOT NULL, fresh INTEGER NOT NULL, cached INTEGER NOT NULL, cache_write INTEGER NOT NULL, hour_write INTEGER,
  output INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS calls_at ON claude_calls(at);
+CREATE TABLE IF NOT EXISTS project_rules (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, space TEXT NOT NULL, body TEXT NOT NULL, version INTEGER NOT NULL,
+ UNIQUE(space,body));
 CREATE TABLE IF NOT EXISTS general_rules (
  id INTEGER NOT NULL, version INTEGER NOT NULL, category TEXT NOT NULL, title TEXT NOT NULL,
  status TEXT NOT NULL, body TEXT NOT NULL, source TEXT NOT NULL, note TEXT NOT NULL,
@@ -104,6 +108,9 @@ CREATE TABLE IF NOT EXISTS ask_pictures (
  ask INTEGER NOT NULL REFERENCES asks(id), position INTEGER NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL,
  sha256 TEXT NOT NULL, width INTEGER, height INTEGER, data BLOB NOT NULL, preview BLOB, PRIMARY KEY(ask,position));
 CREATE TABLE IF NOT EXISTS ask_later (entry TEXT PRIMARY KEY, seat TEXT NOT NULL, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS ask_reviews (
+ entry TEXT PRIMARY KEY REFERENCES ask_later(entry) ON DELETE CASCADE,
+ message INTEGER NOT NULL REFERENCES seat_messages(id), actor TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ask_notes (
  id INTEGER PRIMARY KEY AUTOINCREMENT, entry TEXT NOT NULL, seat TEXT NOT NULL, owner INTEGER NOT NULL, about TEXT NOT NULL,
  text TEXT NOT NULL, at REAL NOT NULL, actor TEXT NOT NULL, message INTEGER REFERENCES seat_messages(id));
@@ -140,17 +147,22 @@ CREATE TABLE IF NOT EXISTS todo_log (
  id INTEGER PRIMARY KEY AUTOINCREMENT, todo INTEGER REFERENCES todos(id), message INTEGER REFERENCES seat_messages(id),
  state TEXT NOT NULL, who TEXT NOT NULL, note TEXT NOT NULL, at REAL NOT NULL, actor TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS todo_changed ON todos(changed);
-CREATE INDEX IF NOT EXISTS todo_open ON todos(state) WHERE state IN ('doing','waiting','todo');
+CREATE INDEX IF NOT EXISTS todo_alive ON todos(state) WHERE state IN ('doing','waiting','todo','parked');
 CREATE INDEX IF NOT EXISTS todo_finished ON todo_log(at,todo) WHERE state='done';
 CREATE INDEX IF NOT EXISTS todo_events ON todo_log(todo,id);
 CREATE INDEX IF NOT EXISTS sorted_messages ON todo_log(message) WHERE message IS NOT NULL;
 CREATE INDEX IF NOT EXISTS todo_messages ON todo_log(message) WHERE message IS NOT NULL AND todo IS NOT NULL;
 CREATE INDEX IF NOT EXISTS origin_unlinked ON task_origins(space,task) WHERE message IS NULL;
 CREATE INDEX IF NOT EXISTS origin_messages ON task_origins(space,message,task) WHERE message IS NOT NULL;
+CREATE TABLE IF NOT EXISTS task_plans (
+ space TEXT NOT NULL, task TEXT NOT NULL, steps TEXT NOT NULL DEFAULT '[]', step INTEGER NOT NULL DEFAULT 0, starts TEXT NOT NULL DEFAULT '',
+ ends TEXT NOT NULL DEFAULT '', result TEXT NOT NULL DEFAULT '', link TEXT NOT NULL DEFAULT '', at REAL NOT NULL, actor TEXT NOT NULL,
+ runs TEXT NOT NULL DEFAULT '', stepped REAL, effort TEXT NOT NULL DEFAULT '', effort_known TEXT NOT NULL DEFAULT '', effort_in INTEGER, PRIMARY KEY(space,task));
 CREATE TABLE IF NOT EXISTS helpers (
  seat TEXT NOT NULL, ident TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, started REAL NOT NULL, ended REAL,
  name TEXT NOT NULL DEFAULT '', PRIMARY KEY(seat,ident));
 CREATE INDEX IF NOT EXISTS helpers_seat_ended ON helpers(seat,ended);
+CREATE INDEX IF NOT EXISTS helpers_ended ON helpers(ended) WHERE ended IS NOT NULL;
 CREATE TABLE IF NOT EXISTS bridges (
  id TEXT PRIMARY KEY, parent TEXT NOT NULL, title TEXT NOT NULL, about TEXT NOT NULL, ai TEXT NOT NULL, state TEXT NOT NULL,
  sign REAL, opened REAL NOT NULL, closed REAL, changed REAL NOT NULL, actor TEXT NOT NULL);
@@ -161,15 +173,42 @@ CREATE TABLE IF NOT EXISTS shifts (
  at REAL NOT NULL, actor TEXT NOT NULL, began REAL, told REAL, tries INTEGER NOT NULL DEFAULT 0, thread TEXT, model TEXT,
  effort TEXT, brief TEXT);
 CREATE INDEX IF NOT EXISTS shifts_seat ON shifts(seat,id);
+CREATE TABLE IF NOT EXISTS locks_opened (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, space TEXT NOT NULL, lock TEXT NOT NULL, shift INTEGER, at REAL NOT NULL, actor TEXT NOT NULL, closed REAL);
+CREATE TABLE IF NOT EXISTS locks_hit (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, space TEXT NOT NULL, lock TEXT, what TEXT NOT NULL, path TEXT, holder TEXT NOT NULL, at REAL NOT NULL,
+ times INTEGER NOT NULL DEFAULT 1, closed REAL);
 CREATE TABLE IF NOT EXISTS session_health (
  ref TEXT PRIMARY KEY, space TEXT NOT NULL, chat TEXT, name TEXT NOT NULL, role TEXT NOT NULL, provider TEXT NOT NULL,
  model TEXT, task TEXT, started REAL, worked REAL, since REAL, busy REAL, changed REAL, ended REAL,
  compactions INTEGER, counted REAL);
 CREATE INDEX IF NOT EXISTS session_health_live ON session_health(ended,changed);
+CREATE INDEX IF NOT EXISTS session_health_prior ON session_health(space,role,started) WHERE provider='claude';
 CREATE INDEX IF NOT EXISTS session_health_chat ON session_health(chat) WHERE chat IS NOT NULL;
 CREATE TABLE IF NOT EXISTS session_compactions (
  ref TEXT NOT NULL, at REAL NOT NULL, before INTEGER, after INTEGER, PRIMARY KEY(ref,at));
 """
+
+# What counts as the owner's word in a chat: written there, or brought there by the Hub from another chat (hub/seal.py). Indexes below have the same term.
+OWNED = "ifnull(author,'owner')='owner'"
+# These indexes need the columns added to older tables below.
+UPGRADE_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS todo_space ON todos(space,changed)",
+    "CREATE INDEX IF NOT EXISTS seat_waiting ON seat_messages(seat,id) WHERE role='owner' AND delivered IS NULL AND stopped IS NULL",
+    f"CREATE INDEX IF NOT EXISTS seat_voice ON seat_messages(seat,id) WHERE role='owner' AND {OWNED}",
+    "CREATE INDEX IF NOT EXISTS seat_final ON seat_messages(seat,id) WHERE role='agent' AND final=1",
+    "CREATE INDEX IF NOT EXISTS seat_turn ON seat_messages(seat,max(id,ifnull(after_id,0))) "
+    "WHERE role='owner' AND delivered IS NOT NULL AND stopped IS NULL",
+    "CREATE INDEX IF NOT EXISTS seat_receipt ON seat_messages(seat,delivered) WHERE role='owner' AND after_id IS NULL AND delivered IS NOT NULL",
+    "CREATE UNIQUE INDEX IF NOT EXISTS seat_refs ON seat_messages(seat,ref) WHERE ref IS NOT NULL",
+    "CREATE INDEX IF NOT EXISTS seat_history ON seat_messages(seat,id,role,final,at,stopped)",
+    "CREATE INDEX IF NOT EXISTS seat_steered ON seat_messages(seat,delivered) WHERE role='owner' AND steered=1",
+    f"CREATE INDEX IF NOT EXISTS seat_voice_at ON seat_messages(seat,at,id) WHERE role='owner' AND {OWNED}",
+    "CREATE INDEX IF NOT EXISTS seat_by_time ON seat_messages(role,at)",
+)
+# Check the actual objects, not a version flag. An older copy may lack just one index.
+REQUIRED = {(kind.lower(), name) for kind, name in re.findall(
+    r"CREATE (?:UNIQUE )?(TABLE|INDEX) IF NOT EXISTS (\w+)", SCHEMA+"\n".join(UPGRADE_INDEXES))}
 
 
 class Problem(Exception):
@@ -178,7 +217,7 @@ class Problem(Exception):
         self.status, self.extra = status, extra
 
 
-def require(condition, message="Invalid input"):
+def require(condition, message="Invalid input. Nothing submitted. Check the form entries."):
     if not condition:
         raise Problem(400, message)
 
@@ -192,8 +231,8 @@ def string(value, limit, required=False):
     try:
         value.encode("utf-8")
     except UnicodeEncodeError:
-        raise Problem(400, "Invalid characters") from None
-    require(not required or bool(value.strip()), "Please fill in what is required")
+        raise Problem(400, "Unreadable characters. Nothing saved. Enter plain text.") from None
+    require(not required or bool(value.strip()), "Required fields missing. Nothing saved. Fill in the blanks.")
     return value
 
 
@@ -207,7 +246,7 @@ def create_once(db, actor, kind, key, fields, insert):
     if old:
         previous, number = json.loads(old["value"])
         if previous != digest:
-            raise Problem(409, "This key was already used for something else")
+            raise Problem(409, "Request differs from an earlier one. No duplicate created. Check the earlier record.")
         return number
     number = insert()
     db.execute("INSERT INTO cache VALUES(?,?,?)", (name, time.time(), dump([digest, number])))
@@ -227,12 +266,12 @@ def validate(fields):
         try:
             require(date.fromisoformat(value["target"]).isoformat() == value["target"])
         except (ValueError, TypeError):
-            raise Problem(400, "The date is not valid") from None
+            raise Problem(400, "Invalid date. Nothing saved. Choose another date.") from None
     return value
 
 
 CHAT_SPACE = 64 * 1024 * 1024  # Leave room for messages and the SQLite journal.
-DISK_FULL = "The server disk is full. Free some space, then try again."
+DISK_FULL = "Server disk is full. Save unconfirmed. Check free space."
 
 
 def disk_full(exc):
@@ -249,6 +288,7 @@ def locked(exc, step):
 
 
 class Store:
+    check_write = None  # A CLI may need to recheck its controller after waiting for the write lock.
     patience = 10  # Seconds to wait for another writer.
     threads = {}  # By file: what each thread has open there.
     open, opening = {}, threading.Lock()  # By device and inode: the file that stamp() reads. See there.
@@ -277,8 +317,15 @@ class Store:
                 db.execute("PRAGMA journal_mode=DELETE").fetchone()
             # One durable commit for a new store or the first index upgrade.
             # Ordinary CLI reads must not reserve a write lock.
-            ready = db.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='origin_unlinked'").fetchone()
-            db.executescript(SCHEMA if ready else "BEGIN IMMEDIATE;"+SCHEMA)
+            # Count an older queue index as missing so a ready store stays read-only.
+            present = set(map(tuple, db.execute("SELECT type,name FROM sqlite_master "
+                                                "WHERE name!='seat_waiting' OR sql LIKE '%stopped IS NULL%'")))
+            ready = REQUIRED <= present
+            if not ready:
+                db.executescript("BEGIN IMMEDIATE;"+SCHEMA)
+                db.execute("DROP INDEX IF EXISTS todo_open")  # The one of older versions does not know tasks that are put aside.
+                if ("index", "seat_waiting") not in present:
+                    db.execute("DROP INDEX IF EXISTS seat_waiting")
 
             def add_columns(table, **columns):
                 existing = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
@@ -294,27 +341,32 @@ class Store:
 
             # `handed` and `steered`: how far an owner message got into the session. See Log in controller/seat.py. `said`: the
             # owner's words before the page put them into English. Only the owner sees them, and `hub todo read`. `author`: who wrote it, claude, codex or hub.
-            # An owner row of the hub is a note of its program to the controller. Empty in older rows, which are all from Claude.
+            # An owner row of the hub is a note of its program to the controller. Empty in older rows, which are all from Claude. `answers`: the
+            # message that the session named with its answer. Most sessions name none, see tied() in hub/standing.py.
             add_columns("seat_messages", seat="TEXT NOT NULL DEFAULT 'host'", ref="TEXT", handed="REAL",
-                        handed_up="REAL", steered="INTEGER", author="TEXT", said="TEXT", stopped="REAL", after_id="INTEGER")
+                        handed_up="REAL", steered="INTEGER", author="TEXT", said="TEXT", stopped="REAL", after_id="INTEGER",
+                        note_tries="INTEGER NOT NULL DEFAULT 0", note_reason="TEXT", note_next="REAL", answers="INTEGER")
+            add_columns("projects", initial_controller="TEXT NOT NULL DEFAULT 'claude'",
+                        codex_scope="TEXT NOT NULL DEFAULT ''", initial_shift="INTEGER")
             add_columns("session_health", effort="TEXT")
+            add_columns("shifts", given="TEXT NOT NULL DEFAULT '[]'")  # Names of the sign-in files the owner handed to Codex for this duty.
+            add_columns("shifts", last_message="INTEGER", started_up="REAL")
+            add_columns("locks_opened", message="INTEGER", ask="INTEGER", ended="REAL")  # The owner's message or decision behind it. `ended`: closed by itself after its task.
             add_columns("reports", links="TEXT NOT NULL DEFAULT '[]'")
-            add_columns("asks", machine="TEXT NOT NULL DEFAULT ''", runs="TEXT NOT NULL DEFAULT '[]'", said="TEXT NOT NULL DEFAULT ''")
+            add_columns("asks", machine="TEXT NOT NULL DEFAULT ''", runs="TEXT NOT NULL DEFAULT '[]'",
+                        said="TEXT NOT NULL DEFAULT ''", kind="TEXT NOT NULL DEFAULT ''")
             add_columns("ask_notes", said="TEXT NOT NULL DEFAULT ''")
-            # Every seat asks for its next message once a second.
-            db.execute("CREATE INDEX IF NOT EXISTS seat_waiting ON seat_messages(seat,id) WHERE role='owner' AND delivered IS NULL")
-            db.execute("CREATE INDEX IF NOT EXISTS seat_owner ON seat_messages(seat,id) WHERE role='owner' AND author IS NULL")
-            db.execute("CREATE INDEX IF NOT EXISTS seat_final ON seat_messages(seat,id) WHERE role='agent' AND final=1")
-            db.execute("CREATE INDEX IF NOT EXISTS seat_turn ON seat_messages(seat,max(id,ifnull(after_id,0))) "
-                       "WHERE role='owner' AND delivered IS NOT NULL AND stopped IS NULL")
-            db.execute("CREATE INDEX IF NOT EXISTS seat_receipt ON seat_messages(seat,delivered) WHERE role='owner' AND after_id IS NULL AND delivered IS NOT NULL")
-            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS seat_refs ON seat_messages(seat,ref) WHERE ref IS NOT NULL")
-            db.execute("CREATE INDEX IF NOT EXISTS seat_history ON seat_messages(seat,id,role,final,at,stopped)")
-            db.execute("CREATE INDEX IF NOT EXISTS seat_steered ON seat_messages(seat,delivered) WHERE role='owner' AND steered=1")
-            db.execute("CREATE INDEX IF NOT EXISTS seat_origin ON seat_messages(seat,at,id) WHERE role='owner' AND author IS NULL")
-            db.execute("CREATE INDEX IF NOT EXISTS seat_by_time ON seat_messages(role,at)")
-            from .rules import seed
-            seed(db)
+            # A program that does it, by its name in hub/moving.py. When the last step began. The owner's effort, the one its controller knows, and the message that told it, see hub/efforts.py.
+            add_columns("task_plans", runs="TEXT NOT NULL DEFAULT ''", stepped="REAL", effort="TEXT NOT NULL DEFAULT ''",
+                        effort_known="TEXT NOT NULL DEFAULT ''", effort_in="INTEGER")
+            add_columns("todos", space="TEXT NOT NULL DEFAULT 'host'")  # Whose list. The tasks of a project's own board stay on that board.
+            if not ready:
+                # Do not use executescript here. It would commit the first install before seeding.
+                for statement in UPGRADE_INDEXES:
+                    db.execute(statement)
+            if not db.execute("SELECT 1 FROM general_rules LIMIT 1").fetchone():
+                from .rules import seed
+                seed(db)
 
     @contextmanager
     def db(self, write=False):
@@ -333,6 +385,8 @@ class Store:
                 if write:
                     db.execute("BEGIN IMMEDIATE")
                 self.reading.db, self.reading.write = db, inside or write
+                if write and self.check_write:
+                    self.check_write(db)
                 yield db
         finally:
             self.reading.db, self.reading.write = outer, inside
@@ -363,7 +417,7 @@ class Store:
         """Whether this thread is inside a transaction, so that it may see what no stamp tells."""
         return getattr(self.reading, "write", False)
 
-    def backup(self, keep=7):
+    def backup(self, keep=7, *, scheduled=False):
         """One complete copy a day beside the database, for a damaged file or a mistaken change."""
         folder = self.path.parent/"backups"
         folder.mkdir(mode=0o700, exist_ok=True)
@@ -371,7 +425,7 @@ class Store:
         try:
             # A second writer must not clear the first writer's open staging file.
             machine.hold(fd)
-            return self._backup(folder, keep, fd)
+            return self._backup(folder, keep, fd, scheduled)
         finally:
             os.close(fd)
 
@@ -381,10 +435,10 @@ class Store:
         target.execute("SELECT 1 FROM seat_messages LIMIT 1")
         if (target.execute("PRAGMA integrity_check(1)").fetchone()[0] != "ok"
                 or target.execute("PRAGMA foreign_key_check").fetchone()
-                or target.execute("SELECT 1 FROM sqlite_master WHERE name IN ('devices','device_code','device_home')").fetchone()):
+                or target.execute("SELECT 1 FROM sqlite_master WHERE name IN ('devices','device_code','device_home','project_access')").fetchone()):
             raise sqlite3.DatabaseError("backup is damaged")
 
-    def _backup(self, folder, keep, directory):
+    def _backup(self, folder, keep, directory, scheduled):
         copy = folder/f"hub-{date.today().isoformat()}.sqlite3"
         if copy.is_symlink():
             raise sqlite3.DatabaseError("linked backup")
@@ -392,20 +446,44 @@ class Store:
         def journal(path):
             return any(os.path.lexists(str(path)+end) for end in ("-wal", "-journal"))
 
+        def clear(part):
+            # A crash may have left a journal from an earlier copy with this name.
+            for suffix in ("", "-journal", "-wal", "-shm"):
+                part.with_name(part.name+suffix).unlink(missing_ok=True)
+
+        # We hold the directory lock. Midnight may have passed since a writer died.
+        for old in folder.glob("hub-????-??-??.part"):
+            try:
+                date.fromisoformat(old.stem[4:])
+            except ValueError:
+                continue
+            if not old.is_symlink() and old.is_file():
+                clear(old)
+
         if journal(copy):
             raise sqlite3.DatabaseError("daily backup has a journal")
+        checked = verified = None
         if copy.exists():
+            # The hourly job verifies the finished file once after publication. Skip both the
+            # scan and expiry only while the file and directory are unchanged. Manual checks always run.
+            if scheduled:
+                info = copy.lstat()
+                checked = (copy, keep, os.fstat(directory).st_ctime_ns, info.st_dev, info.st_ino,
+                           info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+                if checked == getattr(self, "_checked_backup", None) and objects.unchanged(folder, self._checked_pictures):
+                    return copy
             with closing(sqlite3.connect(copy.absolute().as_uri()+"?mode=ro&immutable=1", uri=True)) as target:
                 self._check_backup(target)
+                try:
+                    verified = objects.check(target, folder)
+                except FileNotFoundError:
+                    checked = None
+                    # A second-disk restore includes data/objects once. Rebuild missing links.
+                    objects.check(target, folder, source=self.path.parent)
         else:
             part = copy.with_suffix(".part")
 
-            def clear():
-                # A crash may have left a journal from an earlier copy with this name.
-                for suffix in ("", "-journal", "-wal", "-shm"):
-                    part.with_name(part.name+suffix).unlink(missing_ok=True)
-
-            clear()
+            clear(part)
             if shutil.disk_usage(folder).free < self.path.stat().st_size + CHAT_SPACE:
                 raise OSError(errno.ENOSPC, "Not enough space for a daily copy")
             os.close(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
@@ -417,8 +495,10 @@ class Store:
                     with self.db() as db:
                         db.backup(target)
                     # Restoring a copy must never let a removed device in again. See hub/devices.py.
-                    target.executescript("DROP TABLE IF EXISTS devices; DROP TABLE IF EXISTS device_code; DROP TABLE IF EXISTS device_home;")
+                    target.executescript("DROP TABLE IF EXISTS devices; DROP TABLE IF EXISTS device_code; "
+                                         "DROP TABLE IF EXISTS device_home; DROP TABLE IF EXISTS project_access;")
                     self._check_backup(target)
+                    objects.check(target, folder, source=self.path.parent)
                 fd = os.open(part, os.O_RDWR | machine.OURS)
                 try:
                     os.fsync(fd)
@@ -427,7 +507,7 @@ class Store:
                 self._synced_backup = None
                 part.rename(copy)
             finally:
-                clear()
+                clear(part)
         # After a clock correction the copy just made can sort first. Keep it even then.
         copies = []
         for path in folder.glob("hub-????-??-??.sqlite3"):
@@ -445,12 +525,13 @@ class Store:
             self._synced_backup = copy
         for old in expired:
             old.unlink()
+        self._checked_backup, self._checked_pictures = checked, verified
         return copy
 
     @staticmethod
     def plan(row):
         if not row:
-            raise Problem(404, "There is no such plan")
+            raise Problem(404, "Plan missing. Nothing changed. Refresh the plan list.")
         return {**json.loads(row["fields"]), **{k: row[k] for k in ("id", "version", "archived", "updated")}}
 
     def plans(self):
@@ -477,14 +558,14 @@ class Store:
                 row = db.execute("SELECT * FROM plans WHERE idem=?", (key,)).fetchone()
                 if row:
                     if row["initial"] != dump(value):
-                        raise Problem(409, "This key was already used for something else")
+                        raise Problem(409, "Request differs from an earlier one. No duplicate created. Check the earlier record.")
                     return self.plan(row)
                 number = db.execute("INSERT INTO plans VALUES(NULL,?,?,?,1,0,?)",
                                     (key, dump(value), dump(value), now)).lastrowid
             else:
                 before = self.plan(db.execute("SELECT * FROM plans WHERE id=?", (number,)).fetchone())
                 if type(version) is not int or version != before["version"]:
-                    raise Problem(409, "It was changed somewhere else")
+                    raise Problem(409, "A newer version exists. Edits unconfirmed. Copy your changes before checking the new version.")
                 require(archive is None or isinstance(archive, bool))
                 value = validate({**{k: before[k] for k in FIELDS}, **fields})
                 db.execute("UPDATE plans SET fields=?,version=version+1,archived=?,updated=? WHERE id=?",
@@ -516,9 +597,9 @@ class Store:
         with self.db(True) as db:
             row = db.execute("SELECT status FROM requests WHERE id=?", (number,)).fetchone()
             if not row:
-                raise Problem(404, "There is no such request")
+                raise Problem(404, "Request missing. Nothing changed. Refresh the request list.")
             if seen is not None and seen != row["status"]:
-                raise Problem(409, "It was changed somewhere else")
+                raise Problem(409, "A newer version exists. Edits unconfirmed. Copy your changes before checking the new version.")
             db.execute("UPDATE requests SET status=?,updated=? WHERE id=?", (status, time.time(), number))
 
     def cache(self, name):
@@ -547,7 +628,7 @@ class Store:
                     AND json_extract(value,'$.action')='review' AND json_extract(value,'$.id')=?
                     AND json_extract(value,'$.pin')=?""",
                     ("coord/"+value["space"]+"/*",value["id"],value["pin"])).fetchone()[0]
-                require(count < 2, "This version was already sent for review twice. Please check the project’s workbench")
+                require(count < 2, "Two reviews already requested for this version. No new request sent. Check the project workbench.")
             if not db.execute("INSERT OR IGNORE INTO cache VALUES(?,?,?)",
                               (name, time.time(), dump(value))).rowcount:
                 return json.loads(db.execute("SELECT value FROM cache WHERE name=?", (name,)).fetchone()[0])
@@ -588,6 +669,8 @@ class Store:
             folders = [dict(folders[0], complete=[0, 1]), *folders[1:]]
         with self.db(True) as db:
             db.execute("INSERT OR REPLACE INTO sizes VALUES(?,?,?,?,?)", (name, day, at, size, dump(folders)))
+            # A restart must not repeat a scan whose result is already committed.
+            db.execute("UPDATE cache SET value=? WHERE name=?", (dump("Collected"), "du/"+name))
 
     def size_attempts(self):
         with self.db() as db:

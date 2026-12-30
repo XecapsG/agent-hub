@@ -14,17 +14,26 @@ from .extras import coded
 from .providers import place
 from .readonly import read_rows
 from .system import discover, sensitive
-from .usage import Counter, INTERVAL, NAMES, PAID, UNKNOWN, claude_limits, percentage, valid, save_sample, stamp
+from .targets import BUILT_IN, HOST_LEDGER
+from .usage import Counter, INTERVAL, NAMES, PAID, UNKNOWN, claude_limits, percentage, valid, save_sample, spaces, stamp
 
 ERRORS = (OSError, sqlite3.Error, ValueError, KeyError, TypeError, AttributeError,
           OverflowError, subprocess.SubprocessError)
 
 
-def studio(cwd,home,projects):
+def studio(cwd,home,projects,copies=None):
+    from .shifts import ACTING
     if not isinstance(cwd,str):
         return UNKNOWN
     path=Path(cwd)
-    if not path.is_relative_to(home) or ".." in path.parts:
+    if ".." in path.parts:
+        return UNKNOWN
+    if path.is_relative_to(ACTING):
+        parts=path.relative_to(ACTING).parts
+        return (copies or {}).get(parts[0],UNKNOWN) if len(parts)>=2 and parts[1]=="files" else UNKNOWN
+    if path.is_relative_to(BUILT_IN["host"].folder):
+        return HOST_LEDGER
+    if not path.is_relative_to(home):
         return UNKNOWN
     parts=path.relative_to(home).parts
     if not parts or parts[0] not in projects:
@@ -32,10 +41,10 @@ def studio(cwd,home,projects):
     return projects[parts[0]]
 
 
-def codex(home,projects,root=None):
+def codex(home,projects,root=None,copies=None):
     rows=read_rows(home/".codex/state_5.sqlite",
                    "SELECT id,cwd,tokens_used,created_at FROM threads WHERE model_provider='openai'")
-    data=[Counter(i,studio(cwd,root or home,projects),total,created or 0)
+    data=[Counter(i,studio(cwd,root or home,projects,copies),total,created or 0)
           for i,cwd,total,created in rows if valid(total)]
     return {"rows":data,"missing":len(rows)-len(data)+sum(r.total==0 for r in data)}
 
@@ -191,11 +200,16 @@ def xai_limits(store,home):
 
 
 def collect(store,cfg):
+    from .health import codex_duties
     root=Path(cfg["project_root"])
     home=Path(cfg.get("home") or root)
     projects={p["name"]:NAMES.get(p["name"],p["name"]) for p in discover(cfg)
               if not sensitive(p["name"]) and p["name"] not in PAID["skip"]}
     started=time.time()
+    with store.db() as db:
+        _, registered=codex_duties(db)
+        names={v["id"]:k for k,v in spaces().items()}
+        copies={folder:names[seat] for folder,seat in registered.items() if seat in names}
     with ThreadPoolExecutor(max_workers=3) as pool:
         waiting={"codex":pool.submit(attempt,codex_limits),
                  "gemini":pool.submit(attempt,cli_limits,home,"gemini"),
@@ -204,7 +218,7 @@ def collect(store,cfg):
         receipts={}
         for project in coded().values():
             receipts.update(attempt(project.receipts,root) or {})
-        readings={"codex":attempt(codex,home,projects,root),"grok":attempt(grok,home,projects,root),
+        readings={"codex":attempt(codex,home,projects,root,copies),"grok":attempt(grok,home,projects,root),
                   "openai":receipts.get("openai"),"deepseek":receipts.get("deepseek")}
         limits={k:f.result() for k,f in waiting.items()}
     from controller import deepseek

@@ -1,18 +1,21 @@
 """Sample cumulative counters, never treating a thread timestamp as its usage period."""
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import json
+import math
 from pathlib import Path
+import re
 import stat
 import time
 
-from . import prompting, providers
+from . import machine, prompting, providers
 from .names import SLUG
 from .store import Problem,dump,require
 from .targets import HOST_LEDGER, LEDGER as NAMES, SETTINGS, shown
+from .words import many
 
 PROVIDERS = {**{row.maker:row.called for row in providers.PROVIDERS},"gemini":"Gemini / Antigravity","openai":"OpenAI API"}
 # Accounts with a limit of their own. Two programs are called Grok: only the plan of the one from xAI (~/.grok-xai) is shown. Tokens of
@@ -27,8 +30,16 @@ RENEWED = 65*60  # The project writes it every half hour and leaves the file alo
 UNKNOWN = "No project"
 WINDOWS = {"1h":3600, "24h":86400, "7d":604800}
 MANUAL = ("claude", "gemini")
+RECEIPTS = ("deepseek", "openai")
+TIMED = MANUAL + RECEIPTS
 INTERVAL = 300
 RETENTION = 32 * 86400
+METERED = ("codex", "claude", "gemini", "grok-xai")
+STOP = 97
+
+
+def quota_zone():
+    return machine.zone("America/Los_Angeles")  # Without the package tzdata Windows knows no such name, and the clock of the computer counts.
 
 
 @dataclass(frozen=True)
@@ -58,7 +69,10 @@ def valid(n):
     return type(n) is int and 0 <= n <= 10**15
 
 
-def add(db, provider, at, source, previous):
+def add(db, provider, at, source, previous, *, previous_start=None):
+    # A receipt can finish after the last file scan but before that poll ended.
+    # Only unseen receipts use the overlap. The gap check still uses poll ends.
+    since = min(previous, previous_start or previous) if previous and provider in RECEIPTS else previous
     # Persist only a one-way local identifier. Session paths and payloads never enter the ledger.
     existing = {r["ref"]:(r["project"],r["total"]) for r in db.execute(
         "SELECT ref,project,total FROM usage_heads WHERE provider=?",(provider,))}
@@ -75,18 +89,24 @@ def add(db, provider, at, source, previous):
         if row.total or provider!="codex":
             totals[row.project]+=row.total
         old=existing.get(ref)
+        # Codex uses zero for missing counts. Keep a real baseline across such a poll.
+        if provider=="codex" and not row.total and old:
+            continue
         # A prolonged outage must not become a spike in the last minute.
         if previous and 0<at-previous<=INTERVAL*2.5:
             if old and old[0]==row.project:
-                delta[row.project]+=max(0,row.total-old[1])
-            elif old is None and previous < row.created <= at+30:
-                delta[row.project]+=row.total
+                delta[at,row.project]+=max(0,row.total-old[1])
+            elif old is None and since < row.created <= at+30:
+                # A paid receipt gives the finish time, even if the poll crossed midnight.
+                when=row.created if provider in RECEIPTS else at
+                delta[when,row.project]+=row.total
         if old!=(row.project,row.total):
             changes.append((provider,ref,row.project,row.total))
     db.executemany("""INSERT OR REPLACE INTO usage_heads(provider,ref,project,total)
                       VALUES(?,?,?,?)""",changes)
-    db.executemany("INSERT INTO usage_increments(at,provider,project,amount) VALUES(?,?,?,?)",
-                   [(at,provider,k,v) for k,v in delta.items() if v])
+    db.executemany("""INSERT INTO usage_increments(at,provider,project,amount) VALUES(?,?,?,?)
+                      ON CONFLICT(at,provider,project) DO UPDATE SET amount=amount+excluded.amount""",
+                   [(when,provider,k,v) for (when,k),v in delta.items() if v])
     return {"at":at,"totals":dict(totals),"records":len(seen),"missing":source.get("missing",0)}
 
 
@@ -113,9 +133,10 @@ def track(windows, last, at):
     out=[]
     for row in windows:
         w=dict(row)
-        w.pop("refill",None)  # Only the status line needs the previous percentage.
+        refill=w.pop("refill",None)
         match=next((v for v in last.get("windows",[]) if window_key(v)==window_key(w)
                     and v.get("reset")==w.get("reset") and w.get("reset")
+                    and (not refill or v.get("baseAt",0)>=refill[0])
                     and w["used"]>=v["used"] and v.get("baseAt",0)<=at and last.get("at",0)<=at),None)
         w["baseAt"]=match["baseAt"] if match else at
         w["baseUsed"]=match["baseUsed"] if match else w["used"]
@@ -163,6 +184,32 @@ def exhausted(window, account, now):
     return not account.get("unavailable") and -30 <= now-observed <= 1800
 
 
+def check_week(db, w, previous, now):
+    """Hold a fast fall at the last confirmed value, with its original age and stop."""
+    if window_key(w) != (None, 10080):
+        return w
+    old = next((v for v in previous.get("windows", []) if window_key(v) == (None, 10080)), None)
+    if old is None:
+        # An intervening short-only poll leaves the last week in the pace history.
+        state = pace_state(db, "codex")
+        if state.get("minutes") != 10080:
+            return w
+        at, used = state["points"][-1]
+        old = dict(w, observedAt=at, used=used, reset=state["reset"])
+    if (old.get("reset") or 0) <= now or w["used"] >= old["used"]:
+        return w
+    at = old.get("observedAt", previous.get("at"))
+    pending = old.get("pending")
+    # A lone zero can also be the first of the two conflicting polls.
+    if at > now or (not pending and now-at > 60 and w["used"] != 0):
+        return w
+    # The next weekly poll must agree more closely with the low than the high.
+    if (pending and pending["at"] < now < (w.get("reset") or 0)
+            and abs(w["used"]-pending["used"]) < old["used"]-w["used"]):
+        return w
+    return dict(old, observedAt=at, pending=dict(used=w["used"], at=now))
+
+
 def save_sample(store, readings, limits, projects, at, grok_build=None, *, started=None):
     with store.db(True) as db:
         data=cached(db,False)
@@ -173,6 +220,12 @@ def save_sample(store, readings, limits, projects, at, grok_build=None, *, start
             return
         if data.get("at",0)>at:
             db.execute("DELETE FROM usage_increments WHERE at>?",(at,))
+        # Keep the start of each receipt source's last good poll across a missed reading.
+        # Older caches only record it on the poll itself.
+        for key in RECEIPTS:
+            last=data["sources"].get(key)
+            if last and last.get("at")==data.get("at"):
+                last["started"]=data.get("started")
         data.update(at=at,started=started or at,projects=sorted(set(projects)))
         for provider,source in readings.items():
             old=data["sources"].get(provider,{})
@@ -187,7 +240,8 @@ def save_sample(store, readings, limits, projects, at, grok_build=None, *, start
                     old["since"]=at
                 data["sources"][provider]=old
                 continue
-            result=add(db,provider,at,source,None if old.get("rebase") else old.get("at"))
+            result=add(db,provider,at,source,None if old.get("rebase") else old.get("at"),
+                       previous_start=old.get("started"))
             result["since"]=min(old.get("since",at),at)
             result["samples"]=old.get("samples",0)+1
             result["gap"]=at if old.get("rebase") or (old.get("at") and not 0<at-old["at"]<=INTERVAL*2.5) else old.get("gap")
@@ -210,9 +264,10 @@ def save_sample(store, readings, limits, projects, at, grok_build=None, *, start
                 if provider in ("codex","gemini") and previous.get("at",0)<=seen+30:
                     # A partial reading cannot reopen a spent window before its reset.
                     keys={window_key(w) for w in windows}
-                    windows=list(windows)
+                    windows=[check_week(db, w, previous, seen) for w in windows] if provider=="codex" else list(windows)
                     for w in previous.get("windows",[]):
-                        if window_key(w) not in keys and exhausted(w,previous,seen):
+                        held = w.get("pending") and w["reset"] > seen
+                        if window_key(w) not in keys and (held or exhausted(w,previous,seen)):
                             # A reading of another window cannot renew this one.
                             windows.append(dict(w,observedAt=w.get("observedAt",previous["at"])))
                 data["limits"][provider]=track(windows,previous,seen)
@@ -252,20 +307,36 @@ PARTS=f"""SUM({CONTEXT}+output) AS amount,TOTAL(cached) AS again,SUM(calls) AS c
  SUM(CASE WHEN calls>0 THEN {CONTEXT} ELSE 0 END) AS context"""
 
 
+# Both the chart and the project totals use the same start times. Automatic Claude
+# readings replace the old manual ledger, even outside the requested time range.
+CHANGES = f"""WITH changes AS (
+    SELECT provider,project,amount,CASE WHEN provider IN ({",".join("?"*len(TIMED))}) THEN at ELSE at-? END AS start
+    FROM usage_increments WHERE at>=? AND (? IS NULL OR at<=?)
+      AND (provider!='claude' OR NOT EXISTS (SELECT 1 FROM usage_slots WHERE provider='claude')))"""
+
+
+def period_totals(db, since, until):
+    """One row per project. No time buckets or chart counters."""
+    result = {}
+    for provider, project, total in db.execute(f"""{CHANGES}
+            SELECT provider,project,SUM(amount) FROM (
+                SELECT provider,project,amount FROM changes WHERE start>=?
+                UNION ALL SELECT provider,project,{CONTEXT}+output FROM usage_slots INDEXED BY slots_at WHERE at BETWEEN ? AND ?)
+            GROUP BY provider,project""", (*TIMED, INTERVAL, since, until, until, since, since, until)):
+        result.setdefault(provider, {})[project] = total
+    return result
+
+
 def slots(db, since, size, until=None):
     """Per channel and project: [start of the slot, all Token, those read again, answers, the context of these answers].
-    Only automatic counters describe the five minutes before the reading."""
+    Only cumulative counters describe the five minutes before the reading."""
     result={}
-    marks = ",".join("?"*len(MANUAL))
-    for row in db.execute(f"""WITH changes AS (
-            SELECT provider,project,amount,CASE WHEN provider IN ({marks}) THEN at ELSE at-? END AS start
-            FROM usage_increments WHERE at>=? AND (? IS NULL OR at<=?))
+    for row in db.execute(f"""{CHANGES}
             SELECT provider,project,slot,SUM(amount) AS amount,SUM(again) AS again,SUM(calls) AS calls,SUM(context) AS context FROM (
             SELECT provider,project,CAST(start/? AS INTEGER)*? AS slot,SUM(amount) AS amount,0 AS again,0 AS calls,0 AS context
-             FROM changes WHERE start>=?
-               AND (provider!='claude' OR NOT EXISTS (SELECT 1 FROM usage_slots WHERE provider='claude')) GROUP BY 1,2,3
+             FROM changes WHERE start>=? GROUP BY 1,2,3
             UNION ALL SELECT provider,project,at/?*? AS slot,{PARTS} FROM usage_slots INDEXED BY slots_at WHERE at>=? AND (? IS NULL OR at<=?) GROUP BY 1,2,3)
-            GROUP BY 1,2,3 ORDER BY 3""",(*MANUAL,INTERVAL,since,until,until,size,size,since,size,size,since,until,until)):
+            GROUP BY 1,2,3 ORDER BY 3""",(*TIMED,INTERVAL,since,until,until,size,size,since,size,size,since,until,until)):
         result.setdefault(row["provider"],{}).setdefault(row["project"],[]).append(
             [row["slot"],row["amount"],int(row["again"]),row["calls"],row["context"]])
     return result
@@ -301,11 +372,12 @@ FIRST_SLOTS = """WITH RECURSIVE firsts(provider,project,first) AS (
     SELECT * FROM firsts"""
 
 
-def recorded(db, sources, at, short=False):
+def recorded(db, sources, at, short=False, now=None):
     """Add the ledger of slots to what the counters say per channel."""
     seen,fixed=set(),set()
-    query=FIRST_SLOTS if short else f"SELECT provider,project,MIN(at) AS first,{PARTS} FROM usage_slots GROUP BY 1,2"
-    for row in db.execute(query).fetchall():
+    query=FIRST_SLOTS if short else f"""SELECT provider,project,model,at>? AS future,MIN(at) AS first,{PARTS}
+                                       FROM usage_slots GROUP BY 1,2,3,4"""
+    for row in db.execute(query, () if short else (now+30 if now is not None else None,)).fetchall():
         provider=row["provider"]
         source=sources.get(provider)
         if provider not in seen:
@@ -335,13 +407,19 @@ def recorded(db, sources, at, short=False):
                         source.pop("unavailable",None)
         if provider not in fixed:
             source["since"]=min(source.get("since") or row["first"],row["first"])
-        if short:
+        if short or row["future"]:
             source["totals"].setdefault(row["project"],0)
             continue
         source["totals"][row["project"]]=source["totals"].get(row["project"],0)+row["amount"]
         # "again" is there only for a channel that records it apart.
         for name in ("again","calls","context"):
-            source.setdefault(name,{})[row["project"]]=int(row[name])
+            counts=source.setdefault(name,{})
+            counts[row["project"]]=counts.get(row["project"],0)+int(row[name])
+        if provider=="claude":
+            # The chart stops at 32 days. The model table for All covers the same calls as the projects.
+            totals=source.setdefault("models",{}).setdefault(row["model"],[0,0,0])
+            for i,name in enumerate(("amount","again","calls")):
+                totals[i]+=int(row[name])
 
 
 def spaces():
@@ -364,9 +442,20 @@ def utc(at):
     return datetime.fromtimestamp(at, timezone.utc).strftime("%a %Y-%m-%d %H:%M UTC")
 
 
+def change(points, hours):
+    at, used = points[-1]
+    start = at-hours*3600
+    near, before = min(points, key=lambda p: abs(p[0]-start))
+    if points[0][0] <= start and abs(near-start) <= INTERVAL:
+        return round(used-before, 4), near
+    return None, None
+
+
 def wish_view(state, key, account, now):
     end = state.get("deadline", 0)
-    if now >= end or now < state.get("version", 0)-30:
+    end = min(end, state.get("earlyReset", end))
+    cutoff = min(end, state["reset"], state["roundedReset"]) if "roundedReset" in state else end
+    if now >= cutoff or now < state.get("version", 0)-30:
         return None
     reserve = state["reserve"]
     result = dict(deadline=end, reserve=reserve, by=utc(end), status="old", sentence="Waiting for a fresh reading")
@@ -375,19 +464,15 @@ def wish_view(state, key, account, now):
         return result
     at = w.get("observedAt", account["at"])
     until = min(lasts(key, account, w), at+1800)
+    if key == "codex" and state["minutes"] == 10080:
+        until = min(until, cutoff)
     if not at-30 <= now < until or [at, w["used"]] != state["points"][-1]:
         return result
 
-    def change(hours):
-        start = at-hours*3600
-        near, used = min(state["points"], key=lambda p: abs(p[0]-start))
-        if state["points"][0][0] <= start and abs(near-start) <= INTERVAL:
-            return round(w["used"]-used, 4)
-
     left = 100-w["used"]
     need = max(0, left-reserve)*3600/(end-now)
-    recent = change(3)
-    result.update(points3=recent, points24=change(24), needed=round(need, 4), until=until)
+    recent, _ = change(state["points"], 3)
+    result.update(points3=recent, points24=change(state["points"], 24)[0], needed=round(need, 4), until=until)
     status, sentence = "pace", "On pace"
     if not need:
         status, sentence = "done", "Reserve reached"
@@ -405,6 +490,35 @@ def wish_view(state, key, account, now):
     return dict(result, status=status, sentence=sentence)
 
 
+def projection(state, account, w, now, end):
+    """Weekly percentage points measured since the first reading today, in the same week."""
+    at = account["at"]
+    if (not state or account.get("manual") or "observedAt" in w or not at-30 <= now < min(at+600, end)
+            or now >= lasts("codex", account, w) or state["points"][-1] != [at, w["used"]]):
+        return {"projectedLeft": None}
+    midnight = datetime.fromtimestamp(now, quota_zone()).replace(hour=0, minute=0, second=0, microsecond=0)
+    since = midnight.timestamp()
+    start, used = next((p for p in state["points"] if p[0] >= since), (at, None))
+    if at-start < 3600:
+        return {"projectedLeft": None}
+    rate = (w["used"]-used)/(at-start)
+    return dict(todayRate=round(rate*3600, 3), projectedLeft=remaining(min(100, w["used"]+rate*(end-at))))
+
+
+def remind(db, state, account, w, now):
+    """A display-only Hub line. The unique seat reference survives polls and restarts."""
+    end = state.get("earlyReset", state["reset"])
+    hours = next((h for h in (6, 3, 1) if 0 <= h*3600-(end-now) < 2*INTERVAL), None)
+    if not hours or "codex" in PAID["hide"]:
+        return
+    left = projection(state, account, w, now, end)["projectedLeft"]
+    if left is None or left < 10:
+        return
+    text = f"Codex weekly reset expected in about {hours} {many(hours, 'hour', 'hours')} ({utc(end)}) with {left:g}% left at today’s pace."
+    db.execute("""INSERT OR IGNORE INTO seat_messages(seat,role,author,final,text,at,ref)
+                  VALUES('host','agent','hub',0,?,?,?)""", (text, now, f"quota/codex/{end}/{hours}"))
+
+
 def record_pace(db, key, account, now):
     """Keep one day of five-minute percentage readings, separate from token counts."""
     state = pace_state(db, key)
@@ -417,8 +531,10 @@ def record_pace(db, key, account, now):
                            isinstance(state["minutes"], int) and minutes < state["minutes"])
     if (shorter or not reset or reset <= now or not now-1800 < at <= now+30 or
             account.get("unavailable") and not account.get("manual")):
-        if state.pop("off", None):
-            db.execute("UPDATE cache SET value=? WHERE name=?", (dump(state), "pace/"+key))
+        # A first correction at expiry must survive another poll in the same second.
+        expired = key == "codex" and minutes == state.get("minutes") == 10080 and reset and reset <= now
+        if state.pop("off", None) or expired:
+            db.execute("UPDATE cache SET value=? WHERE name=?", (dump({} if expired else state), "pace/"+key))
         return
     if changed:
         state = {}
@@ -427,10 +543,28 @@ def record_pace(db, key, account, now):
         if at < last <= now+30:
             return
         drift = 120 if key == "claude" and minutes == 10080 else 0
-        if state["reset"] <= now or at < last or abs(reset-state["reset"]) > drift or w["used"] < used:
-            state = {}
-    if not state:
-        state = dict(reset=reset, minutes=minutes, points=[])
+        # Codex can report either of two adjacent seconds for a week. Keep
+        # the first pair fixed so successive polls cannot move the boundary.
+        if key == "codex" and minutes == 10080 and abs(reset-state["reset"]) == 1:
+            if reset == state.setdefault("roundedReset", reset):
+                drift = 1
+        previous_end = min(state["reset"], state.get("roundedReset", state["reset"]))
+        if (previous_end <= now or at < last or
+                abs(reset-state["reset"]) > drift or w["used"] < used):
+            # The provider may still name the old end when its counter falls.
+            # Only a later observation of the same meter can prove an early fall.
+            if last < at < previous_end and minutes == state["minutes"]:
+                # The end time and the percentage can change on separate polls.
+                if w["used"] < used:
+                    state = {"drop": dict(at=at, before=used, after=w["used"])}
+                else:
+                    state = {k:state[k] for k in ("earlyReset", "drop") if k in state}
+            else:
+                state = {}
+    if state.get("earlyReset", 0) >= reset:
+        state.pop("earlyReset")
+    if "points" not in state:
+        state.update(reset=reset, minutes=minutes, points=[])
     points = state["points"]
     if points and at-points[-1][0] >= 1800:
         state.pop("off", None)
@@ -443,6 +577,8 @@ def record_pace(db, key, account, now):
     # even when the nearest poll fell just after it.
     while len(points) > 1 and points[1][0] <= at-86400:
         points.pop(0)
+    if key == "codex" and minutes == 10080:
+        remind(db, state, account, w, now)
     goal = wish_view(state, key, account, now)
     if goal and goal["status"] in ("slow", "fast") and not state.get("sent"):
         if state.get("off") != goal["status"]:
@@ -450,28 +586,93 @@ def record_pace(db, key, account, now):
         if at-state["since"] >= 21600:
             digest = f"pace/{key}/{state['reset']}/{goal['deadline']}/{goal['reserve']}"
             db.execute("INSERT OR IGNORE INTO reports(space,title,summary,tasks,link,at,actor,digest) VALUES(?,?,?,?,?,?,?,?)",
-                       ("host", key+" quota", goal["sentence"]+". Target: "+goal["by"]+".", "[]", "usage", now, "hub", digest))
+                       ("host", key+" quota · "+goal["sentence"], goal["sentence"]+". Target: "+goal["by"]+".", "[]", "usage", now, "hub", digest))
             state["sent"] = True
     else:
         state.pop("off", None)
     db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", ("pace/"+key, at, dump(state)))
 
 
+def reset_time(value, now=None):
+    """A zoned ISO instant or a day and wall time in Los Angeles."""
+    match = re.fullmatch(r"(?:(\w+|[0-9]{4}-[0-9]{2}-[0-9]{2}) (?:at )?)?"
+                         r"([0-9]{1,2})(?::([0-9]{2}))? ?(am|pm)?", value.strip().lower())
+    if not match:
+        return stamp(value, require_zone=True)
+    day, hour, minute, half = match.groups()
+    today = datetime.fromtimestamp(time.time() if now is None else now, quota_zone()).date()
+    weekdays = "monday tuesday wednesday thursday friday saturday sunday".split()
+    try:
+        if day in weekdays:
+            day = today + timedelta(days=(weekdays.index(day)-today.weekday()) % 7)
+        elif day in (None, "today", "tomorrow"):
+            day = today + timedelta(days=int(day == "tomorrow"))
+        else:
+            day = date.fromisoformat(day)
+        hour = int(hour)
+        if half:
+            if not 1 <= hour <= 12:
+                return None
+            hour = hour % 12 + (12 if half == "pm" else 0)
+        elif minute is None:
+            return None
+        local = datetime(day.year, day.month, day.day, hour, int(minute or 0), tzinfo=quota_zone())
+    except ValueError:
+        return None
+    # Skipped and repeated wall times need an explicit offset.
+    return int(local.timestamp()) if local.utcoffset() == local.replace(fold=1).utcoffset() else None
+
+
+def set_reset(store, body, *, cli=False, now=None):
+    """Plan against an earlier end. Never rewrite a provider reading or release a hold."""
+    fields = {"earlyReset", "time"}
+    require(set(body) == (fields if cli else fields | {"reset", "at", "seen"}))
+    key, end = body["earlyReset"], body["time"]
+    require(key in METERED and (end is None or valid(end)))
+    with store.db(True) as db:
+        if cli:
+            from . import caller
+            require(caller.chat(db) in (None, "host"), "Set a reset locally or from the host chat.")
+        now = time.time() if now is None else now
+        account = cached(db, now=now)["limits"].get(key)
+        w = account and longest(key, account)
+        require(w and w.get("reset") and now < lasts(key, account, w)
+                and now-1800 < w.get("observedAt", account["at"]) <= now+30,
+                "Quota reading stale or missing. Settings unchanged. Wait for a fresh reading.")
+        record_pace(db, key, account, now)
+        state = pace_state(db, key)
+        at = w.get("observedAt", account["at"])
+        require(state and state["minutes"] == window_key(w)[1] and state["points"][-1] == [at, w["used"]])
+        if not cli and (body["reset"], body["at"], body["seen"]) != (w["reset"], at, state.get("earlyReset")):
+            raise Problem(409, "Quota changed. Edits not saved. Refresh the reading.")
+        if end is None:
+            state.pop("earlyReset", None)
+        else:
+            require(now < end < min(w["reset"], state["reset"], state.get("roundedReset", w["reset"])),
+                    "Time out of range. Nothing saved. Choose a future time before the provider reset.")
+            state["earlyReset"] = end
+            if key == "codex" and state["minutes"] == 10080:
+                remind(db, state, account, w, now)
+        db.execute("UPDATE cache SET value=? WHERE name=?", (dump(state), "pace/"+key))
+    return {"saved": True}
+
+
 def use_by(store, body):
     key, end, reserve = body["useBy"], body.get("deadline"), body.get("reserve", 10)
     require(set(body) <= {"useBy", "deadline", "reserve", "reset", "seen"} and
-            key in ("codex", "claude", "gemini", "grok-xai") and valid(end) and end < 253402300800 and valid(reserve) and reserve <= 100)
+            key in METERED and valid(end) and end < 253402300800 and valid(reserve) and reserve <= 100)
     with store.db(True) as db:
         now = time.time()
         account = cached(db, now=now)["limits"].get(key)
         w = account and longest(key, account)
         require(w and w.get("reset") and now < end <= w["reset"] and
                 now < lasts(key, account, w) and now-w.get("observedAt", account["at"]) < 1800,
-                "Choose a future time by the next reset with a fresh reading.")
+                "Quota data or time invalid. Nothing saved. Choose a future time by the next reset using the latest reading.")
         record_pace(db, key, account, now)
         state = pace_state(db, key)
+        require(end <= state.get("earlyReset", end), "Time out of range. Nothing saved. Choose a future time before the provider reset.")
         require(state and state["minutes"] == window_key(w)[1] and body.get("reset", w["reset"]) == w["reset"]
-                and ("seen" not in body or body["seen"] == state.get("version")), "Quota changed. Reload the page.")
+                and ("seen" not in body or body["seen"] == state.get("version")), "Quota changed. Nothing saved. Reload the page.")
         if (end, reserve) != (state.get("deadline"), state.get("reserve")):
             state.pop("off", None)
             state.update(deadline=end, reserve=reserve, sent=False, version=now)
@@ -479,14 +680,63 @@ def use_by(store, body):
     return {"saved": True}
 
 
-def wishes(db, data, now, page=False):
+def helper_seconds(db, key, start, end, now):
+    """Time booked for work across all projects. A blank day is an unconfirmed or failed start."""
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='staff_jobs'").fetchone():
+        seconds = db.execute("""SELECT total(max(0, min(expires, ifnull(ended, ?), ?) - max(started, ?)))
+            FROM staff_jobs WHERE account=? AND day<>'' AND started<? AND expires>? AND (ended IS NULL OR ended>? AND ended<=?)""",
+            (end, end, start, "grok" if key == "grok-xai" else key, end, start, start, now+30)).fetchone()[0]
+        if seconds:
+            return seconds
+    # Without reservations, use completed helper turns only. Never count both records for one job.
+    if key in ("codex", "claude"):
+        return db.execute("""SELECT total(max(0, min(ended, ?) - max(started, ?))) FROM helpers
+            WHERE ended>? AND ended<=? AND started<? AND kind!='provider/deepseek' AND (kind='codex')=?""",
+            (end, start, start, now+30, end, key == "codex")).fetchone()[0]
+
+
+def hourly(db, key, state, account, w, now, plan):
+    at = w.get("observedAt", account["at"])
+    plan.update(hourPoints=None, helpers=None, stop=STOP, until=min(lasts(key, account, w), at+600))
+    if not at-30 <= now < plan["until"]:
+        return
+    if any(x["used"] >= STOP and now < lasts(key, account, x) for x in account["windows"]
+           if key != "gemini" or window_key(x)[0] == "gemini"):
+        plan["helpers"] = 0
+    if not state or state["points"][-1] != [at, w["used"]]:
+        return
+    points, start = change(state["points"], 1)
+    plan["hourPoints"] = points
+    if points and plan["helpers"] is None and plan["seconds"] > 0:
+        seconds = helper_seconds(db, key, start, at, now)
+        if seconds:
+            plan["helperHours"] = round(seconds/3600, 3)
+            plan["helpers"] = math.ceil((STOP-w["used"])*seconds / (points*plan["seconds"]))
+
+
+def wishes(db, data, now, page=None):
     for key, account in data["limits"].items():
         state = pace_state(db, key)
         if goal := wish_view(state, key, account, now):
             account["wish"] = goal
-        if page and (w := longest(key, account)) and w.get("reset") and key in ("codex","claude","gemini","grok-xai"):
-            if not state or state["reset"] <= now or state["minutes"] == window_key(w)[1]:
-                w["editUntil"] = min(lasts(key, account, w), w.get("observedAt", account["at"])+1800)
+        if (w := longest(key, account)) and w.get("reset") and key in METERED:
+            if state and state["reset"] > now and state["minutes"] != window_key(w)[1]:
+                continue
+            at = w.get("observedAt", account["at"])
+            until = min(lasts(key, account, w), at+1800)
+            early = state.get("earlyReset")
+            if early and early >= w["reset"]:
+                early = None
+            end = early or w["reset"]
+            account["pace"] = dict(earlyReset=early, reset=end, seconds=max(0, int(end-now)),
+                                   left=remaining(w["used"]) if now < until else None,
+                                   **({"drop":state["drop"]} if "drop" in state else {}))
+            if page is not None:
+                hourly(db, key, state, account, w, now, account["pace"])
+                if key == "codex" and window_key(w)[1] == 10080:
+                    account["pace"].update(projection(state, account, w, now, end))
+            if page:
+                w["editUntil"] = until
                 w["seen"] = state.get("version")
 
 
@@ -520,13 +770,13 @@ def set_share(store, body, *, cli=False):
     with store.db(True) as db:
         now = time.time()
         data = cached(db, now=now)
-        require(project in data.get("projects", []) and project != UNKNOWN, "Please choose an existing project")
+        require(project in data.get("projects", []) and project != UNKNOWN, "Project missing. Nothing saved. Choose an existing project.")
         windows = data["limits"].get(key, {}).get("windows", [])
         end = next((w["reset"] for w in windows if weekly(key, w, now)), None)
-        require(end, "No quota reading for this week.")
+        require(end, "No quota reading this week. Nothing saved. Wait for a new reading.")
         current = shares(db, key, end)
         if not cli and (body["reset"] != end or body["previous"] != current.get(project)):
-            raise Problem(409, "The share changed. Refresh and check it.")
+            raise Problem(409, "Share changed. Edits not saved. Refresh the share.")
         if value is None:
             current.pop(project, None)
         else:
@@ -540,7 +790,7 @@ def points(db, key, w, src, at, now):
     end = w["reset"]
     if at > now+30 or w["until"] <= now or src.get("missing") or src.get("filling") or src.get("unavailable"):
         return {}
-    if at-src.get("at", at) >= 1800:
+    if not -30 <= now-src.get("at", at) <= 600 or (src.get("gap") and src["gap"] > end-604800):
         return {}
     if key in ("claude", "grok-xai"):
         # Slots are stamped at the start and can grow after the account reading.
@@ -560,13 +810,12 @@ def report(store,now=None,*,short=False,quarters=False):
         data=cached(db,now=now)
         wishes(db, data, now, not short)
         sources=data["sources"]
-        recorded(db,sources,data.get("at"),short)
+        recorded(db,sources,data.get("at"),short,now)
         periods={}
         for code,seconds in WINDOWS.items():
             if short and code!="24h":
                 continue
-            changes={provider:{project:sum(row[1] for row in rows) for project,rows in found.items()}
-                     for provider,found in slots(db,now-seconds,INTERVAL,now+30).items()}
+            changes=period_totals(db,now-seconds,now+30)
             rows={}
             for key,src in sources.items():
                 if src.get("samples",0)<2 or src.get("at",0)<=now-seconds:
@@ -604,7 +853,7 @@ def report(store,now=None,*,short=False,quarters=False):
                 src=sources.get(key,{})
                 if (key!="codex" or "observedAt" in w or not w.get("reset") or w["reset"]<=now or start<now-RETENTION
                         or src.get("at")!=account["at"] or src.get("since",now)>start
-                        or account.get("unavailable") or now-account["at"]>600
+                        or account.get("unavailable") or now-account["at"]>600 or src.get("missing")
                         or (src.get("gap") or 0)>start or pct<=0):
                     continue
                 by_project=increments(db,start,key,now+30).get(key,{})
@@ -652,13 +901,14 @@ def manual(store, body, at=None):
     at=time.time() if at is None else at
     with store.db(True) as db:
         data=cached(db,False)
-        require(project in data.get("projects",[]) and project!=UNKNOWN,"Please choose an existing project")
-        require(not db.execute("SELECT 1 FROM usage_slots WHERE provider=? LIMIT 1",(key,)).fetchone(),"This is counted automatically and cannot be overwritten by hand")
+        require(project in data.get("projects",[]) and project!=UNKNOWN,"Project missing. Nothing saved. Choose an existing project.")
+        require(not db.execute("SELECT 1 FROM usage_slots WHERE provider=? LIMIT 1",(key,)).fetchone(),"Usage counted automatically. Nothing overwritten. Check the automatic "
+                                                                                                       "reading.")
         source=data["sources"].setdefault(key,{"since":at,"totals":{},"dates":{},"manual":True})
-        require(source.get("manual"),"This is counted automatically and cannot be overwritten by hand")
+        require(source.get("manual"),"Usage counted automatically. Nothing overwritten. Check the automatic reading.")
         old=source["totals"].get(project)
         if previous!=old:
-            raise Problem(409,"The total has changed. Please refresh and check.")
+            raise Problem(409,"Total changed. Edits not saved. Refresh the total.")
         if old is not None and total>old:
             db.execute("INSERT INTO usage_increments VALUES(?,?,?,?)",(at,key,project,total-old))
         source["totals"][project]=total
@@ -693,13 +943,13 @@ def limit_by_hand(store, body, at=None, now=None):
     used,reset=body["used"],body["reset"]
     now=now or time.time()
     at=at or now
-    require(type(used) in (int,float) and 0<=used<=100,"The percentage used is between 0 and 100")
-    require(valid(reset) and now<reset<=now+8*86400,"The reset time must be within the next 8 days")
-    require(now-8*86400<at<=now+30,"The time of the reading is wrong")
+    require(type(used) in (int,float) and 0<=used<=100,"Percentage out of range. Nothing saved. Enter a number from 0 to 100.")
+    require(valid(reset) and now<reset<=now+8*86400,"Reset time out of range. Nothing saved. Choose a time in the next 8 days.")
+    require(now-8*86400<at<=now+30,"Reading time invalid. Nothing saved. Check the time of the reading.")
     with store.db(True) as db:
         data=cached(db,False)
         previous=data["limits"].get("grok-xai",{}).get("at",0)
-        require(not at<previous<=now+30,"The time of the reading is wrong")
+        require(not at<previous<=now+30,"Reading time invalid. Nothing saved. Check the time of the reading.")
         # Known only for that moment: the page shows its age beside it.
         data["limits"]["grok-xai"]={"at":at,"manual":True,"unavailable":True,"windows":[
             {"label":"7 days","minutes":10080,"used":percentage(used),"reset":reset,"baseAt":at,"baseUsed":percentage(used)}]}
@@ -710,6 +960,8 @@ def limit_by_hand(store, body, at=None, now=None):
 
 def lasts(key, account, window):
     """Until when a reading of an account counts. The page compares this with the clock, so a number also gets old on a page left open."""
+    if window.get("pending"):
+        return 0
     # Nobody can ask Grok for its plan, so its last number stands until the plan starts anew. Then it says nothing.
     if key == "grok-xai" and window.get("reset") and not account.get("future"):
         return window["reset"]
@@ -753,6 +1005,8 @@ def observe_claude(store, windows, now=None):
     def recent(row, prior):
         """Merge one window with its last half hour. None means a late status line."""
         end, previous = row["reset"], prior["reset"]
+        if previous and previous <= now:
+            return row
         if end and previous:
             tolerance = 120 if row["minutes"] == 10080 else 0
             if abs(end-previous) > tolerance:
@@ -890,13 +1144,14 @@ def quota(store, now=None, space=None):
                 for w in account["windows"]:
                     if weekly(key, w, now):
                         w["share"] = shares(db, key, w["reset"]).get(project)
-        day = increments(db, now-86400, "deepseek", now+30).get("deepseek", {})
+        day = db.execute("SELECT COALESCE(SUM(amount),0) FROM usage_increments "
+                         "WHERE provider='deepseek' AND at BETWEEN ? AND ?", (now-86400, now+30)).fetchone()[0]
     result = {}
     total = sum(data["sources"].get("deepseek", {}).get("totals", {}).values())
     money = balance(now=now)
     if (total or money) and "deepseek" not in PAID["hide"]:
         # Paid per use, so there is no share to show but the money that is left. Recent receipts prove that the connection works.
-        result["deepseek"] = {"tokens": total, "day": sum(day.values()), "at": data["sources"].get("deepseek", {}).get("at"), "balance": money}
+        result["deepseek"] = {"tokens": total, "day": day, "at": data["sources"].get("deepseek", {}).get("at"), "balance": money}
     if prompts := prompting.day(store, now):
         result["prompts"] = prompts
     for key, account in data["limits"].items():
@@ -905,7 +1160,9 @@ def quota(store, now=None, space=None):
         week = longest(key, account)
         if week:
             until = lasts(key, account, week)
+            early = account.get("pace", {}).get("earlyReset")
             result["grok" if key == "grok-xai" else key] = {"left": remaining(week["used"]), "reset": week["reset"], "at": week.get("observedAt", account["at"]), "old": until <= now, "until": until,
+                                                            **({"earlyReset":early} if early else {}),
                                                             **({"wish": account["wish"]} if "wish" in account else {}),
                                                             **({"share": week["share"]} if week.get("share") is not None else {}),
                                                             **({"manual": True} if account.get("manual") else {})}

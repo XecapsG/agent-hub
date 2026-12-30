@@ -30,6 +30,23 @@ class HookTests(unittest.TestCase):
         log.submitted(second, 11, True, 2)
         self.assertEqual(log.handed(), [])
 
+    def test_compaction_is_a_wait_and_never_a_receipt(self):
+        import time
+        from controller import seat
+        from hub import contexts
+        log = seat.Log(self.store)
+        contexts.observe(self.store, "host", 10, 200000, True)
+        with patch("time.time", return_value=time.time()-61):
+            number = log.add("owner", "Question")
+            log.claim()
+            log.submitted(number, time.time(), True)
+        for event, reason in [({"hook_event_name": "PreCompact"}, "compact"),
+                              ({"hook_event_name": "SessionStart", "source": "compact", "session_id": "s"}, "turn")]:
+            with self.store.db(True) as db:
+                hook.handle(db, "host", event)
+            self.assertEqual(log.more()["deliveryWait"], reason)
+            self.assertEqual(log.handed(), [number])
+
     def test_store_drains_the_queue_before_new_work(self):
         folder = self.root/"queue"
         folder.mkdir()
@@ -52,6 +69,37 @@ class HookTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 hook.store(self.store.path, "host", {"hook_event_name": "Said"})
         self.assertEqual(list(folder.iterdir()), [prior])
+
+    def test_failure_spool_drops_provider_details_but_keeps_quota_evidence(self):
+        event = dict(hook_event_name="StopFailure", session_id="sample", error="rate_limit",
+                     error_details="PRIVATE", last_assistant_message="PRIVATE")
+        self.assertEqual(hook.short(event), dict(hook_event_name="StopFailure", session_id="sample", error="rate_limit"))
+        self.assertNotIn("PRIVATE", str(hook.short(dict(event, error="PRIVATE"))))
+        self.assertTrue(hook.short(dict(event, agent_id="child"))["agent_id"])
+
+    def test_failure_notes_do_not_quote_the_provider(self):
+        from hub.config import english
+        for error in ("rate_limit", "server_error", "authentication_failed"):
+            with self.store.db(True) as db:
+                hook.handle(db, "host", {"hook_event_name": "StopFailure", "error": error, "error_details": "PRIVATE"*100}, 1000)
+                note = db.execute("SELECT text FROM seat_messages ORDER BY id DESC LIMIT 1").fetchone()[0]
+            self.assertTrue(note.startswith(hook.BROKEN))
+            for message in (note, english(note)):
+                with self.subTest(error=error):
+                    self.assertLess(len(message), 140)
+                    self.assertNotIn(error, message)
+                    self.assertNotIn("PRIVATE", message)
+                    self.assertRegex(message, r"Check|Review|Open|See|Wait|\u8bf7")
+
+    def test_partial_reply_keeps_author_and_marks_only_the_failure(self):
+        from controller import seat
+        log = seat.Log(self.store, "host")
+        text = hook.failed("My own text", hook.LIMIT_REACHED)
+        with self.store.db(True) as db:
+            hook.add(db, "host", "agent", text, 1000, True, author="codex")
+        row, = log.rows("1", (), "ASC", 1)
+        message, = log.view(row)["messages"]
+        self.assertEqual((message["by"], message["text"], message["failure"]), ("codex", text, hook.LIMIT_REACHED))
 
     def test_shortening_a_long_reply_leaves_room_for_the_failure(self):
         long = "x"*(hook.LIMIT+1)

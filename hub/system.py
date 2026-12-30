@@ -7,10 +7,7 @@ import os
 import re
 import subprocess
 from datetime import datetime, timezone
-from http.client import HTTPException
 from pathlib import Path
-from urllib.error import URLError
-from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
 from . import machine
 
@@ -374,18 +371,21 @@ def services(cfg, now, run=command, user_units=None, running=None):
     return rows, associations, complete
 
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args):
-        return None
-
-
 def queue(url):
+    from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
+
+    class NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, *args):
+            return None
+
     opener = build_opener(ProxyHandler({}), NoRedirect())
     with opener.open(url, timeout=2) as response:
         return json.loads(response.read(4_000_001))
 
 
 def queues(cfg, now, fetch=queue):
+    from http.client import HTTPException
+    from urllib.error import URLError
     result = []
     for name, place in cfg["queues"].items():
         # An address, or {"url": address, "optional": true} for one that is not always there.

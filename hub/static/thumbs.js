@@ -35,7 +35,7 @@ export function thumbs(log,ask,pill){
       try{
         const res=await ask(file,AbortSignal.timeout?.(90000),true);
         if(res?.ok)return {url:URL.createObjectURL(await res.blob())};
-        if(res&&!AGAIN.includes(res.status))return {words:res.status===404?say((await res.json().catch(()=>({}))).error)||tr`Cannot find this file`:""};
+        if(res&&!AGAIN.includes(res.status))return {words:res.status===404?say((await res.json().catch(()=>({})))?.error,tr`File missing. Nothing opened. Reload the file list.`):""};
       }catch{/* A network change can also cut the body after the headers arrived. */}
       if(n===4)return {words:"",later:true};
       await new Promise(done=>setTimeout(done,1500*(n+1)));
@@ -77,7 +77,7 @@ export function thumbs(log,ask,pill){
   }
   // One picture. `ratio` is the shape of its place when several stand side by side.
   function tile(file,label,open,ratio=0){
-    if(file.gone)return lost(file,label,tr`Cannot find this file`);
+    if(file.gone)return lost(file,label,tr`File missing. Nothing opened. Reload the file list.`);
     const img=new Image(),box=make("span","cp-box",img),el=make("button","chat-picture",box),name=called(label||file.name);
     el.type="button";
     el.title=name;
@@ -140,7 +140,7 @@ export function thumbs(log,ask,pill){
   const mute=(name,words)=>make("span","cp-lost",make("span","cp-name",name),make("span","cp-why",words));
   function player(file,label){
     const name=label&&label!==file.name?label+" · "+file.name:file.name;
-    if(!file.src)return mute(name,file.gone?tr`Cannot find this file`:tr`This file cannot be played here: wrong format, or larger than 400 MB.`);
+    if(!file.src)return mute(name,file.gone?tr`File missing. Nothing opened. Reload the file list.`:tr`Format unsupported or file over 400 MB. Playback skipped. Download to view.`);
     const known=players.get(file.id);
     if(known?.src===file.src)return known.el;
     const media=document.createElement(file.play),el=make("span","chat-player "+file.play,make("span","cp-play",media),make("span","cp-line",make("span","cp-name",name)));
@@ -164,7 +164,7 @@ export function thumbs(log,ask,pill){
     media.onerror=async()=>{
       const res=await fetch(file.src,{headers:{Range:"bytes=0-0"}}).catch(()=>null);
       if(res&&!AGAIN.includes(res.status)&&(!res.ok||tries>1)){
-        const lost=mute(name,res.ok?tr`This browser cannot play this file.`:say((await res.json().catch(()=>({}))).error)||tr`Cannot find this file`);
+        const lost=mute(name,res.ok?tr`Browser cannot play this file. File unchanged. Download to view.`:say((await res.json().catch(()=>({})))?.error,tr`File missing. Nothing opened. Reload the file list.`));
         // An unsupported codec still leaves a file the owner can save.
         if(res.ok)lost.append(save);
         entry.el=lost;
@@ -210,12 +210,12 @@ export function showPictures(all,start,ask,known){
     if(file.width){img.width=file.width;img.height=file.height;}else{img.removeAttribute("width");img.removeAttribute("height");}
     line.textContent=before?"":tr`Loading…`;
     if(!urls.has(at)){
-      let problem=tr`The picture cannot be opened. Refresh the page and try again.`;
+      let problem=tr`Image unreadable. Nothing shown. Reload the page.`;
       try{
         const data=await ask(file,signal);
         if(signal.aborted||!dialog.open)return;
         if(data?.type?.startsWith("image/")&&data.size){urls.set(mine,URL.createObjectURL(data));exts.set(mine,data.type.split(";")[0].trim().split("/")[1]||"png");}
-        else problem=say(data?.error)||problem;
+        else problem=say(data?.error,problem);
       }catch{if(signal.aborted||!dialog.open)return;}
       if(!urls.has(mine)){img.hidden=true;line.textContent=problem;return;}
     }

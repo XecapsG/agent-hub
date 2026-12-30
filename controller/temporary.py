@@ -52,11 +52,6 @@ def snapshot(room, state, *, archived=None):
     return room.store, room.cache_key, now, dict(room.metadata)
 
 
-def remember(room, state, *, archived=None):
-    if saved := snapshot(room, state, archived=archived):
-        saved[0].cache_put(*saved[1:])
-
-
 def subscribed(client):
     account = client.call("account/read", {"refreshToken": False}).get("account")
     return bool(account and account.get("type") == "chatgpt")
@@ -344,11 +339,11 @@ class Consultations:
 
     def start(self, room, target):
         if room.model not in self.available():
-            raise Problem(409, "This subscription does not confirm the model. No other helper was used.")
+            raise Problem(409, "Model access unconfirmed. No other helper started. Check the subscription.")
         try:
             servers = stand_in.connectors()
         except stand_in.Refused:
-            raise Problem(409, "The model or the read-only limit of the quick question was not confirmed. Nothing was sent.") from None
+            raise Problem(409, "Model or read-only limits unconfirmed. Message not sent. Check session settings.") from None
         root = TARGETS[target].folder
         rows = {":minimal": "read", **dict.fromkeys(stand_in.reserved(), "deny")}
         # Run a dedicated short-lived app-server with connectors and tools disabled at startup.
@@ -356,7 +351,7 @@ class Consultations:
         client = channel.__enter__()
         try:
             if not no_connectors(client):
-                raise Problem(409, "The model or the read-only limit of the quick question was not confirmed. Nothing was sent.")
+                raise Problem(409, "Model or read-only limits unconfirmed. Message not sent. Check session settings.")
             # Consultation has no assignment, no approval surface, no file access beyond :minimal and no write authority.
             config = {**windows.settings(target if target in windows.TARGETS else "host", "worker"),
                       "default_permissions": PROFILE,
@@ -383,7 +378,7 @@ class Consultations:
                     or box.get("writableRoots") or box.get("readableRoots")
                     or access is not None and (not isinstance(access, dict) or access.get("type") != "restricted"
                                                or access.get("readableRoots"))):
-                raise Problem(409, "The model or the read-only limit of the quick question was not confirmed. Nothing was sent.")
+                raise Problem(409, "Model or read-only limits unconfirmed. Message not sent. Check session settings.")
             room.thread, room.client, room.channel = meta["id"], client, channel
         except Exception:
             channel.__exit__(None, None, None)
@@ -394,7 +389,7 @@ class Consultations:
             self.start(room, target)
         client = room.client
         if not subscribed(client):
-            raise Problem(409, "The subscription needs checking. Nothing was sent")
+            raise Problem(409, "Subscription unknown. Nothing sent. Check the subscription.")
         room.uncertain = True
         try:
             result = client.call("turn/start", {"threadId": room.thread, "model": room.model,
@@ -418,7 +413,7 @@ class Consultations:
             if event.get("method") == "turn/completed" and data["turn"]["id"] == turn:
                 room.uncertain = False
                 if data["turn"]["status"] != "completed" or not received:
-                    raise Problem(503, "This turn did not finish properly, so there is no answer to show.")
+                    raise Problem(503, "Turn interrupted. No answer available. Check the original question.")
                 return "\n".join(received)
             if data.get("turnId") == turn and event.get("method") == "item/completed":
                 item = data["item"]
@@ -445,7 +440,7 @@ class Consultations:
             return self.records(store, actor, target)
         # What only Claude may read goes to no other maker. The page hides the entry.
         if english.alone(target):
-            require(op != "ask", "Only Claude may read this project, so quick questions are not available.")
+            require(op != "ask", "Project access restricted. No quick question started. Use the project chat.")
             if body == {"op": "models"}:
                 return {"models": [], "timeout": self.timeout, "private": True}
         if body == {"op": "models"}:
@@ -465,7 +460,7 @@ class Consultations:
                 room = self.rooms.get(key)
                 if op == "restore" and room:
                     if room.busy:
-                        raise Problem(409, "The chat is still working, was handed on, or is not confirmed as ended. It was not forced to close.")
+                        raise Problem(409, "Session busy or status unclear. No forced close. Check the session status.")
                     room.busy = True
                     metadata = dict(room.metadata) if room.dirty else None
                 else:
@@ -476,7 +471,7 @@ class Consultations:
                     cache_key = prefix(actor, target)+body["room"]
                     if metadata is None:
                         _, metadata = store.cache(cache_key)
-                    require(metadata and metadata["state"] in ("released", "failed"), "Only quick questions that are confirmed as ended can be tidied up")
+                    require(metadata and metadata["state"] in ("released", "failed"), "End of question unconfirmed. Nothing cleared. Check question status.")
                     metadata.update(archived=op == "release", updated=time.time())
                     store.cache_put(cache_key, metadata["updated"], metadata)
                     if room:
@@ -495,22 +490,22 @@ class Consultations:
                     with self.lock:
                         self.schedule()
             if not ok:
-                raise Problem(409, "The chat is still working, was handed on, or is not confirmed as ended. It was not forced to close.")
+                raise Problem(409, "Session busy or status unclear. No forced close. Check the session status.")
             return {"state": "closed"}
         require(body["model"] == windows.ASTRA and re.fullmatch("[0-9a-f]{32}", string(body["request"], 32)))
         text = string(body["text"], 4000, True)
         with self.lock:
             room = self.rooms.get(key)
             if key in self.requests and body["request"] in self.requests[key]:
-                raise Problem(409, "This was already sent. See first whether there is an answer, and do not send it twice",
+                raise Problem(409, "Question already sent. No duplicate sent. Check the original reply.",
                               uncertain=bool(room and (room.uncertain or room.busy)), recorded=bool(room))
             if room and (not room.client or room.busy or room.uncertain or room.promoted):
-                raise Problem(409, "The earlier quick question is closed, busy or not confirmed. Please do not send it twice.",
+                raise Problem(409, "Previous question closed or outcome unclear. Nothing resent. Check the original question.",
                               uncertain=room.uncertain or room.busy, recorded=True)
             fresh = room is None
             if fresh:
                 require(sum(1 for r in self.rooms.values() if r.client or r.busy) < 8,
-                        "All quick questions are in use. Tidy up, then try again")
+                        "Temporary session busy. No new question started. Check the existing question.")
                 room = Room(body["model"], self.clock(), busy=True)
                 saved = None
                 if store:
@@ -533,7 +528,7 @@ class Consultations:
             try:
                 if fresh:
                     if saved[0].claim_index(saved[1], saved[3]) is not None:
-                        raise Problem(409, "This quick question is already on record. No second helper started",
+                        raise Problem(409, "Question already recorded. No new helper started. Check the original question.",
                                       uncertain=False, recorded=False)
                 else:
                     saved[0].cache_put(*saved[1:])
@@ -558,7 +553,7 @@ class Consultations:
         except Problem as exc:
             raise Problem(exc.status, str(exc), uncertain=room.uncertain, recorded=True) from None
         except (OSError, sqlite3.Error, subprocess.SubprocessError, TypeError, ValueError, KeyError, AttributeError):
-            raise Problem(503, "Could not confirm the connection or result. No other helper was used. Do not send again.",
+            raise Problem(503, "Connection or result unknown. Helper unchanged. Check the original question.",
                           uncertain=room.uncertain, recorded=True) from None
         finally:
             channel = None

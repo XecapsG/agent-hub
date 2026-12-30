@@ -1,9 +1,12 @@
 #!/usr/bin/python3 -I
 """Run from a project's root without importing code from that workspace."""
+import os
 from pathlib import Path
 import sys
 
 sys.dont_write_bytecode = True
+if os.environ.get("HUB_CALL") == "relay":  # A leading Codex cannot open the Hub's database in its own shell, see bin/outside.
+    os.execv(Path(__file__).resolve().parent/"outside", ["outside", str(Path(__file__).resolve()), *sys.argv[1:]])
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from controller.windows import main
 

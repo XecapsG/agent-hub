@@ -9,6 +9,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 from . import machine
 
+# Errors a reader may encounter on an incomplete project board.
+BROKEN = (ValueError, TypeError, KeyError, AttributeError, OSError, RecursionError, OverflowError)
+
 
 def read_json(path):
     info = path.lstat()

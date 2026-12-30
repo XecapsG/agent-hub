@@ -88,6 +88,27 @@ class Boundary(unittest.TestCase):
         self.assertEqual((done.stdout, done.stderr), ("all\n", ""))
 
 
+class Caller(unittest.TestCase):
+    def test_a_session_names_its_chat_where_no_process_proves_it(self):
+        from empty_db import fresh_store
+        from hub import caller, shifts
+        store = fresh_store(Path(self.enterContext(tempfile.TemporaryDirectory()))/"hub.sqlite3")
+
+        def chat(**given):
+            kept = {name: value for name, value in os.environ.items() if not name.startswith("HUB_")}
+            with patch.object(machine, "WINDOWS", True), patch.dict(os.environ, {**kept, **given}, clear=True), store.db() as db:
+                return caller.chat(db)
+        with store.db() as db:
+            number = shifts.current(db, "host")["id"]
+        self.assertEqual(chat(HUB_CALL="local", HUB_CHAT=f"{number}.host"), "host")
+        self.assertEqual(chat(HUB_CALL="local", HUB_CHAT=""), "unknown")
+        self.assertEqual(chat(HUB_CALL="local", HUB_CHAT="0.nobody"), "unknown")
+        self.assertIsNone(chat())  # A person at the terminal.
+        with store.db(True) as db:
+            shifts.begin(db, "host", "claude", "test", "test")
+        self.assertEqual(chat(HUB_CALL="local", HUB_CHAT=f"{number}.host"), caller.OFF)
+
+
 class Files(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -249,11 +270,11 @@ class Files(unittest.TestCase):
         parent.wait(10)
 
     def test_the_way_somebody_writes_a_file(self):
-        root = Path(r"C:\Users\Ann Lee\weather") if machine.WINDOWS else Path("/home/x/weather")
+        root = Path(r"C:\Users\me\my weather") if machine.WINDOWS else Path("/home/x/weather")
         self.assertEqual(machine.plain("art/a.png", root), "art/a.png")
         self.assertEqual(machine.plain(r"art\a.png", root), "art/a.png" if machine.WINDOWS else r"art\a.png")
         if machine.WINDOWS:
-            for text in (r"C:\Users\Ann Lee\weather\art\a.png", "c:/users/ann lee/Weather/art/a.png", "/c/Users/Ann Lee/weather/art/a.png"):
+            for text in (r"C:\Users\me\my weather\art\a.png", "c:/users/me/My Weather/art/a.png", "/c/Users/me/my weather/art/a.png"):
                 self.assertEqual(machine.plain(text, root), "art/a.png")
             self.assertEqual(machine.plain(r"D:\art\a.png", root), "D:/art/a.png")  # media.relative() refuses the colon.
 

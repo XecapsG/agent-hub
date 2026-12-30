@@ -1,0 +1,19 @@
+#!/usr/bin/python3 -IB
+"""Runs a command as a service of this account, in this folder and with this output: bin/outside COMMAND ...
+
+For Codex as controller. Its shell has no browser, no second sandbox, no shared memory, no graphics card and no docker. A service has them,
+and its controller may start services: FULL_ROLE in controller/stand_in.py. bin/heavy and the big checks call this by themselves.
+"""
+import os
+import sys
+
+if len(sys.argv) < 2:
+    sys.exit(__doc__.strip())
+env = {name: value for name, value in os.environ.items() if name.isidentifier() and not name.startswith("CODEX")
+       and name not in ("HUB_CALL", "PWD", "OLDPWD", "SHLVL", "_")}
+# Without the folders that Codex puts in front for itself.
+ways = [way for way in env.get("PATH", "").split(":") if way and "/.codex/" not in way and "/@openai/codex" not in way]
+env["PATH"] = ":".join(dict.fromkeys([os.path.expanduser("~/.local/bin"), *ways, "/usr/local/bin", "/usr/bin", "/bin"]))
+# Only the names stand in the command line, so no value shows in a list of processes.
+os.execvpe("systemd-run", ["systemd-run", "--user", "--wait", "--pipe", "--collect", "-q", "--expand-environment=no", "--working-directory="+os.getcwd(),
+                           *(f"--setenv={name}" for name in env), "--", *sys.argv[1:]], env)

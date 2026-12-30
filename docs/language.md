@@ -17,8 +17,12 @@ the choice stays in that browser (`SLUG-language`, with the `slug` of the settin
 under Plugins, or with `bin/hub plugin language on` (and `off`) in a terminal. `bin/hub setup` asks for it once if you choose Chinese. It has two parts, each with a switch of its own. The switch on the page works at
 once. After the command load open pages again. `"prompts": "en"` and `"shown": "zh"` in `config/hub.json` are the same two parts for a Hub in which nobody has used the switch. After that the switch counts.
 
+**Translate only.** Before enabling the plugin, set `"translation_flash_only": true` in `config/hub.json`, run `bin/hub setup translate` and restart the Hub and chats.
+This uses a separate key (`deepseek-translate.key`) and only DeepSeek V4.1 Flash. If it fails, keep the original or retry.
+Projects in `as_is` or `claude_only` stay untranslated. The provider choices below apply when this setting is off.
+
 **Speaking Chinese to AIs that read English** (`prompts`) puts a switch beside every field whose words go to an AI (`prompts.js`):
-what you type in Chinese goes out as an English prompt. You can take your own words back before you send, and they stay with the message. DeepSeek's API writes it if there is a key, or else Claude, also when DeepSeek does not answer. Code that you paste stays here if it is marked as code. Projects in
+choose your own words or send Chinese as an English prompt. Use `"prompts": "as-said"` to offer the switch with your original words selected. You can take your own words back before you send, and they stay with the message. DeepSeek's API writes it if there is a key, or else Claude, also when DeepSeek does not answer. Code that you paste stays here if it is marked as code. Projects in
 `claude_only` never go to DeepSeek, and neither does the form for a new project. `terms` is one line that says how words of your own, such as names of projects, are called in English.
 
 **Reading Chinese while the AIs write English** (`shown`) lets a page in Chinese show the answers of the controllers and agents, questions, tasks and briefs in

@@ -226,7 +226,12 @@ class Recorder:
                 docs[name] = json.loads(content)
             elif not any(part in self.new for part in name.split("/")):
                 raise ValueError(f"{name}: {code} {content[:200].decode()}")
-        docs.update({name: self.json("/api/"+name) for name in self.further(docs)})
+        # These linked documents are reads. Keep the connection for the sweep,
+        # but end each snapshot (a plan starts its own transaction).
+        with self.store.db() as db:
+            for name in self.further(docs):
+                with db:
+                    docs[name] = self.json("/api/"+name)
         for space in pictures.SPACES:
             docs[f"pictures/{space}"] = found = self.json(f"/api/pictures/{space}")
             for item in found["sets"]:
@@ -239,9 +244,10 @@ class Recorder:
         for target in TARGETS.values():
             if target.id in self.new and self.ask("/controller/status", {"target": target.id})[0] != 200:
                 continue  # Its controller starts a few seconds after the project.
-            docs["chat/"+target.id] = self.chat(target.id)
-            if shifts.offered(target.id):
-                docs["shift/"+target.id] = self.json("/controller/shift", {"target": target.id, "op": "form"})
+            with self.store.db():
+                docs["chat/"+target.id] = self.chat(target.id)
+                if shifts.offered(target.id):
+                    docs["shift/"+target.id] = self.json("/controller/shift", {"target": target.id, "op": "form"})
         self.galleries(docs)
         return docs
 
@@ -288,9 +294,11 @@ class Recorder:
 
     def loose(self):
         """The files of this run that a step can change. A lock is held open, and pictures stay as they are."""
-        for path in self.folder.rglob("*"):
-            if path.is_file() and path.suffix not in (".lock", ".jpg", ".png", ".webp", ".sqlite3-shm"):
-                yield path
+        for folder, _, files in self.folder.walk():
+            for name in files:
+                path = folder/name
+                if path.suffix not in (".lock", ".jpg", ".png", ".webp", ".sqlite3-shm") and path.is_file():
+                    yield path
 
     def save(self):
         life = self.life
@@ -316,7 +324,7 @@ class Recorder:
 
     def moved(self):
         """Changes with every write."""
-        return [(path, path.stat().st_mtime_ns, path.stat().st_size) for path in sorted(self.loose()) if path.suffix != ".jsonl"]
+        return [(path, (info := path.stat()).st_mtime_ns, info.st_size) for path in sorted(self.loose()) if path.suffix != ".jsonl"]
 
     # ---- one action with everything that follows
 
@@ -353,10 +361,13 @@ class Recorder:
                 what(*args)
                 last = self.passed if look() else last
             self.passed = target
-            life.listen()
+            # One read connection per poll for all seats. Writes still use their own.
+            with self.store.db():
+                life.listen()
             last = self.passed if look() else last
             if tick % 3 == 0:
-                life.duty()
+                with self.store.db():
+                    life.duty()
                 last = self.passed if look() else last
             if self.passed-self.begun > 200:
                 raise ValueError("this never ends")
@@ -394,6 +405,9 @@ class Recorder:
                     if choice or words:
                         yield (f"decide/{ident}/{choice or 0}/{'w' if words else ''}", self.decide(answers=[{"id": ident, "choice": choice, "words": words}]),
                                {f"undo/{ident}": self.decide(undo=ident)}, {})
+            revision = item.get("revision", 0)
+            yield (f"resolved/{ident}/true", self.decide(entry=ident, resolved=True, revision=revision), {},
+                   {f"resolved/{ident}/false": self.decide(entry=ident, resolved=False, revision=revision+1)})
             yield f"later/{ident}/true", self.decide(entry=ident, later=True), {}, {f"later/{ident}/false": self.decide(entry=ident, later=False)}
             yield f"ask/{ident}", self.decide(entry=ident, question=WORDS[0]), {}, {}
         for item in self.now["reports"]["items"]:

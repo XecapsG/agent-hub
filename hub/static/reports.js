@@ -2,11 +2,12 @@
 // Requests: the owner's own words next to the tasks each board created after them. Decisions is in asks.js.
 import {serverNow} from "./clock.js";
 import {english,formats,many,say,tr} from "./lang.js";
-import {ago,api,esc,when} from "./ui.js";
+import {ago,api,esc,scrollStrip,when} from "./ui.js";
 import {targets} from "./targets.js";
 import {asksPage} from "./asks.js";
 import {gallery} from "./pictures.js";
-import {preview,richText} from "./media.js";
+import {richText} from "./media.js";
+import {backTo,reportLinks,tabs} from "./places.js";
 import {sayThis} from "./floating.js";
 import {other,ownFirst,toRead,whenShown} from "./shown.js";
 
@@ -23,30 +24,16 @@ const go=(path,html,cls="soft")=>`<button type="button" class="${cls}" data-go="
 const taskPath=(space,id)=>space!=="host"||/^T[1-9][0-9]{0,17}$/.test(id)?"task/"+space+"/"+id:/^[1-9][0-9]{0,17}$/.test(id)?"plan/"+id:"";
 // A closed project keeps its reports and answers, but the page no longer has its name.
 const named=projects=>id=>projects[id]||tr`${id} (closed)`;
-const taskLink=(space,t)=>{
-  const to=taskPath(space,t.id),text=t.title===t.id?esc(t.id):`<b>${esc(t.id)}</b>${toRead(t.title,space)}`;
+const taskLink=(space,t,item)=>{
+  const to=taskPath(space,t.id),text=t.title===t.id?esc(t.id):`<b>${esc(t.id)}</b>${toRead(t.title,space,{item})}`;
   return to?go(to,text):`<span class="rp-named">${text}</span>`;
 };
 
-// The links of a report, right under its title. A file opens in the same window as a file of a chat.
-export const reportLinks=(r,space=r.space)=>r.links?.length?`<div class="rp-ways">${r.links.map((l,n)=>{
-  const text=`<b>${l.name?toRead(l.name,space):tr`Open`}</b>${l.who?`<small>${toRead(l.who,space)}</small>`:""}`;
-  if(l.kind==="web")return /^https?:\/\//i.test(l.to)?`<a class="rp-way" href="${esc(l.to)}" target="_blank" rel="noopener noreferrer" title="${esc(l.to)}">${text}<i aria-hidden="true">↗</i></a>`:"";
-  return `<button type="button" class="rp-way" ${l.kind==="file"?`data-way="${r.id}/link/${n}" data-name="${esc(l.to.split("/").at(-1))}"`:`data-go="${esc(l.to)}"`} title="${esc(l.to)}">${text}</button>`;
-}).join("")}</div>`:"";
-document.addEventListener("click",e=>{
-  const way=e.target.closest?.("[data-way]");
-  if(way)preview({name:way.dataset.name,link:true},async signal=>{
-    const answer=await fetch("/reports/"+way.dataset.way,{signal,redirect:"error",cache:"no-store"});
-    return answer.ok?answer.blob():answer.json();
-  });
-});
-
 // The morning report, see rows() in hub/morning.py. What the program says stands here in both languages, and the words of each AI are shown
 // for the project they come from.
-const heads={done:tr`Finished and checked`,tried:tr`Tried, and what came out`,stuck:tr`Stuck or late, and why`,today:tr`Today`,waits:tr`Waits for you`,news:tr`Reports of the last day`,
+const heads={running:tr`Running`,done:tr`Finished and checked`,tried:tr`Tried, and what came out`,stuck:tr`Stuck or late, and why`,today:tr`Today`,waits:tr`Waits for you`,news:tr`Reports of the last day`,
   owed:tr`Results you were promised and do not have yet`,quota:tr`Quota`,storage:tr`Storage`};
-// Older reports have only the owner's wall time, "Dec 29, 14:00". In UTC no clock change moves it, and the year does not show.
+// Older reports have only the owner's wall time: month, day, hour and minute. In UTC no clock change moves it, and the year does not show.
 const wall=()=>new Intl.DateTimeFormat(english?"en-US":"zh-CN",{...formats.day.resolvedOptions(),timeZone:"UTC"});
 const moment=text=>{
   const full=/^\d{4}-/.test(text),at=Date.parse(full?text:text.replace(",",", 2024")+" UTC");
@@ -64,8 +51,49 @@ function morningLine(r,n,seek){
   if(r.kind==="money")return tr`${esc(r.name)} ${esc(r.left)} left`+(r.old?tr` (old reading)`:"");
   return r.kind==="more"?tr`${number} more`:words;
 }
-const notes={silent:tr`The controller gave no lines. This is what its board says.`,broken:tr`Its board could not be read, so finished and stuck work is missing here.`};
-function morningBody(box,report,space){
+const notes={silent:tr`The controller gave no lines. This is what its board says.`,broken:tr`Board unavailable. Completed and stuck tasks omitted. Reload later.`};
+// One example per answer, with room for the four labels, counts and date.
+// Limit the displayed reading too. The full line keeps its own translation and origin.
+function excerpt(text,words=16,chars=100){
+  const line=text.trim().replace(/\s+/g," "),start=[...line].slice(0,chars).join("");
+  const extra=[...start.matchAll(/\p{Script=Han}|[^\s\p{Script=Han}]+/gu)][words];
+  const cut=start.slice(0,extra?.index).trimEnd();
+  return cut===line?line:cut+"…";
+}
+function morningShort(box,report){
+  const labels={done:tr`Finished`,running:heads.running,waits:tr`Waiting for you`,risk:tr`At risk`};
+  const previews=new Map(),first={},counts={done:0,running:0,waits:0,risk:0};
+  let part="",name="";
+  for(const r of report.morning.rows){
+    if(r.kind==="name"){name=r.words;part="";continue;}
+    if(r.kind==="part"){part=r.part;continue;}
+    let key=part==="stuck"?"risk":part,local="";
+    if(r.kind==="broken")local=tr`The task board cannot be read right now. Check again later`;
+    else if(r.kind==="disk")local=r.path+" "+tr`${r.free} free`;
+    else if(r.kind==="left"&&!r.old&&Number(r.left)<15)local=tr`${r.name} ${r.left}% left`;
+    if(local)key="risk";
+    if(!Object.hasOwn(counts,key))continue;
+    if(r.kind==="more"){counts[key]+=Number(r.number);continue;}
+    if(!local&&r.kind!=="line"&&r.kind!=="ask")continue;
+    counts[key]++;
+    first[key]??={r,name,local};
+  }
+  for(const [key,label] of Object.entries(labels)){
+    const line=document.createElement("div"),one=first[key],more=counts[key]-1;
+    line.innerHTML=`<b>${label}</b> <span></span>`+(more>0?` <small>· ${tr`${more} more`}</small>`:"");
+    box.append(line);
+    const spot=line.querySelector("span");
+    if(!one){spot.textContent=tr`None reported`;continue;}
+    const {r,name,local}=one;
+    const prefix=name?excerpt(name,5,28)+" · ":"";
+    const draw=text=>{spot.textContent=excerpt(prefix+text);};
+    if(local)draw(local);
+    else previews.set(r,{spot,draw});
+    if(r.kind==="ask"&&r.space)line.insertAdjacentHTML("beforeend"," "+go(`briefing/decide/${r.space}/${r.number}`,"#"+esc(r.number),"rp-to"));
+  }
+  return previews;
+}
+function morningBody(box,report,space,previews){
   let html="<section>",list=false;
   report.morning.rows.forEach((r,n)=>{
     const item=!["name","part","same","silent","broken"].includes(r.kind);
@@ -76,45 +104,14 @@ function morningBody(box,report,space){
   });
   box.innerHTML=html+(list?"</ul>":"")+"</section>";
   for(const spot of box.querySelectorAll("[data-words]")){
-    const r=report.morning.rows[spot.dataset.words];
-    whenShown(spot,r.words,r.seat||r.space,text=>richText(spot,text,[],()=>{},false),{item:"report/"+report.id});
+    const r=report.morning.rows[spot.dataset.words],front=previews.get(r);
+    // Bind once, on the visible copy. A reading switch updates both.
+    whenShown(front?.spot||spot,r.words,r.seat||r.space,text=>{
+      front?.draw(text);
+      richText(spot,text,[],()=>{},false);
+    },{item:"report/"+report.id});
   }
 }
-
-// Where somebody reads: the first row in sight and how far it is from the top, and what they opened. New reports above it do not
-// move it, and pages of older ones are read again until it is there.
-const nameOf=row=>row.dataset.report?`[data-report="${row.dataset.report}"]`:`.ta-space[data-space="${row.closest(".ta-space").dataset.space}"] [data-message="${row.dataset.message}"]`;
-export function placeOf(root){
-  const top=root.getBoundingClientRect().top,rows=[...root.querySelectorAll("[data-report],[data-message]")];
-  const first=root.scrollTop>8&&rows.find(row=>row.getBoundingClientRect().bottom>top+1),opened=[];
-  // The page of decisions has two of these, each with a class of its own.
-  for(const box of root.querySelectorAll(".rp-old[open]"))opened.push("."+[...box.classList].join("."));
-  for(const box of root.querySelectorAll(".ta-others[open]"))opened.push(`.ta-space[data-space="${box.closest(".ta-space").dataset.space}"] .ta-others`);
-  for(const row of rows){
-    if(row.querySelector(".ta-said p:not(.clamp)"))opened.push(nameOf(row)+" [data-all]");
-    for(const group of row.querySelectorAll(".ta-group[data-full]"))opened.push(`${nameOf(row)} .ta-group:nth-child(${[...group.parentElement.children].indexOf(group)+1}) [data-rest]`);
-  }
-  return {top:root.scrollTop,row:first?nameOf(first):"",off:first?first.getBoundingClientRect().top-top:0,opened};
-}
-export async function backTo(root,{top,row,off,opened}){
-  const part=row.startsWith(".ta-space")?root.querySelector(row.split(" ")[0]):root;
-  for(let n=0;row&&part&&root.isConnected&&n<20&&!root.querySelector(row);n++){
-    const older=part.querySelector(".rp-older:not([hidden])");
-    if(!older)break;
-    if(older.disabled||await older.onclick()===false)return;
-  }
-  if(!root.isConnected)return;
-  for(const name of opened){
-    const node=root.querySelector(name);
-    if(node?.matches("details"))node.open=true;else node?.click();
-  }
-  const found=row&&root.querySelector(row);
-  root.scrollTop=found?root.scrollTop+found.getBoundingClientRect().top-root.getBoundingClientRect().top-off:top;
-  return !!found;
-}
-
-const tabs={reports:tr`Reports`,tasks:tr`Requests`,decide:tr`Decisions`};
-export const tabName=tab=>tabs[tab]||tabs.reports;
 
 export async function reportsPage({tab,only,entry,projects,states,toast,issues,unread,decide}){
   const name=named(projects),spaces=Object.keys(projects),space=spaces.includes(only)?only:"";
@@ -122,7 +119,9 @@ export async function reportsPage({tab,only,entry,projects,states,toast,issues,u
   const root=document.createElement("div");
   root.className="workspace reports-page";
   const path=(name,s)=>"briefing/"+name+(s?"/"+s:"");
-  const first=tab==="reports"?await api("reports"+(space?"/"+space:"")):null;
+  // Start at the requested report. A deep link should not load every newer page or mark it read.
+  const before=/^[1-9][0-9]{0,17}$/.test(entry)?"/before/"+(BigInt(entry)+1n):"";
+  const first=tab==="reports"?await api("reports"+(space?"/"+space:"")+before):null;
   root.innerHTML=`<div class="rp-bar"><div class="rp-tabs">${Object.entries(tabs).map(([key,name])=>
       `<button type="button" data-go="${path(key,space)}" aria-pressed="${tab===key}">${name}</button>`).join("")}</div>
     <div class="rp-filter" role="group" aria-label="${tr`Show only one workspace`}">${["",...spaces].map(s=>
@@ -136,18 +135,24 @@ export async function reportsPage({tab,only,entry,projects,states,toast,issues,u
     }
     told(total(counts),counts);
   };
-  // With many projects the filter scrolls sideways on a phone. The page is on screen by the next frame.
-  requestAnimationFrame(()=>root.querySelector(".rp-filter [aria-pressed=true]")?.scrollIntoView({block:"nearest",inline:"nearest"}));
-  if(tab==="tasks")await alignment(body,space?[space]:spaces,{projects,states,toast,single:!!space});
+  if(tab==="tasks")await alignment(body,space?[space]:spaces,{projects,states,toast,single:!!space,entry});
   else if(tab==="decide")await asksPage(body,{...decide,space,entry,projects,name,toast,link:taskLink,count:count(decide.waiting)});
-  else reports(body,first,{projects,name,toast,count:count(unread),space,issues});
+  else{
+    const folded=reports(body,first,{projects,name,toast,count:count(unread),space,issues});
+    // A link from a task or a search can lead to one of those with nothing to open.
+    if(before&&first.items[0]?.id!==Number(entry))await folded(entry);
+  }
   if(entry&&tab!=="decide")requestAnimationFrame(async()=>{
     if(!root.isConnected)return;
     if(only&&!space)return toast(name(only));
     if(!/^[1-9][0-9]{0,17}$/.test(entry))return toast(tr`Nothing found`);
     const row=tab==="reports"?`[data-report="${entry}"]`:`[data-message="${entry}"]`;
-    if(await backTo(root,{top:0,row,off:12,opened:[]})===false)toast(tr`Nothing found`);
+    // A search hit can be in the folded body. Open just the linked report.
+    const opened=tab==="reports"?[row+" .rp-details"]:[];
+    if(await backTo(root,{top:0,row,off:12,opened})===false)toast(tr`Nothing found`);
   });
+  // With many projects the filter scrolls sideways on a phone. Only now the page is about to stand in the document, however long its list took.
+  scrollStrip(root.querySelector(".rp-filter"));
   return root;
 }
 
@@ -155,9 +160,48 @@ function reports(body,page,{projects,name,toast,count,space,issues}){
   let items=page.items,next=page.next;
   const list=document.createElement("div"),older=document.createElement("button");
   older.type="button";older.className="soft rp-older";older.textContent=tr`Earlier reports`;
+  // Reports of before with nothing to open: one line at the end, read when somebody opens it.
+  const bare=document.createElement("details"),rest=document.createElement("div"),further=document.createElement("button");
+  let left=[],after=null;
+  bare.className="rp-bare";bare.hidden=!page.without;
+  bare.innerHTML=`<summary>${tr`Without a result (${page.without})`}</summary>`;
+  further.type="button";further.className="soft rp-older";further.textContent=tr`Earlier reports`;further.hidden=true;
+  bare.append(rest,further);
   body.append(list,older);
-  if(issues.length)body.insertAdjacentHTML("beforeend",`<details class="rp-old"><summary>${tr`Older records`} · ${tr`${issues.length} ${many(issues.length,"entry","entries")} about the server and due dates`}</summary>${issues.map(i=>`<p><b>${esc(say(i.title))}</b> · ${i.key.startsWith("disk/")?go("storage",esc(say(i.action))):esc(say(i.action))} ${i.key.startsWith("plan/")?go(i.key,tr`See plan`):""}${
-      i.key.startsWith("boot/")?`<button type="button" class="soft" data-boot="${i.at}">${tr`Got it`}</button>`:""}</p>`).join("")}</details>`);
+  const without=async from=>{
+    const more=await api("reports-without"+(space?"/"+space:"")+(from?"/before/"+from:""));
+    left=[...left,...more.items];after=more.next;
+    let name="";
+    rest.innerHTML=left.map(r=>(day(r.at)===name?"":`<h2 class="rp-day" data-day="${r.at}">${name=day(r.at)}</h2>`)+card(r)).join("");
+    further.hidden=!after;
+  };
+  const press=(button,from)=>async()=>{
+    button.disabled=true;
+    try{await without(from());}catch(err){toast(err.message);return false;}finally{button.disabled=false;}
+  };
+  further.onclick=press(further,()=>after);
+  bare.addEventListener("toggle",()=>{if(bare.open&&!left.length)press(bare,()=>"")();});
+  const folded=async entry=>{
+    if(!page.without||left.some(r=>r.id===Number(entry)))return;
+    try{
+      const found=(await api("reports-without"+(space?"/"+space:"")+"/before/"+(BigInt(entry)+1n))).items[0]?.id===Number(entry);
+      if(!found)return;
+      left=[];await without(BigInt(entry)+1n);bare.open=true;
+    }catch(err){toast(err.message);}
+  };
+  function issue(i){
+    const title=say(i.title),impact=say(i.impact)||"",action=say(i.action);
+    const next=i.key.startsWith("disk/")?go("storage",esc(action)):esc(action);
+    const extra=i.key.startsWith("plan/")?go(i.key,tr`See plan`):i.key.startsWith("boot/")?
+      '<button type="button" class="soft" data-boot="'+esc(i.at)+'">'+tr`Got it`+'</button>':"";
+    // Keep the action visible even for a long service or folder name.
+    const room=Math.max(8,139-impact.length-action.length-(extra?24:7));
+    const tail=Math.min(24,Math.floor(room/2)),letters=[...title];
+    const label=letters.length>room?letters.slice(0,room-tail-1).join("")+"…"+letters.slice(-tail).join(""):title;
+    return '<p><b title="'+esc(title)+'">'+esc(label)+'</b> · '+(impact?esc(impact)+' · ':"")+next+' '+extra+'</p>';
+  }
+  if(issues.length)body.insertAdjacentHTML("beforeend",`<details class="rp-old"><summary>${tr`Older records`} · ${tr`${issues.length} ${many(issues.length,"entry","entries")} about the server and due dates`}</summary>${issues.map(issue).join("")}</details>`);
+  body.append(bare);
   // A power loss stays in the records of the host page. Here the owner can put the notice away.
   body.addEventListener("click",async e=>{
     const b=e.target.closest("[data-boot]");
@@ -172,8 +216,9 @@ function reports(body,page,{projects,name,toast,count,space,issues}){
       box.hidden=!issues.length;
     }catch(err){b.disabled=false;toast(err.message);}
   });
-  body.addEventListener("click",e=>{
+  body.addEventListener("click",async e=>{
     const seek=e.target.closest("[data-seek]");
+    if(seek&&!items.some(i=>i.id===Number(seek.dataset.seek)))await folded(seek.dataset.seek);
     if(seek)backTo(body.closest(".reports-page"),{top:body.closest(".reports-page").scrollTop,row:`[data-report="${seek.dataset.seek}"]`,off:12,opened:[]});
   });
   count(page.unread);
@@ -216,26 +261,33 @@ function reports(body,page,{projects,name,toast,count,space,issues}){
   // The body stays as it was written, so that a picture of the screen can go to others. The morning report is for the owner alone.
   const card=r=>{
     const item="report/"+r.id,title=r.morning?.day?tr`Morning report · ${date(new Date(r.morning.day+"T12:00")/1000)}`:toRead(r.title,r.space,{item}),gist=!r.morning&&toRead(r.summary,r.space,{item,kind:"gist"});
+    const tasks=r.tasks.map(t=>taskLink(r.space,t,item)).join("");
+    const links=reportLinks(r,r.space,item)+(tasks?`<div class="rp-links">${tasks}</div>`:"");
     return `<article class="rp-card" data-space="${r.space}" data-report="${r.id}">
-    <div class="rp-where"><b>${esc(name(r.space))}</b>${r.fresh?('<i class="rp-new">'+tr`New`+"</i>"):""}<small>${clock(r.at)} · ${ago(r.at)}</small>${r.morning?"<span data-other></span>":other(item)}${sayThis(r.space,tr`Report “${r.title}”${r.tasks.length?" · "+tr`Task ${r.tasks.map(t=>t.id).join(tr`, `)}`:""}: `)}</div>
-    <h3>${title}</h3>${gist?`<p class="rp-gist">${gist}</p>`:""}${reportLinks(r)}${r.morning?"<div class=\"rp-morning\"></div>":`<p>${esc(r.summary)}</p>`}
+    <h3>${title}</h3>${r.morning?'<div class="rp-short"></div>':links}
+    <details class="rp-details"><summary>${tr`Details`}</summary>
+    ${r.morning?links+'<div class="rp-morning"></div>':`${gist?`<p class="rp-gist">${gist}</p>`:""}<p>${esc(r.summary)}</p>`}
     ${r.pictures.length?"<div data-gallery></div>":""}
-    ${r.tasks.length?`<div class="rp-links">${r.tasks.map(t=>taskLink(r.space,t)).join("")}</div>`:""}</article>`;
+    </details>
+    <div class="rp-where"><b>${esc(name(r.space))}</b>${r.fresh?('<i class="rp-new">'+tr`New`+"</i>"):""}<small>${clock(r.at)} · ${ago(r.at)}</small>${r.morning?"<span data-other></span>":other(item)}${sayThis(r.space,tr`Report “${r.title}”${r.tasks.length?" · "+tr`Task ${r.tasks.map(t=>t.id).join(tr`, `)}`:""}: `)}</div></article>`;
   };
   function draw(){
     for(const timer of timers.values())clearTimeout(timer);
     timers.clear();
     let name="";
     const heading=r=>day(r.at)===name?"":`<h2 class="rp-day" data-day="${r.at}">${name=day(r.at)}</h2>`;
+    const opened=new Set([...list.querySelectorAll(".rp-details[open]")].map(el=>el.closest("[data-report]").dataset.report));
     list.innerHTML=items.map(r=>heading(r)+card(r)).join("")||
-      `<p class="empty">${tr`${space?projects[space]+(english?": ":" "):""}No reports yet. When something big is done or an important version is out, the controller puts a report here, with pictures if there are any. Small tasks will not bother you.`}</p>`;
+      `<p class="empty">${tr`${space?projects[space]+(english?": ":" "):""}No reports yet. The controller reports milestones and major releases, with pictures when available.`}</p>`;
     older.hidden=!next;
     for(const node of list.querySelectorAll("[data-report]")){
       const item=items.find(i=>i.id===Number(node.dataset.report));
       if(item.fresh&&!item.read)watch.observe(node.querySelector("h3"));
+      if(opened.has(node.dataset.report))node.querySelector(".rp-details").open=true;
       const long=node.querySelector(".rp-morning");
       if(long){
-        morningBody(long,item,space);
+        const previews=morningShort(node.querySelector(".rp-short"),item);
+        morningBody(long,item,space,previews);
         node.querySelector("[data-other]").outerHTML=other("report/"+item.id);
       }
       node.querySelector("[data-gallery]")?.replaceWith(gallery("/reports/"+item.id,item.title,item.space,item.pictures));
@@ -253,28 +305,37 @@ function reports(body,page,{projects,name,toast,count,space,issues}){
   // The word for today becomes the one for yesterday on a page that stays open over midnight.
   const timer=setInterval(()=>{
     if(!body.isConnected){end.abort();watch.disconnect();return clearInterval(timer);}
-    for(const h of list.querySelectorAll("[data-day]"))if(h.textContent!==day(h.dataset.day))h.textContent=day(h.dataset.day);
+    for(const h of body.querySelectorAll("[data-day]"))if(h.textContent!==day(h.dataset.day))h.textContent=day(h.dataset.day);
   },60000);
+  return folded;
 }
 
 const FEW=8;
-async function alignment(body,spaces,{projects,states,toast,single}){
-  body.innerHTML=`<p class="ta-guide">${tr`What you said, and the tasks that were added to the boards afterwards. `}<b>${tr`Matched by time`}</b>${tr`: tasks created after one message and before the next are listed under it, which can be wrong. `}<b class="sure">${tr`Confirmed by the controller`}</b>${tr`: the controller has checked it.`}</p>`;
-  const line=(space,t)=>{
+// A task can refer to a record far behind the first page. Skip straight to its id.
+async function firstPage(path,entry){
+  const data=await api(path);
+  if(data.next&&/^[1-9][0-9]{0,17}$/.test(entry)&&BigInt(entry)<BigInt(data.next))return api(path+"/before/"+(BigInt(entry)+1n));
+  return data;
+}
+
+async function alignment(body,spaces,{projects,states,toast,single,entry}){
+  body.innerHTML=`<p class="ta-guide">${tr`Your messages and new tasks. `}<b>${tr`Matched by time`}</b>${tr` links tasks to the preceding message and may be wrong. `}<b class="sure">${tr`Confirmed by the controller`}</b>${tr` means the match was checked.`}</p>`;
+  const line=(space,t,item)=>{
     const to=taskPath(space,t.id),state=t.held?"paused":t.state;
-    const html=`<b>${toRead(t.title,space)}</b>${state?`<i class="ta-state" data-state="${esc(state)}">${esc(states[state]||tr`Status unknown`)}</i>`:""}
+    const html=`<b>${toRead(t.title,space,{item})}</b>${state?`<i class="ta-state" data-state="${esc(state)}">${esc(states[state]||tr`Status unknown`)}</i>`:""}
       <small>${t.title===t.id?"":esc(t.id)+" · "}${esc(t.owner||tr`not assigned yet`)}${t.at?" · "+tr`changed ${ago(t.at)}`:""}</small>`;
-    return to?go(to,html,"ta-task"):`<div class="ta-task">${t.title===t.id?`<b>${toRead(t.title,space)}</b>`:html}</div>`;
+    return to?go(to,html,"ta-task"):`<div class="ta-task">${t.title===t.id?`<b>${toRead(t.title,space,{item})}</b>`:html}</div>`;
   };
-  const group=(space,name,tasks,sure)=>tasks.length?`<div class="ta-group"><span class="ta-how${sure?" sure":""}">${name} · ${tasks.length}</span>
-    ${tasks.slice(0,FEW).map(t=>line(space,t)).join("")}${tasks.length>FEW?`<div hidden>${tasks.slice(FEW).map(t=>line(space,t)).join("")}</div><button type="button" class="ta-more" data-rest>${tr`Show ${tasks.length-FEW} more`}</button>`:""}</div>`:"";
+  const group=(space,name,tasks,sure,item)=>tasks.length?`<div class="ta-group"><span class="ta-how${sure?" sure":""}">${name} · ${tasks.length}</span>
+    ${tasks.slice(0,FEW).map(t=>line(space,t,item)).join("")}${tasks.length>FEW?`<div hidden>${tasks.slice(FEW).map(t=>line(space,t,item)).join("")}</div><button type="button" class="ta-more" data-rest>${tr`Show ${tasks.length-FEW} more`}</button>`:""}</div>`:"";
   const row=(space,m,problem)=>{
+    const item="alignment/"+space+"/"+m.id;
     const sure=m.tasks.filter(t=>t.confirmed),timed=m.tasks.filter(t=>!t.confirmed);
     return `<div class="ta-row" data-message="${m.id}"><div class="ta-said"><time>${esc(when(m.at))}</time>
         <p class="clamp">${esc((m.text.startsWith("Assigned task: ")?say(m.text):ownFirst(m.text,m.said))||tr`(no text)`)}</p>${m.files?`<small>${tr`with ${m.files} ${many(m.files,"picture or file","pictures or files")}`}</small>`:""}<button type="button" class="ta-more" data-all hidden>${tr`Show all`}</button></div>
-      <div class="ta-tasks">${m.understood?`<p class="ta-understood"><span class="ta-how sure">${tr`As the controller understood it`}</span>${toRead(m.understood,space)}</p>`:""}
-        ${group(space,tr`Confirmed by the controller`,sure,true)}${group(space,tr`Matched by time`,timed)}
-        ${m.tasks.length?"":`<p class="ta-none">${problem?tr`The task board cannot be read right now`:space==="host"?tr`The controller marked nothing for this`:tr`No new tasks`}</p>`}</div></div>`;
+      <div class="ta-tasks">${m.understood?`<p class="ta-understood"><span class="ta-how sure">${tr`As the controller understood it`}</span>${toRead(m.understood,space,{item})}</p>`:""}
+        ${group(space,tr`Confirmed by the controller`,sure,true,item)}${group(space,tr`Matched by time`,timed,false,item)}${(m.nothing||[]).map(text=>`<p class="as-needless">${tr`Not a task`} · ${toRead(text,space,{item})}</p>`).join("")}${other(item)}
+        ${m.tasks.length?"":`<p class="ta-none">${problem?tr`Board unavailable. No update. Reload later.`:space==="host"?tr`The controller marked nothing for this`:tr`No new tasks`}</p>`}</div></div>`;
   };
   // Offer the whole text only where three lines cut it.
   const cut=new ResizeObserver(entries=>{
@@ -284,11 +345,11 @@ async function alignment(body,spaces,{projects,states,toast,single}){
   async function section(space){
     const box=document.createElement("section");
     box.className="ta-space";box.dataset.space=space;
-    const data=await api("alignment/"+space).catch(err=>{if(err.away)throw err;return {error:err.message};});
+    const data=await firstPage("alignment/"+space,single&&entry).catch(err=>{if(err.away)throw err;return {error:err.message};});
     box.innerHTML=`<h2>${projects[space]}</h2>`;
-    if(data.error){box.insertAdjacentHTML("beforeend",`<p class="empty">${esc(say(data.error))}</p>`);return box;}
+    if(data.error){box.insertAdjacentHTML("beforeend",`<p class="empty">${esc(say(data.error,tr`Could not load new content. Nothing updated. Reload the page.`))}</p>`);return box;}
     const rows=document.createElement("div"),older=document.createElement("button");
-    if(space==="host")box.insertAdjacentHTML("beforeend",`<p class="ta-note">${tr`${projects.host} has no task board. This lists what you said and what the controller marked for it.`}</p>`);
+    if(space==="host")box.insertAdjacentHTML("beforeend",`<p class="ta-note">${tr`${projects.host} has no board. Here are messages and controller matches.`}</p>`);
     if(data.problem)box.insertAdjacentHTML("beforeend",`<p class="ta-note gold">${esc(say(data.problem))}</p>`);
     older.type="button";older.className="soft rp-older";older.textContent=tr`Earlier messages`;
     // Several projects on one page start with the latest few messages each.
@@ -300,7 +361,7 @@ async function alignment(body,spaces,{projects,states,toast,single}){
       older.hidden=!waiting.length&&!next;
     };
     show(single?data.messages:data.messages.slice(0,4),data.problem);
-    if(!data.messages.length)rows.innerHTML=('<p class="empty">'+tr`You have not sent any messages yet.`+"</p>");
+    if(!data.messages.length)rows.innerHTML=('<p class="empty">'+tr`No messages sent yet.`+"</p>");
     older.onclick=async()=>{
       if(waiting.length){const ready=waiting;waiting=[];show(ready,data.problem);return;}
       older.disabled=true;
@@ -319,7 +380,10 @@ async function alignment(body,spaces,{projects,states,toast,single}){
         if(!rest.open||loading||list.childElementCount)return;
         loading=true;
         list.textContent=tr`Loading…`;
-        try{list.innerHTML=(await api("alignment/"+space+"/others")).tasks.map(t=>line(space,t)).join("");}
+        try{
+          const item="alignment/"+space+"/others",rows=(await api("alignment/"+space+"/others")).tasks.map(t=>line(space,t,item)).join("");
+          list.innerHTML=other(item)+rows;
+        }
         catch(err){list.textContent="";toast(err.message);rest.open=false;}
         finally{loading=false;}
       };

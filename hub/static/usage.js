@@ -6,7 +6,7 @@ import {api,esc,holds,isOld,opt,stale as old,when,source,empty,table} from "./ui
 import {paintSessions} from "./rules.js";
 import {targets} from "./targets.js";
 import {fillOf} from "./load.js";
-import {brief,clock,day,forecast,FORECAST_AGE,gaps,lead,makers,mark,percent,period,ranges,short,span,story,ticks} from "./usage-sums.js";
+import {brief,clock,countsOld,day,forecast,FORECAST_AGE,gaps,lead,makers,mark,midnight,percent,period,ranges,short,span,story,ticks,today} from "./usage-sums.js";
 
 const exact=n=>number.format(n);
 const state={period:"24h",open:new Set()};
@@ -20,7 +20,7 @@ const explanations={
   openai:tr`Records of the OpenAI API, separate from Codex.`
 };
 
-const GROK=tr`This is the quota of the Grok command line on this server. The website may show another number.`;
+const GROK=tr`Grok server CLI quota. Web quota may differ.`;
 const GROK_BUTTON='<button type="button" class="grok-reading">'+tr`Enter a reading`+"</button>";
 
 // How the rest of the week looks: at the speed seen last, or against the share of the week that has passed.
@@ -53,10 +53,55 @@ function prompts(q){
   const cents=n=>n>0&&n<.0001?tr`less than $0.0001`:"$"+n.toFixed(4);
   return `<section class="prompt-use"><div class="section-head"><h2>${tr`Between Chinese and English`}</h2><small>${tr`Counted since ${when(q.since)}`}</small></div>
     <article class="card quota" data-tone="ok"><div class="row"><b>${exact(q.day.tokens)}</b><span>${tr`tokens in the last 24 hours`}</span><span class="push">${tr`about ${cents(q.day.dollars)}, last 7 days about ${cents(q.week.dollars)}`}</span></div>
+    <details><summary>${tr`Translation details`}</summary>
     ${table([tr`What`,tr`Times, last 24 hours`,tr`Tokens, last 24 hours`,tr`Last 7 days`,tr`All`],kinds,"")}
-    <small>${tr`Each prompt carries about 700 tokens of instructions, which DeepSeek mostly reads from its cache at a much lower price. `}${q.all.claude?tr`Claude used ${exact(q.all.claude)} ${many(exact(q.all.claude),"token","tokens")} at no extra cost under your subscription.`:""}</small></article></section>`;
+    <small>${tr`Each prompt carries about 700 tokens of instructions, which DeepSeek mostly reads from its cache at a much lower price. `}${q.all.claude?tr`Claude used ${exact(q.all.claude)} ${many(exact(q.all.claude),"token","tokens")} at no extra cost under your subscription.`:""}</small></details></article></section>`;
 }
 const quotaLeft=used=>Number(roundPercent(100-used,1));
+function resetText(w,plan,now){
+  if(!w.reset)return tr`reset time unknown`;
+  const end=plan?.earlyReset??w.reset,seconds=end-now,drop=plan?.drop;
+  const left=seconds<3600?tr`${Math.ceil(seconds/60)} min`:span(seconds);
+  const next=seconds>0?tr`resets in ${left}`:tr`Waiting for usage to fall`;
+  const exact=plan?.earlyReset?tr`Expected early at ${when(end)}, provider shows ${when(w.reset)}`:when(end);
+  return '<span class="current">'+next+" · "+exact+'</span><span class="stale">'+
+    (plan?.earlyReset?exact:tr`resets ${when(end)}`)+"</span>"+
+    (w.pending?"<br>"+tr`Readings disagree. Waiting for confirmation.`:"")+
+    (drop?"<br>"+tr`Usage fell early at ${when(drop.at)} from ${drop.before}% to ${drop.after}%`:"");
+}
+function hourlyText(plan,now){
+  if(!plan)return "";
+  const fresh=plan.until>now,points=fresh?plan.hourPoints:null,count=fresh&&plan.reset>now?plan.helpers:null;
+  const used=points==null?tr`Last hour’s usage unknown`:tr`Used ${points} percentage ${many(points,"point","points")} in the last hour`;
+  const helpers=count===0?tr`Stop reached. No new helpers`:count==null?tr`Helper count unknown`:
+    tr`At this rate, about ${count} ${many(count,"helper","helpers")} in total to reach ${plan.stop}% by reset`;
+  const expected=plan.reset>now&&"projectedLeft" in plan?"<br>"+(fresh&&plan.projectedLeft!=null?
+    tr`At today’s pace (${plan.todayRate} ${many(plan.todayRate,"point","points")} per hour), about ${plan.projectedLeft}% left at reset`:tr`Forecast unavailable`):"";
+  return '<small>'+used+"<br>"+helpers+expected+"</small>";
+}
+const money=b=>[b,...b.others||[]].map(m=>esc(m.sign)+m.total.toFixed(2)).join(" + ");
+function summary(data){
+  const note=text=>text?" <small>"+esc(text)+"</small>":"";
+  const rows=makers.filter(k=>!data.hide?.includes(k)).map(k=>{
+    const key=k==="grok"?"grok-xai":k,account=data.limits[key],now=data.now;
+    const active=(account?.windows||[]).filter(w=>(!w.reset||w.reset>now)&&(k!=="gemini"||w.family==="gemini"));
+    const current=w=>w.until>now&&(w.observedAt??account.at)<=now+30;
+    // Keep a confirmed stop visible until reset. Never add independent limits.
+    const live=active.filter(w=>current(w)||w.used===100&&w.reset);
+    const w=(live.length?live:active).sort((a,b)=>b.used-a.used)[0];
+    const c=today(data,k),top=c?.projects[0];
+    const status=c?.stopped?tr`old reading`:data.sources[k]?.manual?tr`by hand`:c?.incomplete||c?.late?tr`reading incomplete`:"";
+    const most=top?.value?esc(top.title)+" · "+exact(top.value)+note(status):"—";
+    const b=k==="deepseek"&&data.balance,paid=k==="deepseek"||k==="openai";
+    const name=esc(say(data.accounts[key]||short[k]))+note(w&&say(w.label))+note(account?.manual?tr`by hand`:"");
+    const used=w?w.used+"%":paid&&c?.value?tr`${exact(c.value)} tokens today`:"—";
+    const left=w?quotaLeft(w.used)+"%":b?money(b):"—";
+    const stale=w?!current(w):b&&(b.old||b.until<=now);
+    return [name+note(stale?tr`old reading`:""),used,left,w?.reset?when(w.reset):"—",most];
+  });
+  return rows.length?`<div class="section-head"><h2>${tr`Accounts at a glance`}</h2><small>${tr`The tightest active limit is shown. Today starts at local midnight. Rankings exclude cache reads where tracked.`}</small></div>`+
+    table([tr`Account`,tr`Used`,tr`Left`,tr`Renews`,tr`Top project today (tokens)`],rows,""):"";
+}
 function readings(data){
   const html=[],hidden=key=>data.hide?.includes(key==="grok-xai"?"grok":key);
   if(!data.limits["grok-xai"]&&!hidden("grok"))html.push('<article class="card quota" data-tone="old"><div class="row"><h3>'+esc(say(data.accounts["grok-xai"]))+'</h3></div><div class="row"><b>—</b></div><small>'+tr`No reading yet`+"</small><small>"+GROK+"</small>"+GROK_BUTTON+"</article>");
@@ -70,48 +115,55 @@ function readings(data){
         html.push('<article class="card quota" data-tone="old"><div class="row"><h3>'+esc(say(data.accounts[key]||key))+'</h3><span class="meta">'+esc(say(w.label))+'</span></div><div class="row"><b>—</b></div><small>'+tr`past its reset time, no new reading yet`+"</small>"+(key==="grok-xai"?"<small>"+GROK+"</small>"+GROK_BUTTON:"")+"</article>");
         continue;
       }
-      const goal=wish&&chosen===w?'<small class="pace">'+wishText(wish,data.now)+"</small>":pace(w,data.now,account);
-      const edit=w.editUntil>data.now?'<button type="button" data-wish="'+esc(key)+'">'+tr`Set quota target`+"</button>":"";
+      const plan=chosen===w?account.pace:null;
+      const goal=wish&&chosen===w?'<small class="pace">'+wishText(wish,data.now)+"</small>":plan?.earlyReset||plan?.helpers===0?"":pace(w,data.now,account);
+      const edit=w.editUntil>data.now?'<button type="button" data-reset="'+esc(key)+'">'+tr`Set earlier reset`+"</button>"+
+        (plan?.earlyReset&&plan.earlyReset<=data.now?"":'<button type="button" data-wish="'+esc(key)+'">'+tr`Set quota target`+"</button>"):"";
       const stale=isOld(w);
       const tone=stale?"old":w.used>=90?"high":w.used>=70?"medium":"ok";
       const name=say(data.accounts[key]||key);
-      const estimated=Object.entries(w.estimated||{}).sort((a,b)=>b[1]-a[1]);
+      const estimated=w.estimated&&!stale&&!countsOld(data.sources[key==="grok-xai"?"grok":key],data.now)?Object.entries(w.estimated).sort((a,b)=>b[1]-a[1]):[];
       const approx=estimated.length?"<details><summary>"+tr`Estimated quota used by project`+"</summary><small>"+tr`Since ${when(w.baseAt)} the account has used ${(w.used-w.baseUsed).toFixed(2)} more percentage points. They are shared out by the tokens of each project in that time. Differences between models, other devices and a change of account are not counted.`+"</small>"+estimated.map(([k,v])=>"<p>"+tr`${esc(k)} about ${v>0&&v<.01?tr`under 0.01`:v.toFixed(2)} percentage ${many(v>0&&v<.01?tr`under 0.01`:v.toFixed(2),"point","points")}`+"</p>").join("")+"</details>":"";
-      html.push('<article class="card quota" data-tone="'+tone+'" '+holds(w)+'><div class="row"><h3>'+esc(name)+'</h3><span class="meta">'+esc(say(w.label))+'</span></div><div class="row"><b>'+quotaLeft(w.used)+"%</b><span>"+tr`left`+old()+'</span><span class="push">'+tr`${w.used}% used`+'</span></div><progress aria-label="'+tr`Quota left`+'" max="100" value="'+(100-w.used)+'"></progress><small>'+(w.reset?"<span class=\"current\">"+tr`resets in ${span(w.reset-data.now)}`+" · "+when(w.reset)+"</span><span class=\"stale\">"+tr`resets ${when(w.reset)}`+"</span>":tr`reset time unknown`)+"</small>"+goal+weeklyShares(data,key,w,edit)+(account.manual?("<small>"+tr`Entered by hand. The program cannot read it`+"</small>"):"")+source(w.observedAt??account.at)+(key==="grok-xai"?'<small>'+GROK+'</small>'+(account.manual||stale?GROK_BUTTON:""):"")+approx+"</article>");
+      html.push('<article class="card quota" data-tone="'+tone+'" '+holds(w)+'><div class="row"><h3>'+esc(name)+'</h3><span class="meta">'+esc(say(w.label))+'</span></div><div class="row"><b>'+quotaLeft(w.used)+"%</b><span>"+tr`left`+old()+'</span><span class="push">'+tr`${w.used}% used`+'</span></div><progress aria-label="'+tr`Quota left`+'" max="100" value="'+(100-w.used)+'"></progress><small>'+resetText(w,plan,data.now)+"</small>"+hourlyText(plan,data.now)+goal+weeklyShares(data,key,w,edit)+(account.manual?("<small>"+tr`Entered by hand. The program cannot read it`+"</small>"):"")+source(w.observedAt??account.at)+(key==="grok-xai"?'<small>'+GROK+'</small>'+(account.manual||stale?GROK_BUTTON:""):"")+approx+"</article>");
     }
   }
   const b=data.balance;
-  if(!hidden("deepseek"))html.push('<article class="card quota" data-tone="'+(isOld(b)?"old":"ok")+'"'+(b?" "+holds(b):"")+'><div class="row"><h3>'+esc(data.accounts.deepseek)+'</h3><span class="meta">'+tr`Pay as you go`+'</span></div><div class="row"><b>'+(b?[b,...b.others||[]].map(m=>esc(m.sign)+m.total.toFixed(2)).join(" + "):"—")+"</b>"+(b?'<span>'+tr`balance`+old()+'</span>':"")+"</div>"+(b?source(b.at):("<small>"+tr`balance not connected yet`+"</small>"))+"</article>");
-  return '<div class="section-head"><h2>'+tr`Account quota`+"</h2><small>"+tr`From the providers`+" · "+tr`per account`+"</small></div>"+(html.length?'<div class="grid quota-grid">'+html.join("")+'</div>':empty(tr`No account quota that can be verified`));
+  if(!hidden("deepseek"))html.push('<article class="card quota" data-tone="'+(isOld(b)?"old":"ok")+'"'+(b?" "+holds(b):"")+'><div class="row"><h3>'+esc(data.accounts.deepseek)+'</h3><span class="meta">'+tr`Pay as you go`+'</span></div><div class="row"><b>'+(b?money(b):"—")+"</b>"+(b?'<span>'+tr`balance`+old()+'</span>':"")+"</div>"+(b?source(b.at):("<small>"+tr`balance not connected yet`+"</small>"))+"</article>");
+  return '<div class="section-head"><h2>'+tr`Account quota`+"</h2><small>"+tr`From the providers`+" · "+tr`per account`+"</small></div>"+(html.length?'<div class="grid quota-grid">'+html.join("")+'</div><small>'+tr`Helper estimates use account usage and helper hours. Missing data shows as unknown. Limits apply.`+"</small>":empty(tr`No account quota that can be verified`));
 }
 
 function weeklyShares(data,key,w,edit){
   if(!w.shares||!data.projects?.length)return edit;
+  const current=data.now<w.until&&!countsOld(data.sources[key==="grok-xai"?"grok":key],data.now);
   const rows=Object.entries(w.shares).map(([project,limit])=>{
     const space=data.spaces?.[project],name=esc(space?.title||project);
-    const used=data.now<w.until?w.points?.[project]:null;
+    const used=current?w.points?.[project]:null;
     const label=used==null?tr`${name} has ${limit} ${many(limit,"point","points")}`:used>limit?
       tr`${name} used about ${used} ${many(used,"point","points")}, over its share of ${limit}.`:tr`${name} used about ${used} of ${limit} ${many(limit,"point","points")}`;
     return `<small>${label}</small><span class="use-track weekly-track" aria-hidden="true">${used?bar(used/100,space?.id||""):""}<i class="share-mark" data-mark="${limit}"></i></span>`;
   });
-  return `<div class="row">${edit}<button type="button" class="share-edit" data-key="${esc(key)}" data-end="${w.reset}">${tr`Set weekly share`}</button></div>`+
+  return `<div class="wrap">${edit}<button type="button" class="share-edit" data-key="${esc(key)}" data-end="${w.reset}">${tr`Set weekly share`}</button></div>`+
     (rows.length?`<small>${tr`Estimated from tokens. The full week is 100 points.`}</small>`+rows.join(""):"");
 }
 
-function wishForm(key,account,refresh){
+function wishForm(key,account,refresh,early=false){
   const w=account.windows.find(row=>row.editUntil),g=account.wish?.deadline>serverNow()/1000?account.wish:null;
   const local=d=>new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16);
+  const previous=account.pace?.earlyReset??null,limit=early?w.reset-1:previous??w.reset;
   const dialog=document.createElement("dialog");
   dialog.className="rule-editor";
-  dialog.innerHTML=`<form class="stack"><h2>${tr`Set quota target`}</h2>
-    <label>${tr`Use by (local time)`}<input name="deadline" type="datetime-local" required max="${local(new Date(w.reset*1000))}"></label>
-    <label>${tr`Reserve (%)`}<input name="reserve" type="number" required min="0" max="100" value="${g?.reserve??10}"></label>
-    <div role="alert"></div><div class="row"><button type="button">${tr`Cancel`}</button><button class="primary">${tr`Save target`}</button></div></form>`;
+  dialog.innerHTML=`<form class="stack"><h2>${early?tr`Set earlier reset`:tr`Set quota target`}</h2>
+    ${early?`<small>${tr`The provider shows ${when(w.reset)}. The earlier time is for planning. It clears after a confirmed drop. Leave blank to remove it.`}</small>`:""}
+    <label>${tr`Use by (local time)`}<input name="deadline" type="datetime-local" ${early&&previous?"":"required"} max="${local(new Date(limit*1000))}"></label>
+    ${early?"":`<label>${tr`Reserve (%)`}<input name="reserve" type="number" required min="0" max="100" value="${g?.reserve??10}"></label>`}
+    <div role="alert"></div><div class="row"><button type="button">${tr`Cancel`}</button><button class="primary">${early?tr`Save time`:tr`Save target`}</button></div></form>`;
   const form=dialog.querySelector("form"),{deadline,reserve}=form.elements;
-  if(g)deadline.value=local(new Date(g.deadline*1000));
+  const initial=early?previous:g?.deadline;
+  if(initial)deadline.value=local(new Date(initial*1000));
   quotaDialog(dialog,form,refresh,()=>{
     const date=new Date(deadline.value);
-    if(!Number.isFinite(date.getTime())||local(date)!==deadline.value)throw Error(tr`Choose a valid local time`);
+    if((deadline.value||!early||!previous)&&(!Number.isFinite(date.getTime())||local(date)!==deadline.value))throw Error(tr`Invalid local time. Nothing saved. Choose the time again.`);
+    if(early)return {earlyReset:key,time:deadline.value?date.getTime()/1000:null,reset:w.reset,at:w.observedAt??account.at,seen:previous};
     return {useBy:key,deadline:date.getTime()/1000,reserve:Number(reserve.value),reset:w.reset,seen:w.seen};
   });
 }
@@ -222,11 +274,11 @@ const dot=space=>`<i class="use-dot" data-fill="${fillOf(space)}"></i>`;
 const about=(c,x)=>[tr`${brief(x.value)}, ${percent(x.value,c.value)} of all`,...(x.again?[tr`${brief(x.again)} read again`]:[]),...(x.calls&&x.context?[tr`${brief(x.calls)} ${many(brief(x.calls),"answer","answers")}, ${brief(x.context/x.calls)} of context read each time on average`]:[])];
 const bar=(fraction,space)=>`<span class="use-bar" data-width="${fraction}" data-fill="${fillOf(space)}"></span>`;
 function bars(c){
-  const used=c.projects.filter(x=>x.value);
+  const used=c.projects.filter(x=>x.value||x.again);
   return `<div class="use-bars${c.split?" split":""}" role="list">
     <div class="use-head" aria-hidden="true"><span>${tr`Project`}</span><span></span><span>${c.split?tr`New input and output`:tr`Total`}</span><span>${tr`Share`}</span>${c.split?("<span>"+tr`Read again`+"</span>"):""}</div>
     ${used.map(x=>`<div class="use-row" role="listitem" tabindex="0" data-name="${esc(x.name)}" aria-label="${esc(tr`${x.title}: ${about(c,x).join(tr`, `)}`)}">
-      <span class="use-name">${dot(x.space)}${esc(x.title)}</span><span class="use-track">${bar(x.value/used[0].value,x.space)}</span>
+      <span class="use-name">${dot(x.space)}${esc(x.title)}</span><span class="use-track">${bar(x.value/(used[0].value||1),x.space)}</span>
       <b>${brief(x.value)}</b><span class="use-share">${percent(x.value,c.value)}</span>${c.split?`<span class="use-again"><small>${tr`Read again`} </small>${x.again?brief(x.again):"—"}</span>`:""}</div>`).join("")}</div>`;
 }
 // Bottom up in a fixed order. Projects without a workspace share the grey one at the top.
@@ -365,7 +417,9 @@ function hints(root,p){
 function tables(data,p){
   return p.channels.map(c=>{
     const s=data.sources[c.maker],list=layers(c);
-    const kinds=c.maker!=="claude"?[]:Object.entries((p.key==="1h"&&data.modelMinutes?data.modelMinutes:data.models)||{}).map(([name,rows])=>[name,...[1,2,3].map(i=>rows.filter(r=>r[0]>=p.from).reduce((n,r)=>n+r[i],0))])
+    const models=c.maker!=="claude"?[]:p.key==="all"&&s.models?Object.entries(s.models).map(([name,counts])=>[name,...counts]):
+      Object.entries((p.key==="1h"&&data.modelMinutes?data.modelMinutes:data.models)||{}).map(([name,rows])=>[name,...[1,2,3].map(i=>rows.filter(r=>r[0]>=p.from&&r[0]<=p.now).reduce((n,r)=>n+r[i],0))]);
+    const kinds=models
       .filter(r=>r[1]).sort((a,b)=>b[1]-b[2]-a[1]+a[2]).map(([name,all,again,calls])=>[esc(name||tr`not named`),exact(all-again),exact(again),exact(calls)]);
     const none='<span class="meta">'+tr`not recorded separately`+"</span>";
     return `<h3>${short[c.maker]}</h3>`+table([tr`Project`,c.split?tr`New input and output`:tr`Total`,tr`Share`,tr`Read again`,tr`Answers`,tr`Average context per answer`],
@@ -384,26 +438,27 @@ function origin(data){
     <p>${tr`Quota also depends on models, cache and other devices, so it cannot be worked out from tokens. ${missing.length?tr`Channels without a quota percentage: ${missing.map(k=>esc(data.providers[k])).join(tr`, `)}.`:""}`}</p>
     <div class="sources">${makers.map(k=>{
       const s=data.sources[k];
-      return `<article><h3>${esc(data.providers[k])}</h3><p>${esc((say(data.notes?.[k])||explanations[k])+gaps(s))}</p><small>${s?.at?((s.manual?tr`Entered by hand`:s.records?tr`${s.records} ${many(s.records,"record","records")}`:tr`Counted per answer`)+(s.missing?" · "+tr`${s.missing} without readable usage`:"")+(s.unavailable?(" · "+tr`could not be read, last result kept`):""))+" · "+tr`since ${when(s.since)}`+" · "+tr`latest ${source(s.at)}`:tr`No records per project yet`}</small></article>`;}).join("")}</div>
+      return `<article><h3>${esc(data.providers[k])}</h3><p>${esc((say(data.notes?.[k])||explanations[k])+gaps(s))}</p><small>${s?.at?((s.manual?tr`Entered by hand`:s.records?tr`${s.records} ${many(s.records,"record","records")}`:tr`Counted per answer`)+(s.missing?" · "+tr`${s.missing} without readable usage`:"")+(s.unavailable?(" · "+tr`Read failed. Last result kept. Reload later.`):""))+" · "+tr`since ${when(s.since)}`+" · "+tr`latest ${source(s.at)}`:tr`No records per project yet`}</small></article>`;}).join("")}</div>
     ${byHand(data).length?`<p>${tr`For channels without automatic records you can enter totals yourself. `}<button type="button" class="record">${tr`Entered by hand`}</button></p>`:""}`;
 }
 
 export function usagePage(data,refresh){
   const root=document.createElement("div");
   root.className="usage-page";
-  const context='<section><div class="section-head"><h2>'+tr`How much the host controller can read at once`+'</h2><a href="#rules/context">'+tr`See details ↗`+'</a></div><div class="usage-context" data-context="host">'+tr`Waiting for an update`+"</div><small>"+tr`In tokens. This is how much was read last time. How much quota is left stands at the top.`+"</small></section>";
+  const context='<section><div class="section-head"><h2>'+tr`How much the host controller can read at once`+'</h2><a href="#contexts">'+tr`See details ↗`+'</a></div><div class="usage-context" data-context="host">'+tr`Waiting for an update`+"</div><small>"+tr`Tokens last read. See remaining quota above.`+"</small></section>";
   requestAnimationFrame(paintSessions);
-  if(!data.at){
-    root.innerHTML=context+empty(tr`Taking the first usage reading. This updates by itself soon.`);
+  if(!data.at&&!data.balance&&!Object.keys(data.limits||{}).length&&!Object.keys(data.sources||{}).length){
+    root.innerHTML=context+empty(tr`Updates after the first reading.`);
     return root;
   }
   // What the owner opens this page for comes first: how much of each account is left, then who used it.
-  root.innerHTML=(prompts(data.prompts)+'<section class="readings">'+readings(data)+'</section><section><div class="section-head"><h2>'+tr`Which project uses the most`+'</h2>\n    <div class="usage-toolbar" role="group" aria-label="'+tr`Time range`+'">'+Object.entries(ranges).map(([k,s])=>`<button type="button" data-period="${k}">${s}</button>`).join("")+'</div></div>\n    <div class="use-body"></div></section>'+context);
+  root.innerHTML='<section class="usage-summary">'+summary(data)+'</section>'+
+    prompts(data.prompts)+'<section class="readings">'+readings(data)+'</section><section><div class="section-head"><h2>'+tr`Usage by project`+'</h2>\n    <div class="usage-toolbar" role="group" aria-label="'+tr`Time range`+'">'+Object.entries(ranges).map(([k,s])=>`<button type="button" data-period="${k}">${s}</button>`).join("")+'</div></div>\n    <div class="use-body"></div></section>'+context;
   const body=root.querySelector(".use-body");
   let clear,active,latest=data;
   function draw(){
     clear?.();
-    const p=period(data,state.period);
+    const p=period(latest,state.period);
     active=p;
     root.querySelectorAll("[data-period]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.period===state.period)));
     const fold=(name,title,html)=>`<details class="panel" data-fold="${name}"${state.open.has(name)?" open":""}><summary>${title}</summary>${html}</details>`;
@@ -419,15 +474,18 @@ export function usagePage(data,refresh){
   // An old number can stand until the window ends, even if the page stays open offline.
   const bind=()=>{
     for(const b of root.querySelectorAll(".grok-reading"))b.onclick=()=>grokForm(refresh);
+    for(const b of root.querySelectorAll("[data-reset]"))b.onclick=()=>wishForm(b.dataset.reset,latest.limits[b.dataset.reset],refresh,true);
     for(const b of root.querySelectorAll("[data-wish]"))b.onclick=()=>wishForm(b.dataset.wish,latest.limits[b.dataset.wish],refresh);
     for(const b of root.querySelectorAll(".share-edit"))b.onclick=()=>shareForm(latest,b,refresh);
     if(root.querySelector(".share-edit"))measure(root.querySelector(".readings"));
   };
   bind();
   // The weekly estimate can expire long before the account resets.
-  const resets=Object.values(data.limits).flatMap(a=>[
-    a.wish?.deadline,a.wish?.until,...a.windows.flatMap(w=>[w.reset,w.editUntil,w.points?w.until:0]),forecast(a,data.now)?.lasts?a.at+FORECAST_AGE+1:0
-  ]).filter(t=>t>data.now);
+  const tomorrow=midnight(data.now,-1);
+  const resets=[tomorrow,data.balance?.until,...Object.values(data.sources).map(s=>s.at+601),
+    ...Object.values(data.limits).flatMap(a=>[
+      a.pace?.earlyReset,a.pace?.until,a.wish?.deadline,a.wish?.until,...a.windows.flatMap(w=>[w.reset,w.editUntil,w.until]),forecast(a,data.now)?.lasts?a.at+FORECAST_AGE+1:0
+    ])].filter(t=>t>data.now);
   if(resets.length){
     let next=Math.min(...resets);
     const timer=setInterval(()=>{
@@ -435,9 +493,11 @@ export function usagePage(data,refresh){
       const now=serverNow()/1000;
       if(now<next)return;
       latest={...data,now};
+      root.querySelector(".usage-summary").innerHTML=summary(latest);
       root.querySelector(".readings").innerHTML=readings(latest);
       // Refresh the forecast without disturbing a chart, a tooltip or the period the owner chose.
-      for(const c of active.channels)body.querySelector(`[data-channel="${c.maker}"] .use-story`).innerHTML=advice(latest,active,c);
+      if(active.now<tomorrow&&now>=tomorrow)draw();
+      else for(const c of active.channels)body.querySelector(`[data-channel="${c.maker}"] .use-story`).innerHTML=advice(latest,active,c);
       bind();
       next=Math.min(...resets.filter(t=>t>now));
       if(!Number.isFinite(next))clearInterval(timer);

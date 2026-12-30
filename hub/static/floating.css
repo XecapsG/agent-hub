@@ -37,7 +37,7 @@ main.showList~#helper {visibility:hidden}
 #helper .hp-line {text-wrap:balance;position:absolute;z-index:1;width:max-content;max-width:180px;margin:0;padding:6px 12px;border-radius:14px;background:#f4f5f7;color:#16181d;font-size:var(--t-2);line-height:1.5;text-align:center;box-shadow:0 5px 18px #0008;pointer-events:none}
 /* The end of a page can be scrolled out from under her. */
 body {--mini-room:72px}
-body:has(#helper:not([hidden],.plain)) {--mini-room:156px}
+body.with-helper {--mini-room:156px}
 #helperSettings,#plugins,#plugins .pg-one {display:grid;gap:14px}
 dialog :is(#helperSettings,#plugins) label {display:flex;flex-wrap:wrap;align-items:center;gap:5px 10px;font-size:var(--t-3);color:var(--ink)}
 #helperSettings label small,#plugins label small {flex-basis:100%}
@@ -45,19 +45,16 @@ dialog :is(#helperSettings,#plugins) label {display:flex;flex-wrap:wrap;align-it
 #helperSettings .hp-cast label {flex-wrap:nowrap;justify-content:space-between}
 dialog #helperSettings select {width:auto;max-width:170px;padding:6px 9px}
 /* The part Plugins of the settings, see plugins.js. */
-#plugins .pg-parts {display:grid;gap:14px;padding-left:16px;border-left:2px solid var(--line)}
 #plugins ul {display:grid;gap:4px;margin:0;padding-left:1.3em;color:var(--soft);font-size:var(--t-2);line-height:1.6}
 #plugins {scroll-margin-top:12px}
 #plugins small:empty {display:none}
 #desktopRow {display:grid;gap:10px}
 #desktopRow>div {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:var(--t-3)}
 #desktopRow a {display:inline-flex;align-items:center;text-decoration:none}
-#desktopRow :is(a,small,ol)[hidden] {display:none}
 #desktopRow ol {margin:0;padding-left:1.5em;color:var(--soft);font-size:var(--t-2);line-height:1.7}
 #desktopRow [role=status] {white-space:pre-line}
 #desktopRow small:empty {display:none}
 /* In the top bar of the Windows program, while a new version loads or waits. */
-#update[hidden] {display:none}
 header .tools #update {flex:none;min-width:0;padding:7px 11px;border-radius:99px;color:white;background:color-mix(in srgb,var(--space) 45%,transparent);font-weight:650;opacity:1}
 header .tools #update:disabled {color:var(--soft);background:var(--fill-2);cursor:default}
 #update .up-short {display:none}
@@ -106,10 +103,8 @@ header .tools #update:disabled {color:var(--soft);background:var(--fill-2);curso
 }
 #floating .chat-head:has([data-state=offline]) {display:flex;gap:8px;padding:6px 12px;background:none;border:0;border-radius:0}
 #floating .chat-head>div {flex:1}
-#floating .chat-head :is(img,h2) {display:none}
 #floating #check {font-size:var(--t-2);margin:0;background:var(--fill-2)}
 #floating .dialogue {flex:1;min-height:0;padding:8px 14px 10px;margin-right:5px;overflow:auto;overscroll-behavior:contain}
-#floating .welcome img {display:none}
 #floating .welcome h2 {font-size:var(--t-4)}
 #floating .suggestions button {background:var(--fill-1)}
 #floating .bubble {margin:14px 0;max-width:none}
@@ -124,7 +119,7 @@ header .tools #update:disabled {color:var(--soft);background:var(--fill-2);curso
 #floating #latest {right:16px;top:8px}
 #floating .chat-away:not(:empty) {max-width:calc(100% - 20px);margin:0 10px 6px;padding:5px 12px}
 #floating .chat-tip {position:relative;display:flex;gap:8px;align-items:baseline;align-self:flex-start;max-width:calc(100% - 20px);margin:0 10px 6px;padding:5px 12px;border-radius:var(--r-2);background:var(--box);font-size:var(--t-2);line-height:1.5}
-#floating .chat-tip:not(:has(:not([hidden]):not(:empty))) {height:0;margin:0;padding:0;overflow:hidden;background:none;box-shadow:none;pointer-events:none}
+#floating .chat-tip:not(:has(>:not(.live-effort):not([hidden]):not(:empty))) {height:0;margin:0;padding:0;overflow:hidden;background:none;box-shadow:none;pointer-events:none}
 #floating .chat-tip small {margin:0;font-size:inherit;color:var(--soft)}
 #floating .chat-tip .voice-time {flex:none;white-space:nowrap;color:#ffbe8b}
 #floating .composer {display:block;flex:none;max-height:62%;overflow:auto;margin:0 10px 10px;padding:5px;border:0;border-radius:var(--r-pane);background:var(--drop);box-shadow:var(--rim)}
@@ -161,6 +156,7 @@ header .tools #update:disabled {color:var(--soft);background:var(--fill-2);curso
 #floating.line .fl-last span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #floating.line .fl-last.tail {justify-content:flex-end}
 #floating.line .fl-last.tail span {flex:none;overflow:visible}
+#floating.line>.other {order:1;max-width:32%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-inline:8px}
 #floating.line .fl-chat {order:2;flex:none}
 #floating.line .composer {margin:0;padding:0;background:none;box-shadow:none;overflow:visible;max-height:none}
 #floating.line .composer [type=submit]:disabled {display:none}

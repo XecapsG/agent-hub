@@ -47,7 +47,7 @@ export function enlarge(set,space,r,c,say){
     full.onerror=()=>{
       if(figure.pending!==full)return;
       caption.dataset.failed="";
-      caption.textContent=set.columns[x].label+" · "+tr`Original unavailable`;
+      caption.textContent=set.columns[x].label+" · "+tr`Original unavailable. No preview. Check the file location.`;
     };
     full.src=from(y,x);
   }
@@ -115,7 +115,7 @@ export function gallery(base,name,space,pictures){
     button.setAttribute("aria-label",tr`Enlarge picture ${n+1}`);
     if(width)button.style.setProperty("--shape",width+"/"+height);
     img.loading="lazy";img.alt=tr`${name}, picture ${n+1}`;img.src=`${base}/${n}`+(original?"":"/small");
-    img.onerror=()=>button.replaceChildren(tr`This picture cannot be opened`);
+    img.onerror=()=>button.replaceChildren(tr`Image unavailable. Nothing shown. Reload the page.`);
     button.onclick=()=>enlarge({id:base,rows:[name],cells:[pictures],columns:pictures.map((_,k)=>({label:tr`Picture ${k+1} of ${pictures.length}`})),
       source:(_,k)=>base+"/"+k},space,0,n);
     button.append(img);box.append(button);
@@ -157,9 +157,9 @@ export async function picturesPage({space,id,quote,go,toast,seen,home}){
   const grid=root.querySelector(".picture-grid");
   grid.style.setProperty("--columns",set.columns.length);
   if(shape)grid.style.setProperty("--shape",shape.width+"/"+shape.height);
-  for(const img of root.querySelectorAll("img"))img.onerror=()=>{img.closest(".picture-cell").replaceChildren(tr`This picture cannot be opened. Please ask the controller to check.`);};
+  for(const img of root.querySelectorAll("img"))img.onerror=()=>{img.closest(".picture-cell").replaceChildren(tr`Image unavailable. Nothing shown. Ask the controller to check it.`);};
   const say=(r,c,verdict,notice=toast)=>{
-    if(!quote(tr`Picture “${set.title}” ${r==null?tr`whole version`:set.rows[r]} · ${title(set.columns[c])}: ${verdict}`,!verdict)){notice(tr`The draft is too long or being sent. Send or shorten the one in the chat first.`);return;}
+    if(!quote(tr`Picture “${set.title}” ${r==null?tr`whole version`:set.rows[r]} · ${title(set.columns[c])}: ${verdict}`,!verdict)){notice(tr`Draft too long or being sent. Nothing inserted. Check the chat draft.`);return;}
     if(!verdict)return;
     lines++;
     const bar=root.querySelector(".picture-draft");

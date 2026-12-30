@@ -18,6 +18,7 @@ WAIT = 3600  # Seconds in the queue.
 HOURS = 7200  # Holding cores or graphics memory for so long is worth a line.
 IDLE = .05  # Cores. A program that only waits uses less.
 KNOWN = 5  # Runs of a kind before its usual time counts.
+KINDS = 512  # Limit the cache of job durations, including one-off program names.
 CHECK = 3  # Look for stuck things in every third pass.
 AIS = {"claude", "codex", "gemini", "agy", "grok"}
 # These only start or guard the real program.
@@ -58,7 +59,7 @@ class Watch:
         self.store, self.cfg, self.reader, self.home = store, cfg, reader or resources.Reader(), home or Path.home()
         self.sessions = sessions or (lambda: health.running(self.home))
         self.jobs, self.active, self.passes, self.minute, self.began, self.measured = {}, {}, 0, None, None, None
-        self.past = store.cache("load/past")[1] or {}
+        self.past = dict(list((store.cache("load/past")[1] or {}).items())[-KINDS:])
         self.reader.recall(store.cache("load/hour")[1] or {}, time.time())
 
     def look(self, now=None):
@@ -117,11 +118,16 @@ class Watch:
             # A slot of an older bin/heavy does not say whose it is. It is counted and not judged.
             if p:
                 seen[pid, p.start] = job
+        changed = False
         for key, job in self.jobs.items():
             if key not in seen and job["name"]:
                 kind = f"{job['folder']}/{job['name']}"
-                self.past[kind] = [*self.past.get(kind, []), round(now-job["at"])][-30:]
-                self.store.cache_put("load/past", now, self.past)
+                self.past[kind] = [*self.past.pop(kind, []), round(now-job["at"])][-30:]
+                changed = True
+        if changed:
+            while len(self.past) > KINDS:
+                del self.past[next(iter(self.past))]
+            self.store.cache_put("load/past", now, self.past)
         self.jobs = seen
         for pid, at in line["waiting"]:
             p = self.reader.known.get(pid)
@@ -145,8 +151,8 @@ class Watch:
                 add("stuck" if now-job["active"] > QUIET else "busy", "job", job["folder"], job["name"], job["at"], job)
         self.search_sessions(now, family, add)
         self.search_helpers(now, add)
-        alive = set(self.reader.known)
-        self.active = {k: v for k, v in self.active.items() if k[0] in alive}
+        # A reused PID belongs to another job, even if no pass saw it leave.
+        self.active = {k: v for k, v in self.active.items() if (p := self.reader.known.get(k[0])) and p.start == k[1]}
         order = {"stuck": 0, "busy": 1}
         return sorted(found, key=lambda r: (order[r["state"]], r["since"]))
 

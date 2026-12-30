@@ -17,7 +17,7 @@ A task:
 | `owner`, `reviewer` | Who does it and who checks it, such as `Codex`, `Claude` or `Gemini`. They must differ. |
 | `createdAt`, `updatedAt` | UTC, such as `2026-12-22T01:30:00Z`. Change `updatedAt` with every edit. The page leaves out a task without it. |
 | `dueAt`, `goal`, `depends` | Optional |
-| `pendingDecision` | Optional: `{"question": "…"}`. It shows up under Decisions for the owner. Remove it once answered. |
+| `pendingDecision` | Optional: `{"question": "…"}`. Use one short sentence only for a decision reserved for the owner. It appears in Decisions. Do not also file it with `hub ask`. Remove it once answered. |
 
 An event records a step: `{"taskId": "…", "at": "…", "kind": "…", "by": "…"}` with the kind `assign`, `start`,
 `progress`, `handoff`, `review`, `done`, `pause`, `blocked`, `reopen` or `resume`. The page shows a task as running only

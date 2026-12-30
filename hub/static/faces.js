@@ -1,13 +1,14 @@
 // One face per agent, drawn by chance from the pictures the owner left on. Every controller has a face of its own.
 // Which faces exist comes from index.json, so a new drawing needs no change here.
 import {tr} from "./lang.js";
-import {esc} from "./ui.js";
+import {esc,fold} from "./ui.js";
 import {answered,index,look,onLook,save} from "./look.js";
 import {backgroundPanel} from "./backgrounds.js";
 import {targets as table} from "./targets.js";
 
-const titles={claude:"Claude",codex:"ChatGPT",gemini:"Gemini",grok:"Grok",deepseek:"DeepSeek"};
-const nobody='<svg class="i duo" aria-hidden="true" viewBox="0 0 24 24"><path d="M4.6 5.3c0-.9 1-1.3 1.6-.8L9.1 7a9.8 9.8 0 0 1 5.8 0l2.9-2.5c.6-.5 1.6-.1 1.6.8v7.3c0 4-3.3 7-7.4 7s-7.4-3-7.4-7zM9.3 12.1v1.1M14.7 12.1v1.1M10.6 15.6q.7.8 1.4 0 .7.8 1.4 0"/></svg>';
+const titles={claude:"Claude",codex:"Codex",gemini:"Gemini",grok:"Grok",deepseek:"DeepSeek"};
+export const agentPath="M4.6 5.3c0-.9 1-1.3 1.6-.8L9.1 7a9.8 9.8 0 0 1 5.8 0l2.9-2.5c.6-.5 1.6-.1 1.6.8v7.3c0 4-3.3 7-7.4 7s-7.4-3-7.4-7zM9.3 12.1v1.1M14.7 12.1v1.1M10.6 15.6q.7.8 1.4 0 .7.8 1.4 0";
+const nobody='<svg class="i duo" aria-hidden="true" viewBox="0 0 24 24"><path d="'+agentPath+'"/></svg>';
 // Each caller writes one rule per line. Older Safari can edit a same-origin sheet.
 // Give each writer its own group so a redraw cannot remove the other one's rules.
 export function styleSheet(){
@@ -71,8 +72,8 @@ function leaders(model){
 }
 // What agents may get. One face always stays: the controller's, or else the first.
 function pool(model){
-  const on=numbers(model).filter(n=>n!==lead(model)&&!isOff(model,n));
-  return on.length?on:[lead(model)??numbers(model)[0]];
+  const all=numbers(model),owner=lead(model),on=all.filter(n=>n!==owner&&!isOff(model,n));
+  return on.length?on:[owner??all[0]];
 }
 function chance(text){
   let h=2166136261;
@@ -121,7 +122,7 @@ export function face(name,id="",plain=""){
 export function seat(listed=near,folded=rest,space=home){
   near=listed;rest=folded;home=space;
   if(!answered())return;
-  const used={},seats={},done=new Set();
+  const used={},seats={},done=new Set(),pools={};
   const give=(model,key,n)=>{
     used[model+"_"+n]=(used[model+"_"+n]||0)+1;
     done.add(key);
@@ -131,21 +132,23 @@ export function seat(listed=near,folded=rest,space=home){
   };
   for(const model of Object.keys(titles)){
     const faces=leaders(model);
+    // Folded tasks can number in the thousands. They share the same choices during one draw.
+    if(numbers(model).length)pools[model]=pool(model);
     for(const id of controllers)if(id!=="host"&&id in faces&&chosen(id,model)===undefined&&look.seats[autoKey(id,model)]!==faces[id])seats[autoKey(id,model)]=faces[id];
     if(home!=="host"&&home in faces)used[model+"_"+faces[home]]=1;
   }
   for(const rows of [near,rest]){
     const agents=[...new Map(rows.map(([name,id])=>[keyOf(name,id),avatar(name).toLowerCase()]))]
-      .filter(([key,model])=>key&&!done.has(key)&&numbers(model).length).sort((a,b)=>a[0]<b[0]?-1:1);
+      .filter(([key,model])=>key&&!done.has(key)&&pools[model]).sort((a,b)=>a[0]<b[0]?-1:1);
     const count=(model,n)=>used[model+"_"+n]||0,waiting=[];
     for(const [key,model] of agents){
-      const own=given(key),holds=pool(model).includes(own);
+      const own=given(key),holds=pools[model].includes(own);
       if(holds&&(rows===rest||!count(model,own)))give(model,key,own);
       else waiting.push([key,model,holds]);
     }
     // Those who share a face come before newcomers.
     for(const [key,model,holds] of waiting.sort((a,b)=>b[2]-a[2])){
-      const list=pool(model),least=Math.min(...list.map(n=>count(model,n)));
+      const list=pools[model],least=Math.min(...list.map(n=>count(model,n)));
       give(model,key,holds&&least?given(key):next(model,key,list.filter(n=>count(model,n)===least)));
     }
   }
@@ -180,11 +183,18 @@ function facePanel({id,title,who}){
   root.id="faces";
   const image=(model,n)=>`<img loading="lazy" alt="" src="${file(model,n)}">`;
   const tile=(model,n)=>`<div class="face-tile" data-model="${model}" data-n="${n}"><button type="button" data-switch>${image(model,n)}</button></div>`;
-  root.innerHTML=!models.length?"<p>"+tr`The list of faces did not load. Please refresh the page.`+"</p>":`<div class="face-for">${face(who,key)}<div><b>${esc(title)}</b><small>${tr`Click a face to use it here only.`}${table.find(t=>t.id===id)?.ai?"":tr` For ${esc(titles[mine]||"")} on duty.`}</small></div><button type="button" class="soft" data-auto>${tr`Reset`}</button></div>
+  root.innerHTML=!models.length?"<p>"+tr`Avatar list unavailable. Display unchanged. Reload the page.`+"</p>":`<div class="face-for">${face(who,key)}<div><b>${esc(title)}</b><small>${tr`Click a face to use it here only.`}${table.find(t=>t.id===id)?.ai?"":tr` For ${esc(titles[mine]||"")} on duty.`}</small></div><button type="button" class="soft" data-auto>${tr`Reset`}</button></div>
     <div class="face-grid face-pick">${numbers(mine).map(n=>`<div class="face-tile" data-n="${n}"><button type="button" data-give>${image(mine,n)}</button><small></small></div>`).join("")}</div>
-    <p class="face-note" role="status"></p>
-    <details class="face-off"><summary>${tr`Turn off faces you do not like`}</summary><small>${tr`Click to turn one off, click again to bring it back. No agent gets one that is off.`}</small>
-      ${models.map(model=>`<h3>${titles[model]}</h3><div class="face-grid">${numbers(model).map(n=>tile(model,n)).join("")}</div>`).join("")}</details>`;
+    <p class="face-note" role="status"></p>`;
+  // Which faces nobody gets. All models stand here, so it is built only when somebody asks for it.
+  if(models.length)root.append(fold(tr`Turn off faces you do not like`,()=>{
+    const off=document.createElement("div");
+    off.className="face-off";
+    off.innerHTML=`<small>${tr`Click to turn one off, click again to bring it back. No agent gets one that is off.`}</small>`+
+      models.map(model=>`<h3>${titles[model]}</h3><div class="face-grid">${numbers(model).map(n=>tile(model,n)).join("")}</div>`).join("");
+    requestAnimationFrame(root.sync);
+    return off;
+  }));
   const note=text=>{root.querySelector(".face-note").textContent=text;};
   // Who holds a face by choice, or as a controller.
   const holders=(model,n)=>{
@@ -222,7 +232,7 @@ function facePanel({id,title,who}){
     else{
       const {model}=node.dataset,n=Number(node.dataset.n),off=isOff(model,n),by=holders(model,n);
       if(!off&&by.length)return note(tr`${by.join(tr`, `)} uses this one. Pick another face there first, then turn it off.`);
-      if(!off&&lead(model)===undefined&&String(pool(model))===String(n))return note(tr`${titles[model]} needs at least one face.`);
+      if(!off&&lead(model)===undefined&&String(pool(model))===String(n))return note(tr`${titles[model]} needs at least one face. Enable another first.`);
       save({off:{[model+"_"+n]:off?null:index.faces[model][n]}});
     }
     update();
@@ -231,16 +241,15 @@ function facePanel({id,title,who}){
   return section=root;
 }
 
-// The part of the settings dialog about how the page looks.
-// chat: {id,title,who}, the open conversation or else the controller of the workspace.
-export function looksPanel(s,name,chat){
-  const root=document.createElement("div"),parts={backgrounds:backgroundPanel(s,name),faces:facePanel(chat)};
+// Settings > Appearance. chat: {id,title,who}, the open conversation or else the controller of the workspace. helper() is the part of
+// the character. Only the chosen tab is built.
+export function looksPanel(s,name,chat,helper){
+  const root=document.createElement("div"),parts={backgrounds:[tr`Wallpaper`,()=>backgroundPanel(s,name)],faces:[tr`Faces`,()=>facePanel(chat)],helper:[tr`Character`,helper]};
   root.id="looks";
-  root.innerHTML=('<div class="look-tabs"><button type="button" data-part="backgrounds">'+tr`Wallpaper`+'</button><button type="button" data-part="faces">'+tr`Faces`+"</button></div>");
-  root.append(...Object.values(parts));
+  root.innerHTML=`<div class="look-tabs">${Object.entries(parts).map(([part,[title]])=>`<button type="button" data-part="${part}">${title}</button>`).join("")}</div>`;
   const show=part=>{
     open=part;
-    for(const [key,node] of Object.entries(parts))node.hidden=key!==part;
+    root.replaceChildren(root.firstChild,parts[part][1]());
     for(const b of root.firstChild.children)b.setAttribute("aria-pressed",b.dataset.part===part);
   };
   root.firstChild.onclick=e=>{const part=e.target.dataset.part;if(part)show(part);};

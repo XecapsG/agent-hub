@@ -9,11 +9,12 @@ foreach ($one in $args) { foreach ($word in @($one)) { $words += "$word" + [char
 $OutputEncoding = New-Object Text.UTF8Encoding $false
 $before = [Console]::OutputEncoding
 try {
+  $env:HUB_FROM = (Get-Location).ProviderPath
   $env:HUB_WORDS = [Convert]::ToBase64String($OutputEncoding.GetBytes($words))
   try { [Console]::OutputEncoding = $OutputEncoding } catch { }
   if ($MyInvocation.ExpectingInput) { $input | & "$PSScriptRoot\hub.cmd" --words } else { & "$PSScriptRoot\hub.cmd" --words }
 } finally {
-  Remove-Item Env:HUB_WORDS -ErrorAction SilentlyContinue
+  Remove-Item Env:HUB_WORDS, Env:HUB_FROM -ErrorAction SilentlyContinue
   try { [Console]::OutputEncoding = $before } catch { }
 }
 exit $LASTEXITCODE

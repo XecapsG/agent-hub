@@ -8,8 +8,8 @@
 .fl-body {flex:1;min-height:0;display:grid;grid-template-columns:min(40%,340px) minmax(0,1fr);gap:var(--gap)}
 .fl-side {display:flex;flex-direction:column;gap:8px;min-height:0;min-width:0}
 .workspace .fl-side input[type=search] {width:100%;margin:0}
-.fl-list,.fl-view {min-height:0;overflow:auto;overscroll-behavior:contain;border-radius:var(--r-2);background:var(--card);padding:8px}
-.fl-list {flex:1}
+.fl-list,.fl-view {min-height:0;overflow:auto;overscroll-behavior:contain;border-radius:var(--r-2);background:var(--card)}
+.fl-list {flex:1;padding:8px}
 .fl-list details>div {margin:0;padding-left:15px}
 .fl-list summary {display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:var(--r-1);color:var(--soft);font-weight:600;list-style:none}
 .fl-list summary::before,.mc-page summary::before {content:"";flex:none;width:6px;height:6px;border:solid currentColor;border-width:0 1.7px 1.7px 0;rotate:-45deg;opacity:.75;transition:rotate .15s}
@@ -61,7 +61,7 @@
   .fl-body {display:block}
   .fl-list,.fl-view {overflow:visible}
   .fl-body[data-pane=file] .fl-side,.fl-body[data-pane=list] .fl-view {display:none}
-  .fl-page:has([data-pane=file])>:not(.fl-body) {display:none}
+  .fl-page:has([data-pane=file])>:is(.fl-projects,.fl-line,.fl-rest) {display:none}
   .fl-back {display:inline-flex}
   .fl-head {flex-wrap:wrap}
   .fl-head>div {flex:1 1 100%;order:3}

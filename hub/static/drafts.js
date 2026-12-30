@@ -65,11 +65,20 @@ export function write(place,value){
       localStorage.setItem(ROOT+me+"/"+place,JSON.stringify({at,value,older:formCopies.get(place)}));
       try{localStorage.setItem(ORDER,at);}catch{/* The draft itself fit. */}
     }
+    if(place.startsWith("chat/"))try{sessionStorage.removeItem(ROOT+me+"/"+place);}catch{}
     full.delete(place);
     if(value==null&&!place.startsWith("chat/"))saved.delete(place);
     else saved.set(place,value==null?"null":JSON.stringify(value));
     try{prior.get(place)?.();prior.delete(place);}catch{/* The old copy stays. */}
-  }catch{if(value!=null||full.has(place)||saved.get(place)&&saved.get(place)!=='null')full.set(place,value);}
+  }catch{
+    if(value!=null||full.has(place)||saved.get(place)&&saved.get(place)!=='null')full.set(place,value);
+    // A full local store can still leave room in this tab. Keep the warning until the durable write succeeds.
+    if(place.startsWith("chat/"))try{sessionStorage.setItem(ROOT+me+"/"+place,JSON.stringify(value));}catch{}
+  }
+}
+// A quota error may have left this tab's only copy here.
+function spare(place){
+  if(place.startsWith("chat/"))try{return sessionStorage.getItem(ROOT+me+"/"+place);}catch{}
 }
 // Every stored draft as [key, window, place].
 const stored=()=>Object.keys(localStorage).filter(key=>key.startsWith(ROOT)).map(key=>{const rest=key.slice(ROOT.length),cut=rest.indexOf("/");return [key,rest.slice(0,cut),rest.slice(cut+1)];});
@@ -83,7 +92,7 @@ function inherit(copies){
     if(older)formCopies.set(place,older);
   }
   for(const {key,owner,where:place,line} of copies){
-    if(own.has(place)||full.has(place)||line!==localStorage.getItem(key))continue;
+    if(own.has(place)||full.has(place)||spare(place)||line!==localStorage.getItem(key))continue;
     const entry=parsed(line);
     if(entry?.value==null)continue;
     if(!versions.has(place))versions.set(place,Object.create(null));
@@ -94,6 +103,12 @@ function inherit(copies){
     // Only drafts passed over when choosing this one are older copies. A reload with its own draft chose none.
     const older=versions.get(place);
     delete older[owner];
+    // Only identical plain drafts are copies. Keep other words, unconfirmed sends and file boxes.
+    if(place.startsWith("chat/"))for(const other of Object.keys(older)){
+      const prior=parsed(localStorage.getItem(ROOT+other+"/"+place))?.value;
+      if(!prior||prior.number||prior.files?.length||prior.text!==value.text||JSON.stringify(prior.own)!==JSON.stringify(value.own))
+        delete older[other];
+    }
     if(Object.keys(older).length){
       if(!place.startsWith("chat/"))formCopies.set(place,older);
       else if(typeof value==="object")value.older=older;
@@ -135,7 +150,7 @@ const prior=new Map();
 function migrate(){
   const old=key=>sessionStorage.getItem(key),drop=key=>sessionStorage.removeItem(key);
   function move(place,value,done){
-    if(read(place)!=null)return;
+    if(read(place)!=null||spare(place))return;
     prior.set(place,done);
     write(place,value);
   }
@@ -211,30 +226,46 @@ const same=(a,b)=>a.name===b.name&&a.size===b.size;
 const sameFiles=(files,other)=>files.length===other?.length&&files.every((f,i)=>f===other[i]);
 
 // The draft of one chat: its words, the owner's own words behind them, the number of a message that may have arrived already, and the attachments.
-export function chatDraft(place,text,{number,images}){
+export function chatDraft(place,text,{number,images,warn=()=>{}}){
   let id=crypto.randomUUID(),revision,listed=[],storedFiles=null,coming=null,settled=false,turn=Promise.resolve(),failed=null,retryAt=0;  // `coming`: a draft whose files are still being read.
-  let older;
+  let older,risk="";
+  const notice=()=>warn(full.has(place)?"text":risk);
   function store(files){
     let room=ROOM;
     const take=files.filter(f=>f.size<=room&&(room-=f.size,true)),name=id;
     // A failed replacement can leave a different file with the same name, size and date.
     // IndexedDB copies enumerable array properties along with the files.
     take.revision=revision=crypto.randomUUID();
+    if(images.pick)take.picks=take.map(images.pick);
+    risk=files.length?"saving":"";
     listed=files;
     storedFiles=null;
     turn=turn.then(()=>box("readwrite",all=>take.length?all.put(take,name):all.delete(name))).then(
-      ()=>{if(listed===files){storedFiles=take;failed=null;}},
-      ()=>{if(listed===files){listed=null;failed=files;retryAt=Date.now()+5000;}}
+      ()=>{
+        if(listed!==files)return;
+        storedFiles=take;failed=null;
+        risk=take.length<files.length?"limit":"";
+        notice();
+      },
+      error=>{
+        if(listed!==files)return;
+        listed=null;failed=files;retryAt=Date.now()+5000;
+        risk=error.name==="QuotaExceededError"?"full":"files";
+        notice();
+      }
     );
   }
   function save(force=false){
     if(!settled)return;
-    const files=images.list(),names=coming?coming.files:files.map(({name,size})=>({name,size})),own=prompts.tongueOf?.(text)?.kept;
+    const files=images.list(),own=prompts.tongueOf?.(text)?.kept;
+    const names=coming?coming.files:files.map(f=>f instanceof File?
+      {...images.describe?.(f),name:f.name,size:f.size,pick:images.pick?.(f)}:f);
     const list=files.filter(f=>f instanceof File);
     if(!coming&&!sameFiles(list,listed)&&(!sameFiles(list,failed)||force===true||Date.now()>=retryAt))store(list);
     const line=JSON.stringify(text.value||names.length?{text:text.value,number:number.get(),files:names,older,
       ...names.length?{box:id,revision,look:coming?coming.look:images.look()}:{},...own?{own}:{}}:null);
     if(force===true||line!==saved.get(place)||full.has(place))write(place,JSON.parse(line));
+    notice();
   }
   // A reload needs the whole tray in a completed transaction and its draft in this window.
   function filesKept(){
@@ -254,11 +285,14 @@ export function chatDraft(place,text,{number,images}){
       images.expect(before.files,before.look);
       // A browser that never answers must not hold back the message for ever: then the page says that the files are gone.
       Promise.race([box("readonly",all=>all.get(id)),wait(OPEN)]).catch(()=>null).then(found=>{
-        // A failed write can leave an older set of attachments under this key.
         const missing=before.files.slice();
-        const files=(found&&found.revision===before.revision?found:[]).filter(f=>{
-          const index=missing.findIndex(one=>same(f,one));
+        // If the latest write failed, recover only unchanged picks from the previous transaction.
+        const files=(found||[]).filter((f,i)=>{
+          // A fresh upload after an accepted edit changes only the receipt, not this revision of the files.
+          const index=missing.findIndex(one=>same(f,one)&&(found.revision===before.revision||
+            one.pick&&one.pick===found.picks?.[i]));
           if(index<0)return false;
+          images.remember?.(f,missing[index]);
           missing.splice(index,1);
           return true;
         });
@@ -274,7 +308,12 @@ export function chatDraft(place,text,{number,images}){
     }
   }
   // Wait until this window has its own name, so a copied tab does not read or overwrite the first one's draft.
-  ready.then(()=>{if(!text.value&&!coming&&!images.list().length)fill(read(place));settled=true;saved.delete(place);save();});
+  ready.then(()=>{
+    const backup=spare(place);
+    if(!text.value&&!coming&&!images.list().length)fill(backup?parsed(backup):read(place));
+    settled=true;saved.delete(place);save();
+  });
+  document.addEventListener?.("visibilitychange",()=>{if(document.hidden&&(failed||full.has(place)))save(true);});
   addEventListener("pagehide",()=>save(true));
   return {save,filesKept,sent(){
     if(!settled)return;

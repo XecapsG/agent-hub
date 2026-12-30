@@ -11,12 +11,20 @@ export function searchFor(query){
   };
 }
 export const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+// A fold whose inside is built when it is opened for the first time.
+export function fold(name,build){
+  const box=document.createElement("details"),head=document.createElement("summary");
+  box.className="st-more";
+  head.textContent=name;
+  box.append(head);
+  box.ontoggle=()=>{if(box.open&&box.childElementCount===1)box.append(...[build()].flat());};
+  return box;
+}
 export const empty = (msg,art="") => art ?
   '<div class="empty art"><img src="/img/'+esc(art)+'.webp" alt="" width="400" height="300" loading="lazy"><p>'+esc(msg)+'</p></div>' :
   '<div class="empty">'+esc(msg)+'</div>';
-// A clickable chibi. `who` and `mood` pick the sprite; clicking waves when that sprite exists.
-export const chibi = (who,mood,label,wave=true) =>
-  '<button type="button" class="chibi" data-who="'+esc(who)+'" data-mood="'+esc(mood)+'"'+(wave?' data-wave="1"':'')+
+export const chibi = (who,mood,label) =>
+  '<button type="button" class="chibi" data-who="'+esc(who)+'" data-mood="'+esc(mood)+'"'+
   ' title="'+esc(label)+'" aria-label="'+esc(label)+'"><img src="/img/'+esc(who)+'_'+esc(mood)+'.webp" alt="" width="256" height="256"></button>';
 // A missing clock may arrive as the Unix epoch. Keep it out of live timers.
 const knownTime=at=>Number.isFinite(at)&&at>=Date.UTC(1971,0,1)/1000&&at<=8.64e12;
@@ -84,7 +92,6 @@ export const section = (title,body,extra="") => '<section><div class="section-he
 export const grid = cards => '<div class="grid">'+cards.join("")+'</div>';
 export const card = html => '<article class="card">'+html+'</article>';
 export const pill = s => '<span class="pill">'+esc(say(s))+'</span>';
-export const meta = s => '<small>'+esc(s)+'</small>';
 export const opt = (v,label=v,selected=false) => '<option value="'+esc(v)+'"'+(selected?' selected':'')+'>'+esc(label)+'</option>';
 // `cls` "stacked": on a phone each row becomes a small list, because the table is too wide to be read there.
 export const table = (heads,rows,msg,cls="") => rows.length ? '<div class="table-scroll '+cls+'"><table><thead><tr>'+heads.map(h=>'<th>'+esc(h)+'</th>').join("")+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map((v,i)=>cls?'<td data-name="'+esc(heads[i])+'"><div>'+v+'</div></td>':'<td>'+v+'</td>').join("")+'</tr>').join("")+'</tbody></table></div>' : empty(msg);
@@ -98,7 +105,12 @@ export function scrollStrip(bar){
   if(!bar)return;
   bar.addEventListener("scroll",()=>markEdge(bar),{passive:true});
   stripWatch?.observe(bar);
-  requestAnimationFrame(()=>{bar.querySelector("[aria-pressed=true]")?.scrollIntoView({block:"nearest",inline:"nearest"});markEdge(bar);});
+  // Only the strip moves. scrollIntoView would pull the page back to it as well, away from where a tap has just led.
+  requestAnimationFrame(()=>{
+    const on=bar.querySelector("[aria-pressed=true]")?.getBoundingClientRect(),room=bar.getBoundingClientRect();
+    if(on)bar.scrollLeft+=on.left<room.left?on.left-room.left:Math.max(0,Math.min(on.right-room.right,on.left-room.left));
+    markEdge(bar);
+  });
 }
 export function hubLink(url){
   try { const u=new URL(url); if(["http:","https:"].includes(u.protocol)) return '<a href="'+esc(u.href)+'" rel="noreferrer">'+tr`Project workbench ↗`+"</a>"; } catch {}
@@ -106,7 +118,7 @@ export function hubLink(url){
 }
 export function notice(message){ document.querySelector("#notice").textContent=message; }
 // An answer that does not come gets one plain sentence, whatever the browser calls it. `away` says that asking again can help.
-const away=()=>Object.assign(new Error(tr`The server is not answering.`),{away:true});
+const away=()=>Object.assign(new Error(tr`Server not responding. Result unconfirmed. Check the latest record.`),{away:true});
 // A bad network does not refuse, it keeps silent. After this long the page says so instead of waiting for minutes.
 export const patience=(ms=30000)=>{
   if(AbortSignal.timeout)return AbortSignal.timeout(ms);
@@ -117,24 +129,34 @@ export const patience=(ms=30000)=>{
 export const reach=request=>request.catch(err=>{throw err.name==="AbortError"?err:away();});
 // How many seconds the clock of this device is ahead of the server's, by the last answer.
 export let ahead=0;
-export async function answer(request,failed=tr`Could not load`,started=Date.now()){
+export async function answer(request,failed=tr`Could not load new content. Nothing updated. Reload the page.`,started=Date.now()){
   const response=await reach(request);
   syncClock(response,started);
   ahead=(Date.now()-serverNow())/1000;
   // A server that restarts, or the way to it, may send half an answer or an empty page.
   const value=await response.json().catch(err=>{if(err.name==="AbortError")throw err;if(response.ok||response.status>=500)throw away();return {};});
   if(!response.ok){
-    const e=new Error(say(value.error)||failed);e.status=response.status;
-    if(typeof value.uncertain==="boolean")e.uncertain=value.uncertain;
-    if(typeof value.recorded==="boolean")e.recorded=value.recorded;
+    const e=new Error(say(value?.error,failed));e.status=response.status;
+    if(typeof value?.uncertain==="boolean")e.uncertain=value.uncertain;
+    if(typeof value?.recorded==="boolean")e.recorded=value.recorded;
     throw e;
   }
   return value;
 }
-export async function api(path, method="GET", data, headers={}){
+export async function api(path, method="GET", data, headers={}, signal){
   const options={method,headers,signal:patience()};
+  if(signal&&AbortSignal.any)options.signal=AbortSignal.any([signal,options.signal]);
+  else if(signal){
+    // Older WebViews still need both the deadline and cancellation when the query changes.
+    const both=new AbortController();
+    for(const source of [signal,options.signal]){
+      if(source.aborted)both.abort(source.reason);
+      else source.addEventListener("abort",()=>both.abort(source.reason),{once:true});
+    }
+    options.signal=both.signal;
+  }
   if(method!=="GET"){ options.headers={...headers,"Content-Type":"application/json","X-Hub":"1"}; options.body=JSON.stringify(data); }
-  return answer(fetch("/api/"+path,options));
+  return answer(fetch("/api/"+path,options),method==="GET"?undefined:tr`Submission unconfirmed. Check the latest record.`);
 }
 export const statuses=["Idea","Planned","In progress","Done","On hold"];
 export const priorities=["Normal","High","Low"];

@@ -39,21 +39,26 @@ def either(chinese, english):
 
 @cache
 def answers():
-    """The English of what the server says, from the second table of the page: [(pattern, places, English)], the most exact first."""
+    """The English of what the server says, from the second table of the page. Match plain text before templates."""
     found = {}
     for path in (ROOT/"hub/static/english.js", ROOT/"private/english.js"):
         table = path.read_text().partition("\n},{")[2] if path.is_file() else ""
         found |= {json.loads(m[1]): json.loads(m[2]) for m in re.finditer(r'^("(?:[^"\\]|\\.)*"):("(?:[^"\\]|\\.)*"),?$', table, re.M)}
     bare = lambda key: re.sub(r"\{\d\}", "", key)
-    return [(re.compile("(.*?)".join(map(re.escape, re.split(r"\{\d\}", key))), re.S), re.findall(r"\{(\d)\}", key), found[key])
-            for key in sorted(found, key=lambda key: ("{" in key, -len(bare(key))))]
+    plain = {key: value for key, value in found.items() if "{" not in key}
+    templates = sorted((key for key in found if "{" in key), key=lambda key: -len(bare(key)))
+    return plain, [(re.compile("(.*?)".join(map(re.escape, re.split(r"\{\d\}", key))), re.S), re.findall(r"\{(\d)\}", key), found[key])
+                   for key in templates]
 
 
 def english(text):
     """What the page says in both languages, for an AI or a terminal. The same as say() in hub/static/lang.js. Unknown words stay as they are."""
     if not re.search(r"[\u3001-\u9fff\uff00-\uffef]", text):
         return text
-    for pattern, places, meaning in answers():
+    plain, templates = answers()
+    if text in plain:
+        return plain[text]
+    for pattern, places, meaning in templates:
         if found := pattern.fullmatch(text):
             values = dict(zip(places, found.groups()))
 
@@ -65,20 +70,23 @@ def english(text):
     return text
 
 
+class StartupError(ValueError):
+    """A short setup instruction that can be shown in the terminal."""
+
+
 def listen(origin, owners, tcp=None):
     """Where to listen: 127.0.0.1:PORT, or None for the UNIX socket. Refuses what would carry the key in the open."""
     def fits(ok, what):
         if not ok:
-            raise ValueError("config/hub.json is wrong: "+what)
-    fits(len(owners) == 1, "with the sign-in `device` there is one person, so owners holds one name.")
+            raise StartupError("config/hub.json is wrong: "+what)
+    fits(len(owners) == 1, "Device sign-in needs one owner. Nothing started. Put one name in owners.")
     local = re.fullmatch(r"http://(127\.0\.0\.1:([1-9][0-9]{0,4}))", origin)
     secure = re.fullmatch(r"https://[a-z0-9][a-z0-9.-]*(?::([1-9][0-9]{0,4}))?", origin)
     fits(local and int(local[2]) <= 65535 or secure and int(secure[1] or 443) <= 65535,
-         "with the sign-in `device`, address is https://NAME, or http://127.0.0.1:PORT for this server alone or an SSH tunnel. Plain http is not for other computers.")
-    fits(not origin.endswith(":443" if origin.startswith("https") else ":80"), "leave the usual port 443 or 80 out of address, because a browser does not send it.")
+         "Plain http is unsafe outside this server. Nothing started. Use https://NAME or http://127.0.0.1:PORT.")
+    fits(not origin.endswith(":443" if origin.startswith("https") else ":80"), "The address has a default port. Nothing started. Remove port 443 or 80.")
     if local:
-        if tcp not in (None, local[1]):
-            raise ValueError(f"--tcp has to be the same as address in config/hub.json: {local[1]}")
+        fits(tcp in (None, local[1]), f"Port mismatch. Nothing started. Set --tcp to {local[1]}.")
         return local[1]
     return tcp
 
@@ -88,23 +96,25 @@ def no_port():
     return ValueError(f"On Windows the setup opens the page on this computer only, so address is http://127.0.0.1:PORT. With an https address you start the page yourself: {machine.HUB} serve --tcp 127.0.0.1:PORT.")
 
 
-NO_WAY = ('config/hub.json does not say how to sign in, or says it wrong. Write "sign_in": "device" (sign in once, the Hub remembers the device). '
-          'Write "sign_in": "tailscale" only when Tailscale Serve stands in front.')
-NOBODY = (f"config/hub.json names no owners, so nobody can sign in yet. Run {machine.HUB} setup, or copy config/example.json to config/hub.json and put your name into owners.")
+NO_WAY = ('config/hub.json has no valid login. Nothing started. Use "sign_in": "device" '
+          'or, behind Tailscale Serve only, "tailscale".')
+NOBODY = (f"config/hub.json names no owners. Nobody can sign in yet. Run {machine.HUB} setup.")
 
 
 def installed():
     """What belongs to the program as a whole and is read once at its start, see hub/names.py: the name, the address, how
     people sign in, the language in which the AIs write to the owner, the workspaces, what folders are called in the usage numbers, and who pays by use: a file with the
     balance, the workspace it belongs to, what to say about it, and `hide`: AIs ("grok") whose quota is shown nowhere.
+    `codex_too` names projects of `claude_only` whose chat the owner may also hand to Codex. Nobody else gets more by it, DeepSeek neither.
+    `no_keys` names files that hold no key although their name says so, by name and size, see hub/locks.py.
     Set resume_after_quota to false to leave interrupted chats waiting for the owner."""
     try:
         given = json.loads((FOLDER/"hub.json").read_text())
     except FileNotFoundError:
         given = {}
     return {"brand": given.get("brand", "Agent Hub"), "slug": given.get("slug", "agents"), "address": given.get("address", ""),
-            "sign_in": given.get("sign_in"), "project_root": given.get("project_root", ""), "heard": given.get("heard", []), "page": given.get("page", ""), "prompts": given.get("prompts", ""), "shown": given.get("shown", ""), "as_is": given.get("as_is", []), "terms": given.get("terms", ""), "morning": given.get("morning", {}), "language": given.get("language", "English"), "claude_only": given.get("claude_only", []), "rules": given.get("rules", ""),
-            "resume_after_quota": given.get("resume_after_quota", True) is True,
+            "sign_in": given.get("sign_in"), "project_root": given.get("project_root", ""), "heard": given.get("heard", []), "managed_startup": given.get("managed_startup") is True, "page": given.get("page", ""), "prompts": given.get("prompts", ""), "shown": given.get("shown", ""), "translation_flash_only": given.get("translation_flash_only") is True, "as_is": given.get("as_is", []), "terms": given.get("terms", ""), "morning": given.get("morning", {}), "language": given.get("language", "English"), "claude_only": given.get("claude_only", []), "codex_too": given.get("codex_too", []), "rules": given.get("rules", ""),
+            "resume_after_quota": given.get("resume_after_quota", True) is True, "no_keys": given.get("no_keys", []),
             "workspaces": given.get("workspaces", ALONE), "ledger": given.get("ledger", {}),
             "usage": {"skip": ["backups"], "balance": "", "payer": "", "notes": {}, "hide": [], **given.get("usage", {})}}
 
@@ -116,9 +126,9 @@ def load_config(root=ROOT):
         user = {}
     owners = user.get("owners")
     if not isinstance(owners, list) or not owners or not all(isinstance(name, str) and name for name in owners):
-        raise ValueError(NOBODY)
+        raise StartupError(NOBODY)
     if user.get("sign_in") not in list(WAYS):
-        raise ValueError(NO_WAY)
+        raise StartupError(NO_WAY)
     cfg = {**DEFAULTS, **user, "thresholds": {**DEFAULTS["thresholds"], **user.get("thresholds", {})}}
     cfg["project_root"] = cfg["project_root"] or str(Path.home())
     # The AI programs keep their records here, wherever the projects lie.

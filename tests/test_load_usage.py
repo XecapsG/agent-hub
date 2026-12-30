@@ -32,6 +32,22 @@ class LoadTests(unittest.TestCase):
         self.enterContext(patch("hub.helpers.folder", return_value=None))
         self.enterContext(targets.TARGETS.attached(self.store, self.root))
 
+    def test_job_history_for_reused_pid_and_changing_programs(self):
+        reader = resources.Reader(proc=self.root, line=self.root, groups=self.root)
+        watch = load.Watch(self.store, {}, reader, self.root, sessions=lambda: [])
+        with (patch.object(resources, "queue", return_value={"running": [(20, 0)], "waiting": []}),
+              patch.object(load, "KINDS", 3)):
+            for i in range(7):
+                p = resources.Process(20, i)
+                p.parent, p.program, p.project = 1, f"job{i}", "project"
+                reader.known = {20: p}
+                watch.queue(100+i, {})
+                watch.search(100+i, {}, [])
+            self.assertEqual(watch.active, {(20, 6): 106})
+            self.assertEqual(len(watch.past), 3)
+            self.assertIn("project/job5", watch.past)
+            self.assertEqual(self.store.cache("load/past")[1], watch.past)
+
     def test_moved_session(self):
         folder = self.root/".claude/projects/-srv-lab"
         folder.mkdir(parents=True)

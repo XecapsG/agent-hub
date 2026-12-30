@@ -3,7 +3,7 @@
 import {tr} from "./lang.js";
 import {controllerStatus} from "./rules.js";
 import {called,toRead} from "./shown.js";
-import {esc,opt} from "./ui.js";
+import {esc,fold,opt} from "./ui.js";
 import {DESKTOP} from "./desktop.js";
 import {film} from "./film.js";
 import {actor,ALONE,any,HELLO,LINES,mood as feeling,NAMES,PACE,PAUSE,QUIET} from "./manner.js";
@@ -22,6 +22,7 @@ const characters={...NAMES,whale:tr`Moving boxes`};
 const own={whale:{working:"plan",error:"full"}};
 const moods={working:tr`Busy`,error:tr`Offline`,done:tr`Just answered`};
 const loaded=new Map(),again=new Set();
+const put=(el,values)=>{for(const key in values)if(el[key]!==values[key])el[key]=values[key];};
 const SWIPE=180;
 let round=0;
 function exists(url){
@@ -109,6 +110,8 @@ export function startHelper({targets,name,portrait,wears,tap,pick,turn:change,re
     watched:()=>!root.hidden&&mine.on&&!document.querySelector("dialog[open]:not(#sheet),main:is(.showList,.showBrief)"),
     shown(on){canvas.hidden=!on;root.classList.toggle("film",on);}});
 
+  // The pages keep some room for her. The style sheets hear of her by this class.
+  const stands=()=>document.body.classList.toggle("with-helper",!root.hidden&&!root.classList.contains("plain"));
   function pose(id,at){
     const {state}=controllerStatus(id);
     if(drag?.on)return "carried";
@@ -125,7 +128,7 @@ export function startHelper({targets,name,portrait,wears,tap,pick,turn:change,re
     if(url)image.src=url;
     else plain.innerHTML=face;
     body.hidden=image.hidden=!url;plain.hidden=!!url;
-    root.classList.toggle("plain",!url);root.classList.toggle("off",!mine.on);
+    root.classList.toggle("plain",!url);root.classList.toggle("off",!mine.on);stands();
     if(url)acting.use(who(id));
   }
   // The small heads are the faces the owner knows from the list. A target without one shows its character.
@@ -146,15 +149,16 @@ export function startHelper({targets,name,portrait,wears,tap,pick,turn:change,re
     const at=Date.now();
     for(const {id} of targets)if(controllerStatus(id).state==="active")busy.set(id,at);
     const mood=pose(now.id,at),news=now.fresh.has(now.id);
-    root.dataset.pose=mood;
-    root.dataset.space=targets.find(t=>t.id===now.id).parent||now.id;
-    root.style.setProperty("--girl",Math.min(within(mine.size,90,130),low.matches?64:narrow.matches||now.here?96:130)+"px");
+    put(root.dataset,{pose:mood,space:targets.find(t=>t.id===now.id).parent||now.id});
+    const wide=Math.min(within(mine.size,90,130),low.matches?64:narrow.matches||now.here?96:130)+"px";
+    if(root.style.getPropertyValue("--girl")!==wide)root.style.setProperty("--girl",wide);
     if(chats.bar.hidden===mine.on){chats.bar.hidden=!mine.on;sizes=null;}
     if(!mine.on)line.hidden=true;
     girl.classList.toggle("fresh",news&&!mine.on);
     const what=now.open?tr`Close the mini chat`:now.same?tr`Go on talking to ${name(now.id)}`:tr`Open the mini chat and talk to ${name(now.id)}`;
     // No title: its box would lie over the arrows.
-    girl.setAttribute("aria-label",what+(news?tr`. New answer`:moods[mood]?tr`. ${moods[mood]}`:"")+(mine.on?tr`. Scroll or use the left and right keys to switch, right-click or press the menu key to see everyone`:""));
+    const spoken=what+(news?tr`. New answer`:moods[mood]?tr`. ${moods[mood]}`:"")+(mine.on?tr`. Scroll or use the left and right keys to switch, right-click or press the menu key to see everyone`:"");
+    if(girl.getAttribute("aria-label")!==spoken)girl.setAttribute("aria-label",spoken);
     chats.paint(targets.map(t=>({id:t.id,title:called(t),name:t.short||t.ai&&called(t).split(" · ")[0],space:t.parent,
       dot:now.fresh.has(t.id)?"new":controllerStatus(t.id).state==="active"?"busy":""})),now.id);
     // Out of sight, as in a chat on a phone, she needs no pictures. After show() comes another call.
@@ -482,7 +486,7 @@ export function startHelper({targets,name,portrait,wears,tap,pick,turn:change,re
   return {root,paint,place,rest,inChats,head,
     show(on){
       const first=on&&!drawn,came=on&&root.hidden;
-      root.hidden=!on;
+      root.hidden=!on;stands();
       if(!on){line.hidden=true;shown=false;stop();chats.unfold(false);}
       if(first)wave();
       // On a phone the window hides her. When she comes back, the arrows say once more that there are others.
@@ -494,29 +498,40 @@ export function startHelper({targets,name,portrait,wears,tap,pick,turn:change,re
       if(!root.hidden)move("hop");
     },
     plain:()=>!mine.on,
-    // The part of the settings that belongs to her.
-    settings(){
-      const box=document.createElement("section");
+    // The part of the settings that belongs to her. `chat`: the one that is open comes first, the others stand below.
+    settings(chat){
+      const box=document.createElement("section"),cast=t=>`<label><span>${toRead(t.title,t.parent&&t.id)}</span><select data-cast="${esc(t.id)}">${Object.entries(characters).map(([id,label])=>opt(id,label,id===who(t.id))).join("")}</select></label>`;
+      const mineNow=()=>!mine.on?"none":chatty()?"all":"pages";
       box.id="helperSettings";
-      box.innerHTML=`<h2>${tr`Mini chat helper`}</h2><label><input type="checkbox" data-set="on">${tr`Show the character`}<small>${DESKTOP?tr`There is already one on your desktop, so here it is off by default and only a round button stays.`:tr`Click her to open the mini chat, or drag her anywhere on the page. Point at her and ‹ › appear: click them or scroll to switch, right-click to see everyone. When this is off, a round button takes her place.`}</small></label>
-        <label><input type="checkbox" data-set="chats">${tr`Also show her next to full chats`}</label>
-        <label hidden><input type="checkbox" data-set="walks">${tr`Let her walk a few steps when the page is idle`}</label>
-        <label><span>${tr`Playfulness`}</span><select data-set="feel">${Object.entries(LEVELS).map(([id,{label}])=>opt(id,label,id===mine.feel)).join("")}</select><small>${tr`She bounces and reacts when you click her. With “Lively” you can throw her across the page. With “Off” you can still drag her.`}</small></label>
+      box.innerHTML=`<label><span>${tr`Show the character`}</span><select data-set="where">${[["none",tr`Hidden`],["pages",tr`Outside the chat pages`],["all",tr`On every page`]].map(([id,label])=>opt(id,label,id===mineNow())).join("")}</select><small>${DESKTOP?tr`There is already one on your desktop, so here it is off by default and only a round button stays.`:tr`Tap her for the small window, hold to drag her. Hidden, she leaves a round button.`}</small></label>
+        <div class="hp-cast">${targets.filter(t=>t.id===chat).map(cast).join("")}</div>`;
+      const bind=root=>{for(const field of root.querySelectorAll("[data-cast]"))field.onchange=()=>{mine.cast={...mine.cast,[field.dataset.cast]:field.value};keep("cast",field.dataset.cast);paint();};};
+      box.append(fold(tr`More`,()=>{
+        const rest=document.createElement("div");
+        rest.innerHTML=`<label hidden><input type="checkbox" data-set="walks">${tr`Let her walk a few steps when the page is idle`}</label>
+        <label><span>${tr`Playfulness`}</span><select data-set="feel">${Object.entries(LEVELS).map(([id,{label}])=>opt(id,label,id===mine.feel)).join("")}</select></label>
         <label><input type="checkbox" data-set="sound">${tr`A soft sound when you click her`}</label>
         <label><span>${tr`Size`}</span><input type="range" min="90" max="130" step="5" aria-label="${tr`Size of the character`}"></label>
-        <div class="hp-cast">${targets.map(t=>`<label><span>${toRead(t.title,t.parent&&t.id)}</span><select data-cast="${esc(t.id)}">${Object.entries(characters).map(([id,label])=>opt(id,label,id===who(t.id))).join("")}</select></label>`).join("")}</div>
+        <div class="hp-cast">${targets.filter(t=>t.id!==chat).map(cast).join("")}</div>
         <small>${tr`This only changes her looks. Which model answers is shown in the chat.`}</small>`;
-      const [on,chats,walks,sound,size]=box.querySelectorAll("input"),[feel,...picks]=box.querySelectorAll("select");
-      const sync=()=>{on.checked=mine.on;chats.checked=chatty();walks.checked=mine.walks;sound.checked=mine.sound;size.value=mine.size;for(const field of [chats,walks,feel,sound,size,...picks])field.disabled=!mine.on;};
-      feel.onchange=()=>{mine.feel=feel.value;keep("feel");};
-      sound.onchange=()=>{mine.sound=sound.checked;keep("sound");if(mine.sound)tick();};
-      for(const field of picks)field.onchange=()=>{mine.cast={...mine.cast,[field.dataset.cast]:field.value};keep("cast",field.dataset.cast);paint();};
-      on.onchange=()=>{mine.on=on.checked;keep("on");sync();paint();switched();};
-      chats.onchange=()=>{mine.chats=chats.checked?"on":"off";keep("chats");switched();};
-      walks.onchange=()=>{mine.walks=walks.checked;keep("walks");if(!mine.walks)stop();};
-      acting.listed("walk").then(some=>{walks.parentElement.hidden=!some;});
-      size.oninput=()=>{mine.size=Number(size.value);paint();};
-      size.onchange=()=>keep("size");
+        const [walks,sound,size]=rest.querySelectorAll("input"),feel=rest.querySelector("[data-set=feel]");
+        walks.checked=mine.walks;sound.checked=mine.sound;size.value=mine.size;
+        feel.onchange=()=>{mine.feel=feel.value;keep("feel");};
+        sound.onchange=()=>{mine.sound=sound.checked;keep("sound");if(mine.sound)tick();};
+        walks.onchange=()=>{mine.walks=walks.checked;keep("walks");if(!mine.walks)stop();};
+        acting.listed("walk").then(some=>{walks.parentElement.hidden=!some;});
+        size.oninput=()=>{mine.size=Number(size.value);paint();};
+        size.onchange=()=>keep("size");
+        bind(rest);
+        return rest;
+      }));
+      const sync=()=>{box.querySelector(".hp-cast").hidden=!mine.on;};
+      bind(box);
+      box.querySelector("[data-set=where]").onchange=({target:{value}})=>{
+        mine.on=value!=="none";keep("on");
+        if(mine.on){mine.chats=value==="all"?"on":"off";keep("chats");}
+        sync();paint();switched();
+      };
       sync();
       return box;
     }};

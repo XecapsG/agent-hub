@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+import uuid
 from unittest.mock import patch
 
 from controller import desk, hook, terminal
@@ -42,6 +43,26 @@ class DeskPermissionTests(unittest.TestCase):
     def readings(self):
         for at in (1100, 1150):
             desk.usage.observe_claude(self.store, {"five_hour": (at/100, 4000), "seven_day": (9, 6000)}, at)
+
+    def test_stream_does_not_publish_provider_error_blocks_as_progress(self):
+        d = desk.Desk("host", self.store)
+        d.sid = "sample"
+        d.handle({"type": "assistant", "message": {"content": [{"type": "text", "text": "Working"}]}})
+        d.handle({"type": "assistant", "error": "rate_limit",
+                  "message": {"content": [{"type": "text", "text": "PRIVATE diagnostic"}]}})
+        d.handle({"type": "result", "is_error": True, "result": "PRIVATE detail"})
+        self.assertEqual([(r["text"], r["final"]) for r in d.log.rows("1", (), "ASC", 10)],
+                         [("Working", 0), (hook.LIMIT_REACHED, 1)])
+
+    def test_codex_forecast_does_not_cancel_a_claude_quota_wait(self):
+        d = self.cutoff()
+        self.readings()
+        with self.store.db(True) as db:
+            hook.add(db, "host", "agent", "Forecast", 1155, False, "quota/codex/2000/1", "hub")
+        with patch("time.time", return_value=1160):
+            d.resume_quota()
+            d.resume_quota()
+        d.write.assert_called_once_with(hook.CONTINUE)
 
     def test_quota_waits_for_explicit_reset_and_new_readings(self):
         d = self.cutoff()
@@ -177,6 +198,56 @@ class DeskPermissionTests(unittest.TestCase):
         from controller import stand_in
         for prompt in (desk.ROLE, stand_in.ROLE):
             self.assertIn("only holder of that role", prompt)
+
+    def test_decision_rules_once_per_role(self):
+        from controller import stand_in, startup
+        from hub import asks
+        for enabled in (True, False):
+            with patch.dict(startup.SETTINGS, managed_startup=enabled):
+                if enabled and not (Path(__file__).resolve().parents[1]/"tools/public_copy.py").is_file():
+                    with self.assertRaisesRegex(ValueError, "optional module"):
+                        desk.role("host")
+                    continue
+                roles = [desk.role("host")]
+                actor = unittest.mock.Mock(target="host", row={"thread": ""})
+                actor.call.side_effect = stand_in.Refused("captured")
+                with self.assertRaises(stand_in.Refused):
+                    stand_in.StandIn.open(actor, dict(files=self.folder, wide={}))
+                start = actor.call.call_args.kwargs
+                roles.append(start["developerInstructions"])
+                tool = start["dynamicTools"][0]
+                self.assertIn("No answer comes back now", tool["description"])
+                self.assertNotIn(asks.OWNER_STEPS, tool["description"])
+                for role in roles:
+                    self.assertIn(asks.OWNER_STEPS, role)
+                    self.assertIn(desk.AI_LANGUAGE, role)
+                    self.assertIn("Check existing decisions", role)
+                    for rule in ("what to read within scope", "Never approve for the owner", "Never retry or bypass"):
+                        self.assertEqual(role.count(rule), 1, rule)
+                    if enabled:
+                        self.assertIn("keep the step on hold", role)
+                        self.assertIn("independent reviews", role)
+
+    def test_only_hub_reviews_skip_the_policy_in_streamed_turns(self):
+        from controller import stand_in
+        from hub import asks
+        cfg = {"project_root": str(self.folder)}
+        number = asks.add(self.store, cfg, "fixture", "host", "Which draft?")["id"]
+        asks.resolve(self.store, cfg, "fixture", number, True, 0)
+        actor = desk.Desk("host", self.store)
+        actor.sid = str(uuid.uuid4())
+        review = actor.log.claim()
+        original = review["text"]
+        self.assertIn(asks.OWNER_STEPS, original)
+        compact = original.replace(asks.OWNER_STEPS+"\n", "")
+        self.assertIn("No permission was granted", compact)
+        self.assertIn(f"--reopen {number} 1", compact)
+        for sender, method in ((actor, "write"), (stand_in.StandIn("host", self.store), "say_to")):
+            with patch.object(sender, method, return_value="turn") as send:
+                for author, ref, expected in (("hub", review["ref"], compact),
+                                              (None, review["ref"], original), ("hub", "note/staff/1", original)):
+                    sender.send(dict(review, author=author, ref=ref, again=True))
+                    self.assertEqual(send.call_args.args[0], expected+desk.seat.AGAIN)
 
     def test_decision_pointers(self):
         role = desk.role("host")

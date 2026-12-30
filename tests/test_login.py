@@ -174,7 +174,7 @@ class DoorTests(Base):
             self.assertEqual(self.sign_in(**change), 403)
         for change in ({"Host": "localhost", "X_Forwarded_Host": "box.example.net:8443"}, {"X_Forwarded_Host": "box.example.net:8443"}):
             self.assertEqual(self.ask("GET", "/api/look", key=key, **change).code, 200)
-        self.assertIn("X-Forwarded-Proto", self.ask("GET", "/ultra", X_Forwarded_Proto=None).data.decode())  # Readable while setting it up.
+        self.assertIn("address in sign-in settings", self.ask("GET", "/ultra", X_Forwarded_Proto=None, Accept_Language="en").data.decode())
 
     def test_another_website_can_do_nothing(self):
         key, code = self.sign_in(), devices.make_code(self.store)
@@ -385,7 +385,7 @@ class DeviceTests(Base):
         key, got = self.sign_in(), []
 
         class Gateway:
-            def upload(self, actor, ticket, store, target, name, size, source):
+            def upload(self, actor, ticket, store, target, name, size, source, pick=None, check=False):
                 while size:
                     size -= len(source.read(min(size, 10)))
                     got.append(size)
@@ -565,11 +565,13 @@ class SettingsTests(unittest.TestCase):
                                     ("https://hub.example.net", None, None)):
             self.assertEqual(door.listen(address, ["me"], tcp), place)
         for address, tcp in (("", None), ("http://box.lan:8190", None), ("http://box.example.net", None), ("http://0.0.0.0:8190", None), ("http://localhost:8190", None),
-                             ("http://127.0.0.1", None), ("http://127.0.0.1:80", None), ("http://127.0.0.1:99999", None), ("https://box.example.net:443", None), (LOCAL, "127.0.0.1:9000")):
+                             ("http://127.0.0.1", None), ("http://127.0.0.1:80", None), ("http://127.0.0.1:99999", None), ("https://box.example.net:443", None)):
             with self.assertRaisesRegex(ValueError, "config/hub.json"):
                 door.listen(address, ["me"], tcp)
+        with self.assertRaisesRegex(ValueError, r"config/hub\.json.*--tcp.*127\.0\.0\.1:8190"):
+            door.listen(LOCAL, ["me"], "127.0.0.1:9000")
         for owners in ([], ["a", "b"]):
-            with self.assertRaisesRegex(ValueError, "one name"):
+            with self.assertRaisesRegex(ValueError, "Put one name in owners"):
                 door.listen(HTTPS, owners)
         with self.assertRaisesRegex(ValueError, "127.0.0.1"):
             server.serve(None, {"project_root": "", "projects": {}, "services": []}, "0.0.0.0:8190")
@@ -579,7 +581,7 @@ class SettingsTests(unittest.TestCase):
             store, out = Store(Path(folder)/"db"), io.StringIO()
             devices.prepare(store)
             run = lambda **args: door.command(store, {"owners": ["me"]}, SimpleNamespace(**{"list": False, "remove": None, **args}), out)
-            with patch.object(door, "WAY", "tailscale"), self.assertRaisesRegex(Problem, "sign_in"):
+            with patch.object(door, "WAY", "tailscale"), self.assertRaisesRegex(Problem, "No link created"):
                 run()
             with patch.object(door, "WAY", "device"), patch.object(door, "ORIGIN", HTTPS):
                 run()
@@ -607,13 +609,15 @@ PAGE = """
 import {readFileSync} from "node:fs";
 const element=()=>({hidden:true,value:"",textContent:"",innerHTML:"",focus(){},setAttribute(){}}),box=element(),button=element(),warning=element(),form={...element(),elements:{code:box},querySelector:s=>s==="button"?button:s==="output"?warning:element()},went=[];
 const location={hash:process.argv[2],replace:to=>went.push(to)},history={replaceState:(a,b,to)=>{location.hash="";went.push("address "+to);}};
-const answer={json:async()=>({known:process.argv[3]==="in"})},run=Object.getPrototypeOf(async()=>{}).constructor;
+const answer={json:async()=>({known:process.argv[3]==="in"})};
+// Sign-in is a classic script. Older WebViews lack Object.hasOwn.
+delete Object.hasOwn;
 const tongues=["zh","en"].map(value=>({...element(),value})),heading=element(),kept={...JSON.parse(process.argv[5]||"{}")};
 const page={title:"Hub",documentElement:{dataset:{hub:"agents"}},querySelector:what=>what==="h1"?heading:form,querySelectorAll:()=>tongues};
 const store={getItem:key=>kept[key]??null,setItem:(key,value)=>{kept[key]=value;}};
 let read,reply;
 const fetchPage=url=>url==="/login"?new Promise(resolve=>{reply=resolve;}):Promise.resolve(answer);
-await new run("document","location","history","fetch","addEventListener","navigator","localStorage",readFileSync(process.argv[1],"utf8"))(page,location,history,fetchPage,(_,fn)=>{read=fn;},{language:process.argv[4]||"zh-CN"},store);
+new Function("document","location","history","fetch","addEventListener","navigator","localStorage",readFileSync(process.argv[1],"utf8"))(page,location,history,fetchPage,(_,fn)=>{read=fn;},{language:process.argv[4]||"zh-CN"},store);
 await new Promise(resolve=>setImmediate(resolve));  // Let the known-device check finish.
 if(process.argv[3]==="paste"){
   location.origin="https://hub.example.com";
@@ -628,7 +632,8 @@ if(process.argv[3]==="edit"){
   const pending=form.onsubmit({preventDefault(){}});
   reply({status:403,json:async()=>({error:"expired"})});
   await pending;
-  if(warning.textContent!=="expired")throw Error("missing warning");
+  const action=page.documentElement.lang==="en"?"Reload the page.":"\\u8bf7\\u5237\\u65b0\\u9875\\u9762\\u3002";
+  if(!warning.textContent.endsWith(action)||warning.textContent.includes("expired"))throw Error("missing local warning");
   box.value="new";box.oninput?.();tongues[1].onclick();
   if(warning.textContent)throw Error("old warning on a new code");
 }
@@ -648,7 +653,7 @@ if(process.argv[3]==="late"){
   await pending;
 }
 const before=heading.textContent;tongues[1].onclick();
-console.log(JSON.stringify(process.argv[4]?{before,after:heading.textContent,title:page.title,lang:page.documentElement.lang,kept}:{went,code:box.value}));
+console.log(JSON.stringify(process.argv[4]&&process.argv[3]!=="edit"?{before,after:heading.textContent,title:page.title,lang:page.documentElement.lang,kept}:{went,code:box.value}));
 """
 
 
@@ -679,7 +684,8 @@ class PageTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_edit_clears_the_old_code_warning(self):
-        self.assertEqual(self.opened("", "edit")["code"], "new")
+        for language in ("zh", "en"):
+            self.assertEqual(self.opened("", "edit", language)["code"], "new")
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_another_tab_used_the_code_while_signing_in(self):

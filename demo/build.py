@@ -1,5 +1,4 @@
-"""Invented records in the form the Hub stores them. For the story of the demo and for tools/ultra_fixtures.py, which each
-bring their own words and numbers. Every function takes the store of a temporary folder and moments that may lie in the past.
+"""Invented records in the form the Hub stores them. Every function takes the store of a temporary folder and moments that may lie in the past.
 """
 import json
 import math

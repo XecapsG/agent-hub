@@ -14,8 +14,14 @@ export function stopButton(button,{post,take,check,hint,controls}){
     hint(tr`Stopping…`);
     try{
       const res=await post("stop",{ticket,expectedTurn:turn},AbortSignal.timeout?.(15000)),data=await res.json();
-      if(!res.ok)throw new Error(say(data.error)||tr`Stop unconfirmed. Check the chat and press again only if the same turn is still running.`);
-      if(mine===attempt&&asked===turn)confirmed=data.stopped===true;
+      if(!res.ok)throw new Error(say(data?.error,tr`Stop unconfirmed. Check the chat and press again only if the same turn is still running.`));
+      if(mine===attempt&&asked===turn){
+        confirmed=data.stopped===true;
+        if(confirmed&&data.turn===turn&&/^m\d+$/.test(turn)){
+          const id=turn.slice(1);
+          hint(data.waitingNote?tr`Stop requested for message #${id}. Note #${data.waitingNote} is waiting separately.`:tr`Stop requested for message #${id}. Waiting for confirmation.`);
+        }
+      }
     }catch(err){
       if(mine!==attempt)return;
       asked="";
@@ -27,7 +33,8 @@ export function stopButton(button,{post,take,check,hint,controls}){
   return (turn,free,told)=>{
     if(asked&&turn!==asked){asked="";hint(told||turn||!confirmed?"":tr`Stopped by you.`,true);}
     shown=turn;
-    button.hidden=!turn;
-    button.disabled=!free||!!asked;
+    if(button.hidden!==!turn)button.hidden=!turn;
+    const off=!free||!!asked;
+    if(button.disabled!==off)button.disabled=off;
   };
 }

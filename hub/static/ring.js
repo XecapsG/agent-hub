@@ -6,6 +6,9 @@ const NOTCH=40,PAUSE=140;
 // The arrows stay a moment after the pointer has left, so that the way to them is no loss, and longer while it only rests.
 const LINGER=700,RESTS=2000;
 // The signs are drawn, so they are the same in every font.
+// Written only if it is another one: she looks every five seconds, and the browser styles anew what is written.
+const put=(el,values)=>{for(const key in values)if(el[key]!==values[key])el[key]=values[key];};
+const mark=(el,name,value)=>{if(el.getAttribute(name)!==value)el.setAttribute(name,value);};
 const sign=path=>`<svg viewBox="0 0 24 60" aria-hidden="true"><path d="${path}"/></svg>`;
 // The name's height, and how far the arrows stand out at her sides.
 export const TAG=22,OUT=30;
@@ -91,7 +94,7 @@ export function ring({girl,pick,turn,face,out,opened,left:leave}){
   const fit=()=>bar.style.setProperty("--out",out()+"px");
   const hint=t=>t.title+({new:" · "+tr`new answer`,busy:" · "+tr`Busy`}[t.dot]||"");
   function fill(button,t){
-    button.dataset.target=t.id;button.dataset.space=t.space||t.id;button.dataset.dot=t.dot;
+    put(button.dataset,{target:t.id,space:t.space||t.id,dot:t.dot});
     face(button.firstChild,t.id);
   }
   // list has id, title, name (short), dot (new, busy or empty) and space of every chat in the fixed order.
@@ -99,17 +102,17 @@ export function ring({girl,pick,turn,face,out,opened,left:leave}){
     list=chats;
     const me=list.find(t=>t.id===id)||list[0],fro=news(ids(),id,fresh);
     bar.classList.toggle("lone",list.length<2);
-    name.dataset.target=me.id;name.dataset.space=me.space||me.id;
+    put(name.dataset,{target:me.id,space:me.space||me.id,
     // A new answer of her own chat comes first. After that a ring tells that somebody else has one, and the arrow with the
     // dot leads there. Work is to be seen from what she does as well.
-    name.dataset.dot=me.dot==="new"?"new":fro.left||fro.right?"else":me.dot;
+      dot:me.dot==="new"?"new":fro.left||fro.right?"else":me.dot});
     const word=document.createElement("b");
     word.textContent=me.name||me.title;
     if(name.textContent!==word.textContent)name.replaceChildren(word);
     for(const [button,side,way,word] of [[left,"left",-1,tr`Previous`],[right,"right",1,tr`Next`]]){
       const to=list.find(t=>t.id===(fro[side]||beside(ids(),id,way)));
-      button.dataset.to=to.id;button.dataset.dot=fro[side]?"new":"";
-      button.setAttribute("aria-label",fro[side]?hint(to):tr`${word}: ${to.title}`);
+      put(button.dataset,{to:to.id,dot:fro[side]?"new":""});
+      mark(button,"aria-label",fro[side]?hint(to):tr`${word}: ${to.title}`);
     }
     if(all.dataset.key!==ids().join()){
       all.dataset.key=ids().join();
@@ -120,9 +123,8 @@ export function ring({girl,pick,turn,face,out,opened,left:leave}){
       const button=all.children[n];
       fill(button,t);
       // Two lines hold about 20 letters. A longer name gives way to the short one, and the label keeps the whole one.
-      button.lastChild.textContent=t.title.length>20&&t.name||t.title;
-      button.title=hint(t);button.setAttribute("aria-label",hint(t));
-      button.setAttribute("aria-pressed",t.id===id);
+      put(button.lastChild,{textContent:t.title.length>20&&t.name||t.title});
+      put(button,{title:hint(t)});mark(button,"aria-label",hint(t));mark(button,"aria-pressed",String(t.id===id));
     });
   }
 

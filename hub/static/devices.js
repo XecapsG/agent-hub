@@ -15,7 +15,7 @@ if(HERE){
 }
 
 async function ask(body){
-  return answer(fetch("/login/devices",body&&{method:"POST",headers:{"Content-Type":"application/json","X-Hub":"1"},body:JSON.stringify(body)}),tr`That did not work. Please try again.`);
+  return answer(fetch("/login/devices",body&&{method:"POST",headers:{"Content-Type":"application/json","X-Hub":"1"},body:JSON.stringify(body)}),tr`Action incomplete. Result unknown. Check the latest record.`);
 }
 // Four light fields around the code belong to it.
 const picture=rows=>`<svg viewBox="-4 -4 ${rows.length+8} ${rows.length+8}" role="img" aria-label="${tr`QR code of the link`}"><path fill="#fff" d="M-4-4h${rows.length+8}v${rows.length+8}h-${rows.length+8}z"/><path d="${
@@ -24,7 +24,7 @@ const picture=rows=>`<svg viewBox="-4 -4 ${rows.length+8} ${rows.length+8}" role
 function part(){
   const box=document.createElement("section");
   box.id="devices";
-  box.innerHTML=`<h2>${tr`Devices`}</h2><small>${tr`The Hub knows a device by a random key in its browser, not by the computer. In another browser, or after clearing the browser’s data, sign in again.`}</small>
+  box.innerHTML=`<h2>${tr`Devices`}</h2><small>${tr`A random browser key identifies this device. Sign in again after switching browsers or clearing data.`}</small>
     <ul></ul><div class="dv-new" hidden></div><div class="dv-do"><button type="button" class="soft" data-do="add">${tr`Add a device`}</button><button type="button" class="soft" data-do="leave">${tr`Sign out everywhere`}</button></div><small role="status"></small>`;
   const list=box.querySelector("ul"),fresh=box.querySelector(".dv-new"),said=box.querySelector("[role=status]");
   let timer=0,poll=0,before=null,issued;
@@ -94,7 +94,7 @@ function part(){
     if(!now||now.waiting&&now.issued===issued){timer=setTimeout(()=>look(n),3000);return;}
     const added=now.devices.find(d=>!before.has(d.id));
     fresh.hidden=true;fresh.innerHTML="";
-    said.textContent=added?tr`Added: ${say(added.name)}`:tr`This link no longer works.`;
+    said.textContent=added?tr`Added: ${say(added.name)}`:tr`Link expired. Nothing opened. Get a new link.`;
     draw(now);
   }
   box.querySelector("[data-do=add]").onclick=run(async()=>{

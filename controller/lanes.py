@@ -85,7 +85,7 @@ class Lanes:
         with self.lock:
             lane = self.open.get((actor, name))
         if lane is None or lane.closed.is_set():
-            raise Problem(410, "The connection dropped. Reconnecting.")
+            raise Problem(410, "Disconnected. Result unconfirmed. Wait for reconnection.")
         return lane
 
     def serve(self, actor, name, write, first=0):
@@ -93,7 +93,7 @@ class Lanes:
         lane = Lane()
         with self.lock:
             if (actor, name) in self.open:
-                raise Problem(409, "This connection is already in use.")
+                raise Problem(409, "Connection in use. No new connection opened. Check the original chat.")
             self.open[actor, name] = lane
         try:
             write(b"{}".ljust(first)+b"\n")
@@ -119,12 +119,12 @@ class Lanes:
         """Answer the request, close its connection and let `work` go on with its answer in the lane."""
         found = MARK.fullmatch(mark)
         if not found:
-            raise Problem(400, "Invalid input")
+            raise Problem(400, "Invalid input. Nothing submitted. Check the form entries.")
         lane, number = self.find(handler.actor, found[1]), int(found[2])
         # Read the request before it is answered: whoever sends it may stop at the answer.
         length = handler.headers.get("Content-Length", "")
         if not re.fullmatch("[0-9]{1,5}", length):
-            raise Problem(400, "Invalid input")
+            raise Problem(400, "Invalid input. Nothing submitted. Check the form entries.")
         handler.rfile = io.BytesIO(handler.rfile.read(int(length)))
         handler.send_response(202)
         handler.send_header("Content-Length", "0")

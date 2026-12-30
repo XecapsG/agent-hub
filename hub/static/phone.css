@@ -28,15 +28,32 @@ body {scroll-padding-bottom:env(safe-area-inset-bottom);padding:env(safe-area-in
 }
 
 @media(pointer:coarse) {
+  :root {--t-0:12px}
   /* An iPhone zooms into a field with smaller letters and does not come back. */
   :is(input:not([type=checkbox],[type=radio],[type=range]),textarea,select) {font-size:16px!important}
-  /* No finger is thinner than 40px, whatever the other files say about a button. */
-  :is(main,dialog,#floating,#spaces,#toast,#recording) :is(button:not(.linked-file),summary,select,a.rp-way,.pill[role=button]),.section-head>a,#recording a,header button {min-height:40px!important}
-  :is(.section-head>a,#recording a) {display:inline-flex;align-items:center}
-  :is(main,dialog,#floating,#spaces) :is(.icon,[data-away],.moreTools,#mic,.stop,[type=submit],[data-act]),:is(.rp-filter,.ov-filter,.hs-pick,.usage-toolbar) button,header .tools button,header .sw-face,#menu {min-width:40px!important}
-  :is(#view,#floating) .u-input button:is(.moreTools,#mic,.stop,.primary) {width:40px!important;height:40px!important}
+  /* Keep the icon small, but give each action its own place for a thumb. */
+  :is(main,dialog,#floating,#spaces,#toast,#recording) :is(button,summary,select,a.rp-way,a.room,a.soft,.pill[role=button],.cp-save,.mp-save,.use-row),
+  .section-head>a,#recording a,#projectAccounts,header button {min-width:44px!important;min-height:44px!important}
+  :is(.section-head>a,#recording a,dialog a.soft) {display:inline-flex;align-items:center}
+  :is(.words,.chat-table,.media-preview,#notice) a {
+    display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;
+    min-width:44px;min-height:44px;max-width:100%;overflow-wrap:anywhere}
+  .find,.extraTools .original,#settings label:has([type=checkbox]),input[type=search],.u-input textarea {min-height:44px!important}
+  .u-input textarea,.dc-card textarea,.extraTools .original {min-width:44px}
+  /* A tap on a disabled button would take the focus and close the keyboard. The row under it keeps both. */
+  .u-input [type=submit]:disabled {pointer-events:none}
+  #rail .find {padding-block:0}
+  dialog #settings [type=range] {height:44px}
+  #settings [type=range]::-webkit-slider-thumb {width:44px;height:44px}
+  #shelves {--fold-height:44px;--row-height:max(56px,3em + 13px)}
+  /* No hover to read the rest of a link or distinguish two files with the same prefix. */
+  .rp-way b,.picked-file b,#spaceList .sw-what b {white-space:normal;overflow-wrap:anywhere}
+  .rp-way small {max-width:45%}
+  #recording {position:static;flex:none;align-self:center;margin-bottom:env(safe-area-inset-bottom)}
+  :is(#view,#floating) .u-input button:is(.moreTools,#mic,.stop,.primary) {width:44px!important;height:44px!important}
+  :is(#view,#floating) .conversation .words .linked-file:has(.cp-tiny) {margin-block:0}
   .putaway [data-away] {top:50%;bottom:auto;translate:0 -50%}
-  #rail .putaway .room {padding-right:46px}
+  #rail .putaway .room,#hosted .agent-entry .room {padding-right:48px}
   #rail .putaway .room time {margin-right:0}
   .workspace summary {display:flex;align-items:center}
   .piece>summary {align-content:center}
@@ -49,14 +66,17 @@ body {scroll-padding-bottom:env(safe-area-inset-bottom);padding:env(safe-area-in
   button {-webkit-tap-highlight-color:transparent;touch-action:manipulation}
   .icon,header button {-webkit-touch-callout:none;user-select:none}
 }
-/* Seven buttons of 40px and the name of the workspace. */
+/* Give the menu and the two recent workspaces their extra 4px each when the account names first appear. */
+@media(pointer:coarse) and (min-width:981px) and (max-width:1100px) {
+  #switch {width:184px}
+}
+/* Seven buttons of 44px and the name of the workspace. */
 @media(pointer:coarse) and (max-width:730px) {
   body>header {gap:0;padding-inline:4px}
   body>header :is(.workspaces nav,.tools) {gap:0}
-  body>header :is(#menu,#statusIcon,.sw-face,.tools button:not(#update)) {width:40px;min-width:40px;padding:0;justify-content:center}
+  body>header :is(#menu,#statusIcon,.sw-face,.tools button:not(#update)) {width:44px;padding:0;justify-content:center}
   /* A small tablet is wider than 490px: its words would run out over the next button. */
   body>header .tools .wide {display:none}
-  #status {padding:0}
   /* The word gives its room to the buttons, the colour stays. */
   #floating .fl-state {flex:none;overflow:hidden;width:9px;height:9px;margin-inline:4px;border-radius:50%;background:currentColor;font-size:0}
   #switch,:lang(en) #switch {gap:4px;padding:0 3px 0 5px;max-width:none}
@@ -64,22 +84,28 @@ body {scroll-padding-bottom:env(safe-area-inset-bottom);padding:env(safe-area-in
 @media(pointer:coarse) and (max-width:380px) {
   /* The name opens the list with all of them. */
   #recent {display:none}
+  /* With Stop there are six buttons. Use the long draft layout until the reply ends. */
+  #view .u-input:has(.stop:not([hidden])) {flex-wrap:wrap}
+  #view .u-input:has(.stop:not([hidden])) textarea {order:-1;flex-basis:100%}
 }
 /* The smallest phones: the field keeps room for its words. */
-@media(pointer:coarse) and (max-width:340px) {
-  #view .u-input button:is(.moreTools,#mic,.stop,.primary) {width:34px!important;min-width:34px!important}
-  #view .u-input .tongue {padding-inline:5px;margin-right:0}
+@media(pointer:coarse) and (max-width:430px) {
+  /* Only the time sits beside the face. Let the reply use the full line below it. */
+  #view .bubble.agent {padding-left:0}
+  #thread #view .bubble.agent>small {margin-left:var(--indent);max-width:calc(100% - var(--indent));min-height:29px;align-content:center}
+  :is(#view,#floating) .u-input .tongue {flex-shrink:1;padding-inline:5px;margin-right:0;white-space:normal}
 }
 
 /* A phone on its side: wide enough for the page of a computer, but only as high as three fingers. */
 @media(pointer:coarse) and (max-height:500px) {
   :root {--bar:46px;--subject:46px}
+  body>header,header #status {padding-block:0}
   #topic {padding-block:2px}
   #topic .meta,#topic #details .mini-version,#topic #details .mini-next {display:none}
   #topic .mini-wrap #details {display:flex;padding-block:4px}
   #topic .portrait {width:32px;height:32px}
-  #strip {justify-content:flex-start;gap:2px;padding:4px 0;overflow-y:auto}
-  #strip :is(button,a) {flex:none;width:44px;height:42px}
+  #strip {justify-content:flex-start;gap:2px;padding:4px 0 calc(4px + env(safe-area-inset-bottom));overflow-y:auto}
+  #strip :is(button,a) {flex:none;width:44px;height:44px}
   #view .composer[data-project] {margin-block:4px calc(6px + env(safe-area-inset-bottom));padding-block:4px}
   #view .dialogue {padding-block:16px 8px}
   .workspace {padding-top:4px}
@@ -93,19 +119,28 @@ body {scroll-padding-bottom:env(safe-area-inset-bottom);padding:env(safe-area-in
 /* Send all would lie over the button of the one question that is being answered. */
 .typing :is(.duty,.dc-bar) {display:none!important}
 .typing #view .composer[data-project] {margin-bottom:6px}
+.typing #spaces {max-height:min(720px,var(--full) - var(--y,62px) - 12px)}
 .typing dialog[open]:not(:has(>#floating)) {max-height:calc(var(--full) - 12px - env(safe-area-inset-top))!important;margin-block:calc(6px + env(safe-area-inset-top)) auto!important}
 /* Half of the little that is left would be too low for the small window. The page keeps a strip. */
 @media(max-width:730px) {
   /* In a viewer the chat is fixed to the layout viewport. Lift it by the part behind the keyboard. */
   .typing dialog>#floating {bottom:calc(100% - var(--full))}
   .typing #floating:not(.line) {flex-basis:calc(var(--full) - 54px - 76px)}
-  .typing body:has(>#floating:not(.line,[hidden])) #topic {display:none}
+  .typing .float-open #topic {display:none}
 }
 /* Nothing but the words and their field fits any more. */
 .tight.typing :is(body>header,#topic,#strip,#rail:not(:focus-within)) {display:none!important}
 .tight.typing main:not(:has(#rail:focus-within)) {grid-template-columns:minmax(0,1fr)}
 .tight.typing #view .u-input textarea {max-height:72px}
 .tight.typing .reports-page .rp-bar {display:none}
+/* Scroll the whole picker when even one result would not fit between search and New project. */
+.tight.typing #spaces {top:calc(6px + env(safe-area-inset-top));max-height:calc(var(--full) - 12px - env(safe-area-inset-top));overflow-y:auto}
+.tight.typing #spaceList {flex:none;overflow:visible}
+@media(min-width:731px) {
+  /* A second row of buttons would be below the keyboard. */
+  .tight.typing #view .u-input.long {flex-wrap:nowrap}
+  .tight.typing #view .u-input.long textarea {order:0;flex-basis:0}
+}
 
 /* Bright light. backgrounds.js makes the picture dark and the panes solid, here the words get brighter and a little larger. */
 :root[data-sun] {--soft:#fff;--muted:#e9e9f4;--t-0:13px;--t-1:13px;--t-2:14px;--t-3:15px;--t-4:16px}

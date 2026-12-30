@@ -23,16 +23,15 @@ function commits(r){
   return '<div class="repo-commits">'+r.commits.map(c=>change(c.mark,'<span class="repo-commit"><code>'+esc(c.id.slice(0,8))+'</code><span>'+esc(c.subject)+'</span>'+ago(c.at)+'</span>')).join("")+'</div>';
 }
 function repo(r){
-  if(r.error)return card('<div class="row"><h3>'+esc(r.title)+'</h3></div><p class="meta">'+tr`This repository cannot be read`+'</p>'+ago(r.at));
+  if(r.error)return card('<div class="row"><h3>'+esc(r.title)+'</h3></div><p class="meta">'+tr`Repository unreadable. Nothing loaded. Check the repository location.`+'</p>'+ago(r.at));
   const tag=branch(r);
   const head='<summary><span class="repo-title">'+esc(r.title)+'</span>'+(tag?'<span class="repo-branch">'+tag+'</span>':"")+
-    '<span class="repo-counts">'+counts(r)+'</span>'+(track(r)?'<span class="repo-track">'+track(r)+'</span>':"")+
-    (r.last?'<span class="repo-last">'+esc(r.last.subject)+'</span>'+ago(r.last.at):'')+'</summary>';
+    '<span class="repo-counts">'+counts(r)+'</span>'+(track(r)?'<span class="repo-track">'+track(r)+'</span>':"")+'</summary>';
   return '<details class="panel repo">'+head+files(r)+commits(r)+'</details>';
 }
 export function reposPage(data){
   if(!data.at)return section("Git",empty(tr`Waiting for the first reading, about a minute`));
-  const rest=data.rest.length?'<p class="meta repos-rest">'+tr`Not a repository: ${esc(data.rest.join(tr`, `))}`+'</p>':"";
+  const rest=data.rest.length?'<p class="meta repos-rest">'+tr`Folder is not a repository. Nothing loaded. Check the project folder.`+" "+esc(data.rest.join(tr`, `))+'</p>':"";
   return section("Git",'<div class="grid repos">'+data.rows.map(repo).join("")+'</div>'+rest,ago(data.at));
 }
 
@@ -44,7 +43,7 @@ export function wireRepos(root,api){
       result.textContent=tr`Loading…`;
       try{
         const data=await api("git/"+key);
-        if(data.state==="unavailable")result.textContent=tr`This repository cannot be read`;
+        if(data.state==="unavailable")result.textContent=tr`Repository unreadable. Nothing loaded. Check the repository location.`;
         else if(data.files){
           result.innerHTML=files(data,key+"/")||tr`No changes to show`;
           wireRepos(result,api);
@@ -56,7 +55,7 @@ export function wireRepos(root,api){
           result.innerHTML='<pre>'+rows.join("\n")+'</pre>'+(data.left?'<p class="meta">'+tr`${data.left} ${many(data.left,"line","lines")} omitted (${data.bytes} bytes)`+'</p>':"");
         }else result.textContent=tr`No changes to show`;
       }catch{
-        result.textContent=tr`This repository cannot be read`;
+        result.textContent=tr`Repository unreadable. Nothing loaded. Check the repository location.`;
       }
     });
   }

@@ -7,8 +7,6 @@
 .repo-branch {color:var(--soft);font-weight:600}
 .repo-counts {color:var(--soft);font-weight:500;font-variant-numeric:tabular-nums}
 .repo-track {color:var(--muted)}
-.repo-last {color:var(--soft);font-weight:400}
-.repo>summary time {font-weight:400}
 .repo-files {display:flex;flex-wrap:wrap;gap:2px 12px}
 .repo-files code {color:var(--soft);font-size:var(--t-2)}
 .repo-files p {flex-basis:100%}

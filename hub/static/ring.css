@@ -1,7 +1,7 @@
 /* Her name, the arrows at her sides and the board with all chats: ring.js. The page and the Windows program load this file, so the
    colours of the page have a value of their own here. */
-.ring-all {position:absolute;box-sizing:border-box;border-radius:22px;background:var(--box,var(--panel,#1c1830f2));backdrop-filter:var(--frost,none);text-shadow:var(--aura,none);color:var(--soft,#c9c2dc);box-shadow:var(--float,0 0 0 1px #6a639080,0 4px 16px #0008);user-select:none;-webkit-touch-callout:none}
-.ring-all {z-index:3;display:grid;grid-template-columns:repeat(var(--across),74px);grid-auto-rows:68px;padding:8px;max-height:356px;overflow-y:auto;scrollbar-width:none}
+.ring-all {position:absolute;box-sizing:border-box;border-radius:22px;background:var(--box,var(--panel,#1c1830f2));backdrop-filter:var(--frost,none);text-shadow:var(--aura,none);color:var(--soft,#c9c2dc);box-shadow:var(--float,0 0 0 1px #6a639080,0 4px 16px #0008);user-select:none;-webkit-touch-callout:none;
+  z-index:3;display:grid;grid-template-columns:repeat(var(--across),74px);grid-auto-rows:68px;padding:8px;max-height:356px;overflow-y:auto;scrollbar-width:none}
 .ring-all[hidden] {display:none}
 .ring-all button {position:relative;display:grid;align-content:start;justify-items:center;gap:3px;min-width:0;min-height:0;margin:0;padding:3px 1px 0;border:0;border-radius:14px;background:none;color:inherit;font:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent}
 .ring-all button:hover {background:#ffffff14;color:var(--ink,#f4effa)}

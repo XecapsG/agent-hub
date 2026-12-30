@@ -10,10 +10,30 @@ from unittest.mock import patch
 
 from controller import statusline
 from hub import machine, metering, providers, shifts, usage
-from hub.store import Problem, Store
+from empty_db import fresh_store
+from hub.store import Problem
 
 
 class QuotaTests(unittest.TestCase):
+    def test_early_reset_between_polls_starts_a_new_forecast(self):
+        now = 1800000000
+        end = now+86400
+        usage.observe_claude(self.store, {"seven_day": (1, end)}, now)
+        usage.save_sample(self.store, {}, {"claude": None}, [], now)
+        for offset, percent in ((7200, 95), (7230, 2), (7260, 4), (7290, 95)):
+            usage.observe_claude(self.store, {"seven_day": (percent, end)}, now+offset)
+        account = usage.report(self.store, now+7290)["limits"]["claude"]
+        week, = account["windows"]
+        self.assertEqual((week["used"], account["at"]), (4, now+7260))
+        self.assertGreaterEqual(week["baseAt"], now+7230)
+
+    def test_expired_week_cannot_reject_a_current_reading(self):
+        now = 1800000000
+        usage.observe_claude(self.store, {"seven_day": (100, now+60)}, now)
+        usage.observe_claude(self.store, {"seven_day": (40, now+120)}, now+61)
+        week = usage.quota(self.store, now+61)["claude"]
+        self.assertEqual((week["left"], week["old"]), (60, False))
+
     def test_remaining_matches_the_usage_card_at_exact_ties(self):
         self.assertEqual(usage.remaining(87.75), 12.3)
         self.assertEqual(usage.remaining(99.75), 0.3)
@@ -163,7 +183,7 @@ class QuotaTests(unittest.TestCase):
             self.assertIsNone(statusline.reading(json.dumps({"context_window": {"current_usage": usage}})))
 
     def setUp(self):
-        self.store = Store(Path(self.enterContext(tempfile.TemporaryDirectory()))/"test.sqlite3")
+        self.store = fresh_store(Path(self.enterContext(tempfile.TemporaryDirectory()))/"test.sqlite3")
         self.enterContext(patch.dict(usage.PAID, {"hide": []}))  # Whatever the settings of this Hub hide.
 
     def test_renamed_week_keeps_its_balance_and_baseline(self):

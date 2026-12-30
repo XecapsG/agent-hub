@@ -56,7 +56,7 @@ class OverviewTests(unittest.TestCase):
     def test_recent_reports_skip_future_dates_before_limiting(self):
         with self.store.db(True) as db:
             db.executemany("INSERT INTO reports(space,title,summary,tasks,link,at,actor,digest) "
-                           "VALUES('host','Report','','[]','',?,'test',?)",
+                           "VALUES('host','Report','','[]','usage',?,'test',?)",
                            [(self.now, 'first')]+[(self.now+60, str(i)) for i in range(30)])
         self.assertEqual([i["id"] for i in overview.hub(self.store, self.now)], ["1"])
 

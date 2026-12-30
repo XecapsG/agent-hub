@@ -94,6 +94,11 @@ for(const [language,docs] of Object.entries(ends)){
   await call("/api/plans/"+plan.id,{version:changed.version},"DELETE");
   const rule=(await call("/api/rules")).items[0],{id,updated,...fields}=rule;
   await call("/api/rules/"+id,fields,"PATCH");
+  if((await call("/api/rules")).projectRules?.host){
+    const entry=await call("/api/project-rules",{action:"add",space:"host",body:"Example",key:"example"});
+    await call("/api/project-rules",{action:"delete",space:"host",id:entry.id,version:1});
+    if((await call("/api/rules")).projectRules.host.some(r=>r.id===entry.id))out.unanswered.push("project rule remains");
+  }
   const wish=await call("/api/requests",{purpose:"a",benefit:"b",scope:"c",budget:"d",fallback:"e",owner_need:"f"});
   await call("/api/requests/"+wish.id,{status:story.defaults.requests[1]},"PATCH");
   await call("/api/usage",{account:"grok-xai",used:40,reset:story.zero+86400});

@@ -35,8 +35,8 @@ function draw(){
   box.setAttribute("aria-label",tr`One-time code`);
   box.hidden=linked;
   button.textContent=linked?tr`Remember this device and sign in`:tr`Sign in`;
-  words.innerHTML=linked?tr`Press the button and this device is remembered.<br>From then on this address opens the Hub straight away.`:
-    tr`Signed in on another device? Get a link or code there: <b>Settings → Devices → Add a device</b>.<br>Not yet? Run <b>bin/hub login</b> in a terminal on the server (on Windows <b>bin&#92;hub.cmd login</b>) and open its link.`;
+  words.innerHTML=linked?tr`This browser will sign you in automatically here.`:
+    tr`Signed-in device? Get a link or code under <b>Settings → Devices → Add a device</b>.<br>First time? Run <b>bin/hub login</b> on the server (on Windows <b>bin&#92;hub.cmd login</b>). Open its link.`;
   said.textContent=say(wrong);
   for(const one of tongues)one.setAttribute("aria-pressed",one.value===language);
 }
@@ -72,11 +72,12 @@ form.onsubmit=async event=>{
     if(answer.ok||await known())return enter();
     message=(await answer.json()).error;
     expired=answer.status===403;
-  }catch{message="The server did not answer. Try again.";}
+  }catch{message="No reply. Sign-in unconfirmed. Reload the page.";}
   button.disabled=false;
   // A newer link or edit may have arrived while the reply was on its way.
   if(box.value!==submitted)return;
-  wrong=message;
+  wrong=["Code invalid, used or expired. Sign-in failed. Get a new code.","Database busy. Result unconfirmed. Reload the page.","Invalid input. Nothing submitted. Check the form entries."].includes(message)?
+    message:"No reply. Sign-in unconfirmed. Reload the page.";
   if(expired){linked=false;box.value="";}
   draw();
 };

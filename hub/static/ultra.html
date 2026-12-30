@@ -21,6 +21,7 @@
 <link rel="stylesheet" href="/repos.css">
 <link rel="stylesheet" href="/files.css">
 <link rel="stylesheet" href="/shift.css">
+<link rel="stylesheet" href="/locks.css">
 <link rel="stylesheet" href="/thumbs.css">
 <link rel="stylesheet" href="/switcher.css">
 <link rel="stylesheet" href="/phone.css">
@@ -59,7 +60,7 @@
         <button id="searchOpen" class="icon" data-icon="search" aria-label="Search" title="Search · Ctrl K" aria-expanded="false" aria-controls="find"></button>
         <button id="closeRail" class="icon" data-icon="close" aria-label="Hide the sidebar"></button>
       </div>
-      <label class="find" hidden><span data-icon="search"></span><input type="search" id="find" placeholder="Search chats, tools or results" aria-label="Search chats, tools or results" autocomplete="off"><kbd>Ctrl K</kbd></label>
+      <label class="find" hidden><span data-icon="search"></span><input type="search" id="find" maxlength="120" spellcheck="false" aria-controls="list" placeholder="Search messages, tasks, decisions or reports" aria-label="Search messages, tasks, decisions or reports" autocomplete="off"><kbd>Ctrl K</kbd></label>
     </div>
     <div id="hosted"></div>
     <div id="list"><p class="empty">Loading chats…</p></div>
@@ -76,6 +77,7 @@
       </div>
       <div id="brief"></div>
     </aside>
+    <div id="away" role="status" hidden></div>
     <div id="notice" role="status"></div>
     <div id="view"></div>
   </section>
@@ -83,7 +85,7 @@
 
 </main>
 <dialog id="sheet" aria-labelledby="heading">
-  <div class="row dialog-head"><h2 id="heading" class="fill"></h2><button class="icon" id="close" aria-label="Close" data-icon="close"></button></div>
+  <div class="row dialog-head"><button class="icon" id="back" aria-label="Back" data-icon="left" hidden></button><h2 id="heading" class="fill"></h2><button class="icon" id="close" aria-label="Close" data-icon="close"></button></div>
   <div id="panel"></div>
   <div id="problem" class="error" role="alert"></div>
 </dialog>

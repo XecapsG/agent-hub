@@ -1,4 +1,4 @@
-"""UI checks for the Hub pages: tasks count, stand-in label, sessions list, rules page, top bar and narrow styles."""
+"""UI checks for the Hub pages: tasks count, controller labels, sessions list, rules page, top bar and narrow styles."""
 import json
 from pathlib import Path
 import re
@@ -38,10 +38,10 @@ class PageTests(unittest.TestCase):
         script = """
         const targets=[{id:"drawing",parent:"maps"}],decisionCounts=()=>({drawing:2,maps:1,other:4});
         const many=()=>"",tr=(s,...v)=>v.filter(x=>x!=="").join(" ")||"|",go=(url,text)=>text;
-        """ + re.search(r"const spaceOf=.*", page)[0] + re.search(r"function waiting\(s\).*?\n  }", page, re.S)[0] + """
-        console.log(JSON.stringify([waiting({space:"maps",questions:0}),waiting({space:"maps",questions:1,waiting:2})]));
+        """ + re.search(r"const spaceOf=.*", page)[0] + re.search(r"const calls=.*", page)[0] + """
+        console.log(JSON.stringify([calls({space:"maps",questions:0}),calls({space:"maps",questions:1,waiting:2})]));
         """
-        self.assertEqual(run_node({"try.js": script}, "try.js"), ["3", "2|3"])
+        self.assertEqual(run_node({"try.js": script}, "try.js"), [3, 5])
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_sidebar_tasks_count_excludes_blocked_pinned_and_undecided(self):
@@ -110,6 +110,7 @@ class PageTests(unittest.TestCase):
             showModal(){},
             remove(){},
             get firstChild(){return node.children[0];},
+            get childElementCount(){return node.children.length;},
             querySelector(sel){return q[sel]||el("span");},
             querySelectorAll(sel){return qa[sel]||[];}
           };
@@ -117,10 +118,9 @@ class PageTests(unittest.TestCase):
         }
         function createElement(tag){
           if(tag==="div"){
-            const routing=el("section",{".toolbar":el("div"),".studio-rules":el("div")});
-            return el("div",{"input[type=search]":el("input"),"select":el("select"),".routing":routing,".rule-list":el("div"),".primary":el("button")});
+            return el("div",{"input[type=search]":el("input"),"[data-status]":el("select"),".toolbar":el("div"),".rule-list":el("div"),".primary":el("button")},
+              {"button:not(.other)":[el("button"),el("button")]});
           }
-          if(tag==="article")return el("article",{},{"button:not(.other)":[el("button"),el("button")]});
           if(tag==="dialog"){
             const slot=el("div",{"input":el("input"),"fieldset":el("fieldset")});
             const form=el("form",{".rule-profile":slot,"button":el("button"),".primary":el("button"),"[role=status]":el("small")});
@@ -165,18 +165,21 @@ class PageTests(unittest.TestCase):
           profile:{scope:"All projects",mode:"Regular work",provider:"Controller\u2019s choice",model:"",effort:"medium",context:"Related files and tests",stop:""}
         };
         const root=mod.rulesPage({items:[item,otherItem],profiles:profileSchema,studios:[]},()=>{});
-        const buttons=root.querySelector(".routing").querySelector(".toolbar").children;
+        const more=[...root.children].at(-1);more.open=true;more.ontoggle();
+        const buttons=more.children[1].querySelector(".toolbar").children;
         const buttonTexts=buttons.map(b=>b.textContent);
         const list=root.querySelector(".rule-list");
         const initialCount=list.children.length;
-        const cardHtml=list.children[0].innerHTML;
+        const first=list.children[0];first.open=true;first.ontoggle();
+        const words=entry=>entry.children.map(part=>part.innerHTML).join("");
+        const cardHtml=words(first);
         const search=root.querySelector("input[type=search]");
         search.value=language==="en"?"very high":zhPage["Very high"];
         search.oninput();
-        const searchVeryHigh=list.children.map(c=>c.innerHTML);
+        const searchVeryHigh=list.children.map(words);
         search.value=language==="en"?"medium":zhPage.Medium;
         search.oninput();
-        const searchMedium=list.children.map(c=>c.innerHTML);
+        const searchMedium=list.children.map(words);
         buttons[3].onclick();
         const fields=dialogs[0].querySelector("form").querySelector(".rule-profile").querySelector("fieldset");
         const effortSelect=fields.children.map(l=>l.children[1]).find(s=>s&&s.name==="profile.effort");
@@ -219,18 +222,18 @@ class PageTests(unittest.TestCase):
         self.assertEqual(len(zh["searchMedium"]), 1)
         self.assertIn("Routine patch", zh["searchMedium"][0])
         self.assertTrue(zh["buttonTexts"][0].endswith(" · "+z["script"]))
-        self.assertTrue(zh["buttonTexts"][1].endswith(" · "+z["Medium"]))
-        self.assertTrue(zh["buttonTexts"][2].endswith(" · "+z["High"]))
-        self.assertTrue(zh["buttonTexts"][3].endswith(" · "+z["VeryHigh"]))
-        self.assertIn(z["VeryHigh"], zh["cardHtml"])
+        self.assertTrue(zh["buttonTexts"][1].endswith(" · "+"Medium"))
+        self.assertTrue(zh["buttonTexts"][2].endswith(" · "+"High"))
+        self.assertTrue(zh["buttonTexts"][3].endswith(" · "+"Very high"))
+        self.assertIn("Very high", zh["cardHtml"])
         self.assertNotIn("xhigh", " ".join(zh["buttonTexts"])+zh["cardHtml"])
-        self.assertEqual(zh["effortOptions"], [["Default", z["Default"]], ["Thinking off", z["ThinkingOff"]], ["low", z["Low"]], ["medium", z["Medium"]], ["high", z["High"]], ["xhigh", z["VeryHigh"]], ["max", z["Max"]]])
+        self.assertEqual(zh["effortOptions"], [["Default", z["Default"]], ["Thinking off", z["ThinkingOff"]], ["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Very high"], ["max", "Max"]])
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
-    def test_chat_subheading_uses_codex_standing_in_when_on_duty(self):
+    def test_chat_subheading_names_the_controller_independently_of_scope(self):
         ultra = (STATIC/"ultra.js").read_text(encoding="utf-8")
         chat = (STATIC/"chat.js").read_text(encoding="utf-8")
-        self.assertRegex(ultra, r'import \{[^}]*\bstandingIn\b[^}]*\} from "\./rules\.js"')
+        self.assertRegex(ultra, r'import \{[^}]*\bagentFor\b[^}]*\} from "\./rules\.js"')
         self.assertRegex(chat, r'import \{[^}]*\bstandingIn\b[^}]*\} from "\./rules\.js"')
         self.assertRegex(chat, r'function identify\(\)\{[^}]*standingIn\(target\)[^}]*new CustomEvent\("holder"')
         offline_duty = re.search(r'(if\(data\.duty\)\{[^\n]+?identify\(\);\})', chat)[1]
@@ -264,10 +267,11 @@ class PageTests(unittest.TestCase):
           return {{identified,agent:agentFor(target),standing:standingIn(target),meta:metaFor(target)}};
         }}
         const online={{journal:metaFor("journal"),weather:metaFor("weather"),legacy:metaFor("legacy")}};
+        const full=offlineUpdate("off",{{duty:{{holder:"codex",full:true,name:"Codex",state:"on",offered:true}}}});
         const backToClaude=offlineUpdate("journal",{{duty:{{holder:"claude",name:"Claude",state:"asked",offered:true}}}});
         const offlineCodex=offlineUpdate("off",{{duty:{{holder:"codex",name:"Codex",state:"asked",offered:true}}}});
         const legacyOffline=offlineUpdate("legacy",{{duty:{{holder:"claude",name:"Claude",state:"on",offered:false}}}});
-        console.log(JSON.stringify({{online,backToClaude,offlineCodex,legacyOffline}}));
+        console.log(JSON.stringify({{full,online,backToClaude,offlineCodex,legacyOffline}}));
         """
         files = {
             "lang.js": STATIC/"lang.js", "ui.js": STATIC/"ui.js", "rules.js": STATIC/"rules.js",
@@ -277,12 +281,13 @@ class PageTests(unittest.TestCase):
             "try.js": script,
         }
         out = run_node(files, "try.js")
-        self.assertEqual(out["online"]["journal"], ["Codex standing in", "Codex standing in"])
-        self.assertEqual(out["online"]["weather"], ["Permanent controller · Claude", "Permanent controller · Claude"])
-        self.assertEqual(out["online"]["legacy"], ["Permanent controller · Codex", "Permanent controller · Codex"])
-        self.assertEqual(out["backToClaude"], {"identified": 1, "agent": "Claude", "standing": False, "meta": ["Permanent controller · Claude", "Permanent controller · Claude"]})
-        self.assertEqual(out["offlineCodex"], {"identified": 1, "agent": "Codex", "standing": True, "meta": ["Codex standing in", "Codex standing in"]})
-        self.assertEqual(out["legacyOffline"], {"identified": 1, "agent": "Codex", "standing": False, "meta": ["Permanent controller · Codex", "Permanent controller · Codex"]})
+        self.assertEqual(out["full"]["meta"], ["Controller · Codex"]*2)
+        self.assertEqual(out["online"]["journal"], ["Controller · Codex", "Controller · Codex"])
+        self.assertEqual(out["online"]["weather"], ["Controller · Claude", "Controller · Claude"])
+        self.assertEqual(out["online"]["legacy"], ["Controller · Codex", "Controller · Codex"])
+        self.assertEqual(out["backToClaude"], {"identified": 1, "agent": "Claude", "standing": False, "meta": ["Controller · Claude", "Controller · Claude"]})
+        self.assertEqual(out["offlineCodex"], {"identified": 1, "agent": "Codex", "standing": True, "meta": ["Controller · Codex", "Controller · Codex"]})
+        self.assertEqual(out["legacyOffline"], {"identified": 1, "agent": "Codex", "standing": False, "meta": ["Controller · Codex", "Controller · Codex"]})
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_sessions_page_formats_worker_handles_and_removes_ov_filter(self):
@@ -340,7 +345,7 @@ class PageTests(unittest.TestCase):
             "attention.js": "export const decisionCounts=()=>({});",
             "faces.js": 'export const face=()=>"<i></i>";',
             "floating.js": 'export const sayThis=()=>"";',
-            "reports.js": 'export const reportLinks=()=>"";',
+            "places.js": 'export const reportLinks=()=>"";', "asked.js": 'export const ended=t=>["done","dropped"].includes(t.group),facts=()=>[],outcome=()=>"",forgotten=()=>"";',
             "rules.js": 'export const controllerStatus=()=>({state:"idle"});',
             "try.js": script,
         }
@@ -391,7 +396,7 @@ class PageTests(unittest.TestCase):
         ultra = (STATIC/"ultra.js").read_text(encoding="utf-8")
         hub_def = re.search(r"(?m)^const hubText=.*$", ultra)
         status_expr = re.search(r'if\(\$\("#hubRoom small"\)\)put\(\$\("#hubRoom small"\),space,([^\n]+)\);', ultra)[1]
-        rail_expr = re.search(r'hosted\.innerHTML=room\(chatPath\(space\),tr`\$\{projects\[space\]\} controller`,([^,]+),agentFor\(space\)', ultra)[1]
+        rail_expr = re.search(r'fill\(hosted,room\(chatPath\(space\),tr`\$\{projects\[space\]\} controller`,([^,]+),agentFor\(space\)', ultra)[1]
         script = f"""
         const tr=(s,...v)=>String.raw({{raw:s}},...v);
         let state="idle",fresh="",agent="Claude";
@@ -428,7 +433,7 @@ class PageTests(unittest.TestCase):
         self.assertRegex(compact, r"header\[data-bar\]:not\(\[data-bar~=line\],\[data-bar~=corner\]\) #connections "+alert+r"\s*\{[^}]*padding-left:10px")
         self.assertRegex(compact, r"header\[data-bar\]:not\(\[data-bar~=line\],\[data-bar~=corner\]\) #connections "+alert+r"::?before\s*\{[^}]*position:absolute")
         hide = re.search(r"#connections \.signal b\s*\{display:none!important\}", compact)
-        show_low = re.search(r"header\[data-bar\] #connections \.signal b\[data-left=little\]\s*\{[^}]*display:(?:block|inline)!important", compact)
+        show_low = re.search(r"header\[data-bar\] #connections \.signal b\[data-left=little\](?:,[^{}]+)?\s*\{[^}]*display:(?:block|inline)!important", compact)
         show_wrong = re.search(r"header\[data-bar\]:not\(\[data-bar~=corner\]\) #connections \.signal\[data-state=wrong\] b\s*\{[^}]*display:(?:block|inline)!important", compact)
         self.assertIsNotNone(hide)
         self.assertIsNotNone(show_low)

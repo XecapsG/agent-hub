@@ -115,7 +115,7 @@ def projects(cfg):
 def project(cfg, key):
     row = next((p for p in projects(cfg) if p["key"] == key), None)
     if not row:
-        raise Problem(404, "There is no such project.")
+        raise Problem(404, "Project missing. Nothing opened. Check the project list.")
     return row
 
 
@@ -180,11 +180,18 @@ def chosen(cfg, key, ident):
             path = found.get("files", {}).get(ident)
     rules = shut(row["path"]) if path is not None else None
     if rules is None or rules.hides(path):
-        raise Problem(404, "This file is not on the current list. Please read it again.")
+        raise Problem(404, "File no longer listed. Nothing opened. Reload the file list.")
     try:
-        return opened(row["path"], Path(path), expected=found.get("tree", "")), path
+        # The cached list identifies the name, but Git may have stopped listing it.
+        root = row["path"]
+        if machine.tree(os.lstat(root)) != found.get("tree") or not repos.own(root):
+            raise ValueError("project changed")
+        current = repos.run(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ":(literal)"+path)
+        if current != os.fsencode(path)+b"\0":
+            raise ValueError("no longer listed")
+        return opened(root, Path(path), expected=found["tree"]), path
     except (OSError, ValueError):
-        raise Problem(404, "This file cannot be opened, or it is gone.") from None
+        raise Problem(404, "File unreadable or moved. No preview shown. Reload the file list.") from None
 
 
 def raster(data):
@@ -233,7 +240,7 @@ def picture(cfg, key, ident):
     try:
         kind = mime(file.read(12))
         if not kind or os.fstat(file.fileno()).st_size > PICTURE_MAX:
-            raise Problem(404, "This file cannot be opened, or it is gone.")
+            raise Problem(404, "File unreadable or moved. No preview shown. Reload the file list.")
         return file, kind
     except BaseException:
         file.close()

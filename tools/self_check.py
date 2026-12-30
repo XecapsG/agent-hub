@@ -27,13 +27,14 @@ if __name__ == "__main__":
     sys.path.insert(0, str(ROOT))
 
 from hub import health, machine, readonly
+from hub.crew import owned
 from hub.engines import MODELS
 from hub.store import Store
 
 FAST = 2   # seconds for one local page request
 LIMIT = 55
-AI = {"codex": "codex", "claude": "claude", "agy": "gemini", "gemini": "gemini"}
-EFFORT = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+AI = {"codex": "codex", "claude": "claude", "agy": "gemini", "gemini": "gemini", "grok": "grok"}
+EFFORT = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
 MODEL = re.compile(r"(?:claude-|gemini-|gpt-|opus|sonnet|haiku|deepseek-)[a-zA-Z0-9.\[\]-]{0,48}")
 STATE = ("active", "inactive", "failed", "reloading", "activating", "deactivating",
          "running", "dead", "busy", "idle", "offline", "gone", "unknown", "working", "quiet")
@@ -358,6 +359,8 @@ def settings(program, raw):
                 continue
             if key in (b"exec", b"resume", b"app-server", b"mcp-server", b"exec-server", b"mcp", b"--print") and not kind:
                 kind = key.decode()
+            if key == b"-p" and program == "claude" and not kind:
+                kind = "--print"
         if program == "codex" and (key == b"resume" or resumed == ""):
             if key == b"resume":
                 resumed = ""
@@ -382,7 +385,7 @@ def processes(a, proc, folders):
     """Read process identities first. Resolve ancestry even across shell wrappers."""
     boot = int(re.search(r"^btime (\d+)$", (proc/"stat").read_text(), re.M)[1])
     tick = machine.TICK
-    found, parents = {}, {}
+    found, parents, lines = {}, {}, {}
     for entry in proc.iterdir():
         if not entry.name.isdigit():
             continue
@@ -406,8 +409,10 @@ def processes(a, proc, folders):
             since = boot+int(fields[19])/tick
             unit = next((part for part in (entry/"cgroup").read_text().strip().split("/")[::-1] if part.endswith(".service")), "")
             with (entry/"cmdline").open("rb") as f:
-                told = settings(ai, f.read(65536))
-            found[pid] = dict(pid=pid, key=f"{pid}-{int(since)}", start=fields[19], space=workspace(folders, cwd),
+                line = f.read(65536)
+            told, lines[pid] = settings(ai, line), line.partition(b"\0")[2]
+            space = owned(unit)[0]  # A closed box can lie outside the project's folder.
+            found[pid] = dict(pid=pid, key=f"{pid}-{int(since)}", start=fields[19], space=workspace(folders, cwd) or (space if space in folders.values() else None),
                               cwd=cwd, ai=ai, unit=unit, since=since, **told)
         except (FileNotFoundError, ProcessLookupError):
             if entry.exists():
@@ -421,7 +426,8 @@ def processes(a, proc, folders):
             if not parent:
                 break
             if parent in found and found[parent]["ai"] == item["ai"]:
-                item["inner"] = True
+                # A run of its own that a controller has started is a worker like any other.
+                item["inner"] = item["kind"] not in ("exec", "--print") or lines[parent] == lines[pid]
                 break
     return found
 
@@ -467,7 +473,7 @@ def claude(a, home, procs, pins, proc, folders):
     return sessions
 
 
-def codex(home, folders, now):
+def codex(home, folders, now, shifts=None):
     """No condition on a name or a title. Latest turn by ordinal, not max of open start times."""
     folder = home/".codex"
     columns = {"threads": {"id", "cwd", "model", "reasoning_effort", "archived", "updated_at", "source"}}
@@ -486,13 +492,19 @@ def codex(home, folders, now):
                                    f"WHERE thread_id IN ({marks}) ORDER BY thread_id,started_at,rollout_ordinal", keys, health.NUMBERS)
         for k, began, end, ms in turns:
             item = found[k]
-            item.update(since=began, ended=end, busy=end is None, worked=item.get("worked", 0)+(ms or 0)/1000, cuts=0)
-        items = readonly.read_rows(history, "SELECT thread_id,max(created_at_ms),sum(item_type='contextCompaction') "
+            seconds = (ms or 0)/1000 if end is not None else 0
+            item.update(since=began, ended=end, busy=end is None, worked=item.get("worked", 0)+seconds, cuts=0)
+        items = readonly.read_rows(history, "SELECT thread_id,max(created_at_ms),"
+                                   "count(DISTINCT CASE WHEN item_type='contextCompaction' THEN created_at_ms END) "
                                    f"FROM thread_items WHERE thread_id IN ({marks}) GROUP BY thread_id", keys, health.NUMBERS)
         for k, last, count in items:
             item = found[k]
             item.update(sign=max(item["sign"], (last or 0)/1000), cuts=count)
+    # A project can have many unnamed app turns. Only its current shift identifies the controller.
+    leaders = {space: health.reference("codex", thread) for space, (_, _, thread) in (shifts or {}).items() if thread}
     for item in found.values():
+        if item["app"] and item["key"] == leaders.get(item["space"]):
+            item["controller"] = True
         item["sign"] = max(item["sign"], item.get("since") or 0)
     return list(found.values())
 
@@ -673,7 +685,7 @@ def links(home, targets, jobs, threads):
         "SELECT id,name FROM threads WHERE archived=0 AND source='vscode' AND ("+clause+")",
         [v for t in spaces for v in (t+" · codex:", t+" · codex;")],
         {"threads": {"id", "name", "source", "archived"}})
-    active = {t["key"]: t for t in threads if t.get("busy")}
+    active = {t["key"]: t for t in threads if t.get("busy") and not t.get("controller")}
     parents = [(space, review_parent(code)) for space, code in units]
     named = {}
     for ident, name in names:
@@ -683,7 +695,7 @@ def links(home, targets, jobs, threads):
         if pair not in units and pair not in parents:
             continue
         key = health.reference("codex", ident)
-        if key in active and re.fullmatch("codex:[A-Za-z0-9_-]{1,30}", seat):
+        if key in active and active[key]["space"] == pair[0] and re.fullmatch("codex:[A-Za-z0-9_-]{1,30}", seat):
             named.setdefault(pair, []).append(key)
     # Prefer an exact review ticket. A parent ticket alone must identify just one unit and one turn.
     for (space, code), unit in units.items():
@@ -691,44 +703,70 @@ def links(home, targets, jobs, threads):
         parent = space, review_parent(code)
         if not keys and parents.count(parent) == 1:
             keys = named.get(parent)
-        if keys and len(keys) == 1:
+        if keys and len(keys) == 1 and active[keys[0]]["since"] >= int(unit.get("changed", 0)):
             unit["thread"] = keys[0]
             active[keys[0]]["unit"] = unit["unit"]
 
 
-def workers(a, space, card, at, procs, threads, jobs, controllers):
+def link_helpers(db, targets, threads):
+    """A hidden Codex turn can appear under its helper row instead of exposing its thread key."""
+    if not threads:
+        return
+    # Helpers starting together are numbered by identifier, including helpers of other kinds.
+    active = {(t["space"], t["key"]): t for t in threads if t.get("app") and not t.get("controller")}
+    for seat, ref, since, number in db.rows(
+            "SELECT seat,ident,started,n FROM (SELECT seat,ident,kind,started,"
+            "row_number() OVER (PARTITION BY seat,started ORDER BY ident) AS n FROM helpers WHERE ended IS NULL) "
+            "WHERE kind='codex'"):
+        if seat in targets and (turn := active.get((targets[seat].parent or seat, ref))):
+            turn["helper_key"] = f"help-{seat}-{since}-{number}"
+
+
+def workers(a, space, card, at, procs, threads, jobs, controllers, stand_in=False):
     """Rows may repeat for different tickets. A key counts once per worker."""
     crew = card["crew"]
     shown = {}
     seen = set()
+    inactive = ("idle", "unknown", "told")
     for row in crew["rows"]:
         key = row["key"]
         pair = (key, row.get("task"))
         if pair in seen:
             a.compare(space+" duplicate worker and task", 2, 1, at)
         seen.add(pair)
+        flags = {kind for kind in inactive if row.get(kind)}
+        if len(flags) > 1 or key in shown and flags != {kind for kind in inactive if shown[key].get(kind)}:
+            a.compare(space+" worker states", "conflicting", "consistent", at)
         shown[key] = row
-    active = {k for k, r in shown.items() if not r.get("idle") and not r.get("unknown") and not r.get("told")}
+    active = {k for k, r in shown.items() if not any(r.get(kind) for kind in inactive)}
     a.compare(space+" workers counted", crew["total"], len(active), at)
+    for kind in inactive:
+        a.compare(space+" workers "+kind, crew.get(kind, 0), sum(bool(r.get(kind)) for r in shown.values()), at)
     if crew.get("partial"):
         a.skip(space+" worker coverage", "the page reports an incomplete list")
     live_keys = {p["key"] for p in (procs or {}).values() if p["ai"] == "gemini"}
     live_keys.update(k for k in shown for j in jobs if k.startswith(j["unit"]+"-"))
+    linked_keys = {j["thread"] for j in jobs if j["space"] == space and j.get("thread")}
     for i, key in enumerate(sorted(active)):
         row = shown[key]
         if not row.get("model") or not row.get("effort"):
             missing = " and ".join(k for k in ("model", "effort") if not row.get(k))
             a.skip(f"{space} worker {i+1} {missing}", "the page has no value")
-        if key not in live_keys and row.get("sign") and not -30 <= at-row["sign"] < 600:
-            a.compare(f"{space} worker {i+1} activity", "counted", "stale", row["sign"])
+        if key not in live_keys and row.get("sign") and (row["sign"] > at+30 or at-row["sign"] >= 600 and key not in linked_keys):
+            if re.fullmatch("[0-9a-f]{24}", key) and row["sign"] <= at:
+                a.moving(space+" worker "+key[:12]+" activity", "counted", "stale", row["sign"])
+            else:
+                a.compare(f"{space} worker {i+1} activity", "counted", "stale", row["sign"])
     for ai in set(AI.values()) | {"deepseek"}:
         a.compare(f"{space} {ai} count", crew["ais"].get(ai, 0), sum(shown[k].get("ai") == ai for k in active), at)
     lead = crew.get("lead")
+    if stand_in and lead:
+        a.moving(space+" controller is Codex", lead.get("ai") == "codex", True, at)
     expected = set()
     direct = []
     if procs is not None:
         leaders = [p for p in procs.values() if p.get("chat") == space]
-        if controllers:
+        if controllers and not stand_in:
             if not leaders and not lead:
                 a.skip(space+" controller", "there is no pinned running session")
             a.compare(space+" controller count", int(bool(lead)), len(leaders), at)
@@ -777,10 +815,24 @@ def workers(a, space, card, at, procs, threads, jobs, controllers):
     if threads is not None:
         unmatched = []
         for t in threads:
-            if t["space"] != space or not t.get("busy") or not -30 <= a.now-t["sign"] < 600:
+            if t["space"] != space or not t.get("busy") or t["sign"] > a.now+30:
+                continue
+            if a.now-t["sign"] >= 600 and t["key"] not in linked_keys:
                 continue
             key = t["key"]
+            if t.get("controller"):
+                expected.add(key)  # Check this row once, separately from ordinary workers below.
+                a.moving(space+" Codex controller also listed as worker", key in shown, False, at)
+                a.moving(space+" Codex controller visible", bool(lead), True, at)
+                if lead:
+                    check_model(a, space+" controller", lead, t, at, t["sign"])
+                continue
             label = space+" Codex turn "+key[:8]
+            alias = t.get("helper_key")
+            if alias in shown and shown[alias].get("helper"):
+                a.moving(label+" duplicate helper", key in shown, False, at)
+                if key not in shown:
+                    key = alias
             process = next((k for p, k in direct if p.get("resumed") == key), None)
             if process:
                 if key in shown and process in shown:
@@ -799,7 +851,7 @@ def workers(a, space, card, at, procs, threads, jobs, controllers):
             if key not in shown and t.get("app") and not t.get("unit") and crew.get("other"):
                 unmatched.append(t)
                 continue
-            a.compare(label+" active", key in active, True, at, t["sign"])
+            a.moving(label+" active", key in active, True, at)
             if key in shown:
                 check_model(a, label, shown[key], t, at, t["sign"])
         if crew.get("other"):
@@ -863,7 +915,10 @@ def sessions(a, data, db, threads, running):
         a.skip("Codex session list", "the page reports an incomplete reading")
     by_id = {r["id"]: r for r in rows}
     a.compare("Unique session rows", len(by_id), len(rows), at)
-    cuts = dict(db.rows("SELECT ref,count(*) FROM session_compactions GROUP BY ref"))
+    # A controller can compact after the page has answered. Keep the count before the check as a lower bound.
+    with db.db() as conn:
+        cuts = {ref: (total, moving) for ref, total, moving in conn.execute(
+            "SELECT ref,count(*),sum(at>? AND at<=?) FROM session_compactions GROUP BY ref", (a.now, time.time()))}
     for i, row in enumerate(rows):
         ref = row["id"]
         what = "Session "+ref[:8] if isinstance(ref, str) and re.fullmatch("[0-9a-f]{24}", ref) else f"Session {i+1}"
@@ -875,7 +930,9 @@ def sessions(a, data, db, threads, running):
                 what = space+" "+what
         count = row["compactions"]
         if row["provider"] == "claude" and (count is not None or row["id"] in cuts):
-            a.compare(what+" compactions", count, cuts.get(row["id"], 0), at)
+            total, moving = cuts.get(ref, (0, 0))
+            expected = count if type(count) is int and total-moving <= count <= total else total
+            a.compare(what+" compactions", count, expected, at)
         if count is not None:
             level = "fresh" if count >= 10 else "watch" if count >= 3 else None if row["since"] else "fine"
         else:
@@ -932,7 +989,7 @@ def sessions(a, data, db, threads, running):
         a.compare(label+" seconds worked", row["worked"], int(worked), at, sign, 90)
 
 
-def chats(a, pet, context, db, targets, running, system, unit):
+def chats(a, pet, context, db, targets, running, system, unit, shifts=None, home=None):
     states = {r["id"]: r["state"] for r in pet["targets"]}
     bridges = {k: (s, t) for k, s, t in db.rows("SELECT id,state,sign FROM bridges WHERE closed IS NULL")}
     # A legacy store may only have timestamps. Never echo a malformed string from the cache.
@@ -994,7 +1051,15 @@ def chats(a, pet, context, db, targets, running, system, unit):
                     if at is not None and live["at"] == at:
                         for field, value in (("used", used), ("size", size)):
                             a.compare(label+" context "+field, live.get(field), value, at)
-            if running is not None and not offline:
+            if not offline and seat in (shifts or {}):
+                _, status, ident = shifts[seat]
+                if status != "on":
+                    a.skip(label+" duty", "the shift is changing")
+                else:
+                    present = a.try_read(label+" Codex shift thread", shift_thread, home, ident)
+                    if present is not None:
+                        a.compare(label+" Codex shift thread", present, True, pet["at"])
+            elif running is not None and not offline:
                 a.compare(label+" pinned session", seat in here, True, pet["at"])
         if seat in silent and a.now-silent[seat] > 600:
             a.compare(label+" undelivered messages over 10 minutes", "waiting", "delivered", silent[seat])
@@ -1033,8 +1098,10 @@ def tasks(a, db, space, card, listed, jobs, procs, turns, card_at=None):
     seen = {t["id"]: t for t in listed["tasks"]}
     rows = card["crew"]["rows"]
     if space == "host":
-        active = [(f"T{i}", owner or "host", stamp) for i, owner, stamp in
-                  db.rows("SELECT id,who,changed FROM todos WHERE state='doing'")]
+        records = db.rows("SELECT id,who,changed,(SELECT max(at) FROM todo_log WHERE todo=todos.id) "
+                          "FROM todos WHERE space='host' AND state='doing'")
+        active = [(f"T{i}", owner or "host", stamp) for i, owner, stamp, _ in records]
+        events = {f"T{i}": event for i, _, _, event in records}
     else:
         from hub.system import timestamp
         project = extra(space)
@@ -1076,10 +1143,15 @@ def tasks(a, db, space, card, listed, jobs, procs, turns, card_at=None):
             a.notes.append(f"{label} is waiting or held on the page ({a.age(at)}).")
             continue
         candidates = [r for r in rows if r.get("task") == key and not r.get("review") and not r.get("told") and not r.get("idle") and not r.get("unknown")]
-        job = any(j["space"] == space and not j.get("review") and ticket(j.get("task"), seen) == key for j in jobs)
+        # Review-only work beside its parent does not activate that parent. A real review ticket counts for itself.
+        job = any(j["space"] == space and not j.get("review") and ticket(j.get("task"), seen) == key
+                  and (j.get("task") == key or review_parent(j.get("task")) == j.get("task")) for j in jobs)
         alive = job
         if space == "host" and owner.lower() in ITSELF:
             alive |= any(p.get("chat") == space and p.get("busy") for p in (procs or {}).values())
+            if task.get("open") == "seat" or any(r.get("key") == "board-host" for r in candidates):
+                alive |= any(t.get("controller") and t["space"] == space and t.get("busy")
+                             and -30 <= a.now-t["sign"] < 600 for t in turns or ())
         # A task of the controller itself is in work as well while a worker does it for them.
         for r in candidates:
             if r.get("helper"):
@@ -1091,6 +1163,12 @@ def tasks(a, db, space, card, listed, jobs, procs, turns, card_at=None):
         if task["group"] == "quiet":
             why = "a matching worker exists" if alive else "no live match was found"
             a.notes.append(f"{label} is quiet on the page ({a.age(task['at'])}), {why}.")
+            continue
+        # The host board can show recent progress without claiming a live helper.
+        if (not alive and space == "host" and owner.lower() in ITSELF and not task.get("open")
+                and any(r.get("key") == "board-host" for r in candidates)
+                and events[key] == task["at"] and -30 <= after-task["at"] < 600):
+            a.notes.append(f"{label} has a recent board entry ({a.age(task['at'])}).")
             continue
         if not alive and (procs is None or turns is None or card["crew"].get("partial")):
             a.skip(label, "the worker list is incomplete")
@@ -1132,11 +1210,12 @@ def day_totals(a, conn, data, hidden):
     rows = conn.execute("""
         SELECT provider,project,sum(amount) FROM (
             SELECT provider,project,amount FROM usage_increments WHERE at>=? AND at<=?
+              AND (provider NOT IN ('codex','grok') OR at>=?)
               AND (provider != 'claude' OR NOT EXISTS (SELECT 1 FROM usage_slots WHERE provider='claude'))
             UNION ALL
             SELECT provider,project,fresh+coalesce(cached,0)+coalesce(cache_write,0)+output
             FROM usage_slots WHERE at>=? AND at<=?
-        ) GROUP BY provider,project""", (now-86400+300, now+30, now-86400, now+30)).fetchall()
+        ) GROUP BY provider,project""", (now-86400, now+30, now-86400+300, now-86400, now+30)).fetchall()
     day = data["periods"]["24h"]
     for key in ("claude", "codex", "gemini", "deepseek", "grok", "openai"):
         source = data["sources"].get(key, {})
@@ -1314,6 +1393,21 @@ def freshness(a, cfg, dash, cache):
         a.recent(key+" cache", cache.get(key), limit)
 
 
+def duty(db):
+    """Only the latest shift owns each seat. A store before shifts has Claude throughout."""
+    if not db.rows("PRAGMA table_info(shifts)"):
+        return {}
+    return {seat: (number, state, thread) for seat, number, state, thread in db.rows(
+        "SELECT seat,id,state,thread FROM shifts WHERE holder='codex' AND id IN (SELECT max(id) FROM shifts GROUP BY seat)")}
+
+
+def shift_thread(home, ident):
+    # A stand-in can use a private work tree and be idle longer than the worker scan covers.
+    return bool(ident and readonly.read_rows(home/".codex/state_5.sqlite",
+        "SELECT id FROM threads WHERE id=? AND archived=0 AND source='vscode'", (ident,),
+        {"threads": {"id", "archived", "source"}}))
+
+
 def check(a, cfg, db, page, home, proc):
     from hub import targets
     from hub.extras import coded
@@ -1330,22 +1424,28 @@ def check(a, cfg, db, page, home, proc):
     folders = {t.folder: t.id for t in table if t.kind == "controller"}
     folders.update({home/k: v for k, v in targets.MORE.items() if v in spaces})
     pins = {}
-    for t in table:
-        if not t.ai:
-            sid = a.try_read(t.id+" session pin", seat.pin(t.id).read_text)
-            if sid:
-                key = health.reference("claude", sid.strip())
-                if key in pins:
-                    a.compare(t.id+" chats on one session", 2, 1, a.now)
-                pins[key] = t.id
+    shifts = {}
 
     def readings(a):
+        shifts.clear()
+        shifts.update(a.try_read("chat duty", duty, db) or {})
+        pins.clear()
+        for t in table:
+            if not t.ai and t.id not in shifts:
+                sid = a.try_read(t.id+" session pin", seat.pin(t.id).read_text)
+                if sid:
+                    key = health.reference("claude", sid.strip())
+                    if key in pins:
+                        a.compare(t.id+" chats on one session", 2, 1, a.now)
+                    pins[key] = t.id
+
         procs = a.try_read("AI processes", processes, a, proc, folders)
         running = a.try_read("Claude metadata", claude, a, home, procs, pins, proc, folders) if procs is not None else None
         for p in (procs or {}).values():
             if p.get("chat"):
                 p["space"] = shown[p["chat"]].parent or p["chat"]
-        threads = a.try_read("Codex turns and compactions", codex, home, folders, a.now)
+        threads = a.try_read("Codex turns and compactions", codex, home, folders, a.now, shifts)
+        a.try_read("Codex helper links", link_helpers, db, shown, threads)
         return procs, running, threads
 
     procs, running, threads = readings(a)
@@ -1356,6 +1456,8 @@ def check(a, cfg, db, page, home, proc):
             pages[name] = result
             if name == "dashboard" and "git" in pages and "host" in shown:
                 a.try_read("Hub version", versions, a, pages["git"], result, shown["host"].folder)
+    if a.try_read("chat duty", duty, db) != shifts:
+        procs, running, threads = readings(a)
     dash, load = pages.get("dashboard"), pages.get("load")
     if dash:
         cache = a.try_read("cache times", db.rows, "SELECT name,at FROM cache WHERE name IN ('overview','git','load','health/pass')")
@@ -1419,7 +1521,7 @@ def check(a, cfg, db, page, home, proc):
                     else:
                         a.compare(space+" card", "absent", "present", latest["at"])
                     continue
-                a.try_read(space+" crew", workers, a, space, current[space], latest["at"], ps, turns, work, sessions_now is not None)
+                a.try_read(space+" crew", workers, a, space, current[space], latest["at"], ps, turns, work, sessions_now is not None, space in shifts)
                 name = "overview/"+space
                 if name in pages:
                     listed = probe(a, page.get, name) if second else pages[name]
@@ -1437,7 +1539,7 @@ def check(a, cfg, db, page, home, proc):
                                          lambda: claude(a, home, processes(a, proc, folders), pins, proc, folders))
         a.try_read("session health", sessions, a, recent_health, db, threads, running)
     if "pet" in pages:
-        a.try_read("chat state", chats, a, pages["pet"], pages.get("contexts"), db, shown, running, system.get("user"), unit)
+        a.try_read("chat state", chats, a, pages["pet"], pages.get("contexts"), db, shown, running, system.get("user"), unit, shifts, home)
     a.try_read("questions", questions, a, db, shown, pages.get("asks"), cards, pages.get("ultra/host/dashboard"))
     if "usage" in pages:
         a.try_read("usage", usage, a, db, pages["usage"], dash and dash["quota"], cfg.get("usage", {}).get("hide", []))

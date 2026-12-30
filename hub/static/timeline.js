@@ -5,7 +5,8 @@ import {english,formats,say,tr} from "./lang.js";
 import {explainTerms} from "./ui.js";
 import {richText,words} from "./media.js";
 import {pieces} from "./pieces.js";
-import {other,ownFirst,ownRest,whenShown} from "./shown.js";
+import * as shown from "./shown.js";
+const {other,ownFirst,ownRest,whenShown}=shown;
 // The minute is enough. The day appears once it is over, and the second is in the tooltip.
 const today=()=>{const d=new Date(serverNow());return d.toDateString()+d.getTimezoneOffset();};
 function clock(date){
@@ -31,7 +32,8 @@ function sweep(){
 document.addEventListener?.("visibilitychange",sweep);
 if(typeof window!=="undefined")for(const kind of ["focus","online"])window.addEventListener?.(kind,sweep);
 // What the Hub itself wrote, and its frame around a decision or a new project, in the language of the page. What people and AIs wrote stays.
-const told=({role,by,text})=>english?text:by==="hub"?say(text):
+const told=({role,by,text,failure})=>english?text:by==="hub"?say(text):
+  failure&&text.endsWith(failure)?text.slice(0,-failure.length)+say(failure):
   role==="owner"&&/^\[(DECISION|QUESTION BACK|NEW PROJECT)\]/.test(text)?text.split("\n").map(say).join("\n"):text;
 export function timeline(log, older, open, speaker, thumbs, about=""){
   const turns = new Map(), work = pieces(log,about);
@@ -67,14 +69,28 @@ export function timeline(log, older, open, speaker, thumbs, about=""){
   }
   const nearEnd = () => log.scrollHeight-log.scrollTop-log.clientHeight < 80;
   const scroll = () => {refreshStamps();log.scrollTop=log.scrollHeight;};
+  // Rows are in screen order. Skip the two controls above the history, which can be hidden.
+  function firstVisible(box,top){
+    const rows=box.children;
+    let low=0,high=rows.length;
+    while(low<high){
+      const mid=(low+high)>>>1,row=rows[mid];
+      if(row===older||row===welcome||row.getBoundingClientRect().bottom<=top)low=mid+1;
+      else high=mid;
+    }
+    return rows[low];
+  }
   // Whoever reads at the end stays at the end. Everyone else keeps the line they are reading, whatever folds above it.
   function steady(change, end=nearEnd()){
     const top=log.getBoundingClientRect().top, tall=log.scrollHeight;
-    const seen=end?null:Array.from(log.children).find(el=>el!==older && el.getBoundingClientRect().bottom>top);
-    const was=seen?.getBoundingClientRect().top;
-    change(was<top?seen:null);
+    const seen=end?null:firstVisible(log,top);
+    const held=seen?.getBoundingClientRect().top<top?seen:null;
+    // Older notes can join the very fold being read. Its top stays put while the note moves.
+    const anchor=held?.open?firstVisible(held.querySelector(".piece-notes"),top)||held:seen;
+    const was=anchor?.getBoundingClientRect().top;
+    change(held);
     if(end){if(log.scrollHeight!==tall)scroll();}
-    else if(seen?.parentNode===log)log.scrollTop+=seen.getBoundingClientRect().top-was;
+    else if(anchor?.isConnected)log.scrollTop+=anchor.getBoundingClientRect().top-was;
   }
   function group(id, before=null){
     if(!turns.has(id)){
@@ -85,8 +101,48 @@ export function timeline(log, older, open, speaker, thumbs, about=""){
     }
     return turns.get(id);
   }
+  // The message as this page sent it gives way to the one the server kept.
+  function settle(turn){
+    if(!turn.pending)return;
+    turn.rows.get("draft")?.el.remove();
+    turn.rows.delete("draft");
+    turn.pending=false;
+  }
+  function links(row,ids,message){
+    row.ids=ids.join(",");
+    row.links?.remove();
+    if(!ids.length)return;
+    const group=row.links=document.createElement("span"),count=document.createElement("button");
+    group.className="ov-assignments";
+    // How many requests were understood, before anything else: a missing one shows at a glance. A tap opens them with their titles.
+    count.type="button";count.className="as-count";count.dataset.go="briefing/tasks/"+about+"/"+message;
+    count.textContent=tr`Tasks from this message: ${ids.length}`;
+    group.append(count);
+    for(const id of ids){
+      const button=document.createElement("button");
+      button.type="button";
+      button.className="soft";
+      button.dataset.go=about==="host"&&/^\d+$/.test(id)?"plan/"+id:"task/"+about+"/"+id;
+      button.textContent=id;
+      group.append(button);
+    }
+    row.el.append(group);
+  }
+  // On resume the first status line can arrive before the messages it describes.
+  let taskLinks={};
+  function tasks(changes){
+    taskLinks=changes;
+    const updates=[];
+    for(const [id,ids] of Object.entries(changes)){
+      const row=turns.get("m"+id)?.rows.get(id);
+      if(row?.el.classList.contains("owner")&&!row.el.dataset.by&&(row.ids||"")!==ids.join(","))updates.push([row,ids,id]);
+    }
+    if(updates.length)steady(()=>updates.forEach(update=>links(...update)));
+  }
   function put(turn,message,incremental=false,complete=false){
-    message.text=told(message);
+    const controllerNote=message.controllerNote&&complete?shown.controllerNote(message,about):null;
+    // The display copy may be localized. Keep the delivery message untouched.
+    message={...message,text:controllerNote?message.text:told(message)};
     const {id,role,at}=message;
     let row=turn.rows.get(id);
     if(!row){
@@ -97,16 +153,18 @@ export function timeline(log, older, open, speaker, thumbs, about=""){
       turn.rows.set(id,row);
     }
     if(row.complete && !complete)return;
-    const note=message.final===false;
+    // The server says which notes stand open like an answer: hub/standing.py. After the turn, one that the answer repeats goes back into the fold.
+    // A notice of the Hub never lies in a fold.
+    const note=message.final===false&&!message.open&&!message.notice;
     if(row.note!==note){
       // A note may turn out to be the answer once the turn has ended.
       Object.assign(row,{note,at:undefined,source:undefined});
       row.el.className=note?"note":"bubble "+role;
     }
-    work.note(turn,message,row.el);
+    work.note(turn,message,row.el,controllerNote);
     if(!row.label.textContent || at && row.at!==at){
       row.at=at;
-      const usual=role==="owner"?message.by?"Hub":tr`You`:typeof speaker==="function"?speaker():speaker,name=role==="owner"||typeof speaker!=="function"?usual:speaker(message.by);
+      const usual=role==="owner"?message.by==="hub"?"Hub":tr`You`:typeof speaker==="function"?speaker():speaker,name=role==="owner"||typeof speaker!=="function"?usual:speaker(message.by);
       // Who usually speaks here stands in the title and shows by the side and the face. Only another writer is named in sight.
       const who=document.createElement("span");
       who.className=name===usual?"who usual":"who";
@@ -137,15 +195,38 @@ export function timeline(log, older, open, speaker, thumbs, about=""){
       if(!row.body.firstChild)row.body.append(words(""));
       row.body.firstChild.firstChild.appendData(message.text);
     }else if(complete){
+      const assigned=message.tasks||taskLinks[id];
+      if(role==="owner"&&!message.by&&assigned&&(row.ids||"")!==assigned.join(","))links(row,assigned,id);
       // The key of a file changes with the connection. Its place in the conversation does not.
       const files=(message.files||[]).map((f,i)=>({...f,id:id+"/"+i+"/"+(f.gone?"gone":f.revision||"")+"/"+f.name}));
       const keys=files.map(f=>f.key+(f.src||"")+":"+f.id).join(",");
-      if(!row.complete || row.source!==message.text || row.keys!==keys){
-        const write=text=>richText(row.body,text,files,open,role==="agent",thumbs),item=note?"":"chat/"+about+"/"+id;
+      const noteKey=controllerNote&&JSON.stringify(controllerNote);
+      if(!row.complete || row.source!==message.text || row.keys!==keys || row.noteKey!==noteKey){
+        row.noteKey=noteKey;
+        const write=text=>richText(row.body,text,files,open,role==="agent",thumbs),item="chat/"+about+"/"+id;
         row.other?.remove();
         row.other=null;
-        if(role==="agent" && message.by!=="hub"){
-          whenShown(row.body,message.text,about,write,{item});
+        if(role==="agent" && message.by==="hub" && note){
+          // Only a verified controller note can supply a destination. Hub receipts stay local.
+          const {header,notice,body=message.text,localized,about:destination=""}=controllerNote||{};
+          let content=row.body;
+          if(header){
+            const title=document.createElement("b"),warning=document.createElement("small");
+            title.textContent=header;
+            warning.textContent=notice;
+            content=document.createElement("p");
+            row.body.replaceChildren(title,document.createElement("br"),warning,content);
+          }
+          whenShown(row.body,body,destination,text=>{
+            if(header)content.replaceChildren(...text.split("\n").flatMap((line,i)=>i?[document.createElement("br"),line]:[line]));
+            else content.textContent=text;
+          },{item,localized});
+          if(row.body.dataset.sn){
+            row.body.insertAdjacentHTML("afterend",other(item));
+            row.other=row.el.querySelector(".other");
+          }
+        }else if(role==="agent" && message.by!=="hub"){
+          whenShown(row.body,message.text,about,write,{item,have:message.shown});
           row.body.insertAdjacentHTML("afterend",other(item));
           row.other=row.el.querySelector(".other");
         }else write(role==="owner"?ownFirst(message.text,message.said):message.text);
@@ -184,11 +265,7 @@ export function timeline(log, older, open, speaker, thumbs, about=""){
     for(const entry of [...data.turns].reverse()){
       const turn=group(entry.id,anchor);
       anchor=turn.block;
-      if(turn.pending){
-        turn.rows.get("draft")?.el.remove();
-        turn.rows.delete("draft");
-        turn.pending=false;
-      }
+      settle(turn);
       for(const m of entry.messages){
         // A fresh watch already includes the parts queued by the old one.
         if(!prepend && deltas.get(m.id)?.turn===entry.id)deltas.delete(m.id);
@@ -198,6 +275,9 @@ export function timeline(log, older, open, speaker, thumbs, about=""){
     if(prepend || !log.dataset.paged){
       older.hidden=!data.cursor;
       older.dataset.cursor=data.cursor||"";
+      // Long reads continue in a bounded text window. Keep the rich chat and its cursor intact.
+      const first=data.turns[0]?.id;
+      older.dataset.around=turns.size>=120&&/^m[1-9]\d{0,17}$/.test(first)?first.slice(1):"";
     }
     if(prepend)log.dataset.paged="1";
     welcome.hidden=!!turns.size;
@@ -229,6 +309,7 @@ export function timeline(log, older, open, speaker, thumbs, about=""){
       welcome.hidden=true;
       if(messages){
         for(const message of messages){
+          if(message.role==="owner")settle(turn);
           deltas.delete(message.id);
           put(turn,message,false,message.complete!==false);
         }
@@ -247,25 +328,29 @@ export function timeline(log, older, open, speaker, thumbs, about=""){
     work.working(value);
     if(turns.size)steady(arrange);
   }
-  function accepted(id,text){
+  function accepted(id,text,said){
+    // The watch can be faster than the answer to the sending.
+    if(turns.get(id)?.rows.size)return scroll();
     const turn=group(id);
     turn.pending=true;
     welcome.hidden=true;
-    put(turn,{id:"draft",role:"owner",text,at:serverNow()});
+    if(said!==undefined)turn.block.className="chat-item";  // A seat: its row looks the same when it comes.
+    put(turn,{id:"draft",role:"owner",text,said,at:serverNow()},false,said!==undefined);
     scroll();
   }
   function clear(){
     cancelAnimationFrame(frame);frame=0;deltas.clear();
     for(const {block} of turns.values())block.remove();
-    turns.clear();
+    turns.clear();taskLinks={};
     line.remove();
     work.clear();
     delete log.dataset.paged;
     older.hidden=true;
     delete older.dataset.cursor;
+    delete older.dataset.around;
     welcome.hidden=false;
   }
-  // Whether somebody can stand in is known only after the first answer about the chat. What is already drawn gets the longer names then.
+  // Once the chat reports its controller choices, label earlier replies with the provider that wrote them.
   function rename(){
     for(const el of log.querySelectorAll("[data-by]")){
       const who=el.querySelector(".who"),name=speaker(el.dataset.by);
@@ -274,5 +359,5 @@ export function timeline(log, older, open, speaker, thumbs, about=""){
       who.className=name===speaker()?"who usual":"who";
     }
   }
-  return {get crowded(){return crowded();},page,live,working,began,accepted,clear,scroll,nearEnd,rename};
+  return {get crowded(){return crowded();},page,tasks,live,working,began,accepted,clear,scroll,nearEnd,rename};
 }

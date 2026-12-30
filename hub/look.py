@@ -75,9 +75,9 @@ def route(store, actor, method, body):
         choice = store.cache(name)[1] or {}
         if "gone" in body:
             ids, gone = set(gallery(store)), set(choice.get("gone", {}))
-            require(set(body["gone"]) <= ids | gone, "There is no such wallpaper.")
+            require(set(body["gone"]) <= ids | gone, "Wallpaper missing. Settings unchanged. Reopen the gallery.")
             more = {key for key, value in body["gone"].items() if value}
-            require(not more or ids-(gone-set(body["gone"]) | more), "This is the last one, so it cannot be deleted.")
+            require(not more or ids-(gone-set(body["gone"]) | more), "Last wallpaper kept. Add another wallpaper before deleting this one.")
         for part, value in body.items():
             if part in PARTS:
                 value = {k: v for k, v in {**choice.get(part, {}), **value}.items() if v is not None}

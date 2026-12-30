@@ -4,11 +4,11 @@
 
 Agent Hub gives one person a single page for AI chats, tasks and decisions across projects.
 Run it on Linux with Git and Python 3.12 or newer, with no account needed for the demo.
-Real chats require Claude Code, which sends messages to Claude on your account while the Hub saves chats and attachments locally under `data/`.
+Setup uses Claude Code for your first chat. Messages go to the selected AI provider on your account. The Hub keeps chats and attachments locally under `data/`.
 
 ![A chat with the controller of a project. On the left are its helpers and how long they have been busy, at the top the accounts and all projects](docs/pictures/chat.webp)
 
-These screenshots show the English demo. This edition has no speech recognition, so the microphone buttons shown here are hidden.
+These screenshots show the English demo and include [licensed artwork](LICENSE-PICTURES.md). This edition has no speech recognition, so it has no microphone buttons.
 
 Each project has one AI you talk to, its **controller**. It hands work to helpers, keeps the task board, and asks you when something is yours
 to decide. So with several projects running at once you can see:
@@ -21,7 +21,7 @@ to decide. So with several projects running at once you can see:
 
 ## Try it in one minute
 
-On Windows try [the native beta or WSL 2](#on-windows). macOS is not supported as a host. Ubuntu 24.04, Debian 13, Fedora 40 and later versions include a suitable Python. Check with `/usr/bin/python3 --version`. The demo needs no extra packages.
+On Windows try [the native beta or WSL 2](#on-windows). macOS is not supported as a host. Ubuntu 24.04, Debian 13, Fedora 40 and later versions include a suitable Python. Run `git --version` and `/usr/bin/python3 --version` in Linux. If either is missing, ask your administrator to install Git and Python 3.12 or newer. Start in your Linux home folder.
 
 ```
 git clone https://github.com/XecapsG/agent-hub.git
@@ -45,7 +45,7 @@ language switch in the settings changes only the page around it.
 
 **The first five minutes:**
 
-1. **Answer a question.** The number at the top right counts what waits for your decision. Open it, choose an option and send it. The controller
+1. **Answer a question.** The number at the top right counts what waits for your decision. Open the list, tap a question, choose an option and send it. The controller
    answers in its chat.
 2. **Write to a controller.** The rings at the top are the projects. Choose one and ask how it is going, or ask for a change. You talk, and the
    controller makes and changes the tasks, so there is no "new task" button. What you write in a chat may become a task, also when it was a question.
@@ -78,7 +78,7 @@ away. Then you can delete the folder.
   their own yet. If something does not work, please open an issue with what it said.
 - **Some things are missing there:** the numbers of the computer (processor, memory, graphics card, disks and how much each project takes), the lists of
   programs and services, how long a session has worked, small previews of pictures, speech, the queue for heavy jobs, work for Gemini and DeepSeek, and Codex as a
-  stand-in for Claude. The page says so in these places, and all of it under Hardware and services.
+  controller. The page says so in these places, and all of it under Hardware and services.
 - **The page opens on that computer only.** `setup` refuses an https address there. For a phone or another computer you would have to start the page yourself
   with `bin\hub.cmd serve --tcp 127.0.0.1:8190` behind a proxy as in [docs/security.md](docs/security.md). Nobody has tried that on Windows.
 - **Clone it into your own user folder.** Other accounts of the computer may be able to read other places.
@@ -89,8 +89,8 @@ WSL 2 is the Linux that Microsoft provides for Windows 10 (version 2004 or newer
 
 1. [Install WSL](https://learn.microsoft.com/windows/wsl/install): `wsl --install` in PowerShell as administrator, then restart. That sets up Ubuntu
    with WSL 2.
-2. Git and Python have to be inside Ubuntu: those of Windows do not count there. The current Ubuntu brings both.
-3. Open Ubuntu and clone and run the Hub there, in your Linux home folder and not under `/mnt/c`. Files on the Windows drive are
+2. Open Ubuntu and finish creating your Linux user. Check Git and Python inside Ubuntu as above. Install AI programs there too.
+3. Clone and run the Hub in your Linux home folder. Keep it outside `/mnt/c`. Files on the Windows drive are
    [slower from Linux](https://learn.microsoft.com/windows/wsl/filesystems).
 4. Open the printed address in your Windows browser. WSL [passes `localhost` on](https://learn.microsoft.com/windows/wsl/networking).
 
@@ -114,7 +114,7 @@ it has started are listed under it. Click the face beside the message box to cha
 
 What you typed stays until the server has it, also when the page reloads. A running answer can be stopped with one click.
 
-Controllers run on Claude Code. A project can also show sessions of other AIs that it runs itself, such as a reviewer on Gemini or Grok:
+Claude Code or Codex can lead an eligible chat. A project can also show sessions it runs itself, such as a reviewer on Gemini or Grok.
 [docs/session-bridge.md](docs/session-bridge.md).
 
 ### Who is doing what
@@ -122,11 +122,15 @@ Controllers run on Claude Code. A project can also show sessions of other AIs th
 The task page puts all projects one below the other: the controller's own words on where things stand, the task counts, and everyone who is
 working, each with task, model, effort and start time. When there is no sign of who is on a task, the page says so and does not guess.
 
-![The task overview of a project, with four agents at work, their models and efforts, and a question that is waiting](docs/pictures/tasks.webp)
+![The task page: ten people at work across all projects, then the tasks of one project, one of them waiting for an answer](docs/pictures/tasks.webp)
 
 ### Decisions in one list
 
-Questions from the AIs do not get lost in a chat. Each one says why it matters, what it costs, what goes on until you answer, and which option
+Controllers choose their own tools and what to read within their access. They ask only about open internet publication, destructive changes,
+new spending, steps you must do as administrator, or a taste or product choice only you can make.
+
+Open questions come first, one short sentence per card. Past answers stay folded away. Tap a question to see why it matters, what it costs,
+what goes on until you answer, and which option
 the controller recommends. Pick one, write your own answer, ask something back, or put it off. A command
 that you have to type yourself stands on the same card, with a button to copy it. An unanswered question never counts as a yes.
 
@@ -134,7 +138,7 @@ that you have to type yourself stands on the same card, with a button to copy it
 
 ### Reports, and a chat that comes along
 
-When something big is done, the controller writes a short report with pictures. A second list shows what you asked for and which tasks came of
+When something big is done, the controller puts the result in the title. Links follow it. Tap **Details** for the text and pictures. A second list shows what you asked for and which tasks came of
 it. The small round helper opens a mini chat on any page, so you can talk about a report while you look at it.
 
 For pictures there is a page of its own: variants side by side, with buttons to choose one, send it back or discuss it.
@@ -144,22 +148,24 @@ For pictures there is a page of its own: variants side by side, with buttons to 
 ### One report every morning
 
 If you like, the Hub asks each controller once a day what is finished, what was tried and what came out, and what is stuck, and puts it into one report
-at the hour you choose: `"morning": {"at": "08:00", "zone": "Europe/Berlin"}` in `config/hub.json`.
+at the hour you choose. In 120 words or fewer, you can see what finished, what is running, what needs your answer and what is at risk. Tap **Details** for the rest. To turn it on, set `"morning": {"at": "08:00", "zone": "Europe/Berlin"}` in `config/hub.json`.
 
 ### Speak your language, while the AIs read English
 
-A plugin for people who read and write Chinese, off until you switch it on in Settings → Plugins of the Hub's own chat, or with
+A plugin for people who read and write Chinese, off until you switch it on in Settings → Language → More, or with
 `bin/hub plugin language on`. What you type in Chinese goes out as an English prompt, and your own words stay with the message. The page shows the English
 answers, questions and tasks in Chinese, with a button for the original. Each half has a switch of its own.
 Setup offers the plugin if you choose Chinese. When you turn on Chinese display for replies, chats switch to English at their next start.
 Use `bin/hub plugin language off` to turn off both parts. Reload open pages after either command.
 If setup set `language` to English, set it to `"Simplified Chinese"` in `config/hub.json` and restart the Hub and chats for replies in Chinese.
 
-DeepSeek's API translates if you gave its key, or else Claude, which counts in its quota. So the texts go to that provider. When DeepSeek does not
+By default the plugin uses DeepSeek if you gave its key, or else Claude, which counts in its quota. So the texts go to that provider. When DeepSeek does not
 answer, Claude gets what you wrote. Code that is marked as code goes to neither. For Chinese versions of AI replies, the Hub pauses new DeepSeek batches when its 24-hour estimate reaches $3.
 Work already started can take it over $3. This check excludes your outgoing prompts. Projects that you list in
 `claude_only` go to Claude alone. The lines `"prompts": "en"` and `"shown": "zh"` in `config/hub.json` do the same until somebody uses the switch:
 [docs/language.md](docs/language.md).
+
+To use only DeepSeek V4.1 Flash, set `"translation_flash_only": true` in `config/hub.json`, run `bin/hub setup translate` for a separate key and restart the Hub and chats. In this mode, excluded and Claude-only projects stay untranslated.
 
 ### Files, Git and MCP tools
 
@@ -172,16 +178,30 @@ Each controller keeps a brief: goal, progress, next steps, what you decided and 
 itself, such as open tasks and versions, and says when the brief is out of date.
 
 - **A session gets long.** The page marks it and prepares the message that asks the controller for a handover. You decide when to switch.
-- **The Claude account runs out.** One click lets Codex stand in. It reads the brief first and works on a copy of the project, on a branch of
-  its own. It cannot merge, deploy or publish. When Claude is back, it gets a summary of what happened.
+- **Change controllers.** Where allowed, you can switch between Claude and Codex. Check the access shown before you switch. The new controller receives the brief and chat history.
+  Codex can commit, deploy, use the network and start services in the project. Claude gets a summary on return.
+  Existing restrictions, holds and sign-offs still apply.
+  If the new account is signed out or out of quota, sign in or wait for a reset before switching.
 
-![Codex standing in as controller of a project, with a button to bring Claude back](docs/pictures/stand-in.webp)
+![Codex leading a project as its controller, with a helper at work](docs/pictures/stand-in.webp)
 
 ### What is left of each account
 
 The page shows limits and reset times when available. Compare weekly use with time left. DeepSeek shows a balance instead of a reset time. Below that, tokens by project for the last hour,
 day or week. The numbers come from what the AI programs record on this computer. The Hub takes only counts, times, model names and folders from
 those records, never the text. For Grok you enter the reading yourself.
+
+On Usage, choose **Set earlier reset** in device time or run
+`bin/hub usage reset codex tomorrow at 4 pm`. The command uses Los Angeles time.
+A clock alone means today. A weekday or date also works. Use `clear` to undo it.
+This plan leaves provider stops in force. A confirmed fall clears the plan.
+A sudden drop within a minute or a fall to zero needs another weekly reading.
+
+The Codex card projects the balance at reset from at least an hour of readings
+today in Los Angeles. If at least 10% would remain, a line appears in the host
+chat 6, 3 and 1 hours before reset. Estimates and notices need fresh readings.
+With an hour of readings and recorded helper time, it estimates how many helpers in total
+would reach 97% by reset. Other users of the account can affect that estimate.
 
 ![Quota cards for Claude, Codex, Gemini, Grok and DeepSeek](docs/pictures/usage.webp)
 
@@ -194,24 +214,25 @@ tests into a queue, so ten agents do not start ten builds at once.
 
 ### New projects from the page
 
-Write down what you want to build and choose a folder. The host controller then sets up the workspace and gives it a controller of
-its own. "New agent" asks a controller for another worker.
+Give the project a name and a first sentence. Choose Claude or Codex to lead. Claude is the default and is required for Claude-only projects.
+**More** shows the suggested folder. Expand it to pick an existing folder, change the new folder name or tune the model and effort.
+The host controller reviews the request. Follow setup and the first reply under **Submitted projects**.
 
 ### Your own look
 
-55 wallpapers, for the whole Hub, one project or a single chat, or a new one each day, 20 faces for the chats, and a small helper for each AI. The button beside “Landscapes” adds pictures of your own: the browser
+55 wallpapers, for the whole Hub, one project or a single chat, or a new one each day, 20 faces for the chats, and a small helper for each AI. **Upload** below the pictures adds some of your own: the browser
 draws each one anew first, so where a photo was taken does not come along. Every picture can be saved. How bright they are and how much of them shows through
 the page is up to you. The pictures were made with AI for this project, some of them after the characters of other authors. They have [a licence of their own](LICENSE-PICTURES.md),
 which does not allow commercial use. The page is in English, and one click in the settings switches it to Chinese.
 
-![The settings: language, wallpapers, brightness and transparency](docs/pictures/wallpapers.webp)
+![The appearance settings: wallpapers for one chat, a project or the whole Hub](docs/pictures/wallpapers.webp)
 
 ### On the phone
 
 First set up [private access](docs/security.md#ways-to-reach-the-hub). On a phone, `127.0.0.1` means the phone itself.
 Run `bin/hub login` on the server and use the link, QR code or short code in your phone browser. Each browser signs in separately.
 After 400 days without a visit, or if you clear the browser data, sign in again.
-If you lose a device, open Settings → Devices on another signed-in browser. Press Remove, then Click again within four seconds.
+If you lose a device, open Settings → Access → Devices on another signed-in browser. Press Remove, then Click again within four seconds.
 Check that the device disappears and follow [the lost computer guide](docs/security.md#a-computer-is-lost).
 If you lose the network, keep the chat open and leave the message unchanged. It can retry up to 3 times. Check the chat before sending again. The menu has a switch for reading in bright light.
 
@@ -223,12 +244,15 @@ If you lose the network, keep the chat open and leave the message unchanged. It 
 
 ## Use it for your own projects
 
+Stop the demo with Ctrl+C. Install [Claude Code](https://code.claude.com/docs/en/setup) in Linux. From the Hub folder run
+
 ```
+bin/hub setup --check
 bin/hub setup
 ```
 
 Setup asks for your language, name, projects folder and page address, and offers to sign you in to the AI programs you installed.
-**Only Claude can run chats.** If setup skips the first project, install Claude Code, sign in and run `bin/hub setup` again.
+**Setup needs Claude for the first chat.** If setup skips the first project, install Claude Code, sign in and run `bin/hub setup` again.
 It asks before it writes settings or starts services, and installs no packages. Without systemd, run each command it prints in a separate terminal.
 Stop with Ctrl+C whenever you like and run it again to go on. Once the page is running, open the sign-in link. `bin/hub login` prints a fresh one.
 
@@ -240,21 +264,24 @@ real accounts. The demo needs none of it.
 
 The Hub brings no AI and sells none. It uses the accounts that you sign in to on your server, under the terms and at the costs of each provider.
 
-Connect Claude first to run your chats. See [the provider table](docs/providers.md) for roles, install pages and sign-in commands.
+Connect Claude for setup. Sign in to Codex to use it as a controller. See [the provider table](docs/providers.md) for roles, install pages and sign-in commands.
 
 You install the program of each AI from its official page and sign in to it yourself, in the terminal or in your browser. `bin/hub setup` starts
-these sign-ins for you, `bin/hub setup claude` only one of them. The page shows the state of each account under Settings → AI accounts. The Hub never
+these sign-ins for you, `bin/hub setup claude` only one of them. The page shows the state of each account under Settings → Access → AI accounts. The Hub never
 sees a password, a code or a token of these programs. Only the DeepSeek key is typed into setup, which keeps it in a file that only you can read.
 
 ### Before you start a chat
 
-- A controller works in Claude Code's permission mode `auto`: nobody is asked before a command runs. `sudo`, `su`, `pkexec` and `doas` are always
+- Claude Code uses permission mode `auto` and checks commands before they run. `sudo`, `su`, `pkexec` and `doas` are always
   refused.
 - It uses the quota of your Claude account, by default with Opus 5.6 at effort `xhigh`. You can change both on the page. A chat that setup has opened
   waits for your first message and uses nothing before that.
 - Codex is optional. For projects with a custom `code` module, `bin/codex-window` with `--standby` can give Codex full access to your files.
-  For a restricted worker or reviewer use `--workspace-only` with `--folder`. To allow a stand-in, write `config/stand-in.json`. It names the files that Codex must not see, project
-  by project. The demo has an example in `demo/config/stand-in.json`. A project that is not in it gets no stand-in.
+  For a restricted worker or reviewer use `--workspace-only` with `--folder`. In `config/stand-in.json`, give each built-in controller you want to enable a `"full"` entry.
+  See `demo/config/stand-in.json`. Added projects get the same role when enabled. Set `"list": true` to close sign-in files
+  and honor `ops/closed-paths.txt`. Use `closed` for extra sealed paths. An entry without `full` blocks a switch.
+  Even in an existing folder, Codex can edit files directly, run programs and deploy by default. See [access settings](docs/providers.md).
+  Keep `ops/closed-paths.txt` current. Sign-in files and keys stay closed by default. Claude-only projects stay with Claude.
 
 `language` in `config/hub.json` is the language in which the AIs write to you. It is separate from the language of the page.
 
@@ -275,17 +302,18 @@ The page shows the temperatures and fans that Linux reports. To choose which, an
  data/hub.sqlite3          chats, questions, reports, briefs, usage
       ▲
       │
- controller.desk ID ─────  starts ──▶ Claude Code, or Codex standing in
+ controller.desk ID ─────  starts ──▶ Claude Code or Codex
  one process per chat                 in the folder of the project
 ```
 
 - The server uses only the Python standard library. One SQLite file, `data/hub.sqlite3`, holds chats, plans and reports.
+  Keep [picture files](docs/picture-files.md) in `data/objects` and the shared links in `data/backups/objects`.
   Back up the whole `data/` folder for attachments, wallpapers and daily database copies (`data/backups`). Keep `config/hub.json` and project folders too.
 - The page is plain HTML, CSS and JavaScript. There is no build step, and nothing is loaded from other sites.
 - The page and the chats are separate processes. You can restart the page while the AIs go on working.
 - Each project keeps its own task board, `agents/board.json` in its folder (`agents` is `slug` in the settings). The page reads it and never writes to it.
 
-Run the tests with `python3 -m unittest discover -s tests`.
+Run the tests in a fresh clone with `python3 -B -m unittest discover -s tests`. Some page tests need Node.js.
 
 ## Security
 
@@ -324,7 +352,7 @@ to see the age of the last good copy. The timer runs at 11:30 UTC and catches up
 The job keeps the latest 14 days with copies and the last copy in each of the latest 8 weeks and 12 months with copies.
 It removes older copies outside that set. Keep a separate copy of any day you need longer.
 
-Each day holds the latest finished daily database, uploads, wallpapers, films, installers,
+Each day holds the latest finished daily database, its picture files, uploads, wallpapers, films, installers,
 settings, private rules, holds, handover, signing keys, user units and committed Git history.
 Changes since that database may be missing. Keep separate copies of projects and uncommitted code.
 AI sign-ins and device logins do not come back. Never edit a day, as unchanged files may share space.
@@ -354,6 +382,9 @@ test ! -e agent-hub && test ! -L agent-hub || exit 1
 mkdir hub-rescue
 /usr/bin/python3 -I -B "$disk/$day/second_copy.py" "$disk" --restore "$day" "$HOME/hub-rescue"
 git clone hub-rescue/hub.bundle agent-hub
+saved=$(git bundle list-heads hub-rescue/hub.bundle HEAD)
+test "$saved" = "$(git -C agent-hub rev-parse HEAD) HEAD"
+git -C agent-hub log -1 --oneline
 git -C agent-hub fsck --full
 for name in config private data .work; do
     if test -d "hub-rescue/$name"; then cp -a "hub-rescue/$name" agent-hub/; fi

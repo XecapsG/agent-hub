@@ -5,9 +5,10 @@ import json
 import math
 import re
 import socket
+import sqlite3
 import struct
 
-from hub import machine
+from hub import machine, providers, targets
 from hub.names import BRAND, RUN, SETTINGS
 from hub.store import Problem, require
 from hub.targets import BUILT_IN
@@ -25,23 +26,54 @@ FRAME = [part for part in re.split("[,.:] ?", PROMPT.replace(TERMS, "")) if len(
 # The English prompt also contains a phrase people use in ordinary dictation.
 FRAME = [part for part in FRAME if part != "for example"]
 
-# Words that the recognizer keeps hearing wrong here, from `heard` in config/hub.json: a pattern and what was meant.
+# Each heard pattern has a replacement, null to keep a literal, or a map of sounds
+# to registered names. A map also accepts differences in case and word breaks.
 MEANT = [(re.compile(heard), word) for heard, word in SETTINGS.get("heard", [])]
 AFTER = re.compile(r"[,;)\]}\uff0c\u3002\uff01\uff1f\uff1b\uff1a\u3001\uff09\u3011\u300b\u300d\u300f\u3009\u201d\u2019\u2026]|[.!?:](?![A-Za-z0-9_/=-])|'(?:(?![\w*/.$~-])|(?:s|t|re|ve|ll|d|m)(?!')\b)|$")
 
 
 # A hesitation in English speech comes back as a Chinese sound, with Chinese marks around it.
-HUM = re.compile("[\u55ef\u5443\u554a\u54e6\u5662\u5509\u8bf6]+[\uff0c\u3002\u3001,.]?\\s*")
+HUM = re.compile("(?:^|(?<=[\uff0c\u3002\u3001,.]))( *)[\u55ef\u5443\u554a\u54e6\u5662\u5509\u8bf6]+[\uff0c\u3002\u3001,.] *")
 # By number, because the public copy turns every string that is one Chinese mark into an English one.
 MARKS = {0xff0c: ", ", 0x3002: ". ", 0xff1f: "? ", 0xff01: "! ", 0xff1b: "; ", 0xff1a: ": "}
 
 
 def english(text):
     """English speech without those sounds, with English marks. Everything else stays as it is."""
-    bare = HUM.sub("", text)
-    if re.search(r"[\u3400-\u9fff]", bare) or len(re.findall("[A-Za-z]+", bare)) < 3:
+    bare = HUM.sub(r"\1", text)
+    if bare == text or re.search(r"[\u3400-\u9fff]", bare) or len(re.findall("[A-Za-z]+", bare)) < 3:
         return text
-    return re.sub(r"\s+", " ", bare.translate(MARKS)).strip()
+    return re.sub(r"[\uff0c\u3002\uff1f\uff01\uff1b\uff1a] ?", lambda m: MARKS[ord(m[0][0])], bare).rstrip()
+
+
+def spellings():
+    """Only display labels. Skip a busy registry rather than delaying a preview."""
+    try:
+        added = targets.TARGETS.added(wait=False)
+    except (OSError, sqlite3.Error):
+        return {}
+    spaces = [t for t in (*BUILT_IN.values(), *added.values()) if t.kind == "controller" and t.ready]
+    names = [t.title for t in spaces] + [t.short for t in spaces if t.short.isupper()]
+    names.extend(SETTINGS["ledger"].values())
+    names.extend(p.called for p in providers.PROVIDERS)
+    names.extend(p.name for p in providers.PROVIDERS)
+    table = {}
+    for name in names:
+        if re.fullmatch("[A-Za-z][A-Za-z0-9 ]{2,39}", name):
+            key = name.lower().replace(" ", "")
+            if table.setdefault(key, name) != name:
+                table[key] = None  # Two possible spellings. Keep what we heard.
+    return table
+
+
+def registered(names, aliases):
+    def replace(match):
+        key = match[0].lower().replace(" ", "")
+        name = names.get(key if key in names else aliases.get(key))
+        if name and not match[0].isascii():
+            return " "+name+" "
+        return name or match[0]
+    return replace
 
 
 def reword(heard, word, text):
@@ -67,7 +99,7 @@ def reword(heard, word, text):
 
     for m in heard.finditer(text):
         add(text[at:m.start()])
-        put = m.expand(word)
+        put = word(m) if callable(word) else m.expand(word)
         if put.startswith(" ") and (not out or out.endswith(" ")):
             put = put[1:]
         if out.endswith(" ") and put and closes(put + text[m.end():m.end()+4]):
@@ -79,14 +111,33 @@ def reword(heard, word, text):
 
 
 def spoken(text):
-    """Drop the instruction when the recognizer repeats it. It does that for silence and for bare noise."""
-    text = "".join(s for s in re.split(r"(?<=\.)(?= )", text) if not any(part in s for part in FRAME)).strip()
-    found = [t for t in re.split(r"[,.\s]*,[,.\s]*", text) if t]
-    listed = [t for t in found if t in TERMS.split(", ")]
-    if len(listed) >= 6 and len(listed) >= .8*len(found):
+    """Discard prompt echoes from noise, then repair only the local recognizer's draft."""
+    def echo(sentence):
+        s = sentence.strip().replace(chr(0xff0c), ", ")
+        prompt = PROMPT.replace(chr(0xff0c), ", ")
+        return (s.rstrip(".\u3002") in FRAME or s.startswith(prompt.partition(TERMS)[0])
+                or len(s) >= len(FRAME[0]) and prompt.startswith(s))
+
+    if any(part in text for part in FRAME):
+        kept = "".join(s for s in re.split(r"(?<=\.)(?= )", text) if not echo(s))
+        # The closing spelling instruction can also follow a real request.
+        if kept != text and (not kept.strip() or any(part in text for part in FRAME[:-1])):
+            text = kept.strip()
+    found = [t.strip() for t in re.split(r",", text.rstrip(".")) if t.strip()]
+    # Only a run in prompt order is evidence of an echo.
+    if len(found) >= 6 and f", {', '.join(found)}, " in f", {TERMS}, ":
         return ""
+    names = None
     for heard, word in MEANT:
-        text = reword(heard, word, text) if heard.search(text) else text
+        if not heard.search(text):
+            continue
+        if word is None:
+            return text
+        if isinstance(word, dict):
+            if names is None:
+                names = spellings()
+            word = registered(names, word)
+        text = reword(heard, word, text)
     return english(text)
 
 
@@ -94,8 +145,8 @@ def decode(audio):
     try:
         pcm = base64.b64decode(audio, validate=True)
     except (binascii.Error, ValueError):
-        raise Problem(400, "The recording has the wrong format. Please record it again.") from None
-    require(0 < len(pcm) <= LIMIT and len(pcm) % 2 == 0, "The recording has the wrong format. Please record it again.")
+        raise Problem(400, "Recording format unsupported. No text added. Record again.") from None
+    require(0 < len(pcm) <= LIMIT and len(pcm) % 2 == 0, "Recording format unsupported. No text added. Record again.")
     return pcm
 
 
@@ -118,7 +169,7 @@ def transcribe(audio, path=None):
             raise ValueError("no text")
         return spoken(text)
     except (OSError, ValueError, KeyError, TypeError):
-        raise Problem(503, "Speech recognition on this server does not respond. Please try again later.") from None
+        raise Problem(503, "Speech recognition did not respond. No text added. Try again later.") from None
 
 
 # 0 other or old page, 1 empty final, 2 short final, 3 input lost, 4 loop, 5 full, 6 cancelled.

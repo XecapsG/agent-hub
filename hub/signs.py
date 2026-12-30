@@ -1,17 +1,18 @@
 """Workers that are running although they leave nothing on their board: names of tmux windows and user services only.
 
-Nothing here looks into a window, a process or a log. The names are read in the background at most every 15 seconds. A
+Nothing here looks into a window, a process or a log. The names are read in the background at most every four seconds. A
 request waits a moment for them and otherwise goes on with the last ones, or without any when they are too old.
 """
 import math
 import re
 import threading
+import time
 
 from . import machine
 from .extras import coded
 from .system import command
 
-KEEP, GRACE, WAIT, TIMEOUT = 15, 60, .3, 3  # Seconds: between reads, until names are too old, per request, per command.
+KEEP, GRACE, WAIT, TIMEOUT = 4, 5, .3, 3  # Seconds: between reads, until names are too old, per request, per command.
 
 
 def windows(run):
@@ -28,18 +29,29 @@ def windows(run):
     return found
 
 
-def services(run, kinds):
+def services(run, kinds, starts=None):
     """Tickets named by running user services, or None when systemd cannot be read."""
-    out = run(["systemctl", "--user", "show", "--no-pager", "-p", "Id,ActiveState", "--", *(prefix+"*.service" for prefix, _, _ in kinds)], timeout=TIMEOUT)
+    out = run(["systemctl", "--user", "show", "--no-pager", "-p", "Id,ActiveState,ActiveEnterTimestampMonotonic", "--", *(prefix+"*.service" for prefix, _, _ in kinds)], timeout=TIMEOUT)
     if out is None:
         return None
     units = (dict(line.split("=", 1) for line in block.splitlines() if "=" in line) for block in out.split("\n\n"))
-    names = [u.get("Id", "") for u in units if u.get("ActiveState") == "active"]
-    return {match[1]+more for prefix, ticket, more in kinds for name in names
-            if (match := re.fullmatch(f"{re.escape(prefix)}({ticket})\\.service", name))}
+    found = set()
+    for unit in units:
+        if unit.get("ActiveState") != "active":
+            continue
+        for prefix, ticket, more in kinds:
+            if match := re.fullmatch(f"{re.escape(prefix)}({ticket})\\.service", unit.get("Id", "")):
+                key = match[1]+more
+                found.add(key)
+                stamp = unit.get("ActiveEnterTimestampMonotonic", "")
+                if starts is not None and stamp.isdigit() and int(stamp):
+                    starts[key] = time.time()-time.monotonic()+int(stamp)/1e6
+    return found
 
 
 class Signs:
+    FIRST = WAIT  # How long a request waits when the last names are too old to show.
+
     def __init__(self, run=command):
         self.run, self.lock, self.job = run, threading.Lock(), None
         self.last = -math.inf, {}
@@ -65,7 +77,7 @@ class Signs:
                 self.job.start()
             job = self.job
         if job:
-            job.join(WAIT)
+            job.join(WAIT if machine.up()-self.last[0] < GRACE else self.FIRST)
         at, found = self.last
         return found if machine.up()-at < GRACE else {}
 

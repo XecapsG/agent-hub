@@ -3,6 +3,8 @@ import base64
 import contextlib
 import io
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -144,6 +146,40 @@ class HubRepairTests(unittest.TestCase):
         self.assertIn("busy", error)
         self.assertEqual(self.store.plans(), [])
 
+    def test_brief_reads_only_latest_report_headers(self):
+        with self.store.db(True) as db:
+            db.executemany("INSERT INTO reports(space,title,summary,tasks,link,at,actor,digest) "
+                           "VALUES(?,?,'Done','[]','task/host/T1',1,'tester',?)",
+                           [(space, str(i), str(i)) for i, space in enumerate(["host"]*4+["other"])])
+        expected = [{key: row[key] for key in ("id", "title", "at", "links")}
+                    for row in reports.listing(self.store, "host")["items"][:3]]
+        with patch.object(reports, "shown") as pictures:
+            self.assertEqual(briefs.view(self.store, self.cfg, "host")["reports"], expected)
+            pictures.assert_not_called()
+
+    def test_local_commands_skip_unrelated_imports(self):
+        folder = self.root/"config"
+        folder.mkdir()
+        (folder/"hub.json").write_text('{"owners":["sample"],"sign_in":"tailscale"}')
+        code = """
+import sys
+from pathlib import Path
+from hub import config
+config.FOLDER = Path.cwd()/"config"
+from hub.__main__ import main
+assert main(root=Path.cwd()) == 0
+loaded = {"hub.server", "hub.dashboard", "hub.asks", "hub.cloud"} & sys.modules.keys()
+assert not loaded, sorted(loaded)
+assert main(["brief", "host"], root=Path.cwd()) == 0
+loaded = {"hub.overview", "http.client", "urllib.request"} & sys.modules.keys()
+assert not loaded, sorted(loaded)
+"""
+        root = Path(__file__).resolve().parents[1]
+        result = subprocess.run([sys.executable, "-B", "-c", code, "plan", "list"], cwd=self.root,
+                                env={"HOME": str(self.root), "PYTHONPATH": str(root)}, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.startswith("[]\n# Handover brief"))
+
     def test_pipe_closed_on_flush(self):
         with contextlib.ExitStack() as stack:
             import os
@@ -163,6 +199,7 @@ class HubRepairTests(unittest.TestCase):
     def test_help_matches_project_root_and_context_limits(self):
         from hub import contexts
         for args, expected in (([], ["context [WORKSPACE", "engine WORKSPACE"]),
+                               (["ask"], [" ".join(asks.OWNER_STEPS.split()), asks.HINT]),
                                (["project"], ["project_root"]),
                                (["engine"], ["WORKSPACE"]),
                                (["context"], [f"{name} {low//1000}k to {high//1000}k"
@@ -174,6 +211,21 @@ class HubRepairTests(unittest.TestCase):
             for text in expected:
                 with self.subTest(text=text):
                     self.assertIn(text, " ".join(out.getvalue().split()))
+
+    def test_command_errors_are_short_and_keep_private_details_out(self):
+        err = io.StringIO()
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(err):
+            main(["PRIVATE"], root=self.root)
+        self.assertLess(len(err.getvalue().strip()), 140)
+        self.assertIn("--help", err.getvalue())
+        self.assertIn("Nothing", err.getvalue())
+        for failure in (ValueError("PRIVATE"), OSError("PRIVATE"), sqlite3.OperationalError("PRIVATE"), sqlite3.DatabaseError("PRIVATE")):
+            with self.subTest(failure=type(failure)), patch.object(self.store, "plans", side_effect=failure):
+                code, message = self.command("plan", "list")
+                self.assertEqual(code, 1)
+                self.assertNotIn("PRIVATE", message)
+                self.assertLess(len(message.strip()), 140)
+                self.assertIn("Check", message)
 
     def test_parse_errors_keep_owner_words_private(self):
         for args in (["todo", "list", "PRIVATE"], ["morning", "--paid", "PRIVATE"], ["shift", "host", "PRIVATE"]):

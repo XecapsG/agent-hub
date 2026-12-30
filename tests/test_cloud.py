@@ -2126,7 +2126,7 @@ class Sources(unittest.TestCase):
             self.skipTest("needs node")
         page = (Path(__file__).resolve().parents[1]/"hub/static/cloud.js").read_text()
         script = """
-const tr=String.raw, bytes=String, esc=String, when=n=>"time"+n;
+const tr=String.raw, age=String, bytes=String, esc=String, when=n=>"time"+n;
 const code={}, panel={dataset:{},querySelector:()=>code,replaceChildren(){code.textContent=""}};
 const box={isConnected:true,open:true,querySelector:name=>name==="div"?panel:{}};
 globalThis.document={documentElement:{dataset:{cloud:"1"}},createElement:()=>box,
@@ -2136,9 +2136,8 @@ globalThis.fetch=async()=>{
   if(!states.length)throw Error();
   return {ok:true,json:()=>states.shift()};
 };
-""" + page[page.index("const errors="):] + """
-cloudRow();
-box.ontoggle();
+""" + page[page.index("const errors="):].replace("export ","") + """
+backupPart();
 await new Promise(setImmediate);
 const facts=panel.innerHTML;
 const click=cloudAction=>panel.onclick({target:{dataset:{cloudAction}}});
@@ -2150,7 +2149,7 @@ console.log(JSON.stringify([facts,shown,code.textContent]));
 """
         result = subprocess.check_output(["node", "--input-type=module"], input=script, text=True)
         facts, shown, hidden = json.loads(result)
-        self.assertIn("25 GB", facts)
+        self.assertIn("Old and new files exceed 25 GB. Backup incomplete. Review retained copies with the host controller.", facts)
         self.assertIn("37", facts)
         self.assertIn("time123", facts)
         self.assertEqual(shown, "sample")

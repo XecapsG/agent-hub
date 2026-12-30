@@ -6,7 +6,7 @@ import {startHelper} from "./helper.js";
 import {controllerStatus,linkFor} from "./rules.js";
 import {esc,opt} from "./ui.js";
 import {high} from "./phone.js";
-import {called} from "./shown.js";
+import * as shown from "./shown.js";
 import {meets,rect,within} from "./spring.js";
 
 const KEY=document.documentElement.dataset.hub+"-floating",GAP=10,WIDTH=300,HEIGHT=250;
@@ -16,10 +16,11 @@ const VIEWERS="dialog:is(.picture-viewer,#viewer,.media-preview)[open]";
 const BARS="#view :is(#dock,.composer,.duty,.picture-draft,.dc-bar),#recording";
 const svg=path=>`<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>`;
 // Drawn like the icons of ultra.js.
+export const closePath="M6.5 6.5l11 11M17.5 6.5l-11 11";
 const marks={small:"M6 4.5h12A2.5 2.5 0 0 1 20.5 7v10a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 17V7A2.5 2.5 0 0 1 6 4.5zM12.5 12H17v4h-4.5z",line:"M6 12h12",open:"m6 14.5 6-6 6 6",
-  full:"M4.5 9.5v-3a2 2 0 0 1 2-2h3m5 0h3a2 2 0 0 1 2 2v3m0 5v3a2 2 0 0 1-2 2h-3m-5 0h-3a2 2 0 0 1-2-2v-3",shut:"M6.5 6.5l11 11M17.5 6.5l-11 11"};
+  full:"M4.5 9.5v-3a2 2 0 0 1 2-2h3m5 0h3a2 2 0 0 1 2 2v3m0 5v3a2 2 0 0 1-2 2h-3m-5 0h-3a2 2 0 0 1-2-2v-3",shut:closePath};
 const find=id=>targets.find(t=>t.id===id);
-const nameOf=t=>t.parent?called(t):t.name,name=id=>nameOf(find(id));
+const nameOf=t=>t.parent?shown.called(t):t.name,name=id=>nameOf(find(id));
 
 // A button that puts a reference into the draft of one chat. The words of the owner follow it.
 export const sayThis=(to,line,label=tr`Discuss`)=>find(to)?`<button type="button" class="soft say-this" data-to="${esc(to)}" data-say="${esc(line)}" title="${tr`Puts it into the mini chat’s draft, so you can go on from there`}"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 5.5h13A2.5 2.5 0 0 1 21 8v6.5a2.5 2.5 0 0 1-2.5 2.5H12l-4.5 3.5V17h-2A2.5 2.5 0 0 1 3 14.5V8a2.5 2.5 0 0 1 2.5-2.5zM8 11.2h.01M12 11.2h.01M16 11.2h.01"/></svg>${label}</button>`:"";
@@ -102,9 +103,10 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
   // she only goes a short way for one, and a longer one for a line of text. Whatever is scrolled out of its box or lies
   // below the window does not count.
   function kept(){
-    const walls=seenAt(document,"body>header :is(button,a),#view .dc-acts,"+BARS).map(({left:l,top:t,right:r,bottom:b})=>({l,t,r,b,weight:1e9}));
+    const walls=seenAt(document,"body>header :is(button,a),#view .dc-acts,#view .dc-reopen,"+BARS).map(({left:l,top:t,right:r,bottom:b})=>({l,t,r,b,weight:1e9}));
     const boxes=new Map(),over=!box.hidden&&box.getBoundingClientRect();
     for(const node of document.querySelectorAll("main :is(button,a[href],input,select,textarea,summary),#toast button")){
+      if(shown.folded?.(node))continue;
       let {left:l,top:t,right:r,bottom:b,width,height}=node.getBoundingClientRect();
       if(!width||!height||b<0||t>innerHeight||node.disabled||!(node.checkVisibility?.({visibilityProperty:true})??true))continue;
       const frame=node.closest(".workspace,.dialogue,#flow,#list");
@@ -169,6 +171,7 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
   }
   function settle(){
     const host=!box.hidden&&[...document.querySelectorAll(VIEWERS)].at(-1)||document.body;
+    document.body.classList.toggle("float-open",host===document.body&&!box.hidden&&!live.line);
     if(box.parentElement===host)return;
     const at=reading;
     host.append(box);
@@ -209,12 +212,17 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
     if(hint)return [hint];
     if(draft)return [tr`Not sent yet: ${draft}`];
     const now=root.querySelector(".piece[data-state=busy] .piece-now");
-    if(now)return [tr`Busy`+" · "+now.textContent];
+    if(now)shown.preview(now);
+    if(now)return [tr`Busy`+" · "+now.textContent,false,now.parentElement?.querySelector("[data-turn]")];
     const body=[...root.querySelectorAll(".bubble.agent>div")].at(-1);
+    if(body)shown.preview(body);
     const block=body&&([...body.querySelectorAll("p,li,tr,h3,h4,pre")].at(-1)||body);
-    return [block?.textContent.trim().split("\n").at(-1)||name(held)];
+    return [block?.textContent.trim().split("\n").at(-1)||name(held),false,body?.parentElement?.querySelector("[data-turn]")];
   }
+  // Only mirror the switch already attached to an AI answer or progress note. Drafts and status hints have none.
+  let compactSwitch=null;
   function paint(){
+    if(compactSwitch&&(box.hidden||!live.line)){compactSwitch.remove();compactSwitch=null;}
     if(!box.hidden){
       const on=talking(),{state:now}=controllerStatus(held);
       select.value=held;select.disabled=on;select.title=on?tr`Recording. You can switch once it ends`:tr`Talk to someone else`;
@@ -224,8 +232,13 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
       state.dataset.state=guest&&!guest.there?"offline":now;
       if(face.dataset.html!==portrait(held))face.innerHTML=face.dataset.html=portrait(held);
       if(live.line){
-        const [text,tail]=ending(on);
+        const [text,tail,button]=ending(on);
         line.textContent=text;last.classList.toggle("tail",!!tail);
+        if(button?.dataset.turn!==compactSwitch?.dataset.turn){
+          compactSwitch?.remove();
+          compactSwitch=button?.cloneNode(true);
+          if(compactSwitch)last.after(compactSwitch);
+        }
       }
     }
     if(root&&controllerStatus(held).answerId===undefined){
@@ -313,8 +326,8 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
   document.addEventListener("click",e=>{
     const button=e.target.closest("[data-say]");
     if(!button)return;
-    if(!find(button.dataset.to))return toast(tr`There is no such workspace, or it was closed.`);
-    if(!quote(button.dataset.to,button.dataset.say,true))toast(tr`The draft is too long or being sent. Send or shorten the one in the mini chat first.`);
+    if(!find(button.dataset.to))return toast(tr`There is no such open workspace. Nothing loaded. Check the workspace list.`);
+    if(!quote(button.dataset.to,button.dataset.say,true))toast(tr`Draft too long or being sent. Nothing inserted. Check the draft in the small window.`);
   });
   document.querySelector("#recording a").addEventListener("click",e=>{
     if(showing)return;
@@ -402,6 +415,8 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
     if(drawn||!records.some(r=>(hasElement(r.addedNodes)||hasElement(r.removedNodes))&&!r.target.closest?.(".composer")))return;
     drawn=requestAnimationFrame(follow);
   }).observe(view,{childList:true,subtree:true});
+  // Words get wider when their font arrives. A row of buttons may then take a second line and move all below it.
+  document.fonts?.addEventListener?.("loadingdone",()=>fit());
   for(const kind of ["resize","room"])addEventListener(kind,()=>fit());
   // What can be pressed moves with the page. She looks once it rests.
   let rolled=0;

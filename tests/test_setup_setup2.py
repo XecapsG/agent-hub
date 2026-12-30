@@ -689,9 +689,10 @@ class FirstDay(unittest.TestCase):
     def test_reload_failure_stops_before_start(self):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         with (patch.object(setup, "UNITS", tmp), patch.object(setup, "yes", return_value=True),
-              patch.object(workspaces, "systemctl", return_value=1), redirect_stdout(io.StringIO())):
-            with self.assertRaisesRegex(setup.Stop, "systemctl --user daemon-reload"):
+              patch.object(workspaces, "systemctl", return_value=1) as run, redirect_stdout(io.StringIO())):
+            with self.assertRaisesRegex(setup.Stop, "systemctl --user daemon-reload.*bin/hub setup"):
                 setup.units()
+            run.assert_called_once_with("daemon-reload")
 
     def test_running_page_disabled_at_login(self):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))

@@ -23,7 +23,17 @@ from hub.cloud import ROOT, Stop
 from hub.store import disk_full
 from ops import second_copy as second
 
-DISK = Path("/data/hdd")/(cloud.SLUG+"-copy")
+
+def second_disk():
+    """The folder of the second copy, as the settings name it. Without one a folder that is not there, and so nothing starts."""
+    try:
+        folder = second.configured(ROOT, json.loads((ROOT/"config/hub.json").read_text()))
+    except (OSError, ValueError, AttributeError):
+        folder = None
+    return Path(folder) if folder and isinstance(folder, str) else ROOT/"no-second-disk"
+
+
+DISK = second_disk()
 REPO = DISK.with_name(cloud.SLUG+"-cloud")
 BIN = ROOT/".work/cloud/bin/restic"
 MAX = 25_000_000_000

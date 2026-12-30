@@ -189,7 +189,7 @@ def play(seed, steps, store, root, out, counts):
                 key = f"{seed}-{step}"
                 text = f"{target} note {key} from device {device}"
                 number = log.add("owner",text,ref="send/"+key,said="Original "+key,new_only=True)
-                assert log.repeated(key,text)["turn"] == "m"+str(number)
+                assert log.repeated(key,text,said="Original "+key)["turn"] == "m"+str(number)
                 pending.append((target,number,text))
                 counts["send/"+target] += 1
             elif event == "ask":
@@ -319,7 +319,7 @@ def run(seed, steps, weeks):
         with (patch.dict(targets.SETTINGS,claude_only=["sealed"]),patch.object(shifts,"KEPT",{"sealed"}),
               patch.dict(usage.PAID,hide=[]),patch.object(usage,"balance",lambda **kw:None),
               patch.object(asks,"pending",lambda *args:[]),patch.object(bridge,"there",lambda *args:True),
-              patch.object(reports.thumbnails,"encode",lambda data:None),
+              patch("hub.thumbnails.encode",lambda data:None),
               subprocess.Popen(["node","page.js"],cwd=root,stdin=subprocess.PIPE,text=True) as proc):
             for n in range(seed,seed+weeks):
                 store.restart(image)

@@ -1,11 +1,10 @@
 """Milestone reports: a controller tells the owner about one finished big task or important version.
 
-`bin/hub report` writes a report once. Its pictures are copied into the Hub's own database with their
+`bin/hub report` writes a report once. Its pictures are kept in private files beside the database with their
 checksum and a small preview, so a report keeps showing what it showed. The page reads reports and
 marks them as read, and a browser never names a file. Its links have a name each: an address, a page of the
 workbench, or a file of a project, which is read when the owner opens it, by the rules for files in a chat.
 """
-from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -14,13 +13,12 @@ import struct
 import time
 from urllib.parse import quote, unquote, urlsplit
 
-from . import alignment, extras, thumbnails
+from . import alignment, extras, objects
 from .collaboration import root_for
 from .deliveries import fingerprint
 from .names import room
 from .store import Problem, dump, require, string
 from .targets import BUILT_IN, EXAMPLE, shown as chats, workspace, workspaces
-from .ultra import HOST as PAGES
 
 # Tables with the same picture columns, and the column that names the owner row.
 TABLES = {"report_pictures": "report", "ask_pictures": "ask"}
@@ -37,8 +35,12 @@ LINKS, NAME, WHO, ADDRESS = 5, 60, room(20), 1000
 KEYED = re.compile(r"(?i)(?:^|[?&#;/._-])(?:[a-z0-9_.-]*(?:key|token|secret|passw(?:or)?d|passphrase|credential|signature)(?:s|_?id)?"
                    r"|(?:[a-z0-9]+[_.-])?(?:sig|auth|pwd|pass|jwt))\s*[=:]")
 MIXED = re.compile(r"(?=[A-Za-z0-9_+/-]*[a-z])(?=[A-Za-z0-9_+/-]*[A-Z])(?=[A-Za-z0-9_+/-]*[0-9])[A-Za-z0-9_+/-]{20,}|(?=[a-z]*[0-9])[a-z0-9]{24,}|[A-Za-z]{32,}")
-HINT = "No link was given. Is there an address the owner can open? Add it: bin/hub report --add {} --link \"NAME=ADDRESS|who can open it\""
-ROUTE = re.compile(r"(?:(chat|task|tool|pictures)/([a-z0-9-]{1,24})|(?:%s))(?:/[A-Za-z0-9_.-]{1,64}){0,2}" % "|".join(PAGES))
+# What the owner can open: a link, a picture, or the morning report, which is a text of its own. No other
+# report is taken. Older ones without it are kept, folded in one line, and counted nowhere.
+REAL = """(reports.link!='' OR reports.links!='[]' OR EXISTS (SELECT 1 FROM report_pictures WHERE report=reports.id)
+          OR reports.id IN (SELECT report FROM morning_days WHERE report IS NOT NULL))"""
+NOTHING = 'No report sent. Add --link "NAME=ADDRESS" or --picture FILE for the owner to open. An answer, a plan or "understood" belongs in the chat.'
+HINT = 'Is there an address the owner can open? bin/hub report --add {} --link "NAME=ADDRESS|who can open it"'
 
 
 HOST = BUILT_IN["host"].folder.name  # The folder of the Hub itself.
@@ -69,28 +71,31 @@ def picture(folders, name):
     places = [root for root in (folders if Path(name).is_absolute() else folders[:1]) if root]
     found = next(((root, path) for root in places if (path := media.relative(name, root))), None)
     if not found or found[1].suffix.lower() not in media.RASTER:
-        raise Problem(400, f"This picture cannot be used: {Path(name).name}. Only PNG, JPEG and WebP files from the project’s open folders are taken, "
-                           "such as docs, out, art, artifacts, reports and screenshots. Hidden files and names that look like a key are refused.")
+        raise Problem(400, f"Picture {Path(name).name[:32]} not added. Choose a PNG, JPEG or WebP from an open project folder, such as docs or out.")
     try:
         kind, data = media.local_file(*found)
     except (OSError, ValueError):
-        raise Problem(400, f"This picture cannot be opened: {Path(name).name}. It has to exist, be no link and no larger than 8 MB, and its content "
-                           "has to match its extension.") from None
+        raise Problem(400, "Picture unreadable. Nothing added. Check the format, the 8 MB limit and that the file is not a link.") from None
     return {"name": found[1].name, "mime": kind, "data": data, "sha256": sha256(data).hexdigest()}
 
 
 def load(cfg, space, names):
     """Read the pictures of one report, question or answer."""
-    require(len(names) <= PICTURES, f"At most {PICTURES} pictures.")
+    require(len(names) <= PICTURES, f"Too many pictures. Nothing sent. Choose at most {PICTURES} pictures.")
+    if not names:
+        return []
     folders = roots(cfg, space)
     files = [picture(folders, name) for name in names]
-    require(sum(len(f["data"]) for f in files) <= TOTAL, "The pictures may not exceed 24 MB in all.")
+    require(sum(len(f["data"]) for f in files) <= TOTAL, "Pictures too large. Nothing sent. Reduce the total to 24 MB or less.")
     return files
 
 
 def gather(cfg, space, names):
     """The same with their small previews."""
     files = load(cfg, space, names)
+    if not files:
+        return []
+    from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(4) as pool:
         list(pool.map(shrink, files))
     return files
@@ -120,11 +125,23 @@ def share_previews(store):
         return
 
 
-def keep(db, table, number, files):
+def more(store, db, table, number, files):
+    """Add pictures behind those that are there. The same picture again adds nothing."""
     require(table in TABLES)
-    db.executemany(f"INSERT INTO {table} VALUES(?,?,?,?,?,?,?,?,?)",
-                   [(number, i, *(f[k] for k in ("name", "mime", "sha256", "width", "height", "data", "preview")))
-                    for i, f in enumerate(files)])
+    known = {r["sha256"]: r["position"] for r in db.execute(f"SELECT sha256,position FROM {table} WHERE {TABLES[table]}=?", (number,))}
+    files = [item for item in files if sha256(item["data"]).hexdigest() not in known]
+    require(len(known)+len(files) <= PICTURES, f"Too many pictures. Nothing sent. The open card has {len(known)} of {PICTURES}.")
+    keep(store, db, table, number, files, max(known.values(), default=-1)+1)
+    return len(files)
+
+
+def keep(store, db, table, number, files, first=0):
+    require(table in TABLES)
+    for i, item in enumerate(files, first):
+        stored = objects.put(store.path.parent, item["data"])
+        preview = None if item["preview"] is None else objects.put(store.path.parent, item["preview"])
+        db.execute(f"INSERT INTO {table} VALUES(?,?,?,?,?,?,?,?,?)",
+                   (number, i, item["name"], item["mime"], sha256(item["data"]).hexdigest(), item["width"], item["height"], stored, preview))
 
 
 def shown(db, table, number):
@@ -136,6 +153,7 @@ def shown(db, table, number):
 
 
 def shrink(item):
+    from . import thumbnails
     try:
         item["preview"] = thumbnails.encode(item["data"])
     except (OSError, ValueError, thumbnails.subprocess.SubprocessError):
@@ -154,7 +172,8 @@ def leads(link):
     entry = re.fullmatch(r"briefing/(?:reports|decide)/([a-z0-9-]{1,24})/[1-9][0-9]{0,17}", link)
     if entry:
         return entry[1] in workspaces()
-    match = ROUTE.fullmatch(link)
+    from .ultra import HOST as pages
+    match = re.fullmatch(r"(?:(chat|task|tool|pictures)/([a-z0-9-]{1,24})|(?:%s))(?:/[A-Za-z0-9_.-]{1,64}){0,2}" % "|".join(pages), link)
     return bool(match) and (not match[1] or match[2] in ([t.id for t in chats()] if match[1] == "chat" else workspaces()))
 
 
@@ -176,7 +195,7 @@ def web(address):
     except ValueError:
         url = None
     require(url and url.hostname and "\\" not in address and address.isprintable() and " " not in address
-            and (url.scheme == "https" or url.scheme == "http" and url.hostname == "127.0.0.1"), "An address has to begin with https://. Only 127.0.0.1 may use http://.")
+            and (url.scheme == "https" or url.scheme == "http" and url.hostname == "127.0.0.1"), "Unsafe address. Link not saved. Use https:// or local http://127.0.0.1.")
     require("@" not in url.netloc and safe(address), "The address seems to hold a password, a private key or a token, so it was not saved. Give one without it.")
 
 
@@ -194,8 +213,7 @@ def document(cfg, space, name):
             except (OSError, ValueError):
                 break
             return place, str(path)
-    raise Problem(400, f"This link cannot be opened: {Path(name).name}. Give a web address, a place in the workbench such as task/{EXAMPLE}/T12, or a "
-                       "picture, md, txt or html file from an open folder of the project.")
+    raise Problem(400, "Link unavailable. Nothing added. Choose a web address, a Hub page or a file in an open project folder.")
 
 
 def target(cfg, space, value):
@@ -204,13 +222,12 @@ def target(cfg, space, value):
     if leads(value):
         return {"name": "", "kind": "page", "to": value, "who": ""}
     name, named, rest = value.partition("=")
-    require(named and "://" not in name, f"Write a link as NAME=ADDRESS. The address is a web address, a place in the workbench such as task/{EXAMPLE}/T12, "
-                                         "or a file of the project.")
+    require(named and "://" not in name, "Invalid link. Nothing added. Use NAME=ADDRESS with a web address, a place in the workbench or a project file.")
     address, _, who = rest.partition("|")
     name, address, who = name.strip(), address.strip(), who.strip()
     require(0 < len(name) <= NAME and len(who) <= WHO and (name+who).isprintable() and safe(name) and safe(who),
-            f"The name of a link has at most {NAME} characters and the note on who can open it at most {WHO}, each on one line.")
-    require(0 < len(address) <= ADDRESS, f"The address of a link has at most {ADDRESS} characters.")
+            f"Link not added. Use one line each for name (at most {NAME} characters) and access note (at most {WHO}), without secrets.")
+    require(0 < len(address) <= ADDRESS, f"Invalid address. Link not added. Use 1 to {ADDRESS} characters.")
     if leads(address):
         return {"name": name, "kind": "page", "to": address, "who": who}
     if re.match(r"(?i)[a-z][a-z0-9+.-]*:", address):
@@ -234,7 +251,7 @@ def together(old, new):
                 break
         else:
             links.append(link)
-    require(len(links) <= LINKS, f"A report takes at most {LINKS} links.")
+    require(len(links) <= LINKS, f"Too many links. Nothing added. Choose at most {LINKS} links.")
     return links
 
 
@@ -245,13 +262,14 @@ def linked(row):
     return links if not row["link"] or any(same(page, l) for l in links) else [page, *links]
 
 
-def add_links(store, cfg, number, links):
+def add_links(store, cfg, number, links, *, space=None):
     """More links on a report that is there. It stays read, and keeps its time and its place."""
     require(links, "Give --link.")
     with store.db() as db:
         row = db.execute("SELECT space FROM reports WHERE id=?", (number,)).fetchone()
     if not row:
-        raise Problem(404, "There is no such report.")
+        raise Problem(404, "Report missing. Nothing opened. Check the report list.")
+    require(space is None or space == row["space"], "Use a report from your own chat.")
     new = [target(cfg, row["space"], link) for link in links]
     with store.db(True) as db:
         found = together(linked(db.execute("SELECT link,links FROM reports WHERE id=?", (number,)).fetchone()), new)
@@ -259,33 +277,39 @@ def add_links(store, cfg, number, links):
     return {"id": number, "links": len(found)}
 
 
-def opened(store, cfg, number, position):
+def opened(store, cfg, number, position, *, markdown=False):
     """The file behind a link, as it is now."""
-    from controller import media
     with store.db() as db:
         row = db.execute("SELECT link,links FROM reports WHERE id=?", (number,)).fetchone()
     links = linked(row) if row else []
-    if position < len(links) and links[position]["kind"] == "file":
+    return file(cfg, links[position] if position < len(links) else {}, markdown=markdown)
+
+
+def file(cfg, link, *, markdown=False):
+    """The file that a link names."""
+    from controller import media
+    if link.get("kind") == "file":
         try:
-            root = home(cfg, links[position]["space"])
+            root = home(cfg, link["space"])
             # document() saved a decoded path. Keep literal percent signs and hashes.
-            path = media.relative(quote(links[position]["to"]), root)
-            if path:
+            path = media.relative(quote(link["to"]), root)
+            if path and (not markdown or path.suffix.lower()==".md"):
                 return media.local_file(root, path)
         except (Problem, OSError, ValueError):
             pass
-    raise Problem(404, "This file can no longer be opened. It may have been moved.")
+    raise Problem(404, "File could not open. It may have moved. Ask the controller to check the link.")
 
 
 def add(store, cfg, actor, space, title, summary, pictures=(), tasks=(), link="", links=()):
     workspace(space)
     title, summary = string(title, 1000, True).strip(), string(summary, 10000, True).replace("\r\n", "\n").replace("\r", "\n").strip()
     heading, body = limits(extras.extra(space).language)
-    require(len(title) <= heading and "\n" not in title and "\r" not in title, f"The title is one line of at most {heading} characters.")
+    require(len(title) <= heading and "\n" not in title and "\r" not in title, f"Title too long. Nothing sent. Use one line of at most {heading} characters.")
     require(title.isprintable())
-    require(len(summary) <= body, f"The summary may have at most {body} characters.")
+    require(len(summary) <= body, f"Summary too long. Nothing sent. Shorten it to at most {body} characters.")
     require(all(c.isprintable() or c in "\n\t" for c in summary))
-    require(not link or leads(link), f"--link is a place in the workbench, such as task/{EXAMPLE}/T12 or pictures/{EXAMPLE}/head-1.")
+    require(link or links or pictures, NOTHING)
+    require(not link or leads(link), f"Invalid link. Report not sent. Use a Hub page such as task/{EXAMPLE}/T12.")
     found = together([], [target(cfg, space, one) for one in links])
     # A version from before the named links shows the first page.
     link = link or next((one["to"] for one in found if one["kind"] == "page"), "")
@@ -297,65 +321,71 @@ def add(store, cfg, actor, space, title, summary, pictures=(), tasks=(), link=""
         repeated(db, digest)
         number = db.execute("INSERT INTO reports(space,title,summary,tasks,link,links,at,actor,digest) VALUES(?,?,?,?,?,?,?,?,?)",
                             (space, title, summary, dump(named), link, dump(found), time.time(), actor, digest)).lastrowid
-        keep(db, "report_pictures", number, files)
+        keep(store, db, "report_pictures", number, files)
     return {"id": number, "pictures": len(files)}
 
 
 def repeated(db, digest):
     old = db.execute("SELECT id FROM reports WHERE digest=?", (digest,)).fetchone()
     if old:
-        raise Problem(409, f"This report was already sent as number {old['id']}. It was not sent again.")
+        raise Problem(409, f"This report was already sent as number {old['id']}. No duplicate sent. Check the original report.")
 
 
 def unread(store):
     with store.db() as db:
-        rows = db.execute("SELECT space,count(*) FROM reports WHERE seen IS NULL GROUP BY space").fetchall()
+        rows = db.execute(f"SELECT space,count(*) FROM reports WHERE seen IS NULL AND {REAL} GROUP BY space").fetchall()
     counts = {space: 0 for space in workspaces()}
     counts.update({row[0]: row[1] for row in rows})
     return counts
 
 
-def listing(store, space=None, before=None):
+def listing(store, space=None, before=None, *, without=False):
+    """One page, newest first. `without`: the older ones with nothing to open."""
     from .morning import rows as told
     with store.db() as db:
         # Keep the list and badge on one snapshot even if another tab marks a report read.
         if not db.in_transaction:
             db.execute("BEGIN")
         where = "" if space is None else "AND space=:space"
+        kind = "NOT "+REAL if without else REAL
         rows = db.execute(f"""SELECT *,(SELECT day FROM morning_days WHERE report=reports.id) AS day
-                              FROM reports WHERE id<:before {where} ORDER BY id DESC LIMIT :size""",
+                              FROM reports WHERE id<:before {where} AND {kind} ORDER BY id DESC LIMIT :size""",
                           {"space": space, "before": before or 1 << 62, "size": PAGE+1}).fetchall()
         items = []
         for row in rows[:PAGE]:
             items.append({**{k: row[k] for k in ("id", "space", "title", "summary", "link", "at")},
-                          **({"morning": {"day": row["day"], "rows": told(row["summary"], db, row["at"])}} if row["day"] else {}), "links": linked(row), "fresh": row["seen"] is None, "tasks": json.loads(row["tasks"]),
+                          **({"morning": {"day": row["day"], "rows": told(row["summary"], db, row["at"])}} if row["day"] else {}), "links": linked(row), "fresh": row["seen"] is None and not without, "tasks": json.loads(row["tasks"]),
                           "pictures": shown(db, "report_pictures", row["id"])})
-        return {"items": items, "next": items[-1]["id"] if len(rows) > PAGE else None, "unread": unread(store)}
+        folded = db.execute(f"SELECT count(*) FROM reports WHERE NOT {REAL} {where}", {"space": space}).fetchone()[0]
+        return {"items": items, "next": items[-1]["id"] if len(rows) > PAGE else None, "unread": unread(store), "without": folded}
 
 
 def seen(store, number):
     with store.db(True) as db:
         if not db.execute("UPDATE reports SET seen=coalesce(seen,?) WHERE id=?", (time.time(), number)).rowcount:
-            raise Problem(404, "There is no such report.")
+            raise Problem(404, "Report missing. Nothing opened. Check the report list.")
     return {"unread": unread(store)}
 
 
 def image(store, table, number, position, small):
     require(table in TABLES)
     with store.db() as db:
-        row = db.execute("SELECT mime,"+("coalesce(preview,data) AS data,preview IS NOT NULL AS small" if small else "data,0 AS small") +
+        row = db.execute("SELECT mime,sha256,"+("coalesce(preview,data) AS data,preview IS NOT NULL AS small" if small else "data,0 AS small") +
                          f" FROM {table} WHERE {TABLES[table]}=? AND position=?", (number, position)).fetchone()
-    if not row:
-        raise Problem(404, "There is no such picture.")
-    return "image/png" if row["small"] else row["mime"], row["data"]
+    if row and (row["small"] or isinstance(row["data"], bytes) or row["data"] == row["sha256"]):
+        try:
+            return "image/png" if row["small"] else row["mime"], objects.get(store.path.parent, row["data"])
+        except OSError:
+            pass
+    raise Problem(404, "Picture missing. Nothing shown. Refresh the picture list.")
 
 
 def route(store, method, path, body):
-    match = re.fullmatch(r"/api/reports(?:/([a-z0-9-]{1,24}))?(?:/before/([1-9][0-9]{0,17}))?", path)
+    match = re.fullmatch(r"/api/reports(-without)?(?:/([a-z0-9-]{1,24}))?(?:/before/([1-9][0-9]{0,17}))?", path)
     if match and method == "GET":
-        return listing(store, match[1] and workspace(match[1]), int(match[2] or 0))
+        return listing(store, match[2] and workspace(match[2]), int(match[3] or 0), without=bool(match[1]))
     match = re.fullmatch(r"/api/reports/([1-9][0-9]{0,17})", path)
     if match and method == "POST":
         require(body == {"seen": True})
         return seen(store, int(match[1]))
-    raise Problem(404, "There is nothing at this address")
+    raise Problem(404, "Page not found. Nothing opened. Check the link on the home page.")

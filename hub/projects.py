@@ -5,7 +5,6 @@ import re
 import sqlite3
 from pathlib import Path
 from urllib.parse import urlparse
-from urllib.request import url2pathname
 
 from . import machine
 from . import names, repos, targets
@@ -224,6 +223,7 @@ def gemini_sessions(projects, home):
             try:
                 paths = json.loads(uris) if uris else None
                 first = paths[0] if isinstance(paths, list) and paths else None
+                from urllib.request import url2pathname  # Only here: it is slow to load.
                 cwd = url2pathname(urlparse(first).path) if isinstance(first, str) and first.startswith("file://") else None
             except (ValueError, TypeError, RecursionError):
                 cwd = None

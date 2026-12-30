@@ -65,10 +65,13 @@ import {setup} from "./dom.js";
 const env=setup(), calls=[], gate=env.defer();
 document.documentElement.dataset.cloud="1";
 document.getElementById=()=>document.body;
-const {cloudRow,cameBack}=await import("./cloud.js");
-const [box]=cloudRow();document.body.append(box);
-const panel=box.querySelector("div");
-const toggle=async open=>{box.open=open;box.ontoggle();await env.flush();};
+const {backupPart,cameBack}=await import("./cloud.js");
+let box,panel;
+// Whoever leaves the part and comes back gets a new one.
+const toggle=async open=>{
+  if(open){[box]=backupPart();document.body.replaceChildren(box);panel=box.querySelector("div");}else box.remove();
+  await env.flush();
+};
 env.setFetch(async(url,opts)=>{
   const {action,file}=JSON.parse(opts.body);
   calls.push(file??action);
@@ -224,16 +227,16 @@ env.setFetch(async(url,opts)=>{
   calls.push(JSON.parse(opts.body).action);
   return env.json({client:true,web:true,back:"https://hub.example.com/ultra"});
 });
-const {cloudRow}=await import("./cloud.js");
-const [box]=cloudRow();document.body.append(box);
-box.open=true;box.ontoggle();await env.flush();
-const panel=box.querySelector("div");
+const {backupPart}=await import("./cloud.js");
+let box,panel;
+const open=async()=>{[box]=backupPart();document.body.replaceChildren(box);panel=box.querySelector("div");await env.flush();};
+await open();
 ''' + script)
 
     def test_cloud_key_done(self):
         out = self.cloud_setup(r'''
 env.setFetch(async()=>env.json({confirmed:true,shown:true}));
-box.ontoggle();await env.flush();
+await open();
 console.log(JSON.stringify(panel.querySelector("li").textContent));
 ''')
         self.assertIn("confirmed", out.lower())
@@ -252,8 +255,7 @@ console.log(JSON.stringify([calls,!!box.querySelector("[role=status]").textConte
 const gate=env.defer(),target=panel.querySelector('input[name="app"]');
 target.files=[{size:10,text:()=>gate.promise}];
 const read=panel.onchange({target});
-box.open=false;box.ontoggle();
-box.open=true;box.ontoggle();await env.flush();
+await open();
 gate.resolve("{}");await read;await env.flush();
 console.log(JSON.stringify(calls));
 ''')
@@ -270,13 +272,12 @@ env.setFetch(async(url,opts)=>{
   if(calls.length===2)throw Error("offline");
   return env.json(calls.length===1?{code:"AB",id:"one"}:{connected:true});
 });
-const {cloudRow}=await import("./cloud.js");
-const [box]=cloudRow();document.body.append(box);
-box.open=true;box.ontoggle();await env.flush();
+const {backupPart}=await import("./cloud.js");
+const [box]=backupPart();document.body.append(box);await env.flush();
 for(let i=0;i<2;i++){env.runTimers(t=>t.ms===2000);await env.flush();}
 const connected=!!box.querySelector('[data-cloud-action="pause"]')&&!box.querySelector("strong");
 env.setFetch(async(url,opts)=>env.json({code:"CD",id:"two"},JSON.parse(opts.body).action==="poll"?403:200));
-box.ontoggle();await env.flush();
+document.body.replaceChildren(...backupPart());await env.flush();
 env.runTimers(t=>t.ms===2000);await env.flush();
 console.log(JSON.stringify([calls,connected,env.pendingTimers(t=>t.ms===2000).length]));
 ''')
@@ -394,6 +395,19 @@ console.log(JSON.stringify([locked,unlocked,sent]));
 ''')
         self.assertEqual(out, [True, True, [{"ticket": "t", "expectedTurn": "a"}]])
 
+    def test_stop_names_the_target_and_delayed_note_separately(self):
+        out = self.run_js(("stop.js", "lang.js"), {}, r'''
+import {setup} from "./dom.js";
+setup({lang:"en"});
+const button={},hints=[],{stopButton}=await import("./stop.js");
+const update=stopButton(button,{take:()=>"t",post:async()=>({ok:true,json:async()=>({stopped:true,turn:"m4",waitingNote:1})}),
+  check(){},controls(){},hint:m=>hints.push(m)});
+update("m4",true,false);
+await button.onclick();
+console.log(JSON.stringify(hints.at(-1)));
+''')
+        self.assertEqual(out, "Stop requested for message #4. Note #1 is waiting separately.")
+
     def test_stop_poll_before_refusal(self):
         out = self.run_js(("stop.js", "lang.js"), {}, r'''
 import {setup} from "./dom.js";
@@ -403,12 +417,12 @@ const update=stopButton(button,{take:()=>"t",post:()=>gate.promise,check(){},con
 update("a",true,false);
 const done=button.onclick();
 update("",true,false);
-gate.resolve({ok:false,json:async()=>({error:"Already finished"})});
+gate.resolve({ok:false,json:async()=>({error:"That turn ended or changed. Nothing was stopped. Check the chat."})});
 await done;
 console.log(JSON.stringify(notes));
 ''')
         self.assertNotIn("Stopped by you.", out)
-        self.assertEqual(out[-1], "Already finished")
+        self.assertEqual(out[-1], "That turn ended or changed. Nothing was stopped. Check the chat.")
 
     def test_late_stop_refusal_leaves_next_stop_pending(self):
         out = self.run_js(("stop.js", "lang.js"), {}, r'''
@@ -576,7 +590,7 @@ async function fill(name){
   return form;
 }
 const first=await fill("one");
-if(first.querySelector(".fresh").hidden||!first.elements.name.required)throw Error("new folder needs a name");
+if(first.querySelector(".fresh").hidden||first.elements.name.required)throw Error("folder override should be optional");
 const pending=first.onsubmit({preventDefault(){}});
 await env.flush();sheet.close();
 await fill("two");
@@ -661,7 +675,7 @@ console.log(JSON.stringify([box.querySelector(".dv-name")?.textContent,next.isCo
         out = self.run_js((), {}, r'''
 import {setup} from "./dom.js";
 setup();
-const store={},esc=s=>s,tr=s=>s[0],guarded=f=>f,prefs=async()=>{},ask=async()=>{},done=()=>{},toast=()=>{};
+const store={},esc=s=>s,tr=s=>s[0],guarded=f=>f,prefs=async()=>{},ask=async()=>({online:false}),done=()=>{},toast=()=>{};
 const target="host",info={},panel=document.body,sheet={close(){this.open=false;}};
 ''' + menu + r'''
 const states=[];

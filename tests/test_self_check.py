@@ -106,6 +106,14 @@ class Checks(unittest.TestCase):
             conn.execute("INSERT INTO thread_items VALUES(0,?,'contextCompaction',?)", (NOW*1000, PRIVATE))
         return check.codex(self.home, {self.project: "first"}, NOW)
 
+    def test_replayed_cut_and_running_duration(self):
+        self.threads()
+        with closing(sqlite3.connect(self.home/".codex/thread_history_1.sqlite")) as conn, conn:
+            conn.execute("INSERT INTO thread_items VALUES(0,?,'contextCompaction',?)", (NOW*1000, PRIVATE))
+            conn.execute("UPDATE thread_turns SET duration_ms=4000 WHERE thread_id=0")
+        threads = check.codex(self.home, {self.project: "first"}, NOW)
+        self.assertEqual((sum(t["cuts"] for t in threads), sum(t["worked"] for t in threads)), (1, 2))
+
     def test_six_recent_turns_even_without_the_expected_name(self):
         threads = self.threads()
         self.assertEqual(sum(t["cuts"] for t in threads), 1)
@@ -115,6 +123,89 @@ class Checks(unittest.TestCase):
         self.assertEqual(out.count("Codex turn"), 6)
         self.assertIn("20 s old", out)
         self.assertIn("0 s old", out)
+
+    def test_only_current_codex_controller_is_excluded_from_workers(self):
+        self.threads()
+        with self.store.db(True) as db:
+            db.executemany("INSERT INTO shifts(seat,holder,state,why,at,actor,thread) VALUES(?,'codex','on','',?,'me',?)",
+                           [("first", NOW-10, "1"), ("first", NOW-5, "0"), ("second", NOW-5, "2")])
+        turns = check.codex(self.home, {self.project: "first"}, NOW, check.duty(self.db))
+        leader, = [t for t in turns if t.get("controller")]
+        self.assertTrue(leader["cuts"])
+        workers = [t for t in turns if t["busy"] and not t.get("controller")]
+        self.assertEqual(len(workers), 5)
+        crew = self.card["crew"]
+        crew.update(lead=dict(ai="codex", model="gpt-6", effort="high"), rows=workers[:1],
+                    total=1, ais={"codex": 1}, other=4)
+        check.workers(self.a, "first", self.card, NOW, {}, turns, [], True, True)
+        self.output(0)
+        crew.update(rows=[leader], other=5)
+        check.workers(self.a, "first", self.card, NOW, {}, turns, [], True, True)
+        self.assertIn("controller also listed as worker", self.output())
+        self.a = check.Audit(NOW)
+        crew.update(rows=workers[:1], other=4, lead=None)
+        check.workers(self.a, "first", self.card, NOW, {}, turns, [], True, True)
+        self.assertIn("controller visible", self.output())
+
+    def test_hidden_codex_helper_is_one_worker_even_with_simultaneous_starts(self):
+        turns = sorted((t for t in self.threads() if t["busy"]), key=lambda t: t["key"])[:3]
+        first, second, unrelated = turns
+        with self.store.db(True) as db:
+            db.executemany("INSERT INTO helpers(seat,ident,kind,title,started) VALUES(?,?,'codex',?,?)",
+                           [(seat, t["key"], PRIVATE, NOW-15) for seat, t in
+                            (("first", first), ("first", second), ("other", unrelated))])
+        check.link_helpers(self.db, {"first": self.seat, "other": SimpleNamespace(parent=None)}, turns)
+        self.assertNotIn("helper_key", unrelated)
+        self.assertNotIn(PRIVATE, repr(turns))
+        hidden = dict(key=f"help-first-{float(NOW-15)}-2", ai="codex", model="gpt-6", effort="high", helper=True)
+        visible = dict(hidden, key=first["key"])
+        crew = self.card["crew"]
+        crew.update(rows=[visible, hidden], total=2, ais={"codex": 2}, other=1)
+        check.workers(self.a, "first", self.card, NOW, {}, turns, [], False)
+        self.output(0)
+        crew.update(rows=[visible, hidden, dict(hidden, key=second["key"])], total=3, ais={"codex": 3})
+        check.workers(self.a, "first", self.card, NOW, {}, turns, [], False)
+        self.assertIn("duplicate helper", self.output())
+
+    def test_inactive_worker_counts_distinguish_idle_unknown_and_board_only(self):
+        crew = self.card["crew"]
+        crew.update(idle=1, unknown=1, told=1, rows=[dict(key="agent", idle=True), dict(key="helper", unknown=True),
+                    dict(key="board-owner", task="T1", told=True), dict(key="board-owner", task="T2", told=True)])
+        check.workers(self.a, "first", self.card, NOW, {}, [], [], False)
+        self.output(0)
+        crew.update(idle=0, unknown=2, told=2)
+        check.workers(self.a, "first", self.card, NOW, {}, [], [], False)
+        self.assertEqual(len(self.a.wrong), 3)
+        crew["rows"][0]["unknown"] = True
+        check.workers(self.a, "first", self.card, NOW, {}, [], [], False)
+        self.assertIn("conflicting", self.output())
+
+    def test_controller_task_requires_its_own_fresh_turn(self):
+        with self.store.db(True) as db:
+            db.execute("INSERT INTO todos(title,state,who,note,at,changed,actor) VALUES(?,'doing','host','',?,?, 'me')",
+                       (PRIVATE, NOW-900, NOW-800))
+        self.card["counts"] = {"working": 1}
+        self.card["crew"]["rows"] = [dict(key="board-host", task="T1", ai="codex")]
+        listed = dict(at=NOW, tasks=[dict(id="T1", group="working", at=NOW-800, open="seat")])
+        turn = dict(key="a"*24, space="host", busy=True, controller=True, sign=NOW-3)
+        check.tasks(self.a, self.db, "host", self.card, listed, [], {}, [turn])
+        self.output(0)
+        for changed in (dict(busy=False), dict(controller=False), dict(space="second"), dict(sign=NOW-600)):
+            with self.subTest(changed=changed):
+                self.a = check.Audit(NOW)
+                check.tasks(self.a, self.db, "host", self.card, listed, [], {}, [dict(turn, **changed)])
+                self.assertIn("no live match", self.output())
+
+    def test_review_only_service_cannot_confirm_work_on_parent(self):
+        with self.store.db(True) as db:
+            db.execute("INSERT INTO todos(title,state,who,note,at,changed,actor) VALUES(?,'doing','maps','',?,?, 'me')",
+                       (PRIVATE, NOW-900, NOW-800))
+        self.card["counts"] = {"working": 1}
+        listed = dict(at=NOW, tasks=[dict(id="T1", group="working", at=NOW-800, open="service")])
+        check.tasks(self.a, self.db, "host", self.card, listed, [dict(space="host", task="T1A", ai=None)], {}, [])
+        self.output(0)
+        check.tasks(self.a, self.db, "host", self.card, listed, [dict(space="host", task="T1R", ai=None)], {}, [])
+        self.assertIn("no live match", self.output())
 
     def test_exec_process_and_its_turn_count_once(self):
         p = dict(key="12-100", space="first", cwd=str(self.project), kind="exec", ai="codex",
@@ -218,6 +309,60 @@ class Checks(unittest.TestCase):
                 self.card["crew"]["rows"] = rows
                 check.tasks(self.a, self.db, "host", self.card, listed, [], {}, turns)
                 self.assertEqual("no live match" not in self.output(not clean), clean)
+
+    def test_shift_thread_replaces_claude_pin_until_handback(self):
+        self.threads()
+        self.store.cache_put("context/live/first", NOW, {})
+        pet = dict(at=NOW, targets=[dict(id="first", state="idle")])
+        with self.store.db(True) as db:
+            db.execute("INSERT INTO shifts(seat,holder,state,why,at,actor,thread) VALUES('first','codex','on','',?,'me','6')", (NOW-100,))
+        with closing(sqlite3.connect(self.home/".codex/state_5.sqlite")) as db, db:
+            db.execute("UPDATE threads SET id='6' WHERE id=6")
+        def audit(handback=False):
+            from hub import config
+            def probe(a, get, name):
+                if handback and name == "pet":
+                    with self.store.db(True) as db:
+                        db.execute("INSERT INTO shifts(seat,holder,state,why,at,actor) VALUES('first','claude','on','',?,'me')", (NOW,))
+                return pages.get(name)
+
+            a = check.Audit(NOW)
+            pages = {"pet": pet, "overview": dict(at=NOW, agents=0, helpers={}, spaces=[dict(self.card, space="first")])}
+            page = SimpleNamespace(get=lambda name: None)
+            with patch.object(targets.TARGETS, "table", return_value={"first": self.seat}), \
+                    patch("controller.seat.pin", return_value=self.home/"absent"), \
+                    patch.object(check, "probe", side_effect=probe), \
+                    patch.object(check, "units", return_value=({}, set())), patch.object(check, "voice"), \
+                    patch.object(check, "phone"), patch.object(check.time, "sleep"), patch.object(check, "processes", return_value={}), \
+                    patch.object(check, "claude", return_value={}), patch.object(check, "codex", return_value=[]):
+                check.check(a, dict(config.DEFAULTS, project_root=str(self.home)), self.db, page, self.home, self.home/"proc")
+            return [s for s in a.wrong+a.missed if "first" in s or "chat state" in s]
+        self.assertEqual(audit(), [])
+        self.card["crew"]["lead"] = {"ai": "claude"}
+        self.assertIn("controller", " ".join(audit()))
+        del self.card["crew"]["lead"]
+        with closing(sqlite3.connect(self.home/".codex/state_5.sqlite")) as db, db:
+            db.execute("UPDATE threads SET archived=1 WHERE id='6'")
+        self.assertIn("Codex shift thread", " ".join(audit()))
+        notices = " ".join(audit(handback=True))
+        self.assertIn("pinned session", notices)
+        self.assertNotIn("Codex shift thread", notices)
+
+    def test_controller_note_is_a_board_sign_only(self):
+        with self.store.db(True) as db:
+            db.execute("INSERT INTO todos(title,state,who,note,at,changed,actor) VALUES('','doing','host','',?,?, 'me')",
+                       (NOW-900, NOW-20))
+            db.execute("INSERT INTO todo_log(todo,state,who,note,at,actor) VALUES(1,'','',?,?, 'me')", (PRIVATE, NOW-20))
+        self.card["counts"] = {"working": 1}
+        self.card["crew"]["rows"] = [dict(key="board-host", task="T1")]
+        task = dict(id="T1", group="working", at=NOW-20)
+        listed = dict(at=NOW, tasks=[task])
+        check.tasks(self.a, self.db, "host", self.card, listed, [], {}, [])
+        self.output(0)
+        self.a = check.Audit(NOW+600)
+        listed["at"] += 600
+        check.tasks(self.a, self.db, "host", self.card, listed, [], {}, [])
+        self.assertIn("no live match", self.output())
 
     def test_silent_chat_does_not_need_message_bodies(self):
         with self.store.db(True) as db:
@@ -429,6 +574,9 @@ class Checks(unittest.TestCase):
         self.assertEqual(check.ticket("T12AB", {"T12"}), "T12")
         self.assertEqual(check.ticket("T12AB", {"T12", "T12AB"}), "T12AB")
         self.output(0)
+        restarted = dict(space="first", unit="run-T12AB.service", task="T12AB", ai=None, changed=NOW-1)
+        check.links(self.home, {"first": self.seat}, [restarted], [dict(row, since=NOW-2700, sign=NOW-2460)])
+        self.assertNotIn("thread", restarted)
 
     def test_job_with_no_recent_board_event(self):
         p = dict(key="12-100", space="first", kind="--print", ai="gemini", inner=False, since=100, pid=12,
@@ -763,6 +911,14 @@ class Checks(unittest.TestCase):
         self.assertEqual(self.store.cache("usage")[0], NOW+1)
         self.assertFalse(self.a.wrong)
 
+    def test_day_check_keeps_the_time_of_manual_readings_and_receipts(self):
+        day = {key: {"demo": 7} for key in ("gemini", "deepseek", "openai")}
+        data = dict(now=NOW, periods={"24h": day}, sources={k: dict(at=NOW, samples=2) for k in day})
+        with self.store.db(True) as db:
+            db.executemany("INSERT INTO usage_increments VALUES(?,?,'demo',7)", [(NOW-86400, key) for key in day])
+            check.day_totals(self.a, db, data, [])
+        self.assertFalse(self.a.wrong)
+
     def test_day_ledger_includes_five_minute_slots(self):
         self.store.cache_put("usage", NOW, {})
         with self.store.db(True) as db:
@@ -839,6 +995,40 @@ class Checks(unittest.TestCase):
             check.lasting(self.a, sample, check.stable(self.a, sample))
         self.assertEqual(len(self.a.wrong), 1)
         self.assertIn("run-T2.service workers", self.output())
+
+    def test_lane_ends_between_card_and_service_list(self):
+        row = dict(key="a"*24, ai="codex", model="gpt-6", effort="high", sign=NOW-2460)
+        old = dict(crew=dict(total=1, rows=[row], ais={"codex": 1}))
+        for persists in (False, True):
+            audit = check.Audit(NOW)
+            def sample(a, second):
+                card = old if persists or not second else self.card
+                check.workers(a, "first", card, a.now, {}, [], [], False)
+            with patch.object(check.time, "sleep"), patch.object(check.time, "time", return_value=NOW+16):
+                check.lasting(audit, sample, check.stable(audit, sample))
+            self.assertEqual(any("stale" in s for s in audit.wrong), persists, audit.wrong)
+
+    def test_open_turn_changes_between_worker_samples(self):
+        turn = dict(key="a"*24, space="first", direct=False, busy=True, sign=NOW-5)
+        for persists in (False, True):
+            audit = check.Audit(NOW)
+            def sample(a, second):
+                turns = [turn] if persists or not second else []
+                check.workers(a, "first", self.card, a.now, {}, turns, [], False)
+            with patch.object(check.time, "sleep"), patch.object(check.time, "time", return_value=NOW+16):
+                check.lasting(audit, sample, check.stable(audit, sample))
+            self.assertEqual(any("Codex turn" in s for s in audit.wrong), persists, audit.wrong)
+
+    def test_compaction_between_page_and_database(self):
+        row = dict(id="a"*24, provider="claude", state="gone", compactions=1, since=None, level="fine")
+        with self.store.db(True) as db:
+            db.executemany("INSERT INTO session_compactions(ref,at) VALUES(?,?)", [(row["id"], NOW-30), (row["id"], NOW+1)])
+        with patch.object(check.time, "time", return_value=NOW+2):
+            check.sessions(self.a, dict(at=NOW-5, sessions=[row]), self.db, [], {})
+            self.output(0)
+            row["compactions"] = 0
+            check.sessions(self.a, dict(at=NOW-5, sessions=[row]), self.db, [], {})
+            self.assertIn("compactions shows 0", self.output())
 
     def test_stopped_service_worker_and_new_job(self):
         old = dict(key="21-10", ai="codex", model="gpt-6", effort="high")

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from controller import chinese, seat
+from controller import chinese, hook, seat
 from hub import health, plugins, prompting, todos, ultra, usage
 from hub.server import STATIC
 from hub.store import Store
@@ -68,7 +68,7 @@ class RepairTests(unittest.TestCase):
         lookups = [q for q in queries if "FROM seat_messages" in q]
         self.assertTrue(lookups)
         for query in lookups:
-            self.assertIn("seat_origin", " ".join(plan(self.store, query)))
+            self.assertIn("seat_voice_at", " ".join(plan(self.store, query)))
 
     def test_pet_poll_reuses_a_connection_across_chats(self):
         from hub.server import api
@@ -106,7 +106,7 @@ class RepairTests(unittest.TestCase):
                     index = "seat_final" if "m.final=1" in sql else "seat_waiting" if "delivered IS NULL" in sql else "seat_turn"
                     self.assertIn(f"INDEX {index} (seat=?", details, label)
                 else:
-                    self.assertIn("INDEX seat_history", details, label)
+                    self.assertIn("INDEX seat_final" if label == "rooms" else "INDEX seat_history", details, label)
                 self.assertNotIn("SCAN seat_messages", details, f"{label}: {details}")
 
         for seat_map in ({"host": SimpleNamespace(id="host", kind="controller"), "quiet": SimpleNamespace(id="quiet", kind="controller")},
@@ -115,7 +115,7 @@ class RepairTests(unittest.TestCase):
             with (patch.object(plugins, "language", return_value="zh"),
                   patch.object(chinese, "TARGETS", seat_map),
                   patch.object(chinese, "as_is", return_value=False),
-                  patch.object(chinese, "shown", side_effect=lambda _s, about, kind, texts: asked.append((about, kind, texts)))):
+                  patch.object(chinese, "shown", side_effect=lambda _s, about, kind, texts, ahead: asked.append((about, kind, texts)))):
                 _, q_ahead = trace_queries(self.store, lambda: chinese.ahead(self.store, now=now))
             self.assertEqual(asked, [("host", "text", ["recent answer"])])
             for table in ("asks", "reports"):
@@ -127,6 +127,60 @@ class RepairTests(unittest.TestCase):
             self.assertIn("INDEX seat_by_time", details, details)
             self.assertNotIn("SCAN seat_messages", details, details)
             self.assertNotIn("TEMP B-TREE", details, details)
+
+    def test_cancelled_queue_and_old_helpers_do_not_slow_polls_after_upgrade(self):
+        with self.store.db(True) as db:
+            db.execute("DROP INDEX seat_waiting")
+            db.execute("CREATE INDEX seat_waiting ON seat_messages(seat,id) WHERE role='owner' AND delivered IS NULL")
+            db.executemany("INSERT INTO seat_messages(seat,role,text,at,final,stopped) VALUES('host','owner','',?,1,1)",
+                           ((i,) for i in range(2000)))
+            db.executemany("INSERT INTO helpers(seat,ident,kind,title,started,ended) VALUES('host',?,'task','',0,1)",
+                           ((str(i),) for i in range(2000)))
+        store = Store(self.store.path)
+        log = seat.Log(store)
+        with store.db() as db:
+            ticks = []
+            db.set_progress_handler(lambda: ticks.append(1), 1000)
+            self.assertIsNone(log.claim())
+            self.assertEqual(log.state()["state"], "idle")
+            hook.helpers(db, "host", 10, live=[])
+            self.assertLess(len(ticks), 3)
+            db.set_progress_handler(None, 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM seat_messages").fetchone()[0], 2000)
+        number = log.add("owner", "New")
+        self.assertEqual(log.claim()["id"], number)
+
+    def test_long_progress_tail_limits_page_resume_and_badges(self):
+        log = seat.Log(self.store)
+        with self.store.db(True) as db:
+            db.execute("INSERT INTO seat_messages(seat,role,text,at,final) VALUES('host','agent','Answer',7,1)")
+            db.executemany("INSERT INTO seat_messages(seat,role,text,at,final) VALUES('host','agent','Note',?,0)",
+                           ((i,) for i in range(5000)))
+            last = db.execute("SELECT max(id) FROM seat_messages").fetchone()[0]
+            ticks = []
+            db.set_progress_handler(lambda: ticks.append(1), 1000)
+            with patch.object(ultra, "workspaces", return_value=("host",)):
+                self.assertEqual(ultra.rooms(self.store, {"host": 0}, {})["host"]["answered"], 7)
+            self.assertIsNone(log.open_before(last))
+            page = log.page(most=40)
+            self.assertEqual((len(page["turns"]), page["cursor"]), (40, str(last-39)))
+            self.assertLess(len(ticks), 10)
+
+    def test_chat_header_and_compaction_list_skip_old_history(self):
+        with self.store.db(True) as db:
+            db.executemany("INSERT INTO session_health(ref,space,name,role,provider,started,ended) "
+                           "VALUES(?,'host','Worker','worker','claude',1,2)", ((str(i),) for i in range(2000)))
+            db.execute("INSERT INTO session_health(ref,space,name,chat,role,provider,started,changed,compactions) "
+                       "VALUES('live','host','Host','host','controller','claude',3,4,2000)")
+            db.executemany("INSERT INTO session_compactions(ref,at,before) VALUES('live',?,?)",
+                           ((i, i+1) for i in reversed(range(2000))))
+            ticks = []
+            db.set_progress_handler(lambda: ticks.append(1), 1000)
+            self.assertIsNone(health.renewed(self.store, "host"))
+            row, = health.sessions(self.store, now=200000)["sessions"]
+            self.assertEqual(row["compacted"], list(range(1980, 2000)))
+            self.assertEqual((row["compactions"], row["before"]), (2000, 2000))
+            self.assertLess(len(ticks), 4)
 
     def test_health_queries_stay_indexed_and_keep_old_workers(self):
         now, keep = 2_000_000.0, health.KEEP
@@ -397,7 +451,7 @@ class RepairTests(unittest.TestCase):
             shutil.copy(STATIC/name, self.folder/name)
         (self.folder/"targets.js").write_text('export const targets=[{id:"host",kind:"controller",title:"Host",name:"Host controller"}];export const providers=[];')
         (self.folder/"floating.js").write_text('export const sayThis=()=>"";')
-        (self.folder/"reports.js").write_text('export const reportLinks=()=>"";')
+        (self.folder/"places.js").write_text('export const reportLinks=()=>"";')
         (self.folder/"package.json").write_text('{"type":"module"}')
         page_words(self.folder)
         script = r'''

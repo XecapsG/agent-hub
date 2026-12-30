@@ -17,8 +17,10 @@ test('a late answer and a late frame',async()=>{
  assert(frames>=2);
 });
 test('a late send is clicked only once',async()=>{
- let clicks=0,posted=false;
- const button={click:async()=>{clicks++;setTimeout(()=>{posted=true;},180);}};
+ let reads=0,clicks=0,posted=false;
+ const button={isEnabled:async()=>++reads>=2,click:async()=>{
+  assert(reads>=2);clicks++;setTimeout(()=>{posted=true;},180);
+ }};
  await send(button,()=>posted);
  assert.equal(clicks,1);
 });

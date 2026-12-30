@@ -43,7 +43,7 @@ def work():
     seat = sys.argv[sys.argv.index("--append-system-prompt")+1]
     shells, orders = json.loads((home/"orders").read_text(encoding="utf-8"))
     for number, shell in enumerate(shells):
-        for order in orders["host" if "todo add" in seat else "star-game"]:
+        for order in orders[os.environ["HUB_CHAT"].partition(".")[2]]:
             if "HUB.cmd" in order and "bash" in shell[0]:
                 continue  # Git Bash cannot start it in a folder with this name.
             if "powershell" in shell[0].lower() or "pwsh" in shell[0].lower():

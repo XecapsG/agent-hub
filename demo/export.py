@@ -4,8 +4,9 @@ The real demo is asked for all its answers in both languages, see record.py. dem
 place that hands out files can serve the folder, also below another address, because every address in it is relative.
 
 With --figures the characters of this server come along: their faces, the helper and the wallpapers with them. Without it the page has
-simple drawn faces, as the public copy has. The two folders differ in nothing else. docs/picture-origins.md says why this matters."""
+simple drawn faces, as the public copy has. The two folders differ in nothing else. LICENSE-PICTURES.md says why this matters."""
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import ctypes
 import ctypes.util
 import json
@@ -34,7 +35,7 @@ ABOUT = {"title": "Agent Hub · Demo",
                    "All projects, messages and numbers are invented. The page works in Chinese and English."}
 # Movements that the helper can do without, because the number of files is limited: she stays in her place, and a still picture or a
 # small turn of it stands for the others.
-NOT_MOVED = ("walk", "error", "dizzy", "pout", "shy")
+NOT_MOVED = ("walk", "error", "dizzy", "pout", "shy", "giggle")
 LEFT_OUT = {"403.html", "403.css", "login.html", "login.css", "login.js", "app.js", "targets.js", "lane.js"}
 FILES, SIZE = 256, 64*2**20  # What one publication can hold.
 
@@ -155,14 +156,19 @@ def page(html, scripts, figures):
     return relative(html), sheets
 
 
-def small(path, quality):
-    """A picture again as lossy WebP."""
+def encoder():
+    """Look up the WebP functions once before the sheets are drawn in parallel."""
     lib = ctypes.CDLL(ctypes.util.find_library("webp") or "libwebp.so.7")
-    data, wide, high = path.read_bytes(), ctypes.c_int(), ctypes.c_int()
     lib.WebPDecodeRGBA.restype, lib.WebPDecodeRGBA.argtypes = ctypes.c_void_p, [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int)]
     lib.WebPEncodeRGBA.restype = ctypes.c_size_t
     lib.WebPEncodeRGBA.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_float, ctypes.POINTER(ctypes.c_void_p)]
     lib.WebPFree.argtypes = [ctypes.c_void_p]
+    return lib
+
+
+def small(lib, path, quality):
+    """A picture again as lossy WebP."""
+    data, wide, high = path.read_bytes(), ctypes.c_int(), ctypes.c_int()
     pixels, out = lib.WebPDecodeRGBA(data, len(data), ctypes.byref(wide), ctypes.byref(high)), ctypes.c_void_p()
     length = pixels and lib.WebPEncodeRGBA(pixels, wide, high, wide.value*4, quality, ctypes.byref(out))
     if not length:
@@ -203,11 +209,15 @@ def pictures(figures, texts):
         for path in sorted((STATIC/"img").glob("*.*")):
             files["img/"+path.name] = path.read_bytes()
         movements = json.loads((STATIC/"img/pet/pet.json").read_text())
+        sheets = []
         for states in movements["characters"].values():
             for name in NOT_MOVED:
                 states.pop(name, None)
-            for sheet in states.values():
-                files["img/pet/"+sheet["file"]] = small(STATIC/"img/pet"/sheet["file"], 60)
+            sheets.extend("img/pet/"+sheet["file"] for sheet in states.values())
+        if sheets:
+            lib = encoder()
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                files.update(zip(sheets, pool.map(lambda name: small(lib, STATIC/name, 60), sheets)))
         files["app-192.png"] = (STATIC/"img/app-192.png").read_bytes()
     elif not copy:
         # Only generated pictures, even if the installation has its own art.

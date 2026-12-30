@@ -148,7 +148,7 @@ class WorkspaceTests(unittest.TestCase):
             workspaces.furnish(self.store, self.cfg, ident)
         row = workspaces.find(self.store, ident)
         self.assertEqual(row["state"], "failed")
-        self.assertIn("unreadable", row["note"])
+        self.assertIn("Existing file format invalid", row["note"])
         self.assertNotIn(ident, TARGETS)
         # Resubmitting the folder works again once the row is no longer wedged in opening.
         self.assertEqual(self.submit("Broken", "broken-ws", fresh=False), ident)
@@ -159,7 +159,7 @@ class WorkspaceTests(unittest.TestCase):
               redirect_stdout(out)):
             with self.assertRaises(setup.Stop) as first:
                 setup.begin(self.store, self.cfg, services=False, ready=True)
-            self.assertIn("unreadable", str(first.exception))
+            self.assertIn("Existing file format invalid", str(first.exception))
             self.assertEqual(workspaces.find(self.store, ident)["state"], "failed")
             # Re-running setup does not print a false checkmark for the failed project.
             out.seek(0)
@@ -255,7 +255,7 @@ class WorkspaceTests(unittest.TestCase):
                     self.assertFalse(workspaces.stop(ident, no_systemd))
                     with self.assertRaises(Problem) as exc:
                         workspaces.close_project(self.store, ident, say=lambda _: None, run=no_systemd)
-                self.assertIn("controller.desk", str(exc.exception))
+                self.assertIn("Workspace not closed", str(exc.exception))
                 self.assertEqual(workspaces.find(self.store, ident)["state"], "open")
 
                 # Once the manual process is stopped, stop and close succeed cleanly.

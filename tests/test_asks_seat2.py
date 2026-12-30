@@ -37,7 +37,7 @@ class AsksAndReportsTests(unittest.TestCase):
                      lambda: asks.line("bad\x07text", 100, "the question")):
             with self.assertRaises(Problem) as caught:
                 call()
-            self.assertEqual((caught.exception.status, str(caught.exception)), (400, "Invalid input"))
+            self.assertEqual((caught.exception.status, str(caught.exception)), (400, "Invalid input. Nothing submitted. Check the form entries."))
         with self.assertRaises(Problem) as caught:
             asks.typed("a"*(asks.WORDS+1), "your note")
         self.assertIn(f"at most {asks.WORDS} characters", str(caught.exception))
@@ -47,13 +47,13 @@ class AsksAndReportsTests(unittest.TestCase):
             self.assertIn("in one line", str(caught.exception))
 
     def test_reports_accept_tabs_and_crlf_and_separate_control_errors(self):
-        made = reports.add(self.store, self.cfg, "claude", "host", "Build done", "col1\tcol2\r\nline2\rline3")
+        made = reports.add(self.store, self.cfg, "claude", "host", "Build done", "col1\tcol2\r\nline2\rline3", link="usage")
         with self.store.db() as db:
             self.assertEqual(db.execute("SELECT summary FROM reports WHERE id=?", (made["id"],)).fetchone()["summary"], "col1\tcol2\nline2\nline3")
         for title, summary in (("Build done", "bad\x07text"), ("bad\x07title", "ok")):
             with self.assertRaises(Problem) as caught:
                 reports.add(self.store, self.cfg, "claude", "host", title, summary)
-            self.assertEqual((caught.exception.status, str(caught.exception)), (400, "Invalid input"))
+            self.assertEqual((caught.exception.status, str(caught.exception)), (400, "Invalid input. Nothing submitted. Check the form entries."))
         with self.assertRaises(Problem) as caught:
             reports.add(self.store, self.cfg, "claude", "host", "line1\nline2", "ok")
         self.assertIn("one line", str(caught.exception))

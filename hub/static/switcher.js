@@ -5,6 +5,7 @@ import {many,tr} from "./lang.js";
 import {age,esc} from "./ui.js";
 
 const MANY=7;
+export const plusPath="M12 5v14M5 12h14";
 const svg=path=>`<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>`;
 const opening={submitted:tr`Submitted`,opening:tr`Being set up`,failed:tr`Failed`};
 
@@ -38,8 +39,8 @@ export function startSwitcher({nav,spaces,titles,short,face,about,queue,go}){
       <span class="sw-what"><b class="fade">${esc(titles[id])}</b><small class="fade"></small></span><span class="sw-news"></span>${n<9?`<kbd>Alt ${n+1}</kbd>`:""}</div>`;
   panel.innerHTML=`${field?`<label class="sw-find">${svg("M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0m-2.3 5.7 6 6")}<input type="search" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="spaceList" placeholder="${tr`Search workspaces`}" aria-label="${tr`Search workspaces`}" autocomplete="off"></label>`:""}
     <div id="spaceList" role="listbox" aria-label="${tr`Workspaces`}" tabindex="${field?-1:0}">${spaces.map(line).join("")}</div>
-    <p class="empty" hidden>${tr`No workspace with this name.`}</p>
-    <button type="button" class="sw-row sw-add" data-new-project><span class="sw-who">${svg("M12 5v14M5 12h14")}</span><span class="sw-what"><b>${tr`New project`}</b><small class="fade"></small></span></button>`;
+    <p class="empty" hidden>${tr`Workspace name unknown. Nothing opened. Check the workspace list.`}</p>
+    <button type="button" class="sw-row sw-add" data-new-project><span class="sw-who">${svg(plusPath)}</span><span class="sw-what"><b>${tr`New project`}</b><small class="fade"></small></span></button>`;
   document.body.append(panel);
   const capsule=nav.querySelector("#switch"),row=nav.querySelector("#recent"),list=panel.querySelector("#spaceList"),find=panel.querySelector("input");
   const add=panel.querySelector(".sw-add"),options=[...list.children],keeper=find||list;
@@ -53,15 +54,14 @@ export function startSwitcher({nav,spaces,titles,short,face,about,queue,go}){
   const put=(node,html)=>{if(node.written!==html)node.innerHTML=node.written=html;};
   const say=(node,name,text)=>{if(node.getAttribute(name)!==text)node.setAttribute(name,text);};
 
-  function doing(id){
-    const {state,started,doing,answered}=about(id),last=answered?tr`answered ${age(answered)}`:answered===undefined?tr`Loading…`:tr`No answers yet`;
+  function doing(status){
+    const {state,started,answered}=status,last=answered?tr`answered ${age(answered)}`:answered===undefined?tr`Loading…`:tr`No answers yet`;
     if(state!=="active")return ({offline:tr`Offline`+" · ",unknown:tr`Status unknown`+" · "}[state]||"")+last;
-    const minutes=started?Math.floor((serverNow()/1000-started)/60):0;
+    const {doing}=status,minutes=started?Math.floor((serverNow()/1000-started)/60):0;
     return doing?tr`Busy`+" · "+doing:minutes>0?`${tr`Busy`} · ${tr`for ${minutes<60?tr`${minutes} min`:tr`${Math.floor(minutes/60)} h`}`}`:tr`Busy`;
   }
   // Red is something to read, gold waits for the owner, the ring breathes while the controller works.
-  function mark(node,id){
-    const {state,asks,reports,fresh}=about(id);
+  function mark(node,{state,asks,reports,fresh}){
     node.toggleAttribute("data-new",!!reports||fresh);node.toggleAttribute("data-waits",!!asks);node.toggleAttribute("data-busy",state==="active");
     return [asks&&tr`${asks} ${many(asks,"needs","need")} your decision`,reports&&tr`${reports} new ${many(reports,"report","reports")}`,fresh&&tr`new answer`].filter(Boolean);
   }
@@ -72,24 +72,28 @@ export function startSwitcher({nav,spaces,titles,short,face,about,queue,go}){
     // News of a workspace without a face here would go unseen.
     const away=spaces.filter(id=>id!==now&&(facesHidden||!faces.includes(id))).map(about);
     const waits=away.some(a=>a.asks),fresh=away.some(a=>a.reports||a.fresh),more=waits?tr`, another workspace needs your decision`:fresh?tr`, something new in another workspace`:"";
-    capsule.dataset.else=waits?"waits":fresh?"new":"";
+    const alert=waits?"waits":fresh?"new":"";
+    if(capsule.dataset.else!==alert)capsule.dataset.else=alert;
     say(capsule,"aria-label",tr`${titles[now]}, switch workspace${more}`);say(capsule,"title",titles[now]+" · "+tr`Switch workspace${more}`);
     faces.forEach((id,n)=>{
       let button=row.children[n];
-      if(!button){button=row.appendChild(document.createElement("button"));button.innerHTML='<span class="sw-who"></span>';}
-      button.type="button";button.className="sw-face";button.dataset.go="chat/"+id;button.dataset.space=id;
+      if(!button){
+        button=row.appendChild(document.createElement("button"));button.innerHTML='<span class="sw-who"></span>';
+        button.type="button";button.className="sw-face";
+      }
+      if(button.dataset.space!==id){button.dataset.go="chat/"+id;button.dataset.space=id;}
       face(button.firstChild,id);
-      const words=[titles[id],...about(id).state==="active"?[tr`Busy`]:[],...mark(button,id)].join(" · ");
+      const status=about(id),words=[titles[id],...status.state==="active"?[tr`Busy`]:[],...mark(button,status)].join(" · ");
       say(button,"aria-label",words);say(button,"title",words+(spaces.indexOf(id)<9?tr` (Alt ${spaces.indexOf(id)+1})`:""));
     });
     while(row.children.length>faces.length)row.lastChild.remove();
     if(!open)return;
     for(const option of options){
-      const id=option.dataset.space,{asks,reports,fresh}=about(id),line=doing(id),[who,what,news]=option.children;
+      const id=option.dataset.space,status=about(id),{asks,reports,fresh}=status,line=doing(status),[who,what,news]=option.children;
       face(who,id);put(what.lastChild,esc(line));
       put(news,(asks?`<i class="sw-asks">${tr`${asks} to decide`}</i>`:"")+(reports?`<i class="sw-reports">${tr`${reports} new ${many(reports,"report","reports")}`}</i>`:fresh?('<i class="sw-reports">'+tr`New answer`+"</i>"):""));
       say(option,"aria-selected",String(id===now));
-      say(option,"aria-label",[titles[id],line,...mark(option,id)].join(tr`, `));
+      say(option,"aria-label",[titles[id],line,...mark(option,status)].join(tr`, `));
     }
     const waiting=queue();
     put(add.children[1].lastChild,esc(waiting.map(p=>p.title+" "+opening[p.state]).join(tr`, `)||tr`Set up a new workspace`));

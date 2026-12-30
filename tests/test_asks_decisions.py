@@ -13,6 +13,7 @@ from controller import bridge, chinese
 from hub import asks, briefs, overview, plugins, reports, targets
 from hub.extras import extra
 from hub.server import STATIC
+from empty_db import fresh_store
 from hub.store import Problem, Store
 from page_words import page_words, search_helper
 
@@ -406,7 +407,8 @@ STUBS = {
     ),
     "targets.js": 'export const targets = [{id: "host", name: "Hub"}]; export const providers = [];\n',
     "floating.js": 'export const sayThis = () => "";\n',
-    "reports.js": 'export const reportLinks = () => "";\n',
+    "places.js": 'export const reportLinks = () => "";\n',
+    "asked.js": 'export const ended=t=>["done","dropped"].includes(t.group),facts=()=>[],outcome=()=>"",forgotten=()=>"";\n',
     "asks.js": 'export const asksPage = async () => {};\n',
     "media.js": 'export const preview = () => {}; export const richText = (el, text) => { el.textContent = text; };\n',
     "attention.js": 'export const decisionCounts = () => ({});\n',
@@ -473,9 +475,36 @@ STUBS = {
 class AsksServerTests(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.store = Store(self.home/"hub.sqlite3")
+        self.store = fresh_store(self.home/"hub.sqlite3")
         self.enterContext(targets.TARGETS.attached(self.store, self.home))
         self.cfg = {"project_root": str(self.home), "home": str(self.home)}
+
+    def test_card_kind_keeps_old_rows_and_flags_sensitive_translations(self):
+        from contextlib import closing
+        import sqlite3
+        from hub.store import SCHEMA
+
+        path = self.home/"older.sqlite3"
+        with closing(sqlite3.connect(path)) as db:
+            db.executescript(SCHEMA)
+            db.execute("INSERT INTO asks(seat,question,options,tasks,at,actor) VALUES('host','Old cover?','[]','[]',1,'test')")
+            db.commit()
+        store = Store(path)
+        old, = asks.listing(store, "host")["waiting"]
+        self.assertEqual((old["question"], old["kind"]), ("Old cover?", ""))
+        for n, kind in enumerate(asks.KINDS):
+            question = f"Blue cover number {n}?"
+            asks.add(store, self.cfg, "test", "host", question, kind=kind)
+            (_, payload), = chinese.cards(store, "host", [question])
+            self.assertEqual(json.loads(payload)[1], kind != "choice")
+
+    def test_case_and_punctuation_on_open_questions(self):
+        args = self.store, self.cfg, "test", "host"
+        number = asks.add(*args, "Print 500 copies?")["id"]
+        self.assertEqual(asks.add(*args, "  PRINT   500 copies ...")["id"], number)
+        self.assertEqual(len(asks.listing(self.store, "host")["waiting"]), 1)
+        asks.withdraw(self.store, "host", number)
+        self.assertGreater(asks.add(*args, "print 500 copies")["id"], number)
 
     def test_context_on_the_card(self):
         args = self.store, self.cfg, "test", "host"
@@ -684,9 +713,9 @@ Deadline 2022-06-02 14:30;Did the job finish at 2022-06-02 14:30?
                 return "\n".join(f"{line} => "+"\u6d4b\u8bd5"*10 for line in text.splitlines()), (0, 10, 10)
             return "\u6d4b\u8bd5"*10, (0, 10, 10)
 
-        with mock.patch.dict(targets.SETTINGS, claude_only=["secret-agent"], as_is=[]), \
+        with mock.patch.dict(targets.SETTINGS, claude_only=["secret-agent"], as_is=[], translation_flash_only=False), \
                 mock.patch.object(plugins, "language", return_value="zh"), \
-                mock.patch.object(chinese.deepseek, "kept", return_value=True), \
+                mock.patch.object(chinese.deepseek, "translation_kept", return_value=True), \
                 mock.patch.object(chinese, "by_deepseek", side_effect=fake_deep), \
                 mock.patch.object(chinese, "by_claude", side_effect=fake_claude):
             # The local server keeps the seat on a match and routes the whole card to Claude.
@@ -751,9 +780,9 @@ Deadline 2022-06-02 14:30;Did the job finish at 2022-06-02 14:30?
                 return "\n".join(f"{line} => "+"\u6d4b\u8bd5"*10 for line in text.splitlines()), (0, 10, 10)
             return "\u6d4b\u8bd5"*10, (0, 10, 10)
 
-        with mock.patch.dict(targets.SETTINGS, claude_only=["secret-agent"], as_is=[]), \
+        with mock.patch.dict(targets.SETTINGS, claude_only=["secret-agent"], as_is=[], translation_flash_only=False), \
                 mock.patch.object(plugins, "language", return_value="zh"), \
-                mock.patch.object(chinese.deepseek, "kept", return_value=True), \
+                mock.patch.object(chinese.deepseek, "translation_kept", return_value=True), \
                 mock.patch.object(chinese, "by_deepseek", side_effect=fake_deep), \
                 mock.patch.object(chinese, "by_claude", side_effect=fake_claude):
             chinese.ahead(self.store, now=now)
@@ -826,6 +855,41 @@ Deadline 2022-06-02 14:30;Did the job finish at 2022-06-02 14:30?
 
 @unittest.skipUnless(shutil.which("node"), "needs node")
 class AsksPageTests(unittest.TestCase):
+    def test_questions_first_one_sentence_and_undo_without_history(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc,now,tick6}=setup();
+const card={space:"host",seat:"host",options:["Yes","No"],notes:[],tasks:[],at:now()};
+const state={asked:[{...card,id:1,kind:"admin",question:"Install v2.1? Read this first.",why:"Needs a restart."},
+  {...card,id:2,question:"Later?",later:true}],
+  boards:[{...card,key:"b".repeat(64),question:"\u54ea\u4e2a\u5c01\u9762\uff1fMore.",asked:now()}],unread:[],hold:20,
+  decided:[{...card,id:3,question:"Earlier?",state:"delivered",words:"Done",decided:now()-40}]};
+globalThis.__API=async()=>structuredClone(state);
+const {asksPage}=await import("./asks.js");
+const body=doc.createElement("div");doc.body.append(body);
+let posts=0;
+await asksPage(body,{projects:{host:"Hub"},name:()=>"Hub",agent:()=>"",native:()=>0,count(){},post(){posts++;}});
+const first=()=>body.querySelector(".dc-open .dc-detail"),done=body.querySelector(".dc-done");
+const cards=body.querySelectorAll(".dc-open .dc-detail");
+if(cards.length!==2||cards.some(c=>c.open||c.firstElementChild.tagName!=="summary"))throw Error("need two closed questions");
+if(done.open||body.querySelector(".dc-later").open)throw Error("history open");
+if(cards[1].firstElementChild.textContent.includes("More"))throw Error("second sentence");
+if(body.querySelector(".dc-open .ta-note").closest("details")!==cards[1])throw Error("board note outside card");
+const title=first().firstElementChild.textContent.trim();
+if(!title.includes("Install v2.1?")||title.includes("Read")||title.includes("restart"))throw Error(title);
+first().open=true;
+state.asked[0].why="Changed.";
+state.decided.unshift({...card,id:4,question:"Undo?",state:"held",words:"Yes",decided:now()});
+await tick6();
+if(!first().open||!first().textContent.includes("Read this first.")||!first().textContent.includes("Changed."))throw Error("lost open details");
+if(!first().querySelector(".dc-tags").textContent.includes("Administrator"))throw Error("missing kind");
+if(!done.open||done.querySelector('[data-undo="4"]').closest("details")!==done)throw Error("no undo");
+if(done.querySelector('[data-settled="3"]').closest("details").open)throw Error("old answers shown");
+state.asked.shift();state.decided[0].state="delivered";await tick6();
+console.log(JSON.stringify([!!body.querySelector(".dc-open .empty"),done.open,first().open,posts]));
+''', copy=("asks.js","lang.js"))
+        self.assertEqual(out, [False, False, False, 0])
+
     def test_command_copy_on_named_computer(self):
         out = self.run_node(r'''
 import {setup} from "./dom.js";
@@ -870,12 +934,49 @@ process.exit(0);
 ''', copy=("reports.js",))
         self.assertTrue(out)
 
+    def test_report_link_stays_above_the_late_translation(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc,now}=setup({lang:"zh"});
+globalThis.__API=async()=>({items:[{id:8,space:"host",title:"News",summary:"Done",at:now(),
+  links:[{kind:"web",to:"https://example.invalid",name:"Map"}],tasks:[],pictures:[]}],unread:{}});
+const {reportsPage}=await import("./reports.js");
+const root=await reportsPage({tab:"reports",projects:{host:"Hub"},issues:[],unread(){}});
+const card=root.querySelector(".rp-card");
+console.log(JSON.stringify([...card.querySelectorAll("h3,.rp-ways,.rp-gist")].map(n=>n.className||"title")));
+''', copy=("reports.js",))
+        self.assertEqual(out, ["title", "rp-ways", "rp-gist"])
+
+    def test_decisions_update_on_return_from_sleep(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc,now,advance,flush,tick6}=setup();
+let reads=0;
+globalThis.__API=async()=>({asked:[{space:"host",seat:"host",id:++reads,question:"Map "+reads+"?",
+  options:["Blue","Red"],notes:[],tasks:[],at:now()}],boards:[],unread:[],decided:[],hold:20});
+const {asksPage}=await import("./asks.js");
+const body=doc.createElement("div");doc.body.append(body);
+await asksPage(body,{projects:{host:"Hub"},name:()=>"Hub",agent:()=>"",native:()=>0,count(){}});
+const visibility=async hidden=>{doc.hidden=hidden;doc.dispatchEvent(new Event("visibilitychange"));await flush();};
+await visibility(true);advance(500);await visibility(false);
+await visibility(true);advance(10800000);await tick6();
+const asleep=reads;
+await visibility(false);
+const fresh=body.querySelector(".dc-open .dc-detail").textContent.includes("Map 2?");
+body.remove();await visibility(true);advance(10800000);await visibility(false);
+console.log(JSON.stringify({asleep,fresh,reads}));
+''')
+        self.assertEqual(out, {"asleep": 1, "fresh": True, "reads": 2})
+
     def test_report_address(self):
         out = self.run_node(r'''
 import {setup} from "./dom.js";
 const {doc,now}=setup(), frames=[];
 globalThis.requestAnimationFrame=fn=>frames.push(fn);
-globalThis.__API=async()=>({items:[{id:8,space:"host",title:"News",summary:"Done",at:now(),tasks:[],pictures:[]}],unread:{}});
+globalThis.__API=async path=>{
+  if(path!=="reports/host/before/9")throw Error(path);
+  return {items:[{id:8,space:"host",title:"News",summary:"Done",at:now(),tasks:[],pictures:[]}],unread:{}};
+};
 const {reportsPage}=await import("./reports.js");
 const root=await reportsPage({tab:"reports",only:"host",entry:"8",projects:{host:"Hub"},issues:[],unread(){}});
 doc.body.append(root);
@@ -944,6 +1045,8 @@ console.log(JSON.stringify([read("decide/1")?.choice,second.querySelector(".dc-s
         self.assertEqual(out, [1, False])
 
     def run_node(self, script, *, copy=("asks.js",), stubs=None):
+        if "reports.js" in copy:  # The links and the places of its rows.
+            copy = (*copy, "places.js")
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root/"package.json").write_text('{"type":"module"}')
@@ -1384,11 +1487,26 @@ console.log(JSON.stringify({sent,notices}));
                                ["Undo confirmed for some answers only. Check the rest in “Decisions”.", False],
                                ["Sent · 2", False]])
 
+    def test_link_to_one_older_answer_opens_its_group(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc,now}=setup(),body=doc.createElement("div");
+doc.body.append(body);
+globalThis.__API=async (path,method,body,headers)=>{
+  if(path!=="asks"||headers["X-Entry"]!=="31")throw Error(path);
+  return {asked:[],boards:[],unread:[],decided:[{id:31,state:"delivered",space:"host",question:"Day?",words:"Friday",choice:"",decided:now()}],hold:20};
+};
+const {asksPage}=await import("./asks.js");
+await asksPage(body,{space:"host",entry:"31",projects:{host:"Hub"},name:s=>s,agent:()=>"",native:()=>0,count(){},toast(){throw Error();}});
+console.log(JSON.stringify([body.querySelector(".dc-done").open,body.querySelector(".dc-wanted").dataset.settled]));
+''', copy=("asks.js", "lang.js"))
+        self.assertEqual(out, [True, "31"])
+
     def test_recent_answers_show_delivery_and_only_offer_available_actions(self):
         out = self.run_node(r'''
 import {setup} from "./dom.js";
 const {doc,now,advance,tick6}=setup();
-const decided=["held","chat","queued","stopped","delivered"].map((state,i)=>({
+const decided=["held","chat","queued","sent","stopped","delivered"].map((state,i)=>({
   id:i+1,state,space:"host",question:"When?",words:"Later",choice:"",decided:now()}));
 globalThis.__API=async()=>({asked:[],boards:[],unread:[],decided,hold:20});
 const {asksPage}=await import("./asks.js");
@@ -1405,10 +1523,11 @@ advance(27000);await tick6();
 console.log(JSON.stringify([first,states()[0],body.querySelectorAll("[data-undo]").map(b=>b.textContent),
   body.querySelector(".dc-done summary").textContent,native.hidden,opened]));
 ''', copy=("asks.js","lang.js"))
-        self.assertEqual(out, [["Sending now", "You said it in the chat and the controller noted it here",
-                                "In the chat, waiting to be picked up", "Stopped by you.", "Delivered"],
-                               "The chat is not running. It goes out once it is back", ["Undo", "That is not what I said"],
-                               "Decided · 5, 1 can still be undone", True, 1])
+        self.assertEqual(out, [["Sending now", "Your chat reply, recorded by the controller",
+                                "In the chat, waiting to be picked up", "Waiting for a receipt. Do not resend.",
+                                "Stopped by you.", "Delivered"],
+                               "Chat offline. Message queued. Wait for automatic delivery.", ["Undo", "That is not what I said"],
+                               "Decided · 6, 1 can still be undone", True, 1])
 
     def test_mixed_batch_undo(self):
         out = self.run_node(r'''
@@ -1421,7 +1540,7 @@ const body=doc.createElement("div"),calls=[];
 doc.body.append(body);
 let back;
 await asksPage(body,{projects:{host:"Hub"},name:s=>s,agent:()=>"",native:()=>0,count(){},
-  toast(text,fn){if(fn&&text.includes("Changed"))back=fn;},
+  toast(text,fn){if(fn&&text.includes("Unsent items: 1.")&&!text.includes("Changed"))back=fn;},
   post:async(_,b)=>{if(b.answers)return {saved:[2],refused:[{id:1,reason:"Changed"}]};
     calls.push(b);return {undone:b.undo};}});
 for(const option of body.querySelectorAll("[data-choice]"))option.click();
@@ -1429,7 +1548,7 @@ body.querySelector(".dc-bar button").click();
 await flush();
 await back?.();
 console.log(JSON.stringify(calls));
-''')
+''', copy=("asks.js","lang.js"))
         self.assertEqual(out, [{"undo": 2, "revision": 5}])
 
     def test_partial_decision_keeps_only_refused_choice(self):
@@ -1752,6 +1871,26 @@ const draft=read("decide/1");
 console.log(JSON.stringify([sent.choice,sent.words,draft?.choice,draft?.words]));
 ''')
         self.assertEqual(out, [1, "In the morning", 2, "Morning"])
+
+    def test_unseen_resolve_and_reopen_does_not_submit_a_stale_draft_in_a_batch(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc, tick6, now}=setup();
+const q={id:1,revision:0,space:"host",question:"Which day?",options:[],notes:[],tasks:[],at:now()};
+globalThis.__API=async()=>({asked:[{...q}],boards:[],unread:[],decided:[],hold:20});
+const {asksPage}=await import("./asks.js");
+const body=doc.createElement("div");doc.body.append(body);
+await asksPage(body,{projects:{host:"Hub"},name:s=>s,agent:()=>"",native:()=>0,toast(){},count(){}});
+const field=body.querySelector("textarea");
+field.value="Friday";field.dispatchEvent(new Event("input"));
+q.revision+=2;
+await tick6();
+const restored=body.querySelector("textarea"),bar=body.querySelector(".dc-bar");
+const result=[restored.value,bar.hidden,body.querySelector(".dc-send").disabled];
+restored.value="Saturday";restored.dispatchEvent(new Event("input"));
+console.log(JSON.stringify([...result,bar.hidden]));
+''')
+        self.assertEqual(out, ["Friday", True, False, False])
 
     def test_focused_answer_keeps_the_revision_on_screen(self):
         out = self.run_node(r'''
@@ -2210,7 +2349,7 @@ console.log(JSON.stringify([...doc.querySelectorAll(".rp-way")].map(a=>[a.getAtt
         out = self.run_node(r'''
 import {setup} from "./dom.js";
 const {doc}=setup();
-const {reportLinks}=await import("./reports.js");
+const {reportLinks}=await import("./places.js");
 doc.body.innerHTML=reportLinks({space:"host",id:9,links:[
   {kind:"web",to:"https://example.com",name:"Site"},
   {kind:"file",to:"/srv/demo/note.txt",name:"Note"}
@@ -2218,13 +2357,13 @@ doc.body.innerHTML=reportLinks({space:"host",id:9,links:[
 console.log(JSON.stringify([doc.querySelector("a")?.getAttribute("href"),
   doc.querySelector("button")?.dataset.way]));
 ''', copy=("reports.js",))
-        self.assertEqual(out, ["https://example.com", "9/link/1"])
+        self.assertEqual(out, ["https://example.com", "/reports/9/link/1"])
 
     def test_return_to_an_older_report_stops_on_a_failed_read(self):
         out = self.run_node(r"""
 import {setup} from "./dom.js";
 const {doc}=setup();
-const {reportsPage,backTo}=await import("./reports.js");
+const {reportsPage}=await import("./reports.js"),{backTo}=await import("./places.js");
 let calls=0, errors=0;
 globalThis.__API=async path=>{
   if(path==="reports")return {items:[],next:7,unread:{}};
@@ -2315,7 +2454,148 @@ process.exit(0);
         self.assertEqual(out["askLink"], "briefing/decide/host/7")
         self.assertEqual((out["all"], out["local"]), (["8", "9"], ["8"]))
 
-    def test_overview_names_the_limit_on_each_recent_list(self):
+    def test_task_thread_orders_links_and_never_translates_owner_text(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc,flush,now}=setup();
+doc.body.innerHTML='<button id="tasksButton"><span id="tasksCount"></span></button><div id="hosted"></div><section></section>';
+const read=[];
+globalThis.__HOOKS={toRead:(text,seat)=>read.push([text,seat])};
+const worker={key:"one",task:"T1",name:"Check",helper:true,since:now()-3,seat:"helper",ai:"codex"};
+globalThis.__API=async()=>({at:now(),agents:1,working:1,spaces:[
+  {space:"host",crew:{rows:[worker,{...worker,task:"T10",name:"Other"}],total:1}},
+  {space:"maps",crew:{rows:[{...worker,name:"Foreign"}],total:1}}]});
+const {startOverview,taskThread}=await import("./overview.js");
+startOverview(()=>{});await flush();
+const box=doc.querySelector("section");
+taskThread({space:"host",id:"T1",thread:[
+  {kind:"report",id:4,at:now()-1,text:"Result"},
+  {kind:"ask",id:7,at:now()-2,text:"Size?",seat:"child",state:"stopped",words:"<b>Large</b>"},
+  {kind:"origin",id:1,at:now()-9,text:"<img>"}]},box);
+console.log(JSON.stringify([box.querySelectorAll("[data-go]").map(n=>n.dataset.go),box.textContent,read,box.querySelectorAll("img").length]));
+''', copy=("overview.js", "lang.js"))
+        self.assertEqual(out[0], ["briefing/reports/host/4", "briefing/decide/host/7", "tasks/host", "briefing/tasks/host/1"])
+        self.assertIn("<b>Large</b>", out[1])
+        self.assertIn("Check", out[1])
+        self.assertIn("stopped", out[1].lower())
+        self.assertEqual(out[2], [["Result", "host"], ["Size?", "child"], ["Check", "helper"]])
+        self.assertEqual(out[3], 0)
+
+    def test_thread_keeps_the_source_and_an_open_question_in_a_long_history(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc}=setup(),box=doc.createElement("section");
+doc.body.append(box);
+const {taskThread}=await import("./overview.js");
+const rows=Array.from({length:20},(_,i)=>({kind:"report",at:i+5,id:i+1,text:"Report",summary:"Tests passed"}));
+taskThread({id:"T2",space:"host",thread:[...rows,{kind:"ask",at:3,id:1,state:"open",text:"Question"},
+  {kind:"origin",at:1,id:7,text:"Request"}]},box);
+const links=()=>box.querySelectorAll("[data-go]").map(n=>n.dataset.go);
+const first=links();
+box.querySelector("[aria-expanded]").click();
+console.log(JSON.stringify([first.slice(-2),first.length<22,links().length,box.textContent.includes("Tests passed")]));
+''', copy=("overview.js", "lang.js"))
+        self.assertEqual(out, [["briefing/decide/host/1", "briefing/tasks/host/7"], True, 22, True])
+
+    def test_resolved_and_settled_decisions_link_to_tasks(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc,now}=setup(),item={seat:"host",space:"host",question:"Which one?",at:now(),tasks:[{id:"T1",title:"Ship"}]};
+const pending=[];
+globalThis.__API=async()=>({asked:[{...item,id:1,later:true,resolved:{state:"queued",at:now()}}],
+  boards:[],unread:[],decided:[...pending,
+  {...item,id:2,decided:now()-30,choice:"Both",words:"",state:"delivered"}],hold:20});
+const {reportsPage}=await import("./reports.js");
+const view=()=>reportsPage({tab:"decide",only:"host",entry:"2",projects:{host:"Hub"},toast(){},decide:{native:()=>0,waiting(){},agent:()=>""}});
+const root=await view();
+pending.push({...item,id:3,tasks:[],decided:now(),words:"Wait",state:"held"});
+const withUndo=await view();
+console.log(JSON.stringify([root.querySelectorAll(".dc-settled [data-go]").map(n=>n.dataset.go),
+  root.querySelector(".dc-done").open,withUndo.querySelector(".dc-history").open,root.querySelector(".dc-wanted")?.dataset.settled]));
+''', copy=("reports.js", "asks.js", "lang.js"))
+        self.assertEqual(out, [["task/host/T1", "task/host/T1"], True, True, "2"])
+
+    def test_owner_chat_opens_all_linked_tasks_and_drops_corrected_links(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc}=setup(),log=doc.createElement("div");
+log.innerHTML='<div class="welcome"></div>';
+doc.body.append(log);
+const {timeline}=await import("./timeline.js");
+const feed=timeline(log,doc.createElement("button"),null,"AI",null,"host");
+feed.page({turns:[{id:"m9",messages:[{id:"9",role:"owner",text:"Please check",tasks:["T1","T2"]}]}]});
+const links=()=>log.querySelectorAll("[data-go]").map(n=>n.dataset.go),before=links();
+feed.tasks({9:["T2"]});
+const next=links();
+feed.tasks({9:[]});
+const cleared=links();
+feed.tasks({10:["T3"]});
+feed.live({turn:"m10",message:{id:"10",role:"owner",text:"After reconnect"}});
+console.log(JSON.stringify([before,next,cleared,links()]));
+''', copy=("timeline.js", "lang.js"), stubs={
+            "pieces.js": "export const pieces=()=>({arrange(){},note(){}});",
+            "media.js": "export const richText=(el,text)=>el.textContent=text,words=s=>s;",
+            "ui.js": STUBS["ui.js"]+"export const explainTerms=()=>null;",
+        })
+        nine, ten = "briefing/tasks/host/9", "briefing/tasks/host/10"  # The number of tasks leads to all of them, with their titles.
+        self.assertEqual(out, [[nine, "task/host/T1", "task/host/T2"], [nine, "task/host/T2"], [], [ten, "task/host/T3"]])
+
+    def test_thread_reaches_an_old_report_or_message_in_two_reads(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc,now}=setup(),paths=[];
+globalThis.ResizeObserver=class {observe(){}};
+globalThis.__API=async path=>{
+  paths.push(path);
+  const id=path.includes("before/3")?2:320;
+  return {items:[{space:"host",id,at:now(),title:"Result",summary:"Done",tasks:[],pictures:[]}],
+    messages:[{id,at:now(),text:"Original",tasks:[]}],others:{total:0},next:id===2?null:291,unread:{}};
+};
+const {reportsPage}=await import("./reports.js");
+for(const tab of ["reports","tasks"]){
+  const root=await reportsPage({tab,only:"host",entry:"2",projects:{host:"Hub"},issues:[],unread(){},toast(){}});
+  doc.body.append(root);
+}
+console.log(JSON.stringify([paths,doc.querySelectorAll('[data-report="2"],[data-message="2"]').length]));
+''', copy=("reports.js", "lang.js"))
+        self.assertEqual(out, [["reports/host/before/3", "alignment/host", "alignment/host/before/3"], 2])
+
+    def test_tasks_show_only_now_waits_and_local_day_until_opened(self):
+        out = self.run_node(r'''
+import {setup} from "./dom.js";
+const {doc,flush,now}=setup(),start=new Date(Date.now()).setHours(0,0,0,0)/1000;
+doc.body.innerHTML='<button id="tasksButton"><span id="tasksCount"></span></button>';
+globalThis.getSelection=()=>"";
+const tasks=Array.from({length:300},(_,i)=>({id:"T"+(i+1),title:"Ticket "+(i+1),owner:"Hub",
+  group:["working","yours","done","done","queued","blocked","quiet","review","paused","dropped"][i%10],
+  lane:["now","yours","done","done","next","next","next","next","parked","done"][i%10],
+  at:i%10===3?start-1:start,...(i%10===1?{ask:i,note:"Choose"}:{})}));
+let day;
+globalThis.__API=async(path,m,b,h)=>{
+  if(path==="overview"){day=h?.["X-Day-Start"];return {at:now(),spaces:[]};}
+  return {space:"host",at:now(),stamp:"one",tasks};
+};
+const {tasksPage}=await import("./overview.js");
+const root=tasksPage("host",()=>"");
+doc.body.append(root);
+await flush();
+const paths=root.querySelectorAll(".ov-task").map(b=>b.dataset.go);
+const closed=root.querySelectorAll('[aria-expanded="false"]').length;
+root.querySelector('[data-group="older"] button')?.click();
+const earlier=!!root.querySelector('[data-go="task/host/T10"]');
+const find=root.querySelector("input");
+find.value="T300";
+await find.oninput();
+console.log(JSON.stringify([paths.sort(),closed,earlier,root.querySelector(".ov-task")?.dataset.go,Number(day)===start]));
+''', copy=("overview.js", "lang.js"), stubs={
+            "targets.js": 'export const targets=[{id:"host",kind:"controller",title:"Hub"}],providers=[];'
+        })
+        # Ten that move and ten that wait for the owner, five that come next, three of today. The rest is one tap away.
+        self.assertEqual(out[0], sorted("task/host/T"+str(i) for i in (*range(1, 100, 10), *range(2, 100, 10), 5, 6, 7, 8, 15, 3, 13, 23)))
+        self.assertGreaterEqual(out[1], 6)
+        self.assertEqual(out[2:], [True, "task/host/T300", True])
+
+    def test_reports_only_answer_a_search(self):
         out = self.run_node(r'''
 import {setup} from "./dom.js";
 const {doc, flush, now} = setup();
@@ -2332,19 +2612,16 @@ const root=tasksPage("host",()=>"");
 doc.body.append(root);
 await flush();
 if(root.querySelector('[data-space="host"]').dataset.go!=="tasks/host")throw Error("workspace link");
-if(root.querySelectorAll(".ov-none").length!==1)throw Error("missing empty work group");
-const headings=root.querySelectorAll("[data-group]").map(h=>h.textContent);
-const paths=root.querySelectorAll(".ov-task").map(b=>b.dataset.go);
+if(root.querySelector(".ov-task,[data-group]"))throw Error("Reports have a page of their own");
 const find=root.querySelector("input");
 find.value="\uff03\uff11\uff19\uff16 item";
 await find.oninput();
-console.log(JSON.stringify([headings,paths.slice(0,1),paths.slice(-10,-9),root.querySelectorAll(".ov-task").length]));
+console.log(JSON.stringify(root.querySelectorAll(".ov-task").map(b=>b.dataset.go)));
 process.exit(0);
 ''', copy=("overview.js", "lang.js"), stubs={
             "targets.js": 'export const targets=[{id:"host",kind:"controller",title:"Hub"}], providers=[];'
         })
-        self.assertEqual(sum("up to 30" in title for title in out[0]), 2, out)
-        self.assertEqual(out[1:], [["briefing/reports/host/196"],["briefing/tasks/host/196"],2])
+        self.assertEqual(out, ["briefing/reports/host/196", "briefing/tasks/host/196"])
 
     def test_overview_page_passes_agent_seat_to_translation_and_search(self):
         out = self.run_node(r'''
@@ -2358,8 +2635,8 @@ globalThis.__HOOKS = {
   toRead: (t, a) => toReadCalls.push([t, a]),
   alsoCalled: (t, a) => searchCalls.push([t, a]),
 };
-const t1 = {id: "T1", title: "Private feature", owner: "Claude", group: "yours", at: now(), ask: 196, waits: "open", note: "Approve private T1 change?", asker: "secret-agent"};
-const t2 = {id: "T2", title: "Board ask task", owner: "Claude", group: "yours", at: now(), ask: "a".repeat(64), waits: "open", note: "Approve board item?"};
+const t1 = {id: "T1", title: "Private feature", owner: "Claude", group: "yours", lane: "yours", at: now(), ask: 196, waits: "open", note: "Approve private T1 change?", asker: "secret-agent"};
+const t2 = {id: "T2", title: "Board ask task", owner: "Claude", group: "yours", lane: "yours", at: now(), ask: "a".repeat(64), waits: "open", note: "Approve board item?"};
 globalThis.__API = async path => {
   if (path === "overview") return {at: now(), spaces: [{space: "alpha", now:{text:"Ready",next:"\u5173\u95ed",at:now()}, questions: 1, counts: {done: 0, working: 0, quiet: 0, review: 0, queued: 0, yours: 2, blocked: 0, paused: 0}, total: 2, working: [], yours: 2, calls: [t1, t2], today: 0, finished: [], stuck: 0, stops: [], crew: {total: 1, ais: {claude: 1}, efforts: {"": 1}, rows: [{key:"a", idle:true, helper:true, seat:"secret-agent", name:"Read notes"}]}}], helpers: {alpha:{running:1,total:1,rows:[{title:"Check maps",tasks:[],since:now(),sign:now()}]}}, working: 0};
   return {space: "alpha", at: now(), stamp: "s1", tasks: [t1, t2]};
@@ -2368,11 +2645,15 @@ const {tasksPage,helpersBox} = await import("./overview.js");
 const root = tasksPage("alpha", () => "");
 doc.body.append(root);
 await flush();
-if(!toReadCalls.some(([t])=>t==="\u5173\u95ed"))throw Error("Next step changed");
-const worker = root.querySelector(".ov-task").textContent;
-if(root.querySelector(".ov-task .ov-face").dataset.state!=="quiet")throw Error("idle worker marked busy");
-const helper = toReadCalls.find(([t]) => t === "Read notes");
+if(root.querySelector(".ov-next"))throw Error("Updates should start closed");
+if(root.querySelector(".ov-crew"))throw Error("Workers should start closed");
+globalThis.getSelection=()=>"";
 const noteReads = toReadCalls.filter(([t]) => t === t1.note || t === t2.note);
+root.querySelector('[data-group="details"] button').click();
+if(!toReadCalls.some(([t])=>t==="\u5173\u95ed"))throw Error("Next step changed");
+const worker = root.querySelector(".ov-crew .ov-task").textContent;
+if(root.querySelector(".ov-crew .ov-face").dataset.state!=="quiet")throw Error("idle worker marked busy");
+const helper = toReadCalls.find(([t]) => t === "Read notes");
 const find = root.querySelector("input");
 find.value = "private";
 find.oninput();

@@ -6,6 +6,39 @@ The newest comes first, dates in UTC. Before updating, follow [the setup guide](
 `systemctl --user restart agents-hub` and restart each chat you stopped, for example `systemctl --user restart agents-seat@host`
 ("agents" is `slug` in your settings). On Windows run `bin\hub.cmd stop` before `git pull --ff-only` and `bin\hub.cmd start` after it. Your chats, questions, pictures and settings stay: Git does not touch `data/` and `config/hub.json`.
 
+## 30 December 2026: Codex can lead, clearer tasks, locks you can open
+
+**Before you update:** new pictures in chats and reports are now files under `data/objects`, and older versions cannot read them. Back up the whole `data/` folder first. Then stop the page and all chats, update, and start them again together. See [picture files](docs/picture-files.md).
+
+**New**
+
+- **Codex can lead a project** just as Claude does. In a project you added, it edits files directly and runs programs by default, so look at the access shown before you switch. A line on every page says when a controller is gone or its account is nearly empty, with a button to switch.
+- **Tasks** shows one task for each thing you asked for, with its plan, the current step, a rough time and the result. People and tasks are counted apart. If nothing moves, the page says why.
+- **Settings → Access** shows which places are closed to Codex, who closed them and why. Only you can open one. Sign-in files start closed.
+- **Keep going by itself:** a switch for each project, off at first. Open the project in Tasks, then **More about the people**. When work is left and nobody works, the Hub wakes the controller with a short message. This uses quota.
+- **Effort:** open a task to choose the reasoning effort for it alone.
+- **Pass on your words:** what you tell one controller about another project reaches that project's chat with a mark that only the Hub gives, so you say it once.
+- **Quota:** enter an earlier reset. The Codex card estimates what will be left at the reset.
+- **Search** also finds messages, decisions and reports.
+- **Translation** can use DeepSeek V4.1 Flash alone, with a key of its own.
+- `python3 -I -B tools/restore_drill.py` practises five recoveries with invented data.
+- **On Windows without WSL** Codex cannot lead a project, pictures stay in the database, and the recovery practice is missing.
+
+**Better**
+
+- The chat opens first and the rest loads when it is needed. Typing stays quick in long chats.
+- An answer names the messages it replies to.
+- Tasks shows how long each session has worked, how often its context was shortened, and who is due for a change.
+- A translation shows its good parts at once. A doubtful paragraph shows the original beside it.
+- Settings is a short list and opens one part at a time.
+- A report needs something you can open. The morning report is much shorter.
+
+**Repaired**
+
+- When Codex refuses a message or its quota is empty, the Hub tries again by itself after 1, 3 and 10 minutes.
+- A chat takes over changed rules without a new start, and keeps its tasks after its context was shortened.
+- A decision card shows one arrow, not two.
+
 ## 27 December 2026: new sessions, quota goals and a full disk
 
 **New**

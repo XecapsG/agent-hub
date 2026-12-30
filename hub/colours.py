@@ -1,4 +1,4 @@
-"""The two colours that a wallpaper gives to the panels over it. tools/backgrounds.py and hub/wallpapers.py both use this."""
+"""The two colours that a wallpaper gives to the panels over it."""
 import colorsys
 
 MUTED = "#9ba3b0"  # Small grey text of the page.

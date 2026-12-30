@@ -104,6 +104,279 @@ class StandInTests(unittest.TestCase):
             desk.events = ClockQueue(clock, step=step)
         return desk
 
+    def test_receipt_on_or_just_after_completion_prevents_resend(self):
+        for late in (False, True):
+            with self.subTest(late=late):
+                d = self.make_stand_in(self.seated_codex(f"{late}.db"))
+                number = d.log.add("owner", "/read")
+                with patch.object(d, "call", return_value={"turn": {"id": "a"}}):
+                    d.send(d.log.claim())
+                item = {"type": "userMessage", "clientId": f"message-{number}"}
+                d.heed("Done")
+                d.completed({"id": "a", "status": "completed", "items": [] if late else [item]})
+                if late:
+                    d.handle({"method": "item/completed", "params": {"threadId": d.thread, "turnId": "a", "item": item}})
+                self.assertIsNone(d.log.claim())
+                self.assertFalse(d.log.unanswered())
+
+    def test_receipt_on_next_poll_prevents_a_second_turn(self):
+        d = self.make_stand_in(self.seated_codex())
+        number = d.log.add("owner", "Check")
+        with patch.object(d, "call", return_value={"turn": {"id": "a"}}) as send:
+            d.step(0)
+            d.events.put((d.child, {"method": "turn/completed", "params": {"turn": {"id": "a", "status": "completed"}}}))
+            d.step(0)
+            item = {"type": "userMessage", "clientId": f"message-{number}"}
+            d.events.put((d.child, {"method": "item/completed", "params": {"turnId": "a", "item": item}}))
+            d.step(0)
+        self.assertEqual(send.call_count, 1)
+        self.assertEqual(d.log.reached()[number]["step"], "seen")
+
+    def test_a_silent_controller_after_receipt_shows_a_next_step(self):
+        d = self.make_stand_in(self.seated_codex())
+        with patch("time.time", return_value=time.time()-61):
+            number = d.log.add("owner", "Check")
+            d.log.arrived(number)
+        d.busy = True
+        d.report()
+        self.assertEqual(d.log.more()["deliveryWait"], "working")
+        d.busy = False
+        d.report()
+        self.assertEqual(d.log.more()["deliveryWait"], "unanswered")
+        d.log.add("agent", "Done")
+        self.assertIsNone(d.log.more()["deliveryWait"])
+
+    def test_persisted_receipt_beats_a_missing_live_event(self):
+        d = self.make_stand_in(self.seated_codex())
+        number = d.log.add("owner", "Check")
+        item = {"type": "userMessage", "clientId": f"message-{number}"}
+        def call(method, **kw):
+            if method == "thread/read":
+                return {"thread": {"id": d.thread, "turns": [{"id": "a", "items": [item]}]}}
+            return {"turn": {"id": "a"}}
+        with patch.object(d, "call", side_effect=call) as send:
+            d.step(0)
+            d.heed("Done")
+            d.events.put((d.child, {"method": "turn/completed", "params": {"turn": {"id": "a", "status": "completed"}}}))
+            for _ in range(3):
+                d.step(0)
+        self.assertEqual([c.args[0] for c in send.call_args_list], ["turn/start", "thread/read"])
+        self.assertEqual(d.log.reached()[number]["step"], "seen")
+        self.assertFalse(d.log.unanswered())
+
+    def test_incomplete_history_cannot_trigger_a_second_send(self):
+        cases = ([], [{"items": None}], [{"items": [None]}], [{"items": []}],
+                 [{"items": [{"type": "userMessage", "clientId": []}]}])
+        for i, turns in enumerate(cases):
+            with self.subTest(turns=turns):
+                d = self.make_stand_in(self.seated_codex(f"{i}.db"))
+                number = d.log.add("owner", "Check")
+                reply = {"turn": {"id": "a"}, "thread": {"id": d.thread, "turns": turns}}
+                with patch.object(d, "call", return_value=reply) as post:
+                    d.step(0)
+                    d.completed({"id": "a", "status": "completed"})
+                    for _ in range(3):
+                        d.step(0)
+                self.assertEqual([c.args[0] for c in post.call_args_list], ["turn/start", "thread/read"])
+                self.assertEqual(d.blocked, (number, "receipt"))
+
+    def test_an_incomplete_history_holds_a_message_for_a_minute_only(self):
+        d = self.make_stand_in(self.seated_codex())
+        number = d.log.add("owner", "Check")
+        clock, reply = [1000.0], {"turn": {"id": "a"}, "thread": {"id": d.thread, "turns": []}}
+        with patch.object(stand_in.time, "monotonic", side_effect=lambda: clock[0]), patch.object(d, "call", return_value=reply) as post:
+            d.step(0)
+            d.completed({"id": "a", "status": "completed"})
+            for _ in range(3):
+                d.step(0)
+            self.assertEqual(d.blocked, (number, "receipt"))
+            clock[0] += 61
+            for _ in range(3):
+                d.step(0)
+        sent = [c for c in post.call_args_list if c.args[0] == "turn/start"]
+        self.assertEqual(len(sent), 2)
+        self.assertIn(seat.AGAIN.strip(), sent[1].kwargs["input"][-1]["text"])
+        self.assertIsNone(d.blocked)
+
+    def test_partial_history_confirms_only_the_matching_receipt(self):
+        d = self.make_stand_in(self.seated_codex())
+        first, second = [d.log.add("owner", text) for text in ("First", "Second")]
+        with patch.object(d, "call", return_value={"turn": {"id": "a"}}):
+            d.step(0)
+            d.step(0)
+        d.completed({"id": "a", "status": "completed"})
+        item = {"type": "userMessage", "clientId": f"message-{first}"}
+        thread = {"id": d.thread, "turns": [None, {"items": [item]}]}
+        with patch.object(d, "call", return_value={"thread": thread}):
+            self.assertFalse(d.claimable())  # Drain late events.
+            self.assertFalse(d.claimable())
+        self.assertEqual(d.log.reached()[first]["step"], "seen")
+        self.assertEqual(d.blocked, (second, "receipt"))
+
+    def test_silent_codex_never_invents_receipt(self):
+        d = self.make_stand_in(self.seated_codex())
+        number = d.log.add("owner", "/read")
+        with patch.object(d, "call", return_value={"turn": {"id": "a"}}) as send:
+            d.step(0)
+            d.sent -= 601
+            d.step(0)
+        self.assertEqual(send.call_count, 1)
+        self.assertEqual(d.log.handed(), [number])
+
+    def test_restart_reads_all_receipts_beyond_fifty(self):
+        d = self.make_stand_in(self.seated_codex())
+        items = [{"type": "userMessage", "clientId": f"shift-{d.row['id']}"}]
+        for n in range(51):
+            number = d.log.add("owner", str(n))
+            d.log.claim()
+            items.append({"type": "userMessage", "clientId": f"message-{number}"})
+        next_desk = self.make_stand_in(d.store)
+        next_desk.begin({}, [{"id": "a", "status": "completed", "items": items}])
+        self.assertIsNone(next_desk.log.claim())
+
+    def test_handover_compaction_and_receipt_waits(self):
+        d = self.make_stand_in(self.seated_codex(state="asked", began=None))
+        with patch("time.time", return_value=time.time()-65):
+            number = d.log.add("owner", "Check")
+        self.assertEqual(d.log.more()["deliveryWait"], "handover")
+        d.store.note(state="on")
+        d.active, d.turn, d.busy = "a", True, True
+        item = {"id": "c", "type": "contextCompaction"}
+        with patch.object(d, "call", return_value={"turnId": "a"}) as send:
+            d.events.put((d.child, {"method": "item/started", "params": {"turnId": "a", "item": item}}))
+            d.step(0)
+            self.assertEqual(d.log.more()["deliveryWait"], "compact")
+            send.assert_not_called()
+            d.events.put((d.child, {"method": "item/completed", "params": {"turnId": "a", "item": item}}))
+            d.step(0)
+            self.assertEqual(d.log.more()["deliveryWait"], "turn")
+            self.assertEqual(send.call_count, 1)
+            self.assertEqual(send.call_args.kwargs["clientUserMessageId"], f"message-{number}")
+        d.store.note(state="ending")
+        self.assertEqual(d.log.more()["deliveryWait"], "handover")
+
+    def test_quota_error_never_starts_a_second_turn(self):
+        d = self.make_stand_in(self.seated_codex())
+        d.active, d.turn, d.busy = "a", True, True
+        with patch("time.time", return_value=time.time()-65):
+            number = d.log.add("owner", "Check")
+        error = {"data": {"codexErrorInfo": "usageLimitExceeded"}}
+        d.child = FakeChild(on_write=lambda m: d.events.put((d.child, {"id": m["id"], "error": error})))
+        d.step(0)
+        d.step(0)
+        self.assertEqual([m["method"] for m in d.child.written], ["turn/steer"])
+        self.assertEqual(d.log.waiting(), number)
+        self.assertEqual(d.log.more()["deliveryWait"], "quota")
+        restarted = self.make_stand_in(d.store)
+        with patch.object(restarted, "call", side_effect=[{"account": {"type": "chatgpt"}}, {"ordinaryUsageAllowed": True}]) as post:
+            restarted.step(0)
+            post.assert_not_called()
+            self.assertTrue(restarted.log.cancel(number))
+            self.assertFalse(restarted.claimable())
+            restarted.retry = 0
+            self.assertTrue(restarted.claimable())
+            self.assertEqual([c.args[0] for c in post.call_args_list], ["account/read", "account/rateLimits/read"])
+
+    def test_quota_hold_covers_every_missing_receipt_in_a_failed_turn(self):
+        d = self.make_stand_in(self.seated_codex())
+        first, second = [d.log.add("owner", text) for text in ("First", "Second")]
+        with patch.object(d, "call", return_value={"turn": {"id": "a"}}):
+            d.step(0)
+            d.step(0)
+        d.completed({"id": "a", "status": "failed", "error": {"codexErrorInfo": "usageLimitExceeded"}})
+        self.assertTrue(d.log.cancel(first))
+        restarted = self.make_stand_in(d.store)
+        self.assertFalse(restarted.claimable())
+        self.assertEqual(restarted.blocked, (second, "quota"))
+        self.assertTrue(restarted.log.cancel(second))
+        self.assertFalse(restarted.claimable())
+        restarted.retry = 0
+        with patch.object(restarted, "check_account") as check:
+            self.assertTrue(restarted.claimable())
+            check.assert_called_once()
+
+    def test_existing_delay_hold_lasts_until_stop(self):
+        d = self.make_stand_in(self.seated_codex())
+        number = d.log.add("owner", "Check")
+        d.log.delay("refused", number)
+        restarted = self.make_stand_in(d.store)
+        self.assertFalse(restarted.claimable())
+        self.assertTrue(restarted.log.cancel(number))
+        self.assertTrue(restarted.claimable())
+
+    def test_a_held_message_goes_out_by_itself(self):
+        d = self.make_stand_in(self.seated_codex())
+        number = d.log.add("owner", "Check")
+        clock = [1000.0]
+        with patch.object(stand_in.time, "monotonic", side_effect=lambda: clock[0]):
+            with patch.object(d, "call", side_effect=stand_in.Refused(stand_in.WRONG["usageLimitExceeded"])) as call:
+                d.step(0)
+                self.assertEqual(d.blocked, (number, "quota"))
+                self.assertFalse(d.claimable())
+                self.assertEqual(call.call_count, 1)
+                for wait in (60, 180, 600, 600, 600, 600, 600, 600):  # The quota is still used up: asked for, no turn, and no last time.
+                    clock[0] += wait+1
+                    call.reset_mock()
+                    self.assertFalse(d.claimable())
+                    self.assertEqual([c.args[0] for c in call.call_args_list], ["account/read"])
+                    self.assertFalse(d.claimable())
+            clock[0] += 601
+            with patch.object(d, "call", side_effect=[{"account": {"type": "chatgpt"}}, {"ordinaryUsageAllowed": True},
+                                                       {"turn": {"id": "b"}}]) as call:
+                self.assertTrue(d.claimable())
+                d.step(0)
+            self.assertEqual([c.args[0] for c in call.call_args_list][-1], "turn/start")
+            self.assertIsNone(d.blocked)
+            self.assertFalse(self.make_stand_in(d.store).holds)
+
+    def test_a_message_refused_again_and_again_waits_for_the_owner(self):
+        d = self.make_stand_in(self.seated_codex())
+        number = d.log.add("owner", "Check")
+        clock = [1000.0]
+        with patch.object(stand_in.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(d, "call", side_effect=stand_in.Refused("no")) as call:
+            for _ in range(20):
+                d.step(0)
+                clock[0] += 601
+            self.assertEqual(sum(c.args[0] == "turn/start" for c in call.call_args_list), stand_in.HOPES+1)
+            self.assertEqual(d.blocked, (number, "refused"))
+            self.assertTrue(d.log.cancel(number))
+            self.assertTrue(d.claimable())
+
+    def test_a_message_that_the_conversation_has_is_not_sent_again(self):
+        d = self.make_stand_in(self.seated_codex())
+        number = d.log.add("owner", "Check")
+        clock = [1000.0]
+        with patch.object(stand_in.time, "monotonic", side_effect=lambda: clock[0]):
+            with patch.object(d, "call", return_value={"turn": {"id": "a"}}):
+                d.step(0)
+            d.completed({"id": "a", "status": "failed", "error": {"codexErrorInfo": "serverOverloaded"}})
+            self.assertEqual(d.blocked, (number, "receipt"))
+            d.thread = "sample"
+            d.drain_receipts = False
+            clock[0] += 61
+            saved = {"thread": {"id": "sample", "turns": [{"id": "a", "items": [{"type": "userMessage", "clientId": f"message-{number}"}]}]}}
+            with patch.object(d, "call", return_value=saved) as call:
+                d.claimable()
+                self.assertEqual({c.args[0] for c in call.call_args_list}, {"thread/read"})
+            self.assertFalse(d.log.waiting(number))
+
+    def test_refusal_survives_busy_database_and_seat_exit(self):
+        d = self.make_stand_in(self.seated_codex())
+        number = d.log.add("owner", "Check")
+        item = d.log.claim()
+        connect = sqlite3.connect
+        with patch.object(hook, "spool", return_value=self.folder/"queue"):
+            with (d.store.db(True), patch("sys.stderr"),
+                  patch("sqlite3.connect", lambda path, **kw: connect(path, **{**kw, "timeout": 0})),
+                  patch.object(d, "call", side_effect=stand_in.Refused("busy"))):
+                d.send(item)
+            restarted = self.make_stand_in(d.store)
+            with patch.object(restarted, "call", return_value={"turn": {"id": "b"}}) as post:
+                restarted.step(0)
+                post.assert_not_called()
+            self.assertEqual(restarted.blocked, (number, "refused"))
+
     def test_opening_and_first_reply_survive_a_busy_start(self):
         stand = self.make_stand_in(self.seated_codex(state="asked", began=None))
         stand.limit = time.monotonic()+60
@@ -123,6 +396,56 @@ class StandInTests(unittest.TestCase):
         stand.completed({"id": "start", "status": "completed"})
         rows = stand.log.rows("m.role='agent'", (), "ASC", 5)
         self.assertEqual([(r["text"], r["final"]) for r in rows], [(stand_in.BEGUN, 1), ("Here", 1)])
+
+    def test_stop_clears_unfinished_command(self):
+        desk = self.make_stand_in(self.seated_codex())
+        desk.active, desk.halted = "new", True
+        desk.work_item("item/started", {"type": "commandExecution", "id": "build"})
+        desk.completed({"id": "old", "status": "completed"})
+        self.assertEqual(desk.tasks, ["build"])
+        desk.completed({"id": "new", "status": "interrupted"})
+        self.assertEqual(desk.tasks, [])
+
+    def test_full_role_first_turn_uses_the_remaining_start_time(self):
+        clock = [1000.0]
+        store = self.seated_codex(state="asked", began=None)
+        stand = self.make_stand_in(store, clock=clock, step=1)
+        stand.limit = clock[0]+30
+        for _ in range(24):
+            stand.events.put((stand.child, {"method": "thread/tokenUsage/updated", "params": {}}))
+        stand.events.put((stand.child, {"id": 1, "result": {"turn": {"id": "opening"}}}))
+        with patch.object(time, "monotonic", side_effect=lambda: clock[0]):
+            self.assertEqual(stand.say_to("Start", "shift-1"), "opening")
+        self.assertEqual(len(stand.child.written), 1)
+        self.assertEqual(store.duty()["state"], "asked")  # No sign of work yet.
+
+    def test_full_role_first_turn_stops_at_the_start_deadline(self):
+        clock = [1000.0]
+        stand = self.make_stand_in(self.seated_codex(state="asked", began=None), clock=clock)
+        stand.limit = clock[0]+3
+        with patch.object(time, "monotonic", side_effect=lambda: clock[0]):
+            with self.assertRaises(TimeoutError):
+                stand.say_to("Start", "shift-1")
+        self.assertEqual(clock[0], stand.limit)
+        self.assertEqual(len(stand.child.written), 1)
+
+    def test_full_role_expired_start_sends_nothing(self):
+        clock = [1000.0]
+        stand = self.make_stand_in(self.seated_codex(state="asked", began=None), clock=clock)
+        stand.limit = clock[0]-1
+        with patch.object(time, "monotonic", side_effect=lambda: clock[0]), self.assertRaises(TimeoutError):
+            stand.say_to("Start", "shift-1")
+        self.assertEqual(stand.child.written, [])
+
+    def test_full_role_stop_interrupts_a_slow_first_turn(self):
+        clock = [1000.0]
+        stand = self.make_stand_in(self.seated_codex(state="asked", began=None), clock=clock)
+        stand.limit = clock[0]+30
+        stand.child = FakeChild(on_write=lambda _: setattr(stand, "stopping", True))
+        with patch.object(time, "monotonic", side_effect=lambda: clock[0]), self.assertRaises(OSError):
+            stand.say_to("Start", "shift-1")
+        self.assertLessEqual(clock[0], 1001)
+        self.assertEqual(stand.store.duty()["state"], "asked")
 
     def test_silent_start_returns_duty(self):
         stand = self.make_stand_in(self.seated_codex(state="asked", began=None))
@@ -163,6 +486,68 @@ class StandInTests(unittest.TestCase):
         notes = seat.Log(store).rows("m.author='hub'", (), "ASC", 2)
         self.assertEqual([r["text"] for r in notes], [stand_in.FAILED.format("No space")])
 
+    def test_question_and_result_keep_the_same_host_task_without_extra_cards(self):
+        from hub import todos
+        store = self.seated_codex()
+        stand = self.make_stand_in(store)
+        task = todos.add(store,"fixture",["Measure a private sample."],message=0)[0]["id"]
+        question = dict(question="Which sample should we use?", options=["First","Second"],tasks=[task])
+        result = dict(title="Sample measured",summary="The numbers match.",tasks=[task])
+        with patch.object(stand_in,"load_config",return_value={"owners":["owner"],"project_root":str(self.folder)}):
+            self.assertTrue(stand.tool("ask_owner",question)["success"])
+            self.assertIn("Entered as number 1.",stand.tool("ask_owner",question)["contentItems"][0]["text"])  # The same card.
+            todos.change(store,"fixture","wait",[task])
+            self.assertTrue(stand.tool("report_to_owner",result)["success"])
+            self.assertFalse(stand.tool("report_to_owner",result)["success"])
+            told = dict(title="Understood",summary="Nothing is rendering.")
+            for more in ({},{"links":"chat/host"},{"pictures":[1]}):
+                answer = stand.tool("report_to_owner",{**told,**more})
+                self.assertFalse(answer["success"])
+                self.assertIn("belongs in the chat",answer["contentItems"][0]["text"])
+            self.assertTrue(stand.tool("report_to_owner",{**told,"links":["Page=https://a.example"]})["success"])
+            for bad in (["T99999"],["../private"],[task,task],task,[True],None):
+                self.assertFalse(stand.tool("ask_owner",dict(question,tasks=bad))["success"])
+            stand.target = "trial"
+            self.assertFalse(stand.tool("ask_owner",dict(question,question="Another sample?"))["success"])
+        with store.db() as db:
+            row, = db.execute("SELECT tasks,decided FROM asks").fetchall()
+            self.assertIsNone(row["decided"])
+            report = db.execute("SELECT tasks,link FROM reports ORDER BY id").fetchone()
+            self.assertEqual(json.loads(row["tasks"])[0]["id"],task)
+            self.assertEqual(row["tasks"],report["tasks"])
+            self.assertEqual(report["link"],"task/host/"+task)
+        for enabled in (True,False):
+            for spec in stand_in.tools("English", task_links=enabled):
+                self.assertEqual("tasks" in spec["inputSchema"]["properties"],enabled)
+
+    def test_decision_kind_is_optional_for_codex(self):
+        store = self.seated_codex()
+        stand = self.make_stand_in(store)
+        schema = stand_in.tools("English")[0]["inputSchema"]
+        self.assertIn("kind", schema["properties"])
+        self.assertNotIn("kind", schema["required"])
+        with patch.object(stand_in, "load_config", return_value={"project_root": str(self.folder)}):
+            old = stand.tool("ask_owner", {"question": "Which cover?"})
+            self.assertTrue(old["success"])
+            self.assertIn("decide it yourself", old["contentItems"][0]["text"])
+            self.assertTrue(stand.tool("ask_owner", {"question": "Release it?", "kind": "public"})["success"])
+        with store.db() as db:
+            self.assertEqual([tuple(r) for r in db.execute("SELECT kind,public,decided FROM asks ORDER BY id")],
+                             [("", 0, None), ("public", 1, None)])
+
+    def test_native_question_that_is_open_already_keeps_one_card(self):
+        store = self.seated_codex()
+        stand = self.make_stand_in(store)
+        facts = {"questions": [{"id": "one", "question": "Which cover?"}, {"id": "two", "question": "Which color?"}]}
+        with patch.object(stand_in, "load_config", return_value={"project_root": str(self.folder)}), patch.object(stand, "post") as post:
+            self.assertTrue(stand.tool("ask_owner", {"question": "Which cover?", "kind": "choice"})["success"])
+            stand.request(10, "item/tool/requestUserInput", facts)
+            answers = post.call_args.kwargs["result"]["answers"]
+            for name in ("one", "two"):
+                self.assertIn("in the owner's list", answers[name]["answers"][0])
+        with store.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM asks WHERE decided IS NULL").fetchone()[0], 2)
+
     def test_questions_keep_their_choices_and_report_a_failed_save(self):
         stand = self.make_stand_in(self.seated_codex())
         facts = {"questions": [{"id": "one", "question": "Which page?", "options": ["Home", "News"]}]}
@@ -191,10 +576,11 @@ class StandInTests(unittest.TestCase):
         self.assertEqual((stand.waiting, stand.into), ({}, {}))
 
     def test_return_keeps_a_receipt_delayed_by_a_busy_database(self):
-        store = self.seated_codex(state="ending")
+        store = self.seated_codex()
         stand = self.make_stand_in(store)
         number = stand.log.add("owner", "Check files")
-        stand.log.claim()
+        self.assertEqual(stand.log.claim()["id"], number)
+        store.note(state="ending")
         with patch.object(stand.log, "settle", return_value=False):
             stand.log.arrived(number)
         stand.say("Checked", True)
@@ -206,10 +592,11 @@ class StandInTests(unittest.TestCase):
         self.assertEqual(handover.unanswered(stand.log, time.time()+1), "")
 
     def test_restart_after_stop_before_receipt_keeps_work_closed(self):
-        store = self.seated_codex(state="ending")
+        store = self.seated_codex()
         stand = self.make_stand_in(store)
         number = stand.log.add("owner", "Stop this task")
-        stand.log.claim()
+        self.assertEqual(stand.log.claim()["id"], number)
+        store.note(state="ending")
         with patch.object(stand.log, "settle", return_value=False):
             stand.log.arrived(number)
         stand.say("Checking", False)
@@ -222,10 +609,11 @@ class StandInTests(unittest.TestCase):
         self.assertEqual(handover.unanswered(stand.log, time.time()+1), "")
 
     def test_restart_after_answer_before_receipt_keeps_work_closed(self):
-        store = self.seated_codex(state="ending")
+        store = self.seated_codex()
         stand = self.make_stand_in(store)
         number = stand.log.add("owner", "Check files")
-        stand.log.claim()
+        self.assertEqual(stand.log.claim()["id"], number)
+        store.note(state="ending")
         with patch.object(stand.log, "settle", return_value=False):
             stand.log.arrived(number)
         stand.say("Checked", True)
@@ -237,10 +625,11 @@ class StandInTests(unittest.TestCase):
         self.assertEqual(handover.unanswered(stand.log, time.time()+1), "")
 
     def test_restart_after_steer_crossed_previous_answer_keeps_progress_open(self):
-        store = self.seated_codex(state="ending")
+        store = self.seated_codex()
         stand = self.make_stand_in(store)
         number = stand.log.add("owner", "Review next")
-        stand.log.claim()
+        self.assertEqual(stand.log.claim()["id"], number)
+        store.note(state="ending")
         # The old turn finished while turn/steer was in flight. A new turn took the order.
         stand.say("Previous done", True)
         stand.say("Reading", False)
@@ -261,6 +650,22 @@ class StandInTests(unittest.TestCase):
         with self.assertRaises(shifts.Relieved):
             stand.give_back(brief=stand.final)
         self.assertNotIn("These messages were taken and not answered", handover.returning(store, "host", store.take()))
+
+    def test_progress_is_not_a_return_brief_even_after_restart(self):
+        for status in ("completed", "interrupted", "failed"):
+            with self.subTest(status=status):
+                store = self.seated_codex(status+".db", state="ending")
+                stand = self.make_stand_in(store)
+                stand.final = ""
+                stand.active = "brief"
+                stand.handle({"method": "item/completed", "params": {"item": {
+                    "type": "agentMessage", "phase": "commentary", "text": "Reading the log"}}})
+                stand.completed({"id": "brief", "status": status})
+                restarted = self.make_stand_in(store)
+                restarted.begin({}, [])
+                self.assertFalse(restarted.final)
+                self.assertFalse(stand.final)
+                self.assertEqual(stand.log.rows("m.text='Reading the log'", (), "ASC", 1)[0]["final"], 0)
 
     def test_saved_brief_survives_restart_without_answering_the_owner(self):
         store = self.seated_codex(state="ending")
@@ -291,7 +696,7 @@ class StandInTests(unittest.TestCase):
         for _ in range(2):
             self.make_stand_in(store).begin({}, turns)
         rows = stand.log.rows("m.author='codex'", (), "ASC", 5)
-        self.assertEqual(sum(stand_in.WRONG["usageLimitExceeded"] in row["text"] for row in rows), 1)
+        self.assertEqual(sum(hook.LIMIT_REACHED in row["text"] for row in rows), 1)
         self.assertEqual(handover.unanswered(stand.log, time.time()+1), "> Check files")
 
     def test_all_short_voice_orders_in_one_turn_reach_the_next_controller(self):
@@ -391,6 +796,23 @@ class StandInTests(unittest.TestCase):
         self.assertEqual(handover.unanswered(stand.log, time.time()+1), "")
         self.assertEqual([r["final"] for r in stand.log.rows("m.text='Checked'", (), "ASC", 2)], [1])
 
+    def test_restart_recovers_a_final_that_repeats_earlier_progress(self):
+        store = self.seated_codex(state="ending")
+        stand = self.make_stand_in(store)
+        number = stand.log.add("owner", "Check both files")
+        stand.log.arrived(number)
+        items = [{"type": "userMessage", "clientId": f"message-{number}"}]
+        for text in ("Both match", "Checking again"):
+            stand.say(text, False)
+            items.append({"type": "agentMessage", "phase": "commentary", "text": text})
+        items.append({"type": "agentMessage", "phase": "final_answer", "text": "Both match"})
+        for _ in range(2):
+            self.make_stand_in(store).begin({}, [{"status": "interrupted", "items": items}])
+        rows = stand.log.rows("m.role='agent'", (), "ASC", 10)
+        self.assertEqual([(r["text"], r["final"]) for r in rows],
+                         [("Both match", 0), ("Checking again", 0), ("Both match", 1)])
+        self.assertEqual(handover.unanswered(stand.log, time.time()+1), "")
+
     def test_restart_does_not_finish_progress_from_an_interrupted_turn(self):
         stand = self.make_stand_in(self.seated_codex(state="ending"))
         number = stand.log.add("owner", "Check files")
@@ -433,6 +855,16 @@ class StandInTests(unittest.TestCase):
         stand.log.arrived(stand.log.add("owner", "Next task"))
         self.assertEqual(handover.unanswered(stand.log, time.time()+1), "> Next task")
 
+    def test_completed_commentary_is_not_an_answer(self):
+        stand = self.make_stand_in(self.seated_codex())
+        stand.log.arrived(stand.log.add("owner", "Check files"))
+        stand.active = "t"
+        stand.handle({"method": "item/completed", "params": {"item": {
+            "type": "agentMessage", "phase": "commentary", "text": "Checking"}}})
+        stand.completed({"id": "t", "status": "completed"})
+        self.assertEqual(handover.unanswered(stand.log, time.time()+1), "> Check files")
+        self.assertEqual(stand.log.rows("m.text='Checking'", (), "ASC", 1)[0]["final"], 0)
+
     def test_interrupted_commentary_is_not_an_answer(self):
         stand = self.make_stand_in(self.seated_codex(state="ending"))
         stand.log.arrived(stand.log.add("owner", "Check files"))
@@ -456,7 +888,7 @@ class StandInTests(unittest.TestCase):
         with store.db(True) as db:
             db.executemany("INSERT INTO helpers(seat,ident,kind,title,started,ended) VALUES(?,?,'worker',?,10,25)",
                            [("host", "one", "Files"), ("other", "two", "Private")])
-        place = {"files": self.folder, "branch": "acting/host-1", "at": 30, "source": "", "tmp": self.folder, "added": 0}
+        place = {"files": self.folder, "home": self.folder, "base": "-", "widened": False}
         with patch.object(handover, "brief", return_value="One question is open."):
             note = handover.opening(store, "host", {"id": 1, "at": 20}, place)
         self.assertIn("1 helper still at work", note)
@@ -472,19 +904,38 @@ class StandInTests(unittest.TestCase):
         self.assertIn("Files (one)", text)
         self.assertNotIn("Private", text)
 
-    def test_stand_in_does_not_consume_reminders_or_write_claude_json(self):
+    def test_idle_controller_does_not_consume_reminders_or_write_claude_json(self):
         store = self.seated_codex()
         with store.db(True) as db:
             db.execute("INSERT INTO brief_reminders VALUES('host',900,'[HUB] Renew brief',NULL)")
             db.execute("INSERT INTO wait_reminders VALUES('host',900,'[HUB] Unclear task',NULL)")
         desk = self.make_stand_in(store)
-        desk.events.put((desk.child, {"method": "turn/started", "params": {"threadId": "thr-1", "turn": {"id": "t1"}}}))
-        desk.step(0)
-        self.assertTrue(desk.turn)
+        desk.remind()
         self.assertEqual(desk.child.written, [])
         with store.db() as db:
             self.assertIsNone(db.execute("SELECT sent FROM brief_reminders WHERE space='host'").fetchone()["sent"])
             self.assertIsNone(db.execute("SELECT sent FROM wait_reminders WHERE space='host'").fetchone()["sent"])
+
+    def test_a_shortened_context_brings_the_duty_back_once_in_the_running_turn(self):
+        from hub import briefs
+        store = self.seated_codex()
+        d = self.make_stand_in(store)
+        item = {"id": "c", "type": "contextCompaction"}
+        with patch.object(briefs, "reminder", return_value="[HUB] Duty and tasks"), patch.object(d, "call") as call:
+            d.active, d.turn, d.busy = "a", True, True
+            for method in ("item/started", "item/completed"):
+                d.handle({"method": method, "params": {"threadId": "thr-1", "turnId": "a", "item": item}})
+            call.side_effect = stand_in.Refused("turn ended")
+            d.remind()
+            call.side_effect = None
+            d.active = None
+            d.remind()  # No turn, no reminder.
+            self.assertEqual(call.call_count, 1)
+            d.active = "b"
+            d.remind()
+            d.remind()
+            self.assertEqual(call.call_count, 2)
+            self.assertEqual((call.call_args.args[0], call.call_args.kwargs["input"]), ("turn/steer", [{"type": "text", "text": "[HUB] Duty and tasks"}]))
 
     def test_deltas_and_subagent_events_do_not_write_sqlite_or_block_stop(self):
         store = self.seated_codex()
@@ -604,14 +1055,15 @@ class StandInTests(unittest.TestCase):
         next_item = seat.Log(store2, "host").claim()
         self.assertEqual((next_item["id"], bool(next_item["again"])), (mid2, True))
 
-        # Explicit JSON-RPC error still falls through turn/steer -> turn/start, and releases on turn/start error.
+        # A refusal without a turn end must not start a second turn.
         store3 = self.seated_codex("refused.sqlite3")
         desk3 = self.make_stand_in(store3, clock=clock)
         desk3.active, desk3.busy, desk3.turn = "t1", True, True
         desk3.child = FakeChild(on_write=lambda m: desk3.events.put((desk3.child, {"id": m["id"], "error": {"code": -1, "message": "no"}})))
         mid3 = desk3.log.add("owner", "Refused message")
         desk3.step(0)
-        self.assertEqual([m["method"] for m in desk3.child.written], ["turn/steer", "turn/start"])
+        desk3.step(0)
+        self.assertEqual([m["method"] for m in desk3.child.written], ["turn/steer"])
         with store3.db() as db:
             self.assertIsNone(db.execute("SELECT handed FROM seat_messages WHERE id=?", (mid3,)).fetchone()["handed"])
 
@@ -822,7 +1274,7 @@ class StandInTests(unittest.TestCase):
             db.execute("INSERT INTO seat_messages(seat,role,text,at,final,handed,delivered) VALUES('host','owner','Fix the parser',100,1,100,101)")
             db.execute("INSERT INTO helpers(seat,ident,kind,title,started,ended) VALUES('host','h1','worker','Old helper',150,250)")
             shifts.begin(db, "host", "codex", "owner", "me", now=200.0)
-            s2 = shifts.begin(db, "host", "claude", "Codex did not start", "hub", now=300.0)
+            s2 = shifts.begin(db, "host", "claude", "Selected controller did not start", "hub", now=300.0)
             row2 = dict(db.execute("SELECT * FROM shifts WHERE id=?", (s2,)).fetchone())
         prompt3 = handover.returning(store3, "host", row2)
         self.assertIn("You were stopped before you finished with these messages:", prompt3)
@@ -837,7 +1289,7 @@ class StandInTests(unittest.TestCase):
             db.execute("INSERT INTO seat_messages(seat,role,text,at,final) VALUES('host','owner','Still waiting',120,1)")
             s1 = shifts.begin(db, "host", "codex", "owner", "me", now=200.0)
             row1 = dict(db.execute("SELECT * FROM shifts WHERE id=?", (s1,)).fetchone())
-        place = {"files": self.folder, "branch": "acting/host-1", "at": 200.0, "source": "", "tmp": self.folder, "added": 0}
+        place = {"files": self.folder, "home": self.folder, "base": "-", "widened": False}
         opened = handover.opening(store, "host", row1, place)
         self.assertNotIn("Cancelled before shift", opened)
         self.assertIn("> Keep going", opened)
@@ -1060,7 +1512,7 @@ class StandInTests(unittest.TestCase):
 
         def killed_prepare(*_):
             desk2.stopping = True
-            raise stand_in.Refused("no copy of the project could be made for Codex")
+            raise stand_in.Refused("the project could not be opened")
 
         with patch.object(stand_in, "prepare", side_effect=killed_prepare):
             desk2.start()
@@ -1091,7 +1543,7 @@ class StandInTests(unittest.TestCase):
             desk3.stopping = True
             raise ConnectionError("session ended")
 
-        with patch.object(stand_in, "prepare", return_value=place), \
+        with patch.object(stand_in, "current_role"), patch.object(stand_in, "prepare", return_value=place), \
              patch.object(desk3, "command", return_value=[*stand_in.TIED, "codex", "app-server"]), \
              patch.object(desk3, "proof"), patch.object(desk3, "call", side_effect=killed_rpc):
             desk3.start()
@@ -1118,7 +1570,7 @@ class StandInTests(unittest.TestCase):
         failed_turn = {"id": "t-open", "status": "failed", "error": {"codexErrorInfo": "serverOverloaded"},
                        "items": [{"type": "userMessage", "clientId": opening}]}
         desk5 = self.make_stand_in(store4)
-        desk5.limit = 1060.0
+        desk5.limit = time.monotonic()+60
         desk5.child = FakeChild(on_write=lambda m: desk5.events.put((desk5.child, {"id": m["id"], "result": {"turn": {"id": "t-retry"}}})))
         desk5.begin({}, [failed_turn])
         self.assertEqual([m["method"] for m in desk5.child.written], ["turn/start"])
@@ -1313,7 +1765,7 @@ class StandInTests(unittest.TestCase):
         clock = [1000.0]
         self.enterContext(patch.object(time, "monotonic", side_effect=lambda: clock[0]))
 
-        # Failed brief with no agentMessage stores brief=None and does not post a stale Bring Claude back prompt.
+        # Failed brief with no agentMessage stores brief=None and does not post a stale switch to Claude prompt.
         store = self.seated_codex("failed_brief.sqlite3", state="ending", began=900.0)
         stand = self.make_stand_in(store, clock=clock)
 
@@ -1333,10 +1785,10 @@ class StandInTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT text FROM seat_messages WHERE role='agent' AND author='codex'").fetchall(), [])
         prompt = handover.returning(plain, "host", row)
         self.assertIn("(It wrote nothing. Only the script's facts below are certain.)", prompt)
-        self.assertNotIn("Bring Claude back", prompt)
+        self.assertNotIn("Switch to Claude", prompt)
         self.assertNotIn(hook.BROKEN, prompt)
 
-        # Failed brief after an agentMessage keeps only what Codex wrote without the Bring Claude back banner.
+        # Failed brief after an agentMessage keeps only what Codex wrote without the switch to Claude banner.
         store2 = self.seated_codex("failed_brief_partial.sqlite3", state="ending", began=900.0)
         stand2 = self.make_stand_in(store2, clock=clock)
 
@@ -1355,7 +1807,7 @@ class StandInTests(unittest.TestCase):
             msgs2 = [r["text"] for r in db.execute("SELECT text FROM seat_messages WHERE role='agent' AND author='codex'")]
             self.assertEqual(msgs2, ["Partial summary."])
 
-        # A normal failed turn while standing in still posts the Bring Claude back banner.
+        # A failed turn while on duty shows the quota notice, separate from a handover.
         store3 = self.seated_codex("failed_normal.sqlite3", state="on", began=900.0)
         stand3 = self.make_stand_in(store3, clock=clock)
         stand3.active, stand3.busy, stand3.turn = "t1", True, True
@@ -1365,7 +1817,7 @@ class StandInTests(unittest.TestCase):
             msgs3 = [r["text"] for r in db.execute("SELECT text FROM seat_messages WHERE role='agent' AND author='codex'")]
         self.assertEqual(len(msgs3), 1)
         self.assertIn(hook.BROKEN, msgs3[0])
-        self.assertIn("Bring Claude back", msgs3[0])
+        self.assertEqual(msgs3[0], hook.LIMIT_REACHED)
         stand3.heed("x"*hook.LIMIT)
         stand3.completed({"status": "failed"})
         text = stand3.log.rows("m.author='codex'", (), "DESC", 1)[0]["text"]

@@ -62,7 +62,7 @@ class Programs(unittest.TestCase):
                 pass
 
         with (patch.object(seat, "own_store", return_value=shifts.Seated(self.store.path, "host")),
-              patch.object(seat, "lock", return_value=self.root/"lock"), patch.object(desk.signal, "signal"),
+              patch.object(seat, "lock", return_value=self.root/"lock"), patch.object(desk.signal, "signal"), patch.object(desk, "CLAUDE", Path(__file__)),
               patch.dict(sys.modules), patch.object(versions, "ROOT", self.root)):
             desk.work("host", Late)
             self.assertIn("same", self.sample()["host"])
@@ -87,7 +87,7 @@ class Programs(unittest.TestCase):
             def run(self):
                 pass
         with (patch.object(seat, "own_store", return_value=shifts.Seated(self.store.path, "host")),
-              patch.object(seat, "lock", return_value=self.root/"lock"), patch.object(desk.signal, "signal")):
+              patch.object(seat, "lock", return_value=self.root/"lock"), patch.object(desk.signal, "signal"), patch.object(desk, "CLAUDE", Path(__file__))):
             desk.work("host", Once)
         files = self.store.cache("program/host")[1]["files"]
         self.assertIn("controller/desk.py", files)
@@ -157,7 +157,7 @@ class Renew(unittest.TestCase):
                 renew.renew(db, "host")
             self.store.cache_put(shifts.ABLE+"host", 1, True)
             shifts.begin(db, "host", "codex", "test", "owner")
-            with self.assertRaisesRegex(SystemExit, "stand-in"):
+            with self.assertRaisesRegex(SystemExit, "controller is on duty"):
                 renew.renew(db, "host")
         self.service.assert_not_called()
 
@@ -190,7 +190,7 @@ class Renew(unittest.TestCase):
         with self.store.db(True) as db:
             number = shifts.begin(db, "host", "codex", "test", "owner")
             db.execute("UPDATE shifts SET state='on' WHERE id=?", (number,))
-            with self.assertRaisesRegex(SystemExit, "stand-in"):
+            with self.assertRaisesRegex(SystemExit, "controller is on duty"):
                 renew.renew(db, "host")
         self.service.assert_not_called()
 

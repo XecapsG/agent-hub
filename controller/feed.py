@@ -235,7 +235,7 @@ def follow(client, thread, verify, duty, interactive=False, mode="", observer=No
             for key, (expiry, _, _, _) in list(prompts.pending.items()):
                 if time.monotonic() >= expiry:
                     yield {**prompts.drop(key),
-                           "notice":"The request has expired. Please check in the Codex app."}
+                           "notice":"Request timed out. Outcome unknown. Check the original request."}
         if event and "answerResult" in event:
             yield event["answerResult"]
             continue
@@ -330,7 +330,7 @@ def follow(client, thread, verify, duty, interactive=False, mode="", observer=No
             if prompts and p["turnId"]==active:
                 yield prompts.add(event)
             else:
-                yield {"notice": "The controller needs your confirmation. Please open the Codex app."}
+                yield {"notice": "Controller waiting for confirmation. No answer sent. Check the original app."}
         elif p.get("turnId"):
             if method == "item/agentMessage/delta":
                 if valid_id(p.get("itemId")) and isinstance(p.get("delta"), str):

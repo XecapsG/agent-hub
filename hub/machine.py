@@ -69,6 +69,11 @@ def tongue():
     return "zh" if WINDOWS and SPOKEN() & 0x3ff == 4 else ""  # The low ten bits are the language without the country, 4 is Chinese.
 
 
+def hour(at):
+    """A time of day in English, such as 8:05 AM. Windows has no %-I."""
+    return at.strftime("%I:%M %p").removeprefix("0")
+
+
 def zone(name):
     """A time zone by its name, or None for the clock of this computer. Windows has no list of those names, and Python brings none along:
     https://docs.python.org/3/library/zoneinfo.html#data-sources. The package tzdata would be one, and is used where somebody has it."""
@@ -462,7 +467,7 @@ LACKS = {
     "queue": "The queue for heavy jobs, bin/heavy: not on Windows, so several of them run at the same time.",
     "speech": "Voice input: not on Windows yet. Win + H starts the dictation of Windows itself.",
     "previews": "Small previews of pictures: not made on Windows. The page shows the pictures themselves, which takes a little longer when there are many.",
-    "helpers": "Work for Gemini and DeepSeek, and Codex as a stand-in: not on Windows, because nothing there can keep them inside a box of their own.",
+    "helpers": "Work for Gemini and DeepSeek, and Codex as a controller: not on Windows, because nothing there can keep them inside a box of their own.",
 } if WINDOWS else {}
 # How somebody types a command of the Hub.
 HUB = "bin\\hub.cmd" if WINDOWS else "bin/hub"

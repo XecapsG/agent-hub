@@ -64,7 +64,7 @@ class SeatIndexTests(unittest.TestCase):
         with real_db() as db:
             for sql in msg_queries:
                 plan = [r["detail"] for r in db.execute("EXPLAIN QUERY PLAN "+sql).fetchall()]
-                if "m.role='agent' AND m.final=1" in sql:
+                if "m.role='agent' AND m.final=1" in sql or "role='agent' AND final=1" in sql:
                     self.assertTrue(any("INDEX seat_final (seat=?" in line for line in plan), (sql, plan))
                 elif "m.after_id" in sql:
                     self.assertTrue(any("INDEX seat_receipt (seat=? AND delivered>?" in line for line in plan), (sql, plan))
@@ -75,6 +75,29 @@ class SeatIndexTests(unittest.TestCase):
                 if "role='agent' AND at>" in sql:
                     self.assertTrue(any("seat_by_time" in line for line in plan), (sql, plan))
                     self.assertFalse(any("TEMP B-TREE" in line for line in plan), (sql, plan))
+
+    def test_note_reads_reuse_connection_and_close_before_stream_yields(self):
+        from hub import notes
+        log = seat.Log(self.store, "host")
+        with self.store.db(True) as db:
+            ids = [notes.enqueue(db, "unknown", "host", f"sample {n}", 1000+n)["id"] for n in range(12)]
+        with patch.object(sqlite3, "connect", wraps=sqlite3.connect) as opened:
+            page = log.page()
+            self.assertEqual(opened.call_count, 1)
+            opened.reset_mock()
+            since = log.since(0)
+            self.assertEqual(opened.call_count, 1)
+            opened.reset_mock()
+            with patch.object(log, "more", return_value={}):
+                replies = []
+                for event in seat.follow(log, "test", since=ids[-1], lifetime=0):
+                    self.assertIsNone(getattr(self.store.reading, "db", None))
+                    if "message" in event:
+                        replies.append(event["message"])
+            self.assertLessEqual(opened.call_count, 5)
+        self.assertEqual([turn for _, turn in since], page["turns"])
+        self.assertEqual(replies, [turn["messages"][0] for turn in page["turns"]])
+        self.assertEqual([m["controllerNote"]["body"] for m in replies], [f"sample {n}" for n in range(12)])
 
     def test_follow_skips_reached_when_known_rows_are_settled(self):
         log = seat.Log(self.store, "host")
@@ -512,6 +535,7 @@ const baseEl = (extra = {}) => Object.defineProperties({
   dataset: {}, options: [], textContent: "",
   setAttribute() {}, remove() {}, replaceChildren() {}, focus() {}, setSelectionRange() {},
 }, Object.getOwnPropertyDescriptors(extra));
+const soon = baseEl(trackText("soon", ""));
 const els = {
   "textarea": baseEl(),
   "button[type=submit]": baseEl(trackText("send", "Send \u2191")),
@@ -533,13 +557,15 @@ const els = {
   "#check": baseEl({hidden: true}),
   "#model": baseEl(),
   "#effort": baseEl(),
+  ".send-wait": baseEl({hidden: true, textContent: ""}),
+  ".live-effort": baseEl({hidden: true, querySelector: sel => sel === "small" ? soon : baseEl()}),
   ".voice-time": baseEl({hidden: true}),
   ".chat-wait": baseEl({hidden: true}),
   ".chat-back": baseEl({hidden: true}),
   "#latest": baseEl({hidden: true}),
 };
 const panel = {
-  className: "", dataset: {}, innerHTML: "", isConnected: true,
+  className: "", classList: {toggle() {}}, dataset: {}, innerHTML: "", isConnected: true,
   querySelector: sel => els[sel] || null,
   querySelectorAll: () => [],
 };
@@ -585,7 +611,7 @@ startChats();
 await heartbeatsReady;
 const presenceOnHeartbeats = (writes.presence || 0) - presenceAtBaseline;
 const sendOnHeartbeats = (writes.send || 0) - sendAtBaseline;
-const sendBeforeTyping = writes.send || 0, infoBeforeTyping = writes.info || 0;
+const sendBeforeTyping = writes.send || 0, infoBeforeTyping = writes.info || 0, soonBeforeTyping = writes.soon || 0;
 for (const draft of ["h", "he", "hel", "hell", "hello"]) {
   els["textarea"].value = draft;
   els["textarea"].oninput();
@@ -596,6 +622,7 @@ console.log(JSON.stringify({
   sendOnHeartbeats,
   sendOnTyping: (writes.send || 0) - sendBeforeTyping,
   infoOnTyping: (writes.info || 0) - infoBeforeTyping,
+  soonOnTyping: (writes.soon || 0) - soonBeforeTyping,
 }));
 process.exit(0);
 """
@@ -753,7 +780,7 @@ class FloatingAndChatTests(unittest.TestCase):
         for name, content in stubs.items():
             (folder/name).write_text(content)
         out = self.run_node(folder, CHAT_CHECK)
-        self.assertEqual(out, {"presenceAtBaseline": 2, "presenceOnHeartbeats": 0, "sendOnHeartbeats": 0, "sendOnTyping": 0, "infoOnTyping": 0}, out)
+        self.assertEqual(out, {"presenceAtBaseline": 2, "presenceOnHeartbeats": 0, "sendOnHeartbeats": 0, "sendOnTyping": 0, "infoOnTyping": 0, "soonOnTyping": 0}, out)
 
     def test_phone_sparing_handles_cached_visits_wifi_and_network_switches(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))

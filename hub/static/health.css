@@ -42,3 +42,15 @@
   .hs-row:is([data-role=worker],[data-role=reviewer]) dl>div {display:flex;gap:6px;align-items:baseline}
   .hs-program,.hs-page .hs-row>p {grid-column:1/-1}
 }
+
+.hs-connected {margin:12px 0 18px}
+.hs-connected h2 {margin:0;font-size:var(--t-5)}
+.hs-connected p {margin:4px 0 10px;color:var(--soft);font-size:var(--t-2)}
+.hs-connected-list {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:10px}
+.hs-connected-list article {display:flex;gap:10px;align-items:center;justify-content:space-between;padding:12px}
+.hs-connected-name {display:grid;text-align:left;gap:2px;min-width:0;overflow-wrap:anywhere}
+.hs-connected-name b {color:var(--space)}
+.hs-connected-name small {color:var(--soft)}
+.hs-connected .hs-stage {color:var(--gold)}
+.hs-connected-list .soft {flex:none;min-height:40px;max-width:48%;white-space:normal}
+.hs-connected>[role=status]:not(:empty) {display:block;color:var(--gold);margin-top:10px}

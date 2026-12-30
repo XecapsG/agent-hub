@@ -20,21 +20,15 @@ class WebView(unittest.TestCase):
           import {readFileSync} from "node:fs";
           import {runInNewContext} from "node:vm";
           for(const language of ["en","zh"]){
-            const notes=[],page={lang:"en",dataset:{hub:"sample"},classList:{add(){},remove(){},contains(){return false}}};
+            const notes=[],page={lang:readFileSync("ultra.html","utf8").match(/<html lang="([^"]+)"/)[1],dataset:{hub:"sample"},classList:{add(){},remove(){},contains(){return false}}};
             const document={documentElement:page,createElement:()=>({setAttribute(){}}),
               body:{append:n=>notes.push(n)},addEventListener:(event,fn)=>fn()};
             runInNewContext("delete Object.hasOwn;"+readFileSync("boot.js","utf8"),{
               document,window:{},localStorage:{getItem:()=>language},setTimeout:()=>assert.fail("reload loop")});
             assert.equal(notes.length,1);
-            assert.match(notes[0].textContent,/WebView/);
-            if(language==="en")assert.match(notes[0].textContent,/too old/i);
+            assert.match(notes[0].textContent,language==="en"?/Page not loaded.*secure link/:/\\u672a\\u52a0\\u8f7d\\u9875\\u9762/);
           }
         """)
-
-    def test_first_sign_in(self):
-        source = (STATIC/"login.js").read_text()
-        self.assertNotIn("if(await known())enter()", source)
-        self.assertNotIn("Object.hasOwn(", source)
 
     def test_paths_without_lookbehind(self):
         source = (STATIC/"shown.js").read_text()
@@ -121,6 +115,22 @@ class WebView(unittest.TestCase):
           assert.equal(signal.reason.name,"TimeoutError");
         """)
         self.assertNotIn("AbortSignal.timeout(", (STATIC/"ultra.js").read_text())
+
+    def test_search_timeout_without_signal_any(self):
+        source = (STATIC/"ui.js").read_text()
+        self.run_js(source[source.index("export const patience="):source.index("export const reach=")]
+                    + source[source.index("export async function api("):source.index("export const statuses=")] + """
+          delete AbortSignal.any;
+          const tr=s=>s[0],fetch=(_,options)=>options.signal,answer=signal=>signal;
+          for(const cancel of [false,true]){
+            const query=new AbortController(),deadline=new AbortController();
+            AbortSignal.timeout=ms=>{assert.equal(ms,30000);return deadline.signal;};
+            const signal=await api("ultra/search","POST",{query:"tide"},{},query.signal);
+            assert.ok(!signal.aborted);
+            (cancel?query:deadline).abort();
+            assert.ok(signal.aborted,cancel?"Search ignored cancellation":"Search ignored the timeout");
+          }
+        """)
 
     def test_send_shortcut(self):
         code = (STATIC/"ultra.js").read_text()

@@ -33,6 +33,31 @@ class RulesTests(unittest.TestCase):
     def call(self,method,path="",body=None):
         return api(self.store,{},"owner",method,"/api/rules"+path,body or {})
 
+    def test_settings_project_rules(self):
+        cfg = {"owners":["owner"]}
+        def save(**data):
+            return api(self.store,cfg,"owner","POST","/api/project-rules",{"space":"host",**data})
+        def rows():
+            return api(self.store,cfg,"owner","GET","/api/rules",{})["projectRules"]["host"]
+        with self.assertRaises(Problem):
+            save(space="unknown",action="add",body="example",key="id")
+        with self.assertRaises(Problem):
+            api(self.store,cfg,"guest","POST","/api/project-rules",{})
+        first = save(action="add",body="Keep status short",key="trial")
+        self.assertEqual(first, save(action="add",body="Keep status short",key="trial"))
+        self.assertEqual(len(rows()),1)
+        save(action="edit",version=1,body="Include dates",**first)
+        self.assertEqual(rows()[0]["body"], "Include dates")
+        with self.assertRaises(Problem):
+            save(action="delete",version=1,**first)
+        save(action="delete",version=2,**first)
+        self.assertEqual(rows(),[])
+        with self.store.db() as db:
+            messages = list(db.execute("SELECT text FROM seat_messages WHERE seat='host' AND author='hub' ORDER BY id"))
+            self.assertEqual(len(messages),3)
+            self.assertNotIn("Include dates",messages[-1]["text"])
+            self.assertEqual(rules.project_text(db,"host"),"")
+
     def test_server_and_cli_share_rules(self):
         count=len(self.call("GET")["items"])
         self.assertEqual(count,len(rules.DEFAULTS))
@@ -65,33 +90,22 @@ class RulesTests(unittest.TestCase):
         for fields in ({"command":"x"},{"status":"Forced"},{"body":"  "},{"note":""},{"title":"x"*141}):
             with self.assertRaises(Problem):self.call("POST",body={**self.data,**fields})
 
-    def test_rules_page_puts_general_rules_first_and_keeps_context_link(self):
-        rules_js = (STATIC/"rules.js").read_text()
-        body = rules_js.split("export function rulesPage", 1)[1].split("const search=", 1)[0]
-        sections = re.findall(r"<section\b[^>]*>.*?</section>", body, re.S)
-        self.assertEqual(len(sections), 3)
-        self.assertIn("rule-list", sections[0])
-        self.assertIn("+ New rule", sections[0])
-        self.assertNotIn("<h2>${tr`General rules`}</h2>", sections[0])
-        self.assertIn('class="routing"', sections[1])
-        self.assertIn('id="controller-context"', sections[2])
-        self.assertIn("rule-session", sections[2])
-        usage_js = (STATIC/"usage.js").read_text()
-        self.assertIn('href="#rules/context"', usage_js)
-        self.assertNotIn('href="#rules"', usage_js)
-        host_js = (STATIC/"ultra-host.js").read_text()
-        self.assertRegex(host_js, r'import \{[^}]*\bpaintSessions\b[^}]*\} from "\./rules\.js"')
-        host_branch = host_js.split('else if(key==="rules"){', 1)[1].split("}else{", 1)[0]
-        self.assertIn('id==="context"', host_branch)
-        self.assertLess(host_branch.index("paintSessions()"), host_branch.index("#controller-context"))
-        self.assertLess(host_branch.index("#controller-context"), host_branch.index("scrollIntoView"))
+    def test_the_rules_have_one_view_and_the_sizes_another(self):
+        page = {name: (STATIC/name).read_text() for name in ("rules.js", "settings.js", "ultra-host.js", "usage.js", "ultra.js")}
+        body = page["rules.js"].split("export function rulesPage", 1)[1].split("export function reportedSizes", 1)[0]
+        self.assertNotIn("rule-session", body)
+        self.assertIn("rule-session", page["rules.js"].split("export function reportedSizes", 1)[1])
+        self.assertEqual([name for name, text in page.items() if "rulesPage(" in text], ["rules.js", "settings.js"])
+        self.assertIn("reportedSizes()", page["ultra-host.js"])
+        self.assertIn('href="#contexts"', page["usage.js"])
+        self.assertNotIn("#rules", page["usage.js"])
+
+    def test_a_page_drawn_again_stays_at_its_place(self):
         ultra_js = (STATIC/"ultra.js").read_text()
         route_fn = ultra_js.split("async function route(", 1)[1].split("function again(", 1)[0]
         self.assertIn("stay=stay===true;", route_fn)
         self.assertIn("const rerender=()=>{if(current===next)return route(true);};", route_fn)
-        self.assertIn('hostView(bodyKey,stay&&bodyKey==="rules"&&a==="context"?"":a,', route_fn)
-        restore = next(line for line in ultra_js.splitlines() if "positions.has(next)" in line)
-        self.assertIn('(stay||!(key==="rules"&&a==="context"))', restore)
+        self.assertIn("positions.has(next)", route_fn)
 
     def test_seat_reports_session_start_and_compactions(self):
         now = 1700000000.0
@@ -158,6 +172,30 @@ class RulesTests(unittest.TestCase):
             self.assertEqual({k: codex["contextStats"][k] for k in ("observed", "at", "before", "after")},
                              {"observed": 1, "at": cut2, "before": 300000, "after": None})
 
+    def test_codex_gauge_distinguishes_input_from_usage_without_inventing_a_plan(self):
+        from controller import desk
+        actor = desk.Desk("host", self.store)
+        with self.store.db(True) as db:
+            number = shifts.begin(db, "host", "codex", "owner", "owner")
+            db.execute("UPDATE shifts SET state='on',thread='synthetic' WHERE id=?", (number,))
+        actor.applied, actor.used = 828400, 54000
+        actor.report()
+        stats = seat.gauge(actor.log)["contextStats"]
+        self.assertEqual((stats["reportedWindow"], stats["lastTotal"], stats["lastInput"]), (828400, 54000, 54000))
+        self.assertTrue(stats["lastInputIsTotal"])
+        self.assertFalse({"expectedWindow", "targetWindow", "compactTarget"} & stats.keys())
+        # A second measurement can have the very same total but a different input count.
+        for amount in (50000, 0, None):
+            actor.last_input = amount
+            actor.report()
+            stats = seat.gauge(actor.log)["contextStats"]
+            self.assertEqual(stats["lastTotal"], 54000)
+            self.assertEqual(stats["lastInput"], 54000 if amount is None else amount)
+            self.assertEqual(stats["lastInputIsTotal"], amount is None)
+        for invalid in ("100", -1, True):
+            with self.assertRaises(Problem):
+                contexts.observe(self.store, "host", 54000, 828400, last_input=invalid)
+
     def test_controller_card_omits_missing_session_length_and_compactions(self):
         rules_js = (STATIC/"rules.js").read_text()
         self.assertNotIn("Compaction records are not available right now", rules_js)
@@ -172,7 +210,7 @@ class RulesTests(unittest.TestCase):
             shutil.copy(STATIC/"lang.js", base/"lang.js")
             page_words(base)
             (base/"ui.js").write_text(search_helper()+
-                'export const age=t=>"A"+t,api=()=>null,esc=s=>String(s),opt=()=>"",when=t=>t==null?"time unknown":"W"+t,notice=()=>{};\n')
+                'export const age=t=>"A"+t,api=()=>null,esc=s=>String(s),opt=()=>"",when=t=>t==null?"time unknown":"W"+t,notice=()=>{},fold=()=>{};\n')
             (base/"drafts.js").write_text('export const formDraft=()=>({found:false,sent(){}});\n')
             (base/"targets.js").write_text('export const providers=[],targets=[{id:"host",kind:"controller",name:"Agent Hub controller"},{id:"guest",ai:"guest"}];\n')
             (base/"shown.js").write_text('export const alsoCalled=()=>"",other=()=>"",toRead=s=>s;\n')
@@ -186,7 +224,7 @@ class RulesTests(unittest.TestCase):
                 'const parts={b:{},small:{hidden:false},".window-size":{},".window-state":{},".context-stats":{}};\n'
                 'const card={dataset:{context:"host"},classList:{contains:c=>c==="rule-session"},title:"",querySelector:s=>parts[s]};\n'
                 'globalThis.document={documentElement:{lang:"en"},hidden:false,addEventListener(){},dispatchEvent(){},querySelectorAll:()=>[card]};\n'
-                'const {observeSession,linkFor,newSession}=await import("./rules.js");\n'
+                'const {observeSession,linkFor,newSession,sessionNote}=await import("./rules.js");\n'
                 'const {default:assert}=await import("node:assert/strict");\n'
                 'observeSession("guest",{state:"idle",link:"idle",linkAt:1700000000,newSince:1699999900000});\n'
                 'assert.equal(linkFor("guest").link,"idle");assert.ok(newSession("guest"));\n'
@@ -200,6 +238,18 @@ class RulesTests(unittest.TestCase):
                 'const zero={stats:parts[".context-stats"].textContent};\n'
                 'observeSession("host",{state:"idle",createdAt:1699996400,contextStats:{...stats,observed:1,at:1699999000,before:null,after:null}});\n'
                 'const bare={stats:parts[".context-stats"].textContent};\n'
+                'assert.ok(full.stats.includes("Compaction planned at 500,000"));\n'
+                'const total={reportedWindow:500000,lastTotal:54000,lastInput:54000,lastInputIsTotal:true,reportedAt:1700000000};\n'
+                'observeSession("host",{state:"idle",contextStats:total});\n'
+                'assert.ok(parts[".context-stats"].textContent.includes("Last total usage 54,000 (10.8%)"));\n'
+                'assert.ok(sessionNote("host").includes("Last total usage 54,000"));\n'
+                'assert.doesNotMatch(parts[".context-stats"].textContent,/Last read|Planned setting|Compaction planned/);\n'
+                'observeSession("host",{state:"idle",contextStats:{...total,lastInput:50000,lastInputIsTotal:false}});\n'
+                'assert.ok(parts[".context-stats"].textContent.includes("Last read 50,000 (10.0%)"));\n'
+                'assert.ok(sessionNote("host").includes("Last read 50,000"));\n'
+                'observeSession("host",{state:"idle",contextStats:{...total,lastInput:0,lastInputIsTotal:false,compactTarget:320000}});\n'
+                'assert.ok(parts[".context-stats"].textContent.includes("Last read 0 (0.0%)"));\n'
+                'assert.ok(parts[".context-stats"].textContent.includes("Compaction planned at 320,000"));\n'
                 'console.log(JSON.stringify({missing,full,zero,bare}));\n')
             run = subprocess.run([node, "check.js"], cwd=base, capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stderr)
@@ -220,7 +270,7 @@ class RulesTests(unittest.TestCase):
         static=Path(rules.__file__).parent/"static"
         source=(static/"rules.js").read_text()
         chinese=(static/"chinese.js").read_text()
-        note="The context size is how much can be read at once. The percentage only covers what was read last. How much is left right now is not known."
+        note="The context size is how much can be read at once. The percentage uses the last input count, or total usage if that is all the AI reported. The remaining space is unknown."
         self.assertNotIn("astra",source.lower())
         self.assertNotIn("astra",chinese.lower())
         self.assertIn(note,source)
@@ -256,13 +306,13 @@ class RulesTests(unittest.TestCase):
             replaceChildren(){el.children=[];},
             add(o){el.options.push(o);},
             showModal(){},close(){},remove(){},
+            get childElementCount(){return el.children.length;},
             querySelector(s){return el._q?.[s]||mk("div");},
             querySelectorAll(){return [mk("button"),mk("button")];}
           };
           return el;
         };
-        const routing=mk("section"),toolbar=mk("div"),list=mk("div"),fieldset=mk("fieldset"),slot=mk("div"),form=mk("form");
-        routing._q={".toolbar":toolbar,".studio-rules":mk("div")};
+        const toolbar=mk("div"),list=mk("div"),fieldset=mk("fieldset"),slot=mk("div"),form=mk("form");
         slot._q={"input":mk("input"),"fieldset":fieldset};
         form.elements={title:mk("input"),category:mk("input"),body:mk("textarea"),source:mk("input"),status:mk("select")};
         form._q={".rule-profile":slot,"[role=status]":mk("small"),"button":mk("button")};
@@ -279,19 +329,20 @@ class RulesTests(unittest.TestCase):
           createElement(tag){
             const el=mk(tag);
             if(tag==="dialog")el._q={form};
-            else if(tag==="div")el._q={".routing":routing,".rule-list":list,'input[type=search]':mk("input"),"select":mk("select"),".primary":mk("button")};
+            else if(tag==="div")el._q={".toolbar":toolbar,".rule-list":list,'input[type=search]':mk("input"),".primary":mk("button")};
             return el;
           }
         };
         const {missing}=await import("./lang.js");
         const {rulesPage}=await import("./rules.js");
         const root=rulesPage(__DATA__,()=>{});
+        for(const box of [root.children.at(-1),list.children[0]]){box.open=true;box.ontoggle();}
         toolbar.children[3].onclick();
         const effort=fieldset.children.map(l=>l.children[1]).find(s=>s?.dataset?.field==="effort");
         console.log(JSON.stringify({
           page:root.innerHTML,
           starters:toolbar.children.map(b=>b.textContent),
-          card:list.children[0].innerHTML,
+          card:list.children[0].children.map(part=>part.innerHTML).join(""),
           options:effort.options.map(o=>[o.text,o.value]),
           selected:effort.value,
           missing:[...missing]
@@ -301,8 +352,8 @@ class RulesTests(unittest.TestCase):
         cases=(
             ("en",["Bulk checks · script","Regular work · Medium","Hard debugging · High","Final check of a major version · Very high"],
              "Very high",[("Default","Default"),("Thinking off","Thinking off"),("Low","low"),("Medium","medium"),("High","high"),("Very high","xhigh"),("Max","max")]),
-            ("zh-CN",[page["Bulk checks"]+" · "+page["script"],page["Regular work"]+" · "+page["Medium"],page["Hard debugging"]+" · "+page["High"],page["Final check of a major version"]+" · "+page["Very high"]],
-             page["Very high"],[(answers["Default"],"Default"),(answers["Thinking off"],"Thinking off"),(page["Low"],"low"),(page["Medium"],"medium"),(page["High"],"high"),(page["Very high"],"xhigh"),(page["Max"],"max")]),
+            ("zh-CN",[page["Bulk checks"]+" · "+page["script"],page["Regular work"]+" · "+"Medium",page["Hard debugging"]+" · "+"High",page["Final check of a major version"]+" · "+"Very high"],
+             "Very high",[(answers["Default"],"Default"),(answers["Thinking off"],"Thinking off"),("Low","low"),("Medium","medium"),("High","high"),("Very high","xhigh"),("Max","max")]),
         )
         for lang,expected_starters,expected_pill,expected_options in cases:
             with self.subTest(lang), tempfile.TemporaryDirectory() as folder:

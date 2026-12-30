@@ -17,7 +17,7 @@ function matches(p,found){
 }
 function planRows(data){
   const found=searchFor(prefs.query),items=data.plans.filter(p=>matches(p,found));
-  if(!data.plans.length&&!prefs.archived)return empty(tr`No plans yet. Write down the first thing you want to do`,"empty_plan");
+  if(!data.plans.length&&!prefs.archived)return empty(tr`Add your first plan`,"empty_plan");
   if(prefs.layout==="list"||prefs.archived){
     return table([tr`Plan`,tr`Status`,tr`Priority`,tr`Project`,tr`Target date`,tr`Checklist`,tr`Updated`],items.map(p=>[link(p),pill(p.status),esc(say(p.priority)),
       esc(p.project)||"—",esc(p.target)||"—",p.checklist[1]?p.checklist.join(" / "):"—",source(p.updated)]),tr`No matching plans`);
@@ -38,7 +38,12 @@ async function put(id,version,fields,words,back,toast){
 export function planList(data,toast){
   const projects=[...new Set([...data.projects.map(p=>p.name),...data.plans.map(p=>p.project).filter(Boolean)])];
   const filter=(key,label,values)=>'<label>'+label+'<select data-filter="'+key+'">'+opt("",tr`All`)+selectOptions(values,prefs[key])+'</select></label>';
-  const html='<div class="plan-head">'+chibi("whale","plan",tr`Write down what you want to do`,false)+'<form class="toolbar" id="new-plan"><label>'+tr`Title of the new plan`+'<input name="title" required maxlength="300"></label><button class="primary">'+tr`Create plan`+'</button></form></div><div class="toolbar"><button data-mode="board" aria-pressed="'+(prefs.layout==="board")+'">'+tr`Board`+'</button><button data-mode="list" aria-pressed="'+(prefs.layout==="list")+'">'+tr`List`+'</button><button id="archive-filter" aria-pressed="'+prefs.archived+'">'+tr`Archive`+'</button></div><div class="toolbar"><label>'+tr`Search`+'<input id="plan-search" type="search" value="'+esc(prefs.query)+'" placeholder="'+tr`Title, project or tag`+'"></label>'+filter("status",tr`Status`,statuses)+filter("priority",tr`Priority`,priorities)+filter("project",tr`Project`,projects)+'</div><div id="plan-results">'+planRows(data)+"</div>";
+  const filters=()=>{
+    const count=[prefs.status,prefs.priority,prefs.project].filter(Boolean).length;
+    return tr`Filters`+(count?" · "+count:"");
+  };
+  const html='<div class="plan-head">'+chibi("whale","plan",tr`Write down what you want to do`)+'<form class="toolbar" id="new-plan"><label>'+tr`Plan title`+'<input name="title" required maxlength="300"></label><button class="primary">'+tr`Create plan`+'</button></form></div><div class="toolbar"><button data-mode="board" aria-pressed="'+(prefs.layout==="board")+'">'+tr`Board`+'</button><button data-mode="list" aria-pressed="'+(prefs.layout==="list")+'">'+tr`List`+'</button><button id="archive-filter" aria-pressed="'+prefs.archived+'">'+tr`Archive`+'</button></div><div class="toolbar"><label>'+tr`Search`+'<input id="plan-search" type="search" value="'+esc(prefs.query)+'" placeholder="'+tr`Title, project or tag`+'"></label>'+
+    '<details id="plan-filters"><summary>'+filters()+'</summary><div class="toolbar">'+filter("status",tr`Status`,statuses)+filter("priority",tr`Priority`,priorities)+filter("project",tr`Project`,projects)+'</div></details></div><div id="plan-results">'+planRows(data)+"</div>";
   return {html,wire:()=>{
     const draw=()=>{
       const results=document.querySelector("#plan-results");
@@ -65,7 +70,7 @@ export function planList(data,toast){
       for(const form of results.querySelectorAll("[data-move]"))form.onsubmit=e=>{e.preventDefault();move(Number(form.dataset.move),form.elements.status.value);};
     };
     document.querySelector("#plan-search").oninput=e=>{prefs.query=e.target.value;draw();};
-    document.querySelectorAll("[data-filter]").forEach(s=>s.onchange=()=>{prefs[s.dataset.filter]=s.value;draw();});
+    document.querySelectorAll("[data-filter]").forEach(s=>s.onchange=()=>{prefs[s.dataset.filter]=s.value;document.querySelector("#plan-filters summary").textContent=filters();draw();});
     document.querySelectorAll("[data-mode]").forEach(b=>b.onclick=()=>{
       prefs.layout=b.dataset.mode;
       document.querySelectorAll("[data-mode]").forEach(other=>other.setAttribute("aria-pressed",String(prefs.layout===other.dataset.mode)));draw();
@@ -118,7 +123,7 @@ export function planEditor(p,data,toast){
     clearTimeout(timer);
     while(dirty && !blocked){
       if(!form.reportValidity()){
-        note.textContent=tr`Please fill in what is missing`;document.querySelector("#reread").hidden=false;return false;
+        note.textContent=tr`Entry incomplete. Nothing saved. Fill in the missing details.`;document.querySelector("#reread").hidden=false;return false;
       }
       const fields=read();
       dirty=false;note.textContent=tr`Saving…`;
@@ -126,7 +131,7 @@ export function planEditor(p,data,toast){
         const result=await api("plans/"+p.id,"PATCH",{version,fields});
         version=result.version;
         const detail=await api("plans/"+p.id);
-        if(detail.version!==version){const e=new Error(tr`It was changed somewhere else`);e.status=409;throw e;}
+        if(detail.version!==version){const e=new Error(tr`Updated elsewhere. No overwrite. Reopen to check.`);e.status=409;throw e;}
         document.querySelector("#preview").innerHTML=detail.html||empty(tr`No text yet`);
         document.querySelector("#history").innerHTML=history(detail.history);
         document.querySelector("#check-progress").textContent=tr`Checklist ${detail.checklist.join(" / ")}`;

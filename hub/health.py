@@ -95,8 +95,10 @@ def running(home):
 
 def place(cwd):
     """The workspace a folder belongs to: the innermost controller's folder around it."""
+    from . import shifts
     path = Path(cwd)
-    if ".." in path.parts:
+    # A stand-in copy happens to live under the Hub. Without shift data its owner is unknown.
+    if ".." in path.parts or path.is_relative_to(shifts.ACTING):
         return None
     found = [t for t in TARGETS.values() if t.kind == "controller" and path.is_relative_to(t.folder)]
     return max(found, key=lambda t: len(t.folder.parts)).id if found else None
@@ -166,12 +168,12 @@ def history(home, idents, *, strict=False):
         return found
     try:
         turns = read_rows(path, "SELECT thread_id,min(rollout_ordinal),min(started_at),"
-                          "sum(CASE WHEN duration_ms IS NULL AND completed_at IS NULL THEN 0 ELSE duration_ms END),"
+                          "sum(CASE WHEN completed_at IS NULL THEN 0 ELSE duration_ms END),"
                           "max(completed_at IS NOT NULL AND duration_ms IS NULL),"
                           "max(CASE WHEN completed_at IS NULL THEN started_at END),max(started_at),"
                           "max(CASE WHEN completed_at IS NULL THEN rollout_ordinal END),max(rollout_ordinal) "
                           f"FROM thread_turns WHERE thread_id IN ({marks}) GROUP BY thread_id", idents, NUMBERS)
-        cuts = read_rows(path, "SELECT thread_id,created_at_ms FROM thread_items WHERE item_type='contextCompaction' "
+        cuts = read_rows(path, "SELECT DISTINCT thread_id,created_at_ms FROM thread_items WHERE item_type='contextCompaction' "
                          f"AND thread_id IN ({marks})", idents, NUMBERS)
     except (OSError, sqlite3.Error):
         if strict:
@@ -193,9 +195,29 @@ def codex_model(value):
     return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,58}", value) else None
 
 
-def codex(home, now, known=None, *, strict=False):
+def codex_duties(db):
+    """Match only recorded threads. A worker beside a controller can share its folder, never its role."""
+    controllers, copies = {}, {}
+    for number, seat, thread, state, began, latest in db.execute("""
+            SELECT s.id,s.seat,s.thread,s.state,coalesce(s.began,s.at),
+                   s.id=(SELECT max(id) FROM shifts WHERE seat=s.seat)
+            FROM shifts s WHERE s.holder='codex' AND s.thread IS NOT NULL AND s.thread<>''"""):
+        target = TARGETS.get(seat)
+        ref = reference("codex", thread)
+        if (not target or not target.ready or target.kind != "controller" or
+                state not in ("on", "ending") or ref in controllers):
+            # An ambiguous, closed or never-started seat cannot fall back to a host worker.
+            controllers[ref] = None
+            continue
+        controllers[ref] = (target, began if latest else None)
+        copies[f"{seat}-{number}"] = seat
+    return controllers, copies
+
+
+def codex(home, now, known=None, *, strict=False, duties=None):
     """Codex threads with a sign in the last day. `known` holds the last sign on record of each: no news, no second look."""
-    from . import crew
+    from . import crew, shifts
+    controllers, copies = duties or ({}, {})
     rows, idents = [], {}
     path = home/".codex/state_5.sqlite"
     query = "SELECT id,cwd,created_at,updated_at,model{} FROM threads WHERE archived=0 AND updated_at>? AND "+SOURCES
@@ -213,16 +235,32 @@ def codex(home, now, known=None, *, strict=False):
     except (OSError, sqlite3.Error, AttributeError):
         labels = {}  # Older versions have no name column.
     for ident, cwd, created, updated, model, *settings in found:
-        space, ref = place(cwd) if isinstance(cwd, str) else None, reference("codex", ident)
-        named, name, task = labels.get(ident, (None, None, None))
-        if space and named and space != named:
-            name = task = None
-        space = space or named
+        ref, chat, role = reference("codex", ident), None, "worker"
+        if ref in controllers:
+            if not controllers[ref]:
+                continue
+            target, began = controllers[ref]
+            space = target.id
+            chat = space if began is not None else None
+            role, name, task = "controller", target.title, None
+        else:
+            named, name, task = labels.get(ident, (None, None, None))
+            if isinstance(cwd, str) and Path(cwd).is_relative_to(shifts.ACTING):
+                # The copy is inside the Hub. An unregistered path there proves no project.
+                parts = Path(cwd).relative_to(shifts.ACTING).parts
+                if len(parts) < 2 or parts[1] != "files" or ".." in parts or parts[0] not in copies:
+                    continue
+                space = copies[parts[0]]
+            else:
+                space = place(cwd) if isinstance(cwd, str) else None
+            if space and named and space != named:
+                name = task = None
+            space = space or named
         if space:
             if (known or {}).get(ref) != updated:
                 idents[ident] = ref
             label = name or (crew.packet(space, cwd) if isinstance(cwd, str) else None)
-            rows.append({"ref": ref, "space": space, "chat": None, "name": label or "Codex session", "role": "worker",
+            rows.append({"ref": ref, "space": space, "chat": chat, "name": label or "Codex session", "role": role,
                          "provider": "codex", "model": codex_model(model),
                          "effort": settings[0] if settings and settings[0] in crew.EFFORTS else None,
                          "task": task, "started": created, "changed": updated})
@@ -262,6 +300,10 @@ def store(db, ref, values):
 def record(hub, seen, threads, now):
     """Bring the table up to date with one reading. `seen` is None when Claude Code's list could not be read."""
     seen, threads = (None if rows is None else unique(rows) for rows in (seen, threads))
+    if seen and threads:
+        # During handover an old Claude process can still have a pin for the same chat.
+        occupied = {t["chat"] for t in threads if t["chat"]}
+        seen = [t for t in seen if t["chat"] not in occupied]
     items = [*(seen or ()), *(threads or ())]
     with hub.db(True) as db:
         known = {r["ref"]: dict(r) for r in db.execute("SELECT * FROM session_health WHERE ended IS NULL")}
@@ -291,6 +333,9 @@ def record(hub, seen, threads, now):
             else:
                 values = advance(row, {**item, "now": now}, last)
             values.update({k: item[k] for k in ("space", "chat", "name", "role", "model", "task", "changed")})
+            if item["provider"] == "codex" and row and row["role"] == "controller" and not item["chat"]:
+                # A renewal can replace the thread in the same shift. Its former controller was never a worker.
+                values.update(space=row["space"], role="controller", name=row["name"], task=None)
             if "effort" in item:
                 values["effort"] = item.get("effort")
             values["started"] = min(filter(None, (item["started"], row and row["started"])), default=None)
@@ -336,10 +381,11 @@ def read(hub, home=None, now=None):
             continue
     home, now = home or Path.home(), now or time.time()
     with hub.db() as db:
+        duties = codex_duties(db)
         # Codex may write its history a moment after the last sign, so a thread counts as settled only later.
         known = {r["ref"]: r["changed"] if r["worked"] is not None and r["busy"] is None and r["changed"] < now-2*GAP else None
                  for r in db.execute("SELECT ref,changed,worked,busy FROM session_health WHERE ended IS NULL AND changed IS NOT NULL")}
-    record(hub, claude(home, pins, known), codex(home, now, known, strict=True), now)
+    record(hub, claude(home, pins, known), codex(home, now, known, strict=True, duties=duties), now)
 
 
 # ---- what a session says about itself
@@ -389,9 +435,24 @@ def judge(row):
     return ("fine" if row["compactions"] is not None and row["since"] is None else None), []
 
 
+def worn(row):
+    """What the page Tasks says beside a name: time worked and compactions of the whole session, and whether the owner's limit for a change is
+    reached. What nobody knows is left out, it is never 0. `least`: the count began after the session did."""
+    worked = row["worked"]
+    found = {"worked": worked and -int(-worked//60)*60, "compactions": row["compactions"], "least": row["since"] is not None or None,
+             "due": judge(row)[0] == "fresh" or None}
+    return {k: v for k, v in found.items() if v is not None}
+
+
+def everyone(hub, now=None):
+    """The running sessions by their id and by their chat, and how many are due: as many as the page of the sessions names."""
+    rows = [r for r in sessions(hub, now)["sessions"] if r["state"] != "gone"]
+    return {**{r["id"]: worn(r) for r in rows}, **{"chat/"+r["chat"]: worn(r) for r in rows if r["chat"]}}, sum(r["level"] == "fresh" for r in rows)
+
+
 def session_context(live, now, busy):
     """An idle session keeps its size. A busy one needs a recent reading."""
-    if live and busy and not -30 <= now-live["at"] <= OLD:
+    if live and (live["at"] > now+30 or busy and now-live["at"] > OLD):
         return dict(live, used=None, size=None)
     return live
 
@@ -401,6 +462,9 @@ def sessions(hub, now=None, **wanted):
     from . import contexts
     now, rows = now or time.time(), []
     with hub.db() as db:
+        # A handover may finish after the last health poll, including during a failed reading.
+        controllers, _ = codex_duties(db)
+        occupied = {entry[0].id for entry in controllers.values() if entry and entry[1] is not None}
         mark = db.execute("SELECT at,value FROM cache WHERE name=?", (PASS,)).fetchone()
         threads = db.execute("SELECT at,value FROM cache WHERE name=?", (CODEX_PASS,)).fetchone() or mark
         codex_ok = bool(threads and threads["at"] <= now+30 and threads["value"] != "false")
@@ -411,15 +475,31 @@ def sessions(hub, now=None, **wanted):
         times, refs = {}, [r["ref"] for r in found]
         for i in range(0, len(refs), 500):
             chunk = refs[i:i+500]
-            for r in db.execute(f"SELECT ref,at,before FROM session_compactions WHERE ref IN ({','.join('?'*len(chunk))}) ORDER BY ref,at", chunk):
+            # One indexed tail per session in one query. A late arrival can have an earlier time.
+            marks = ",".join(["(?)"]*len(chunk))
+            for r in db.execute(f"""WITH wanted(ref) AS (VALUES {marks})
+                    SELECT c.ref,c.at,c.before FROM wanted w JOIN session_compactions c ON c.rowid IN (
+                    SELECT rowid FROM session_compactions WHERE ref=w.ref ORDER BY at DESC LIMIT 20)""", chunk):
                 times.setdefault(r["ref"], []).append((r["at"], r["before"]))
     at = mark["at"] if mark else None
     current = at is not None and -30 <= now-at <= GAP
     for r in found:
-        marks, busy = times.get(r["ref"], []), r["busy"] is not None
-        live = contexts.live(hub, r["chat"], now) if r["chat"] and r["ended"] is None else None
-        live = session_context(live, now, busy)
+        marks, busy = sorted(times.get(r["ref"], [])), r["busy"] is not None
         claude = r["provider"] == "claude"
+        began = None
+        replaced = claude and r["chat"] in occupied
+        if not claude and r["ref"] in controllers:
+            if not controllers[r["ref"]]:
+                continue
+            target, began = controllers[r["ref"]]
+            r.update(space=target.id, chat=target.id if began is not None else None,
+                     role="controller", name=target.title, task=None)
+        elif not claude or replaced:
+            r["chat"] = None
+        live = contexts.live(hub, r["chat"], now) if r["chat"] and r["ended"] is None else None
+        if live and began is not None and live["at"] < max(began, r["started"] or 0):
+            live = None
+        live = session_context(live, now, busy)
         if not claude:
             r["model"] = codex_model(r["model"])  # Older rows predate the check.
         future = r["changed"] > now+30
@@ -430,16 +510,16 @@ def sessions(hub, now=None, **wanted):
             r.update(worked=None, compactions=None)
         # Claude Code's list is read again and again. A Codex thread tells only when it last did something.
         shown = current and not future if claude else r["compactions"] is not None and -30 <= now-r["changed"] <= OLD
-        until = at if claude else threads["at"] if shown else r["changed"]
-        over = r["ended"] is not None or not claude and not r["chat"] and now-r["changed"] > REST
+        over = replaced or r["ended"] is not None or not claude and not r["chat"] and (r["role"] == "controller" or now-r["changed"] > REST)
+        until = r["changed"] if over else at if claude else threads["at"] if shown else r["changed"]
         row = {"id": r["ref"], **{k: r[k] for k in ("space", "chat", "name", "role", "provider", "model", "task", "started")},
                "state": "gone" if over else None if not shown else "busy" if busy else "idle",
                "worked": None if r["worked"] is None else int(r["worked"]+(max(0, until-r["busy"]) if busy and until else 0)),
-               "compactions": r["compactions"], "compacted": None if r["compactions"] is None else [t for t, _ in marks[-20:]],
+               "compactions": r["compactions"], "compacted": None if r["compactions"] is None else [t for t, _ in marks],
                "before": marks[-1][1] if marks else None, "used": live and live["used"], "size": live and live["size"],
                "since": max(filter(None, (r["since"], r["counted"])), default=None),
                "sign": r["ended"] or (at if claude and busy else r["changed"])}
-        if r["chat"] and r["ended"] is None:
+        if claude and r["chat"] and r["ended"] is None:
             engine = hub.cache("engine/live/"+r["chat"])[1] or [None]
             row["model"] = engine[0]
             r["effort"] = engine[1] if len(engine) > 1 else None
@@ -461,12 +541,27 @@ def route(hub, query):
     """GET /api/health/sessions?space=host&level=fresh. The word `unknown` asks for the sessions without a value."""
     wanted = {}
     for key, value in query:
-        require(key in CHOICES and key not in wanted, "There is no such filter")
+        require(key in CHOICES and key not in wanted, "Filter missing. Nothing applied. Choose another filter.")
         if value not in (CHOICES[key] or TARGETS):
-            raise Problem(400, "The filter is not valid")
+            raise Problem(400, "Invalid filter. Nothing applied. Choose another filter.")
         wanted[key] = None if value == "unknown" else value
     from .versions import programs
-    result = sessions(hub, **wanted)
+    result = dict(sessions(hub, **wanted))
+    # A project-run chat has its own stable inbox. Never infer a session link
+    # from a worker name or the absence of usage counters.
+    if not wanted:
+        from controller import bridge, bridge_change
+        chats = []
+        with hub.db() as db:
+            for linked in db.execute("SELECT * FROM bridges WHERE closed IS NULL ORDER BY parent,opened,id"):
+                target = TARGETS.get(linked["id"])
+                if not target or not target.ai or not target.ready or target.parent != linked["parent"]:
+                    continue
+                status = bridge_change.snapshot(db,linked)
+                chats.append(dict(id=target.id, parent=target.parent, title=target.title,
+                                  ai=bridge.AIS[target.ai], phase=status["phase"], version=status["version"],
+                                  blocked=status.get("blocked"), **bridge.link(linked)))
+        result["connected"] = chats
     checked = programs(hub, time.time())
     for row in result["sessions"]:
         program = checked.get(row["chat"])

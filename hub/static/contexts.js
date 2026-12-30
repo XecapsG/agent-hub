@@ -17,7 +17,7 @@ function choices(row){
     `<option value="${n}"${n===row.size?" selected":""}>${kilo(n)}${n===row.default?(" · "+tr`Default`):""}</option>`).join("");
 }
 function usage(live,target){
-  if(!live)return target.kind==="agent"?tr`Usage shows after the next start`:tr`Usage shows after the controller’s next start`;
+  if(!live)return target.kind==="agent"?tr`Usage after restart`:tr`Usage after controller restart`;
   if(contextPercent(live)==null)return tr`No reading yet`+" · "+ago(live.at);
   const line=`<meter min="0" max="${live.size}" value="${Math.min(live.used,live.size)}"></meter>${tr`${kilo(live.used)} / ${kilo(live.size)} used`}`;
   // A chat that rests keeps its size. Only while it works does a number that stands still say too little.
@@ -27,11 +27,11 @@ export async function contextsPage(toast=()=>{}){
   const root=document.createElement("div");
   root.className="contexts-page";
   function draw(data){
-    root.innerHTML=("<p>"+tr`This is how long a chat may get before older content is compacted. A larger size remembers more, but every turn uses more quota.`+"</p>"+table.filter(t=>!t.ai).map(target=>`<section class="card stack"><h2>${esc(target.title)}</h2>
+    root.innerHTML=("<p>"+tr`At the limit, older messages become summaries. Higher limits retain more but use more quota per turn.`+"</p>"+table.filter(t=>!t.ai).map(target=>`<section class="card stack"><h2>${esc(target.title)}</h2>
         <p class="context-live">${usage(data.live[target.id],target)}</p>
         ${data.items.filter(r=>r.space===target.id).map(r=>`<label class="row"><span>${duty(target,r.role)} · ${providers[r.provider]}</span>
           <select data-key="${esc([r.space,r.role,r.provider].join("/"))}" aria-label="${tr`${esc(target.title)} ${duty(target,r.role)} ${providers[r.provider]} context`}">${choices(r)}</select></label>`).join("")}
-      </section>`).join("")+'<p class="meta">'+tr`${esc(table.filter(t=>t.id!=="host"&&!t.ai).map(t=>t.title).join(tr`, `))} switch to the new size when idle, and the chat is kept. ${esc(table[0].name)} switches at its next start. Workers and reviewers use it from the next new session. The size for Gemini is set by Antigravity and cannot be changed here.`+'</p>\n       <p class="meta">'+tr`In a terminal: `+"<code>bin/hub context "+esc(table[1]?.id||"host")+" manager claude 750k</code>"+tr`, or `+" <code>default</code> "+tr`for the default.`+"</p>");
+      </section>`).join("")+'<p class="meta">'+tr`${esc(table.filter(t=>t.id!=="host"&&!t.ai).map(t=>t.title).join(tr`, `))} switch when idle and keep their chats. ${esc(table[0].name)} switches at next start. Workers and reviewers switch in new sessions. Only Antigravity sets Gemini’s limit.`+'</p>\n       <p class="meta">'+tr`In a terminal: `+"<code>bin/hub context "+esc(table[1]?.id||"host")+" manager claude 750k</code>"+tr`, or `+" <code>default</code> "+tr`for the default.`+"</p>");
   }
   draw(await api("contexts"));
   root.onchange=async e=>{

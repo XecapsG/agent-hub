@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HAN = re.compile(r"[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]")
 PLACES = ("controller/copy.zh.json", "hub/static/chinese.js", "hub/static/login-chinese.js", "demo/chinese.py", "demo/config/zh/hub.json", "README.zh.md", "CHANGELOG.zh.md", "tests/test_chinese.py")
 # The switch and the links in the README and the list of what is new name the language in its own word.
-SWITCH = ("hub/static/ultra.js", "hub/static/login.html", "README.md", "CHANGELOG.md")
+SWITCH = ("hub/static/settings.js", "hub/static/login.html", "README.md", "CHANGELOG.md")
 TEXT = (".py", ".js", ".mjs", ".css", ".html", ".md", ".json", ".webmanifest", ".service")
 
 
@@ -132,8 +132,8 @@ class ChineseTests(unittest.TestCase):
 
     def test_rules_and_pane_labels_in_chinese(self):
         page, answers = map(dict, tables())
-        note = "The context size is how much can be read at once. The percentage only covers what was read last. How much is left right now is not known."
-        self.assertEqual(page[note], "上下文大小是一次最多能读多少内容。百分比只反映上次读入量，现在还剩多少无法确定。")
+        note = "The context size is how much can be read at once. The percentage uses the last input count, or total usage if that is all the AI reported. The remaining space is unknown."
+        self.assertEqual(page[note], "上下文大小是一次最多能读多少内容。百分比按上次读入量计算。只有总用量时，按合计计算。当前余量未知。")
         for label, text in (("Low", "低"), ("Medium", "中"), ("High", "高"), ("Very high", "超高"), ("Max", "最高")):
             self.assertEqual(page[label], text)
         self.assertEqual(answers["Not an agent pane"], "非 Agent 窗格")
@@ -151,7 +151,7 @@ class ChineseTests(unittest.TestCase):
         const {tr,say,many,upper,large,formats,starter,missing}=await import(LANG);
         const left=n=>tr`${n} ${many(n,"task","tasks")}`;
         console.log(JSON.stringify({one:left(1),many:left("1,200"),kept:tr`Nobody wrote this ${3}`,upper:upper("codex"),word:say("Confirmed"),name:say("A line of the owner"),
-          server:say("3 days ago"),frame:say("Weather Site controller is answering. Please send it a little later."),start:starter("The workspace is new and has no tasks yet"),
+          server:say("3 days ago"),frame:say("Weather Site is not running"),reply:say("Controller replying. Message not sent. Send it when the reply ends."),start:starter("The workspace is new and has no tasks yet"),
           then:starter("The controller reads the project, then agrees on the first step with you"),
           count:large(1234567,Math.round),date:formats.exact.format(new Date(2026,11,22,9,5)),missing:[...missing]}));
         """
@@ -168,7 +168,8 @@ class ChineseTests(unittest.TestCase):
         self.assertEqual((english["one"], english["many"], english["upper"], english["word"]), ("1 task", "1,200 tasks", "Codex", "Confirmed"))
         self.assertEqual((english["count"], english["date"], english["missing"]), ("1M", "Dec 22, 2026, 09:05", []))
         self.assertEqual((chinese["one"], chinese["word"], chinese["server"], chinese["count"]), ("任务 1 项", "已确认", "3 天前", "123 万"))
-        self.assertEqual((chinese["frame"], chinese["start"], chinese["then"]), ("Weather Site 总控正在回复，请稍后再发。", "工作区刚建好，还没有任务", "总控读完项目后和你确认第一步"))
+        self.assertEqual(chinese["reply"], "总控正在回复，消息未发出。请等回复结束后再发。")
+        self.assertEqual((chinese["frame"], chinese["start"], chinese["then"]), ("Weather Site 未运行", "工作区刚建好，还没有任务", "总控读完项目后和你确认第一步"))
         # What has no Chinese shows as it is, and is counted.
         self.assertEqual((chinese["kept"], chinese["name"]), ("Nobody wrote this 3", "A line of the owner"))
         self.assertEqual(chinese["missing"], ["Nobody wrote this {0}", "A line of the owner"])

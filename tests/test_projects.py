@@ -218,7 +218,7 @@ class ProjectGitTests(unittest.TestCase):
             (base/"package.json").write_text('{"type":"module"}')
             (base/"targets.js").write_text("export const targets=[]; export const providers=[];")
             (base/"floating.js").write_text('export const sayThis=()=>"";')
-            (base/"reports.js").write_text('export const reportLinks=()=>"";')
+            (base/"places.js").write_text('export const reportLinks=()=>"";')
             (base/"shown.js").write_text("export const toRead=t=>t;")
             (base/"check.mjs").write_text(
                 'const [lang, subject] = [process.argv[2], JSON.parse(process.argv[3])];\n'

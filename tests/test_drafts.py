@@ -879,10 +879,28 @@ console.log(JSON.stringify([sent,boxNames(left?.box)]));
         self.assertEqual(self._run_node(script), ["Send this", ["notes.txt"]])
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
-    def test_inherited_chat_still_clears_older_copy_after_update(self):
+    def test_closed_tab_keeps_its_unsure_send_when_another_draft_is_sent(self):
         script = "const DRAFTS = " + json.dumps(_drafts_source()) + ";\n" + HARNESS + r"""
 for(const [owner,at] of [["first",100],["second",200]])
-  local.setItem("agents-unsent/"+owner+"/chat/host",JSON.stringify({at,value:{text:owner,files:[]}}));
+  local.setItem("agents-unsent/"+owner+"/chat/host",JSON.stringify({at,value:{text:owner,files:[],number:owner+"-id"}}));
+const {mod:a}=await loadDrafts("a",makeStorage());
+await a.ready;
+const c=makeComposer(),draft=a.chatDraft("chat/host",c.text,c);
+c.bind(draft);
+await drain();
+const sent=c.text.value;
+c.text.value="";
+draft.sent();
+await drain();
+console.log(JSON.stringify([sent,stored("first")?.number,stored("second")]));
+"""
+        self.assertEqual(self._run_node(script), ["second", "first-id", None])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_inherited_chat_clears_only_identical_copies_after_update(self):
+        script = "const DRAFTS = " + json.dumps(_drafts_source()) + ";\n" + HARNESS + r"""
+for(const [owner,at] of [["first",100],["copy",150],["second",200]])
+  local.setItem("agents-unsent/"+owner+"/chat/host",JSON.stringify({at,value:{text:owner==="copy"?"second":owner,files:[]}}));
 const session=makeStorage(),{mod:a}=await loadDrafts("a",session);
 await a.ready;
 held.delete("agents-unsent/"+session["agents-window"]);
@@ -895,9 +913,9 @@ const sent=c.text.value;
 c.text.value="";
 draft.sent();
 await drain();
-console.log(JSON.stringify([sent,stored("first"),stored("second"),b.read("chat/host")]));
+console.log(JSON.stringify([sent,stored("first")?.text,stored("copy"),stored("second"),b.read("chat/host")]));
 """
-        self.assertEqual(self._run_node(script), ["second", None, None, None])
+        self.assertEqual(self._run_node(script), ["second", "first", None, None, None])
 
     def _picker_case(self, case):
         script = r"""
@@ -969,15 +987,17 @@ console.log(JSON.stringify([sent,stored("first"),stored("second"),b.read("chat/h
           scale.value = "512"; input.files = [];
           const form = {...elem("form"), querySelector: s => ({".choose-image": choose, "input[type=file]": input, ".attachment-tray": tray, ".original input": original, ".review-scale": scale, ".review-mode": mode})[s]};
           let draft = null, p = null;
-          p = picker(form, elem("div"), () => {}, () => { draft?.save(); p?.update(true, false); }, async f => ({id: "u1", name: f.name}));
+          const hints=[];
+          p = picker(form, elem("div"), m => hints.push(m), () => { draft?.save(); p?.update(true, false); }, globalThis.transfer || (async f => ({id: "u1", name: f.name})));
           p.update(true, false);
           let num = "";
           const text = {value: "", dispatchEvent(e) { if (e.type === "input") draft?.save(); }};
-          draft = chatDraft("chat/host", text, {images: p, number: {get: () => num, set: v => { num = v; }}});
+          const warnings=[];
+          draft = chatDraft("chat/host", text, {warn:m=>warnings.push(m), images: p, number: {get: () => num, set: v => { num = v; }}});
           await ready;
           await p.settled();
           await drain();
-          return {p, input, tray, draft, read, original};
+          return {p, input, tray, draft, read, original, text, warnings, hints};
         };
 
         """ + case
@@ -993,6 +1013,174 @@ console.log(JSON.stringify([sent,stored("first"),stored("second"),b.read("chat/h
             run = subprocess.run([shutil.which("node"), "run.mjs"], cwd=root, capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stderr)
             return json.loads(run.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_five_pictures_keep_exact_pixels_and_explain_the_extra_file(self):
+        out = self._picker_case("""
+        let index=-1;
+        put("createImageBitmap",async()=>({width:64,height:64,close(){},decoded:true}));
+        document.createElement=tag=>{
+          const el=elem(tag);
+          if(tag==="canvas"){
+            const n=++index;
+            const ctx={drawImage(img){this.changed=img.decoded&&n===1;},clearRect(){},
+              getImageData(){return {data:new Uint8ClampedArray([4,5,6,this.changed?0:255])};}};
+            el.getContext=()=>ctx;
+            el.toBlob=(cb,type,q)=>cb({type,size:type==="image/png"?60000:n===2?70000:40000,data:type});
+          }
+          return el;
+        };
+        const t=await makeTab("one");
+        t.input.files=Array.from({length:5},(_,i)=>new File([String(i)],i+".png",{type:"image/png"}));
+        await t.input.onchange();await drain();
+        const first=[t.p.values(),t.p.files().length,t.p.list().length,t.hints.at(-1)];
+        const r=await makeTab("two");
+        console.log(JSON.stringify([first,r.p.whole(),r.p.files().length,r.p.list().length]));
+        """)
+        first, *rest = out
+        self.assertEqual(first[:3], [["image/webp", "image/png", "image/png", "image/webp"], 1, 5])
+        self.assertIn("4", first[3])
+        self.assertEqual(rest, [True, 1, 5])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_mixed_pick_keeps_both_the_skip_and_original_file_warnings(self):
+        out = self._picker_case("""
+        const t=await makeTab("one");
+        t.input.files=[new File([],"empty"),new File(["heic"],"photo.heic",{type:"image/heic"})];
+        await t.input.onchange();await drain();
+        console.log(JSON.stringify([t.hints.at(-1),t.p.files().length]));
+        """)
+        self.assertEqual(out[1], 1)
+        self.assertIn("Empty file or folder skipped", out[0])
+        self.assertIn("HEIC", out[0])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_extra_picture_cannot_be_added_again_as_an_inline_picture(self):
+        out = self._picker_case("""
+        const t=await makeTab("one"), photo=i=>new File([String(i)],i+".png",{type:"image/png"});
+        t.input.files=[0,1,2,3,4].map(photo);
+        await t.input.onchange();await drain();
+        t.tray.children[0].children[0].onclick();
+        t.input.files=[photo(4)];await t.input.onchange();await drain();
+        const r=await makeTab("two");
+        console.log(JSON.stringify([t.p.list().length,r.p.values().length,r.p.files().length,r.p.whole()]));
+        """)
+        self.assertEqual(out, [4, 3, 1, True])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_reload_does_not_change_a_reference_into_a_picture(self):
+        out = self._picker_case("""
+        const t=await makeTab("one"), photo=()=>new File(["photo"],"a.png",{type:"image/png"});
+        t.input.files=[photo()];await t.input.onchange();t.p.accepted();
+        t.input.files=[photo()];await t.input.onchange();
+        t.tray.children[0].children[2].children[0].onclick();await drain();
+        const r=await makeTab("two");
+        console.log(JSON.stringify([t.p.references().length,r.p.references().length,r.p.values().length]));
+        """)
+        self.assertEqual(out, [1, 1, 0])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_full_phone_keeps_the_files_already_saved_and_warns(self):
+        out = self._picker_case("""
+        const t=await makeTab("one");
+        t.input.files=[new File(["old"],"a.pdf")];
+        await t.input.onchange();await drain();
+        idb.set=()=>{throw new DOMException("full","QuotaExceededError");};
+        t.text.value="unsent";t.input.files=[new File(["new"],"a.pdf")];
+        await t.input.onchange();await drain();
+        const r=await makeTab("two");
+        const files=await Promise.all(r.p.list().map(f=>f instanceof File?f.text():"missing"));
+        console.log(JSON.stringify([r.text.value,files,r.p.whole(),t.warnings.at(-1)]));
+        """)
+        self.assertEqual(out, ["unsent", ["old", "missing"], False, "full"])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_reload_keeps_tab_backup_separate_from_a_closed_windows_draft(self):
+        script = "const DRAFTS = " + json.dumps(_drafts_source()) + ";\n" + HARNESS + r"""
+const session=makeStorage(),place="chat/host";
+const {mod}=await loadDrafts("own",session);
+await mod.ready;
+const win=session["agents-window"],write=local.setItem;
+local.setItem=()=>{throw new DOMException("full","QuotaExceededError");};
+mod.write(place,{text:"This window",files:[],number:"first"});
+local.setItem=write;
+local.setItem("agents-unsent/other/"+place,JSON.stringify({at:now,value:{text:"Other window"}}));
+held.delete("agents-unsent/"+win);
+const {mod:next}=await loadDrafts("reload",session),c=makeComposer();
+await next.ready;
+c.bind(next.chatDraft(place,c.text,c));
+await drain();
+console.log(JSON.stringify([c.text.value,c.number.get(),stored("other")?.text]));
+"""
+        self.assertEqual(self._run_node(script), ["This window", "first", "Other window"])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_a_failed_digest_keeps_the_saved_picture_for_reload(self):
+        out = self._picker_case("""
+        const t=await makeTab("one");
+        t.input.files=[new File(["picture"],"camera.png",{type:"image/png"})];
+        await t.input.onchange();await drain();
+        const original=crypto;
+        put("crypto",{randomUUID:()=>original.randomUUID(),subtle:{digest:async()=>{throw Error("busy");}}});
+        const r=await makeTab("two");
+        put("crypto",original);
+        const again=await makeTab("three");
+        console.log(JSON.stringify([r.p.whole(),again.p.whole(),again.p.values().length,again.p.files().length]));
+        """)
+        self.assertEqual(out, [False, True, 1, 0])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_restoring_a_preview_never_uploads_original_on_decode_failure(self):
+        out = self._picker_case("""
+        const sent=[];
+        globalThis.transfer=async f=>{sent.push(f.name);return {id:"one",name:f.name};};
+        const t=await makeTab("one");
+        t.input.files=[new File(["original"],"camera.jpg",{type:"image/jpeg"})];
+        await t.input.onchange();await drain();
+        const decode=Image.prototype.decode;
+        Image.prototype.decode=async()=>{throw Error("decoder busy");};
+        const r=await makeTab("two");
+        Image.prototype.decode=decode;
+        const again=await makeTab("three");
+        console.log(JSON.stringify([t.p.values().length,r.p.whole(),sent,again.p.values().length]));
+        """)
+        self.assertEqual(out, [1, False, [], 1])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_words_stay_in_the_tab_when_local_storage_is_full(self):
+        out = self._picker_case("""
+        const t=await makeTab("one");
+        t.text.value="old";t.draft.save();
+        local.setItem=()=>{throw new DOMException("full","QuotaExceededError");};
+        t.text.value="new words";t.draft.save();
+        const r=await makeTab("two");
+        console.log(JSON.stringify([r.text.value,t.warnings.at(-1)]));
+        """)
+        self.assertEqual(out, ["new words", "text"])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_same_pick_once_and_upload_receipt_survives_reload(self):
+        out = self._picker_case("""
+        const requests=[];
+        globalThis.transfer=async(f,signal,progress,key,check)=>{
+          requests.push([key,check]);
+          return {id:"one",name:f.name};
+        };
+        const t=await makeTab("one");
+        const file=()=>new File(["data"],"same.pdf",{lastModified:1});
+        t.text.value="words from voice";t.input.files=[file(),file()];
+        await t.input.onchange();await drain();
+        const r=await makeTab("two");
+        r.p.reupload();await drain();
+        const edited=await makeTab("three");
+        console.log(JSON.stringify([edited.text.value,edited.p.list().length,edited.p.whole(),requests]));
+        """)
+        self.assertEqual(out[:3], ["words from voice", 1, True])
+        first, again, edited, reload = out[3]
+        self.assertTrue(first[0])
+        self.assertEqual([first[1], again], [False, [first[0], True]])
+        self.assertNotEqual(first[0], edited[0])
+        self.assertEqual([edited[1], reload], [False, [edited[0], True]])
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_resizing_cannot_replace_another_missing_image(self):

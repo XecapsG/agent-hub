@@ -1,6 +1,5 @@
 """`bin/hub demo`. The order matters: everything that could lead out of the folder is closed before the Hub is loaded.
 Only hub/machine.py comes earlier, which knows where a home folder is named and does nothing by itself."""
-import argparse
 import json
 import os
 from pathlib import Path
@@ -12,11 +11,12 @@ import tempfile
 import time
 
 from hub import machine
+from hub.command import Parser
 from . import clock, guard, words
 
 
 def arguments(argv):
-    parser = argparse.ArgumentParser(prog="hub demo", description="The whole Hub with invented projects, chats and numbers, on this computer only.")
+    parser = Parser(prog="hub demo", description="The whole Hub with invented projects, chats and numbers, on this computer only.")
     parser.add_argument("--port", type=int, default=8190, help="Of 127.0.0.1. Default: 8190. 0 takes a free one")
     parser.add_argument("--address", default="", metavar="NAME:PORT", help="Also answer the owners in config/hub.json at this private "
                         "address, when Tailscale Serve hands it on. The page can then begin the story again, for a service that restarts it")
@@ -86,7 +86,7 @@ def remove(folder):
         # Windows keeps a folder as long as a program stands in it.
         os.chdir(guard.ROOT)
         time.sleep(.05)
-    print(f"The temporary folder could not be removed. Please delete it yourself: {folder}", file=sys.stderr)
+    print("Demo cleanup failed. Files remain. Check the temporary folder named "+folder.name+".", file=sys.stderr)
 
 
 def begin(args, home):
@@ -114,7 +114,7 @@ def play(args, home, closed):
         server = web.Server(args.port, life, home.parent.name, args.address, args.owners, args.lang)
     except OSError:
         life.close()
-        print(f"Port {args.port} is in use. Try another one: {machine.HUB} demo --port 0", file=sys.stderr)
+        print(f"Port {args.port} is unavailable. Demo not started. Run {machine.HUB} demo --port 0", file=sys.stderr)
         return 1
 
     def leave(*_):
@@ -131,7 +131,7 @@ def play(args, home, closed):
     finally:
         life.close()
         if closed.refused:
-            print("The demo tried to leave its folder and was stopped:", *sorted({f"{event} {what}" for event, what in closed.refused}), sep="\n  ", file=sys.stderr)
+            print("Demo access outside its folder was blocked. Check the demo settings.", file=sys.stderr)
     print("The demo has ended.")
     return 0
 

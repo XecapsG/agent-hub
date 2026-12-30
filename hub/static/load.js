@@ -56,7 +56,7 @@ function bar(data,rows,key,label){
     video:data.video?video(data.video.used)+" / "+video(data.video.total):""}[key];
   const used=Math.min(100,Math.max(0,total)),free=used>=1&&used<99.5?100-Math.round(used):100-used;
   const words=known?[tr`${percent(used)} in use`,whole,tr`${percent(free)} free`].filter(Boolean).map(s=>s.replaceAll(" ","\u00a0")).join(" · "):
-    key==="cpu"?tr`Still collecting. The first numbers come in about 20 seconds`:tr`Cannot read how much each project uses`;
+    key==="cpu"?tr`Still collecting. The first numbers come in about 20 seconds`:tr`Project usage unavailable. Figures not updated. Reload later.`;
   head.append(make("b","",label),make("span","",words));
   const parts=known?rows.filter(r=>r.share[key]>=.3):[];
   // More than the whole can only come from rounding.
@@ -146,8 +146,8 @@ export function told(r,now){
 }
 function stuck(data,propose){
   const box=make("div","load-stuck"),open=data.stuck.filter(r=>r.state==="stuck"),busy=data.stuck.filter(r=>r.state==="busy");
-  if(data.sessions_ok===false)box.append(make("p","load-note",tr`Could not check for stalled sessions`));
-  if(data.queue===false)box.append(make("p","load-note",tr`Could not check for stalled jobs`));
+  if(data.sessions_ok===false)box.append(make("p","load-note",tr`Session check failed. Status unknown. Reload later.`));
+  if(data.queue===false)box.append(make("p","load-note",tr`Queue check failed. Status unknown. Reload later.`));
   if(!data.stuck.length)return box;
   box.append(make("h3","",open.length?tr`May be stuck`:tr`Running long, but working`));
   for(const r of [...open,...busy]){
@@ -200,7 +200,7 @@ export async function loadPanel(propose){
     received=turn;
     draw(root,data,propose);
   };
-  try{await read();}catch(error){root.innerHTML=('<div class="section-head"><h2>'+tr`Who is using this computer`+"</h2></div>"+empty(error.message||tr`Cannot be read right now`));}
+  try{await read();}catch(error){root.innerHTML=('<div class="section-head"><h2>'+tr`Who is using this computer`+"</h2></div>"+empty(error.message||tr`Data unavailable. Content not updated. Reload later.`));}
   const timer=setInterval(()=>{
     // Also when the owner left before the first turn: the page would stay in memory for good.
     if(!root.isConnected)return clearInterval(timer);

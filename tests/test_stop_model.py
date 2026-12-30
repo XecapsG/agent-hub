@@ -228,12 +228,17 @@ class Model(unittest.TestCase):
             with self.subTest(path=path):
                 self.walk(path)
 
+    def crossed(self, text):
+        # Both messages predate delivery even on a clock that ticks every 16 ms.
+        with patch.object(time, "time", return_value=time.time()-.02):
+            number = self.d.log.add("owner", text)
+            self.d.log.add("agent", "Previous answer")
+        return number
+
     def test_turn_after_a_crossed_answer(self):
         self.restart()
         d = self.d
-        number = d.log.add("owner", "Next")
-        d.log.add("agent", "Previous answer")
-        time.sleep(.02)  # Python 3.12 counts time in steps of 16 ms on Windows.
+        number = self.crossed("Next")
         d.step(0)
         d.step(0)
         self.assertEqual(d.log.state()["activeTurn"], f"m{number}")
@@ -261,9 +266,7 @@ class Model(unittest.TestCase):
     def test_restart_after_crossed_answer(self):
         self.restart()
         d = self.d
-        number = d.log.add("owner", "Next")
-        d.log.add("agent", "Previous answer")
-        time.sleep(.02)  # Python 3.12 counts time in steps of 16 ms on Windows.
+        number = self.crossed("Next")
         d.step(0)
         d.log.arrived(number)
         self.restart()
@@ -295,9 +298,7 @@ class Model(unittest.TestCase):
     def test_daily_note_during_crossed_turn(self):
         self.restart()
         d = self.d
-        owner = d.log.add("owner", "Continue")
-        d.log.add("agent", "Previous answer")
-        time.sleep(.02)  # Python 3.12 counts time in steps of 16 ms on Windows.
+        owner = self.crossed("Continue")
         d.step(0)
         d.step(0)
         d.log.arrived(owner)

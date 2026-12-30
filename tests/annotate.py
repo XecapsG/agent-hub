@@ -12,13 +12,13 @@ import unittest
 
 HERE = Path(__file__).resolve().parent
 GROUPS = {
-    "night": "night overnight cloud data second_copy storage disk_full".split(),
+    "night": "night overnight cloud data second_copy storage disk_full picture_files quota_end".split(),
     "accounts_setup": "accounts setup_setup2 workspaces_setup".split(),
-    "chat_seats": "week asks_decisions asks_seat2 bridge_public chat seat_and_page uploads_seat2 new_session programs".split(),
-    "desk_hooks": "desk_desk desk_public stop_model hook controller_terminal terminal_seat2".split(),
-    "reports": "travel brief health_brief2 morning_dates morning_gateway overview_crew reports_dates usage_usage use_by groups".split(),
+    "chat_seats": "week asks_decisions asks_seat2 bridge_public chat seat_and_page uploads_seat2 new_session programs notes seal switch_matrix search".split(),
+    "desk_hooks": "desk_desk desk_public stop_model hook controller_terminal terminal_seat2 crash efforts".split(),
+    "reports": "travel brief health_brief2 morning_dates morning_gateway overview_crew task_thread reports_dates usage_usage use_by groups".split(),
     "page_views": "order page_links pending_forms weak_line device_clock webview drafts language_language layout layout_bar layout_cards mobile page page_counts page_crew page_page pages polling ultra_a11y".split(),
-    "projects_check": "android hub load_usage projects projects_git server_edges repairs self_check server_cases".split(),
+    "projects_check": "android hub load_usage projects projects_git server_edges repairs self_check server_cases cli_speed".split(),
     "linux_seats": "shifts stand_in stand_in_closed stand_in_seat2 temporary".split(),
 }
 MINUTES, SHOWN, LINES = 12, 9, 40

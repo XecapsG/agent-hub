@@ -449,8 +449,8 @@ class PageTests(unittest.TestCase):
           let pinned=false;
           globalThis.matchMedia=()=>({matches:true});
           const fold=record,go=record,sidebar=record,search=record,chatPath=s=>"chat/"+s,
-            settings=()=>record("settings"),sheet={close:()=>record("closed")},guarded=f=>f,
-            chooseAgent=()=>record("choose"),briefPanel=visible=>record([visible,pinned]);
+            settings=()=>record("settings"),sheet={close:()=>record("closed"),addEventListener(){}},guarded=f=>f,
+            chooseAgent=()=>record("choose"),tidyDialog=()=>{},briefPanel=visible=>record([visible,pinned]);
         """ + code + """
           for(const id of ["searchOpen","closeRail","cover","pendingButton","manager","pin","close","create"])$("#"+id).onclick();
           console.log(JSON.stringify(events));
@@ -465,11 +465,11 @@ class PageTests(unittest.TestCase):
           import {installGlobals} from "./dom.js";
           installGlobals();
           let dashboard,ahead=0,stored="{}",visible="";
-          const HUB="hub",projects={map:"Map"},tr=(s,v)=>v,say=String;
+          const english=true,HUB="hub",projects={map:"Map"},tr=(s,v)=>v,say=String;
           const box={hidden:true},$=()=>box,toast=text=>{visible=text;box.hidden=false;};
           let modal=null;
           document.querySelector=s=>s==="#toast"?box:modal;
-          const status=()=>{},diskNotice=status,follow=status;
+          const status=()=>{},diskNotice=status,awayNotice=status,follow=status,rail=status,arranged=0,arrange=()=>false;
           globalThis.localStorage={getItem:()=>stored,setItem:(k,v)=>stored=v};
           let opening=[{id:"map",state:"opening"}],stamp="one";
           const api=async(path,method,body,headers)=>headers["X-Have"]===stamp?{same:true}:{opening,stamp};
@@ -497,7 +497,7 @@ class PageTests(unittest.TestCase):
         source = (STATIC/"ultra.js").read_text()
         code = source[source.index("const WAITING="):source.index("async function settingsHere")]
         out = self.run_js([], {}, """
-          const HUB="hub",projects={},tr=String,say=String,document={querySelector:s=>s==="#toast"?{hidden:true}:null};
+          const english=true,HUB="hub",projects={},tr=String,say=String,document={querySelector:s=>s==="#toast"?{hidden:true}:null};
           let calls=0;
           const toast=()=>calls++;
         """ + code + """
@@ -512,7 +512,7 @@ class PageTests(unittest.TestCase):
         out = self.run_js([], {}, """
           import {installGlobals,fakeTimers} from "./dom.js";
           fakeTimers();
-          const doc=installGlobals(),HUB="hub",tr=String,say=String,sheet={};
+          const doc=installGlobals(),english=true,HUB="hub",tr=String,say=String,sheet={};
           doc.body.innerHTML='<div id="toast" hidden><span></span><button id="undo"></button></div><div id="toastLive"></div>';
           const $=s=>doc.querySelector(s);
           let toastId,liveId;
@@ -552,9 +552,9 @@ class PageTests(unittest.TestCase):
           import {installGlobals} from "./dom.js";
           installGlobals();
           let dashboard,ahead=180;
-          const HUB="hub",events=[],projects={},tr=s=>s[0],say=String,toast=()=>events.push(ahead);
+          const english=true,HUB="hub",events=[],projects={},tr=s=>s[0],say=String,toast=()=>events.push(ahead);
           const api=async()=>({spaces:{host:{asks:1},map:{asks:2}},opening:[{state:"failed",id:"new",title:"New"}]});
-          const status=()=>{},diskNotice=status,follow=status;
+          const status=()=>{},diskNotice=status,awayNotice=status,follow=status,rail=status,arranged=0,arrange=()=>false;
         """ + code + """
           for(ahead of [180,180,-181,-181,-181])await readDashboard();
           recount("asks",2,{map:2});
@@ -570,7 +570,7 @@ class PageTests(unittest.TestCase):
           const chatPath=s=>"chat/"+s,panelBrief=s=>seen.push(s),rail=()=>draws++,status=()=>{};
           let draws=0;const $=()=>({value:"map"});
           const api=async()=>({rows:[],prefs:{}}),linkFor=s=>s==="host"?{link:"busy"}:null;
-          const controllerStatus=()=>({state:"offline"});
+          const controllerStatus=()=>({state:"offline"}),desks={host:{},map:{}},readAt={},registering=()=>{};
         """ + code + "\nasync " + extract_function(source,"load") + """
           await load("map");await load("host");
           console.log(JSON.stringify([draws,seen,liveMark("host"),liveMark("map")]));
@@ -652,6 +652,26 @@ class PageTests(unittest.TestCase):
         """)
         self.assertEqual(out, [[["a", "Front"], ["b", "Back"]]])
 
+    def test_old_notices_keep_the_impact_and_action(self):
+        from test_reports_dates import STUBS
+        notice = self.run_js(["reports.js", "lang.js"], STUBS, """
+          import {installGlobals,fakeTimers} from "./dom.js";
+          installGlobals();
+          fakeTimers();
+          const {reportsPage}=await import("./reports.js"),{setApi}=await import("./ui.js");
+          setApi(async()=>({items:[],unread:{}}));
+          const issues=[{key:"spool",title:"Render jobs failed",impact:"Some output is missing",action:"Check the records"},
+                        {key:"service/test",title:"N".repeat(300)+" failed",impact:"Work may stop",action:"Check the log"}];
+          const root=await reportsPage({tab:"reports",projects:{host:"Hub"},issues,unread(){}});
+          console.log(JSON.stringify([...root.querySelectorAll(".rp-old p")].map(p=>p.textContent)));
+        """)
+        self.assertIn("Some output is missing", notice[0])
+        self.assertIn("Check the records", notice[0])
+        self.assertIn("failed", notice[1])
+        self.assertIn("Work may stop", notice[1])
+        self.assertIn("Check the log", notice[1])
+        self.assertLess(max(map(len, notice)), 140)
+
     def test_host_tasks_in_reports_and_task_menu(self):
         from test_reports_dates import STUBS
         menu = extract_function((STATIC/"ultra.js").read_text(), "taskMenu")
@@ -689,7 +709,7 @@ class PageTests(unittest.TestCase):
             return {items:[{id,space:"host",at:100,title:"Build",summary:"OK",tasks:[],pictures:[]}],
               messages:[{id,at:100,text:"Review",tasks:[]}],others:{total:0},next,unread:{}};
           });
-          const tops=[];
+          const tops=[], opened=[];
           for(const [tab,entry,only="host"] of [["reports","196"],["tasks","196"],["reports","195"],["reports","196","past"]]){
             const root=await reportsPage({tab,entry,only,projects:{host:"Hub"},issues:[],
               unread(){},toast:s=>notices.push(s)});
@@ -697,10 +717,97 @@ class PageTests(unittest.TestCase):
             for(const fn of frames.splice(0))fn();
             await settle();
             tops.push(root.scrollTop);
+            opened.push(!!root.querySelector(".rp-details")?.open);
           }
-          console.log(JSON.stringify([tops,notices]));
+          console.log(JSON.stringify([tops,notices,opened]));
         """)
-        self.assertEqual(out, [[300,300,0,0],["Nothing found","past (closed)"]])
+        self.assertEqual(out, [[300,300,0,0],["Nothing found","past (closed)"],[True,False,False,False]])
+
+    def test_short_morning_and_result_first(self):
+        from test_reports_dates import STUBS
+        stubs = {**STUBS, "shown.js": """export const other=()=>"",ownFirst=s=>s,toRead=(s,a,h)=>h.kind?"":s,
+          whenShown=(el,text,about,draw)=>{draw(text);if(about==="child")draw("Translated "+text);};""",
+                 "media.js": 'export const preview=()=>{},richText=(el,text)=>{el.textContent=text;};'}
+        out = self.run_js(["reports.js","lang.js"], stubs, r"""
+          import {installGlobals,fakeTimers,El} from "./dom.js";
+          const doc=installGlobals();
+          fakeTimers();
+          Object.defineProperty(El.prototype,"outerHTML",{set(v){this.insertAdjacentHTML("afterend",v);this.remove();}});
+          const {reportsPage}=await import("./reports.js"),{placeOf,backTo}=await import("./places.js"),{setApi}=await import("./ui.js");
+          const long="word ".repeat(100)+"end", part=p=>({kind:"part",part:p});
+          const line=words=>({kind:"line",space:"host",words});
+          const rows=[{kind:"name",space:"host",words:String.fromCodePoint(0x4e00).repeat(24)},part("done"),line("Printed "+long),
+             {kind:"more",number:"12"},part("running"),line("Testing "+long),part("today"),line("Plan only"),
+             part("waits"),{kind:"ask",number:"8",seat:"child",space:"host",words:"Which "+long},
+             part("stuck"),line("No ink "+long),part("tried"),line("Earlier trial")];
+          const item={space:"host",at:10,summary:"Three checks passed.\nProof is here.",title:"Press is ready",tasks:[],pictures:[]};
+          setApi(async()=>({items:[{...item,id:9,morning:{day:"2026-02-03",rows}},
+              {...item,id:8,tasks:[{id:"T1",title:"Press"}],links:[{name:"Open",kind:"page",to:"chat/host"}]},
+              {...item,id:7,morning:{day:"2026-02-02",rows:[]}},
+              {...item,id:6,morning:{day:"2026-02-01",rows:[part("quota"),
+                {kind:"left",name:"Old",left:"0",old:true},{kind:"left",name:"Current",left:"3"}]}}],unread:{}}));
+          const root=await reportsPage({tab:"reports",projects:{host:"Hub"},issues:[],unread(){}});
+          doc.body.append(root);
+          const [day,card,empty,low]=root.querySelectorAll("[data-report]");
+          const short=day.querySelector(".rp-short"),details=day.querySelector("details"),body=card.querySelector("details");
+          const first=short?.textContent||day.textContent;
+          const before=!!details&&!details.open&&!!details.querySelector("summary")&&details.textContent.includes("Earlier trial");
+          let restored=false;
+          if(details){
+            details.open=true;
+            const saved=placeOf(root);
+            details.open=false;
+            await backTo(root,saved);
+            restored=details.open;
+          }
+          console.log(JSON.stringify({first,before,restored,empty:empty.querySelector(".rp-short")?.textContent||"",
+            risk:low.querySelector(".rp-short")?.textContent||"",
+            ask:short?.querySelector("[data-go]")?.dataset.go,lead:card.firstElementChild.textContent,
+            links:card.querySelectorAll("[data-go]").map(el=>el.dataset.go),
+            order:card.children.map(c=>c.tagName),closed:!!body&&!body.open&&body.textContent.includes(item.summary)}));
+        """)
+        with self.subTest("morning"):
+            self.assertLessEqual(len(out["first"].split()), 120)
+            for words in ("Finished", "Running", "Waiting for you", "At risk"):
+                self.assertIn(words, out["first"])
+                self.assertIn(words, out["empty"])
+            for words in ("Printed", "Testing", "12 more", "Translated Which", "No ink"):
+                self.assertIn(words, out["first"])
+            self.assertNotIn("Plan only", out["first"])
+            self.assertIn("Current", out["risk"])
+            self.assertNotIn("Old", out["risk"])
+            self.assertEqual(out["ask"], "briefing/decide/host/8")
+            self.assertTrue(out["before"] and out["restored"])
+        with self.subTest("milestone"):
+            self.assertEqual(out["lead"], "Press is ready")
+            self.assertEqual(out["links"], ["chat/host", "task/host/T1"])
+            self.assertEqual(out["order"][:4], ["h3", "div", "div", "details"])
+            self.assertTrue(out["closed"])
+
+    def test_return_to_the_same_task_after_rows_move(self):
+        from test_reports_dates import STUBS
+        out = self.run_js(["reports.js", "lang.js"], STUBS, """
+          import {installGlobals} from "./dom.js";
+          const doc=installGlobals(),root=doc.createElement("div");
+          const {placeOf,backTo}=await import("./places.js");
+          doc.body.append(root);
+          root.className="workspace ov-page";
+          root.innerHTML='<button class="ov-task" data-key="list/work/a"></button><button class="ov-task" data-key="list/work/b"></button>';
+          root.getBoundingClientRect=()=>({top:50,bottom:450});
+          const [a,b]=root.querySelectorAll("[data-key]");
+          a.getBoundingClientRect=()=>({top:-30,bottom:40});
+          b.getBoundingClientRect=()=>({top:40,bottom:110});
+          root.scrollTop=200;
+          const saved=placeOf(root);
+          root.scrollTop=0;
+          b.getBoundingClientRect=()=>({top:310,bottom:380});
+          await backTo(root,saved);
+          const after=root.scrollTop;
+          b.remove();
+          await backTo(root,saved);
+          console.log(JSON.stringify([after,root.scrollTop]));
+        """)
+        self.assertEqual(out, [270, 200])
 
     def test_report_tab_summary_and_return_to_older_row(self):
         from test_reports_dates import STUBS
@@ -708,7 +815,7 @@ class PageTests(unittest.TestCase):
           import {installGlobals,fakeTimers} from "./dom.js";
           const doc=installGlobals();
           fakeTimers();
-          const {reportsPage,backTo}=await import("./reports.js"),{setApi}=await import("./ui.js");
+          const {reportsPage}=await import("./reports.js"),{backTo}=await import("./places.js"),{setApi}=await import("./ui.js");
           const calls=[];
           setApi(async path=>{
             calls.push(path);
@@ -769,6 +876,8 @@ class PageTests(unittest.TestCase):
             (root/"dom.js").write_text(DOM_JS)
             for name in copy_files:
                 shutil.copy(STATIC/name, root/name)
+            if "reports.js" in copy_files:  # The links and the places of its rows.
+                shutil.copy(STATIC/"places.js", root/"places.js")
             for name, content in stubs.items():
                 (root/name).write_text(content)
             (root/"run.js").write_text(script)
@@ -778,7 +887,7 @@ class PageTests(unittest.TestCase):
 
     def test_wallpaper_refresh_uses_new_drawing_and_ignores_old_fade(self):
         out = self.run_js(["backgrounds.js", "lang.js", "look.js"], {
-            "ui.js": "export const esc=String,api=async()=>({choice:{}});",
+            "ui.js": "export const esc=String,fold=()=>{},api=async()=>({choice:{}});",
             "motion.js": "export const moving=()=>{},allowed=()=>true;",
             "glass.js": "export const through=()=>({share:()=>0,strong:1});",
             "phone.js": "export const askFilms=()=>{},onSun=()=>{},small=false,sunny=()=>false,wantsFilms=()=>true;",
@@ -825,6 +934,28 @@ class PageTests(unittest.TestCase):
                 ...[8,9].map(i=>doc.querySelector("#space-map"+i).getAttribute("aria-keyshortcuts"))]));
         """)
         self.assertEqual(out, ["MAP0", True, "Alt+9", None])
+
+    def test_codex_controller_label(self):
+        out = self.run_js(["shift.js", "lang.js", "ui.js"], {}, """
+            import {installGlobals} from "./dom.js";
+            const doc=installGlobals();
+            const {dutyLine,writer}=await import("./shift.js");
+            const show=dutyLine("map",{before:node=>doc.body.append(node)},()=>{},()=>{});
+            const duty={holder:"codex",number:1,state:"on",offered:true,full:true};
+            const draw=more=>{
+              show({...duty,...more});
+              const [,status,button]=doc.body.firstChild.children;
+              return [status.textContent,button.textContent];
+            };
+            const history=["claude","codex"].map(by=>writer(by,"Map controller",true));
+            console.log(JSON.stringify([draw({}),draw({full:false}),
+              draw({holder:"claude",number:2}),history,writer("hub","Map controller",true)]));
+        """)
+        self.assertEqual(out[0], ["Controller · Codex · Full access", "Switch to Claude"])
+        self.assertEqual(out[1], ["Controller · Codex · Current permissions not verified yet", "Switch to Claude"])
+        self.assertEqual(out[2], ["Controller · Claude", "Switch to Codex"])
+        self.assertEqual(out[3], ["Map controller · Claude", "Map controller · Codex"])
+        self.assertNotIn("controller",out[4].lower())
 
     def test_shift_start_time_follows_the_holder(self):
         out = self.run_js(["shift.js", "lang.js", "ui.js"], {}, """
@@ -992,7 +1123,7 @@ class PageTests(unittest.TestCase):
         out = self.run_js(["faces.js", "lang.js"], {
             "targets.js": 'export const targets=[{id:"host",kind:"controller"}];',
             "backgrounds.js": "export const backgroundPanel=()=>{};",
-            "ui.js": "export const esc=String;",
+            "ui.js": "export const esc=String,fold=()=>{};",
             "look.js": """
                 export const index={faces:{claude:{0:"a",1:"b",2:"c"}}},look={lead:{},leads:{},off:{},seats:{}};
                 export const onLook=()=>{},answered=()=>true,save=change=>Object.assign(look.seats,change.seats);
@@ -1063,7 +1194,9 @@ class PageTests(unittest.TestCase):
             events.pointermove();
             if(!line.hidden)throw Error("greeting too soon");
             // With touch effects off, a pointer still holds her in place.
-            const settings=helper.settings(),feel=settings.querySelector('[data-set="feel"]');
+            const settings=helper.settings("host"),more=settings.querySelector("details");
+            more.open=true;more.ontoggle();
+            const feel=settings.querySelector('[data-set="feel"]');
             feel.value="off";feel.onchange();
             dispatch(girl,"pointerdown",{pointerId:4,isPrimary:true,button:0});
             time+=160000;
@@ -1078,8 +1211,8 @@ class PageTests(unittest.TestCase):
             if(line.hidden)throw Error("missing welcome");
             helper.paint({fresh:new Set(["host"])});
             if(line.hidden||girl.classList.contains("fresh"))throw Error("wrong character badge");
-            const on=settings.querySelector('[data-set="on"]');
-            on.checked=false;on.onchange();
+            const where=settings.querySelector('[data-set="where"]');
+            where.value="none";where.onchange({target:where});
             console.log(JSON.stringify([taps,line.hidden,girl.classList.contains("fresh"),root.querySelector("img").hidden]));
         """)
         self.assertEqual(out, [2, True, True, True])
@@ -1248,10 +1381,10 @@ Date.now=()=>now;
 const button={classList:{toggle(_,value){button.old=value;}}};
 const $=q=>q==="#refresh"?button:null, view={querySelector:()=>null};
 const scopes=["host"], agents=new Map(), temps=new Map(), editor=null, replaced=new Set();
-const panelOf=()=>({querySelector:q=>q===".chat-back:not([hidden])"&&queued?{}:null});
+const panelOf=()=>({querySelector:q=>q===".chat-back"?{hidden:!queued}:null});
 const attachmentsBlock=()=>false, kept=()=>true, location={reload(){reloads++;}};
 let grows=0;
-const tr=s=>s[0], current="chat/host", READING=/never/, grow=async()=>++grows;
+const tr=s=>s[0], lower=s=>s.toLowerCase(), current="chat/host", READING=/never/, grow=async()=>++grows;
 ''' + code.replace("import.meta.url", '"https://example.com/v/aaaaaaaaaaaa/ultra.js"') + '''
 const next={build:"bbbbbbbbbbbb",code:"new"};
 await follow(next);
@@ -1259,8 +1392,10 @@ const results=[button.old];
 queued=true;
 now+=200000;
 await follow(next);
-results.push(button.old,reloads);
+// Neither the update button nor a native reload can keep this pending send.
+results.push(button.old,reloads,!!blocked("update"),!!blocked("update",true));
 queued=false;
+results.push(!!blocked("update"));
 await follow(next);
 await follow({build:"aaaaaaaaaaaa",code:"base"});
 await follow({build:"aaaaaaaaaaaa",code:"base"});
@@ -1269,7 +1404,7 @@ await follow({build:"cccccccccccc",code:"base"});
 if(grows!==1)throw Error("missed workspace update");
 console.log(JSON.stringify([...results,reloads]));
 ''')
-        self.assertEqual(out, [True, True, 0, 1])
+        self.assertEqual(out, [True, True, 0, True, True, False, 1])
 
     def test_manual_refresh_waits_for_unsaved_work(self):
         source = (STATIC/"ultra.js").read_text()
@@ -1313,7 +1448,7 @@ console.log(JSON.stringify(counts));
     def sessions(self, check):
         return self.run_js(
             ("health.js", "ui.js", "lang.js", "shown.js"),
-            {"overview.js": "export const who=name=>name;",
+            {"overview.js": "export const who=name=>name,relieve=({chat})=>`<button data-chat='${chat||''}'></button>`;",
              "targets.js": "export const targets=[];",
              "faces.js": 'export const face=(_,key)=>`<i data-face="${key}"></i>`;',
              "floating.js": 'export const sayThis=id=>`<button data-chat="${id}"></button>`;'},
@@ -1405,7 +1540,7 @@ console.log(JSON.stringify(counts));
             console.log(JSON.stringify(root.querySelectorAll("article").map(a=>
               [a.dataset.role,a.dataset.level,a.querySelector("button")?.dataset.chat||""])));
         """)
-        self.assertEqual(out, [["controller", "fresh", "pixel"], ["worker", "watch", ""], ["controller", "fresh", ""]])
+        self.assertEqual(out, [["controller", "fresh", "pixel"], ["worker", "fresh", ""], ["controller", "fresh", ""]])
 
     def test_session_warning_clock_tolerance(self):
         out = self.sessions("""
@@ -1454,6 +1589,57 @@ console.log(JSON.stringify(counts));
         """)
         self.assertEqual(out, [[["stuck", True], ["busy", False]], ["pixel"]])
 
+    def test_usage_summary_follows_the_local_day_and_each_window(self):
+        rows = self.run_js(
+            ["usage.js", "usage-sums.js", "ui.js", "lang.js"],
+            {"rules.js": "export const paintSessions=()=>{};", "load.js": "export const fillOf=()=>'';",
+             "targets.js": "export const targets=[];"},
+            """
+            import {installGlobals} from "./dom.js";
+            process.env.TZ="America/Los_Angeles";
+            const doc=installGlobals(),checks=[];
+            globalThis.setInterval=fn=>checks.push(fn);
+            // The day has 25 hours. Include midnight and both 01:00 hours.
+            const start=1793516400,at=start+24.5*3600;
+            let now=at;
+            Date.now=()=>now*1000;
+            const {usagePage}=await import("./usage.js");
+            const w=(used,delay,label)=>({used,label,until:at+delay,reset:at+delay});
+            const source={at,since:start-3600,samples:2,totals:{}};
+            const root=usagePage({now,at,hide:["openai"],accounts:{"grok-xai":"Grok"},providers:{},projects:[],
+              balance:{sign:"$",total:7.2,at,until:at+60},
+              limits:{claude:{at,windows:[w(86,300,"Short"),w(40,900,"Week")]},
+                codex:{at,windows:[{...w(70,600,"Week"),until:0}]},
+                gemini:{at,windows:[{...w(99,600,"Mixed"),family:"mixed"},{...w(10,600,"Gemini"),family:"gemini"}]},
+                "grok-xai":{at,manual:true,windows:[w(15,600,"Week")]}},
+              spaces:{B:{title:"Maps & UI"}},sources:{claude:{...source,again:{}},deepseek:source},
+              hours:{claude:{A:[[start-3600,900,0],[start+3600,1000,990]],B:[[start,60,0],[start+3600,40,0],[start+7200,60,0]]},
+                     deepseek:{Site:[[start+3600,73]]}},minutes:{}},()=>{});
+            doc.body.append(root);
+            const snapshot=()=>root.querySelectorAll(".usage-summary tbody tr").map(row=>row.querySelectorAll("td").map(td=>td.textContent));
+            const read=[snapshot()];
+            for(const delta of [310,605,1800]){
+              now=at+delta;checks.forEach(fn=>fn());read.push(snapshot());
+            }
+            console.log(JSON.stringify(read));
+            """)
+        initial, renewed, stale, midnight = rows
+        self.assertEqual(len(initial), 5)
+        self.assertIn("Short", initial[0][0])
+        self.assertEqual(initial[0][1:3], ["86%", "14%"])
+        self.assertIn("23:35", initial[0][3])
+        self.assertIn("Maps & UI", initial[0][4])
+        self.assertIn("160", initial[0][4])
+        self.assertIn("old reading", " ".join(initial[1]))
+        self.assertIn("by hand", " ".join(initial[2]))
+        self.assertEqual(initial[3][1:3], ["10%", "90%"])
+        self.assertIn("73", initial[4][1])
+        self.assertEqual(initial[4][2], "$7.20")
+        self.assertEqual(renewed[0][1:3], ["40%", "60%"])
+        self.assertIn("old reading", " ".join(renewed[4]))
+        self.assertIn("old reading", stale[0][4])
+        self.assertEqual(midnight[0][1:], ["—"]*4)
+
     def quota_timeline(self, times, carried=False):
         from hub.metering import parse_codex
         week = parse_codex({"rateLimits": {"primary": {"windowDurationMins": 10080, "usedPercent": 87}}})[0]["minutes"]
@@ -1472,9 +1658,12 @@ console.log(JSON.stringify(counts));
             const account=(used,reset)=>({at:now,windows:[{observedAt:CARRIED,label:"Weekly",minutes:WEEK_MINS,used,reset:now+reset,
               shares:{Maps:15},points:{Maps:18},editUntil:now+600,
               until:now+reset,baseAt:now-21600,baseUsed:10}]});
+            const codex=account(90,900);
+            codex.windows[0].estimated={Maps:80};
             const root=usagePage({now,at:now,providers:{},accounts:{codex:"Codex",claude:"Claude","grok-xai":"Grok"},
-              sources:{claude:{at:now,since:1,samples:3,totals:{Maps:17}}},hours:{claude:{Maps:[[1800097200,17]]}},
-              projects:["Maps"],minutes:{},hide:["deepseek"],limits:{codex:account(90,900),claude:account(87,20000),"grok-xai":account(70,1800)}},()=>{});
+              sources:{claude:{at:now,since:1,samples:3,totals:{Maps:17}},codex:{at:now,since:1,samples:3,totals:{Maps:13}}},
+              hours:{claude:{Maps:[[1800097200,17]]},codex:{Maps:[[1800097200,13]]}},
+              projects:["Maps"],minutes:{},hide:["deepseek"],limits:{codex,claude:account(87,20000),"grok-xai":account(70,1800)}},()=>{});
             doc.body.append(root);
             const rows=TIMES.map(t=>{
               now=1800100000+t;
@@ -1485,14 +1674,17 @@ console.log(JSON.stringify(counts));
               if(t>=600 && root.querySelector("[data-wish]"))throw Error("expired goal editor");
               if(t>=20000 && mark)throw Error("expired share");
               return [[...root.querySelectorAll(".quota-grid .quota")].map(q=>q.querySelector("b").textContent),
-                root.querySelector(".use-story").textContent.includes("13%"), root.querySelectorAll(".quota-grid .quota")[1].querySelector("time")?.getAttribute("data-at")];
+                root.querySelector(".use-story").textContent.includes("13%"), root.querySelectorAll(".quota-grid .quota")[1].querySelector("time")?.getAttribute("data-at"),
+                root.querySelector(".use-story").textContent.includes("The numbers stop at"),
+                root.querySelector(".quota").textContent.includes("used about 18 points"),
+                !!root.querySelector(".quota details")];
             });
             console.log(JSON.stringify(rows));
             """.replace("WEEK_MINS", json.dumps(week)).replace("CARRIED", "1800098000" if carried else "undefined").replace("TIMES", json.dumps(times)))
 
     def test_carried_week_keeps_its_time_and_has_no_forecast(self):
         row = self.quota_timeline([0], carried=True)[0]
-        self.assertEqual(row[1:], [False, "1800098000"])
+        self.assertEqual(row[1:3], [False, "1800098000"])
 
     def test_each_quota_expires_at_its_own_reset(self):
         rows = self.quota_timeline([0, 900, 1800, 20000])
@@ -1502,6 +1694,8 @@ console.log(JSON.stringify(counts));
     def test_offline_forecast_expires_before_the_week_resets(self):
         rows = self.quota_timeline([0, 600, 605])
         self.assertEqual([r[1] for r in rows], [True, True, False])
+        self.assertEqual(rows[1][3:], [False, True, True])
+        self.assertEqual(rows[2][3:], [True, False, False])
 
     def test_scrolled_pictures_wait_for_their_return(self):
         out = self.run_js(["thumbs.js", "lang.js"], {}, """
@@ -1533,7 +1727,7 @@ console.log(JSON.stringify(counts));
         out = self.run_js(["faces.js", "lang.js", "look.js"], {
             "targets.js": 'export const targets=[{id:"host",kind:"controller"}];',
             "backgrounds.js": 'export const backgroundPanel=()=>document.createElement("section");',
-            "ui.js": 'export const esc=String,api=()=>{};',
+            "ui.js": 'export const esc=String,api=()=>{},fold=(name,build)=>Object.assign(document.createElement("details"),{build});',
         }, """
             import {installGlobals} from "./dom.js";
             const doc=installGlobals();
@@ -1544,14 +1738,16 @@ console.log(JSON.stringify(counts));
             index.faces={codex:{0:"a",1:"b"},claude:{0:"c"}};
             const {looksPanel}=await import("./faces.js");
             const panel=looksPanel("host","Hub",{id:"host",who:"Codex",title:"Hub"});
-            const faces=panel.querySelector("#faces");
+            if(panel.querySelector("#faces"))throw Error("built before it was opened");
             panel.firstChild.onclick({target:panel.querySelector('[data-part="faces"]')});
-            if(faces.hidden)throw Error("tab stayed hidden");
+            const faces=panel.querySelector("#faces");
             const labels=faces.querySelectorAll("[data-give]").map(b=>b.getAttribute("aria-label").includes("in use"));
             if(String(labels)!=="true,false")throw Error("wrong face announced");
-            console.log(JSON.stringify(panel.querySelectorAll("#faces img").map(i=>i.getAttribute("loading"))));
+            const first=faces.querySelectorAll("img").length,fold=faces.querySelector("details");
+            fold.append(fold.build());
+            console.log(JSON.stringify([first,faces.querySelectorAll("img").map(i=>i.getAttribute("loading"))]));
         """)
-        self.assertEqual(out, ["lazy"]*5)
+        self.assertEqual(out, [2, ["lazy"]*5])
 
     def test_gallery_reuses_original_when_preview_failed(self):
         out = self.run_js(["pictures.js", "lang.js"], {
@@ -1600,7 +1796,7 @@ console.log(JSON.stringify(counts));
             globalThis.Image=class{constructor(){images.push(this);}};
             const {enlarge}=await import("./pictures.js");
             enlarge({id:"one",rows:["Front"],columns:[{label:"A"},{label:"B"},{label:"C"}],
-              cells:[[{}, {}, {original:true}]],source:(_,n)=>"/reports/1/"+n},"world",0,0);
+              cells:[[{}, {}, {original:true}]],source:(_,n)=>"/reports/1/"+n},"meadow",0,0);
             const box=doc.querySelector("dialog"),caption=box.querySelector(".main figcaption");
             images[0].onerror();
             const first=caption.textContent;
@@ -1613,7 +1809,7 @@ console.log(JSON.stringify(counts));
             box.querySelector(".main img").onerror?.();
             console.log(JSON.stringify([first,second,third,caption.textContent]));
         """)
-        self.assertEqual(out, ["A · Original unavailable", "B", "C", "C · Original unavailable"])
+        self.assertEqual(out, ["A · Original unavailable. No preview. Check the file location.", "B", "C", "C · Original unavailable. No preview. Check the file location."])
 
     def test_late_original_cannot_replace_the_version_under_review(self):
         out = self.run_js(["pictures.js", "lang.js"], {
@@ -1888,7 +2084,7 @@ console.log(JSON.stringify({busy,done,moving,reset}));
             const at=new Date(2026,11,31,23,59)/1000;
             globalThis.Date=class extends Date{constructor(...args){super(...(args.length?args:[at*1000]));}};
             const api=async()=>({messages:[{id:1,text:"Test",tasks:[],at}],others:{total:0}});
-            const when=t=>formats.exact.format(t*1000),targets=[],esc=String,ownFirst=String;
+            const when=t=>formats.exact.format(t*1000),targets=[],esc=String,ownFirst=String,other=()=>"";
             """ + align + """
             await alignment(body,["host"],{projects:{host:"Hub"}});
             console.log(JSON.stringify(body.querySelector("time").textContent));
@@ -2009,7 +2205,7 @@ console.log(JSON.stringify({busy,done,moving,reset}));
               if(method==="POST"){posts.push([path,fields]);return {};}
               return path==="pictures/host"?{sets:[first]}:first;
             };
-            const store={host:{pictures:first}},projects={host:"Host"},rail=()=>{},load=async()=>{};
+            const desks={host:{pictures:first}},projects={host:"Host"},rail=()=>{};let arranged=0;
             let undo;
             const toast=(_,fn)=>{undo=fn;};
             const {tr}=await import("./lang.js");
@@ -2024,10 +2220,10 @@ console.log(JSON.stringify({busy,done,moving,reset}));
             const keep=page.querySelector(".picture-home"),saving=keep.onclick();
             if(!keep.disabled)throw Error("can hide twice");
             await saving;
-            store.host.pictures={id:"s2",away:true};
+            desks.host.pictures={id:"s2",away:true};
             await undo();
             await page.querySelector(".picture-home").onclick();
-            console.log(JSON.stringify({seen,posts,newAway:store.host.pictures.away}));
+            console.log(JSON.stringify({seen,posts,newAway:desks.host.pictures.away}));
         """)
         self.assertEqual(out["seen"], ["s1"])
         self.assertEqual(out["posts"][0], ["pictures/host/s1", {"seen": True}])
@@ -2098,7 +2294,7 @@ console.log(JSON.stringify({busy,done,moving,reset}));
             accept = true;
             dispatch(viewer.querySelector('[data-verdict="Choose this"]'), "click");
             const verdictTimer = [...timers.pending.keys()].at(-1);
-            toast("There is no such workspace, or it was closed.");
+            toast("There is no such open workspace. Nothing loaded. Check the workspace list.");
             const fromPageToast = status?.textContent || "";
             timers.flush(t => t.id === verdictTimer);
             const afterEarlierVerdictTimer = status?.textContent || "";
@@ -2118,8 +2314,8 @@ console.log(JSON.stringify({busy,done,moving,reset}));
         self.assertEqual(out["afterMove"], "")
         self.assertIn("too long or being sent", out["onFull"])
         self.assertEqual(out["afterTimeout"], "")
-        self.assertEqual(out["fromPageToast"], "There is no such workspace, or it was closed.")
-        self.assertEqual(out["afterEarlierVerdictTimer"], "There is no such workspace, or it was closed.")
+        self.assertEqual(out["fromPageToast"], "There is no such open workspace. Nothing loaded. Check the workspace list.")
+        self.assertEqual(out["afterEarlierVerdictTimer"], "There is no such open workspace. Nothing loaded. Check the workspace list.")
         self.assertEqual(out["afterPageToastTimeout"], "")
         self.assertEqual(out["gridToast"], "Noted: Choose")
         css = (STATIC/"ultra.css").read_text()
@@ -2206,13 +2402,14 @@ console.log(JSON.stringify({busy,done,moving,reset}));
             pushState(state,_,hash){entries.splice(++i,Infinity,{state,hash})}};
           const targets=[{id:"host"},{id:"map"}],scopes=["host","map"],agents=new Map(),positions=new Map();
           const gathered=Promise.resolve(),initial=new Promise(r=>finish=r),grow=async()=>true;
-          const noop=()=>{},settings=()=>dialog=true,sheet={},sidebar=noop,former=noop,pages={},chatPath=s=>"chat/"+s;
+          const noop=()=>{},guarded=fn=>fn,settings=(part,project)=>dialog=[part,project],sheet={},settingsPath=hash=>{const [root,part="",project=""]=hash.split("/");return root==="#settings"?[{cloud:"backup",locks:"access"}[part]||part,project]:null;},sidebar=noop,former=noop,pages={},chatPath=s=>"chat/"+s;
           const tools={host:{storage:"Storage",plan:"Plan"},map:{}},projects={host:"Home"},store={},sessionStorage={setItem:noop},LAST="last";
           const $=()=>({insertAdjacentHTML:noop}),floating={page:noop},view={replaceChildren:noop,append:noop};
           const titles=[],topic=title=>titles.push(title),propose=noop;
           const remember=noop,background=noop,rail=noop,dispose=noop,setTimeout=noop,toast=noop;
-          const tr=noop,agentFor=noop,standingIn=noop,chat=noop,decorateComposer=noop,panelBrief=noop,diskNotice=noop;
-          const tasksPage=noop,icon=noop,tabName=noop,jump=noop,reportsPage=noop,states={},dashboard={},post=noop,permits={},api=noop,link=noop,taskDetail=noop;
+          const tr=noop,exportable=noop,agentFor=noop,standingIn=noop,chat=noop,decorateComposer=noop,panelBrief=noop,diskNotice=noop,awayNotice=noop;
+          let complete;const chatFirst=async()=>{},board=async()=>{},registering=noop,later={reports:async()=>({reportsPage:noop})};
+          const tasksPage=noop,icon=noop,tabName=noop,jump=noop,states={},dashboard={},post=noop,permits={},api=noop,link=noop,taskDetail=noop;
         """ + code + """
           await route();
           await go("storage");
@@ -2233,22 +2430,21 @@ console.log(JSON.stringify({busy,done,moving,reset}));
             const before=i;await go(path);await Promise.resolve();
             closed.push([i-before,location.hash,current]);
           }
-          const box={open:false,scrollIntoView:noop},document={getElementById:id=>id==="cloud"?box:null};
           await go("plan/1");
-          editor={flush:async()=>false};dialog=false;
-          await go("settings/cloud");
-          const blocked=[current,dialog,box.open];
-          editor=null;
-          await go("settings/cloud");
-          const opened=[current,dialog,box.open];
-          console.log(JSON.stringify({back,viaSettings,lateDialog,closed,blocked,opened}));
+          dialog=false;
+          // An editor with unsaved words stays open below the settings.
+          editor={flush:async()=>false};
+          const parts=[];
+          for(const path of ["settings/cloud","settings/locks/map","rules"]){await go(path);parts.push([current,location.hash,dialog]);}
+          await go("rules/context");
+          console.log(JSON.stringify({back,viaSettings,lateDialog,closed,parts,sizes:location.hash}));
         """)
         self.assertEqual(out["closed"], [[1, "#chat/host", "chat/host"]]*2)
         self.assertEqual(out["back"], ["host", "chat/host"])
         self.assertFalse(out["lateDialog"])
         self.assertEqual(out["viaSettings"], "map")
-        self.assertEqual(out["blocked"], ["plan/1", False, False])
-        self.assertEqual(out["opened"], ["chat/host", True, True])
+        self.assertEqual(out["parts"], [["plan/1", "#plan/1", part] for part in (["backup", ""], ["access", "map"], ["rules", ""])])
+        self.assertEqual(out["sizes"], "#plan/1")  # The editor could not save, so the page stays.
 
     def test_delivery_keeps_its_task_marked(self):
         source = (STATIC/"ultra.js").read_text()
@@ -2266,10 +2462,11 @@ console.log(JSON.stringify({busy,done,moving,reset}));
         code = source[source.index("const briefs="):source.index("function briefPanel(")]
         out = self.run_js([], {}, """
           const current="chat/map",space="map",card=null,drawn=[],requests=[];
-          const briefCard=()=>new Promise(r=>requests.push(html=>r({html:()=>html,data:{lines:{now:"current"}}})));
+          const briefCard=()=>new Promise(r=>requests.push(html=>r({html:()=>html,data:{lines:{now:"current"}}}))),later={brief:async()=>({briefCard})};
           const $=()=>({set innerHTML(v){drawn.push(v)}}),dispose=()=>{},renew=dispose,starter=String,whenShown=(_,text)=>drawn.push(text);
         """ + code + """
           const first=panelBrief(space),second=panelBrief(space);
+          await new Promise(r=>setTimeout(r));
           requests[1]("new");await second;requests[0]("old");await first;await panelBrief(space);
           console.log(JSON.stringify(drawn));
         """)
@@ -2285,11 +2482,12 @@ console.log(JSON.stringify({busy,done,moving,reset}));
           const normalize=()=>location.hash.slice(1),gathered=Promise.resolve(),positions=new Map();
           const tools={map:{},host:{}},store={},sessionStorage={setItem(){}},LAST="last";
           let current="",space="host",editor=null,epoch=0,card,previous;
-          const noop=()=>{},$=()=>({}),floating={page:noop},view={replaceChildren:noop,append:id=>opened.push([space,id])};
-          const backgrounds=[],titles=[],briefs=[];
+          const noop=()=>{},sheet={},icon=noop,guarded=fn=>fn,$=()=>({insertAdjacentHTML:noop});
+          const floating={page:noop},view={replaceChildren:noop,append:id=>opened.push([space,id])};
+          const backgrounds=[],titles=[],briefs=[],former=noop,registering=noop,chatFirst=async()=>{},board=async()=>{};let complete;
           const background=(_,path)=>backgrounds.push(path),topic=title=>titles.push(title);
           const remember=noop,rail=noop,dispose=noop,setTimeout=noop,whenShown=noop;
-          const tr=noop,agentFor=noop,standingIn=noop,chat=id=>id,decorateComposer=noop,panelBrief=s=>briefs.push(s),diskNotice=()=>opened.push("disk");
+          const tr=noop,settingsPath=noop,exportable=noop,agentFor=noop,standingIn=noop,chat=id=>id,decorateComposer=noop,panelBrief=s=>briefs.push(s),diskNotice=()=>opened.push("disk"),awayNotice=()=>{};
           async """ + route + """
           for(const target of ["ink","map"]){location.hash="#chat/"+target;await route();}
           console.log(JSON.stringify([opened,backgrounds,titles[0],briefs]));
@@ -2312,7 +2510,7 @@ console.log(JSON.stringify({busy,done,moving,reset}));
                 "rules.js": "export const controllerStatus=()=>({state:'idle'}), linkFor=()=>null;",
                 "ui.js": "export const ago=()=>'now', esc=s=>String(s??''), when=()=>'today', opt=(v,l)=>`<option value=\"${v}\">${l}</option>`, api=async()=>({asked:[],boards:[],decided:[],unread:[],hold:10});",
                 "phone.js": "export const high=()=>800;",
-                "shown.js": "export const called=t=>t.title, inChinese=()=>null, other=()=>'', ownFirst=t=>t, ownFold=()=>'', toRead=t=>String(t??'');",
+                "shown.js": "export const called=t=>t.title, inChinese=()=>null, other=()=>'', ownFirst=t=>t, ownFold=()=>'', toRead=t=>String(t??''), whenShown=()=>{};",
                 "dictation.js": "export const dictation=()=>({current:()=>false,start(){},stop(){}});",
                 "prompts.js": "export const unturned=s=>s, promptSwitch=()=>[], tongue=()=>{}, tongueOf=()=>({kept:{pairs:[]}}), gate=()=>({});",
                 "pictures.js": "export const gallery=()=>document.createElement('div');",
@@ -2389,13 +2587,74 @@ console.log(JSON.stringify({busy,done,moving,reset}));
         self.assertEqual(out, {
             "quoteClosed": False,
             "openAfterClosedTalk": False,
-            "closedToast": "There is no such workspace, or it was closed.",
+            "closedToast": "There is no such open workspace. Nothing loaded. Check the workspace list.",
             "quoteOpen": True,
             "hostValue": "Hello",
             "tellClosed": False,
             "tellHost": True,
             "tellAgent": True,
         })
+
+    def test_controller_notes_keep_headers_local_and_translate_only_verified_bodies(self):
+        out = self.run_js(["timeline.js", "shown.js", "lang.js"], {
+            "ui.js": "export const esc=String,explainTerms=()=>null;",
+            "targets.js": 'export const targets=["host","work","kept"].map(id=>({id,kind:"controller",title:id}));',
+            "pieces.js": "export const pieces=()=>({arrange(){},note(){}});",
+            "clock.js": "export const serverNow=()=>1700000000000;",
+            "media.js": "export const words=String,richText=(el,text)=>{el.textContent=text;};",
+        }, r"""
+            import assert from "node:assert/strict";
+            import {dispatch,fakeTimers,installGlobals,settle} from "./dom.js";
+            const doc=installGlobals({lang:"zh-CN",dataset:{hub:"test",shown:"zh",asIs:"kept"}}),timers=fakeTimers();
+            let observe;
+            globalThis.IntersectionObserver=class{constructor(run){observe=run;}observe(){} unobserve(){}};
+            let calls=[];
+            globalThis.fetch=async(url,options)=>{
+              assert.equal(url,"/controller/shown");calls.push(JSON.parse(options.body));
+              return {ok:true,json:async()=>({texts:["Translated body"]})};
+            };
+            const {timeline}=await import("./timeline.js"),{readingPanel}=await import("./shown.js");
+            const log=doc.createElement("div");doc.body.append(log);
+            log.innerHTML='<div class="welcome"></div>';log.insertBefore=node=>log.append(node);
+            const feed=timeline(log,doc.createElement("button"),null,"Hub",null,"host");
+            const original="Complete note delivered to the controller.";
+            const note={sender:"work",target:"host",body:"Checked 35 files in /srv/data.",translatable:true};
+            const add=(id,info,extra={})=>{
+              const message=Object.freeze({role:"agent",by:"hub",final:false,complete:true,id:String(id),
+                text:original,controllerNote:info,...extra});
+              feed.live({turn:"m"+id,message});
+              assert.equal(message.text,original);
+              return log.children.at(-1);
+            };
+            const good=add(1,note);
+            const hidden=add(2,{...note,translatable:false,body:"Keep this local."});
+            const unknown=add(3,{...note,sender:"unknown",body:"Sender not verified."});
+            const absent=add(4,{...note,sender:"missing",body:"Not in this project."});
+            const kept=add(5,{...note,sender:"kept",body:"Excluded workspace."});
+            const spoof=add(6,note,{role:"owner",by:undefined,final:undefined});
+            const plain=add(7,undefined);
+            const local=add(8,{...note,sender:"unknown",translatable:false,localized:"Local rendering",
+              body:"Unverified text with <a href='https://example.com'>a tag</a> and a path /file.png"});
+            for(const one of [hidden,unknown,absent,kept,spoof,plain])assert(!one.querySelector("[data-turn]"));
+            assert(good.textContent.includes("work")&&good.textContent.includes("host"));
+            assert(unknown.textContent.includes("unknown"));
+            assert(spoof.textContent.includes(original)&&plain.textContent.includes(original));
+            assert(local.textContent.includes("Local rendering")&&local.textContent.includes("unknown"));
+            dispatch(local.querySelector("[data-turn]"),"click");assert(local.textContent.includes("https://example.com"));
+            assert(!local.querySelector("a,img,code"));
+            const activate=()=>observe(doc.querySelectorAll("[data-sn]").map(target=>({target,isIntersecting:true})));
+            activate();timers.flush(t=>t.ms===50);await settle();
+            assert.equal(calls.length,1);assert.deepEqual(calls[0],{about:"host",kind:"text",texts:[note.body],quick:true});
+            assert(good.textContent.includes("Translated body"));assert(!good.textContent.includes(original));
+            const switcher=readingPanel("host");
+            switcher.onclick({target:{dataset:{reading:"original"}}});
+            assert(local.textContent.includes("https://example.com")&&good.textContent.includes(note.body));
+            switcher.onclick({target:{dataset:{reading:"auto"}}});
+            assert(local.textContent.includes("Local rendering")&&good.textContent.includes("Translated body"));
+            activate();timers.flush(t=>t.ms===50);await settle();
+            console.log(JSON.stringify(calls.length));
+        """)
+        self.assertEqual(out,1)
 
     def test_shown_keeps_code_indent_and_separates_chats(self):
         calls = self.run_js(["shown.js", "lang.js"], {"ui.js": "export const esc=String;", "targets.js": "export const targets=[];"}, """
@@ -2411,7 +2670,7 @@ console.log(JSON.stringify({busy,done,moving,reset}));
             inChinese("    build local target\\n\\nRead the output below.", "private");
             inChinese("Read the next report.", "work");
             toRead("Read the next report.", "work",{item:"report/1"});
-            if(!other("report/1").includes("hidden"))throw Error("no second language yet");
+            if(!other("report/1")||other("report/1").includes("hidden"))throw Error("missing translation control");
             timers.flush(t=>t.ms===50);
             await settle();
             console.log(JSON.stringify(calls));
@@ -2455,6 +2714,300 @@ console.log(JSON.stringify({busy,done,moving,reset}));
         """)
         self.assertEqual(out, ["Read this report", "Translated"])
 
+    def test_visible_translation_retry_statuses_and_stale_replies(self):
+        out = self.run_js(["shown.js", "lang.js"], {
+            "ui.js": "export const esc=String;", "targets.js": "export const targets=[];",
+        }, r"""
+            import assert from "node:assert/strict";
+            import {dispatch,fakeTimers,installGlobals,settle} from "./dom.js";
+            const WORDS={quiet:"\u4e2d\u6587",busy:"\u6b63\u5728\u7ffb\u8bd1\u2026",refused:"\u7ffb\u8bd1\u5931\u8d25\uff0c\u539f\u6587\u4fdd\u7559\u3002\u8bf7\u518d\u70b9\u4e00\u6b21\u3002",silent:"\u7ffb\u8bd1\u670d\u52a1\u672a\u5e94\u7b54\uff0c\u539f\u6587\u4fdd\u7559\u3002\u8bf7\u70b9\u6b64\u91cd\u8bd5\u3002",spent:"\u5df2\u8fbe\u7ffb\u8bd1\u9650\u989d\uff0c\u539f\u6587\u4fdd\u7559\u3002\u8bf7\u7b49\u989d\u5ea6\u6062\u590d\u3002"};
+            const timers=fakeTimers(),doc=installGlobals({lang:"zh-CN",dataset:{shown:"zh",asIs:"secret"}});
+            const {whenShown,other}=await import("./shown.js");
+            const sent=[],flush=async ms=>{timers.flush(t=>t.ms===ms);await settle();};
+            let result;
+            globalThis.fetch=async (url,options)=>{
+              assert.equal(url,"/controller/shown");
+              sent.push(JSON.parse(options.body));
+              return {ok:true,json:async()=>result};
+            };
+            const mount=(item,word,about="host")=>{
+              const root=doc.createElement("div"),body=doc.createElement("p");
+              doc.body.append(root);root.append(body);
+              whenShown(body,word,about,text=>{body.textContent=text;},{item,now:true});
+              body.insertAdjacentHTML("afterend",other(item));
+              return {root,body,button:root.querySelector("[data-turn]")};
+            };
+            assert(!mount("chat/secret/1","Secret project message","secret").button);
+            const old=mount("chat/host/3","The old report is complete.");
+            result={texts:["Translated old report"],status:["ok"]};await flush(50);
+            old.root.remove();
+            // Even a retained DOM object for an older message must not hijack its successor.
+            const english="Checked 35 files under /srv/data, 2 remain.",item="chat/host/3";
+            const {root,body,button}=mount(item,english);
+            const mirror=mount(item,english);
+            result={texts:[null],status:["kept"],retryAfter:[0]};await flush(50);
+            // Refused twice: the English stays without a complaint, and nobody asks again by himself.
+            assert.equal(body.textContent,english);assert(!button.disabled&&!button.hidden);
+            assert.equal(button.textContent,WORDS.quiet);
+            whenShown(body,english,"host",t=>{body.textContent=t;},{item,now:true});
+            for(const ms of [15000,50])await flush(ms);
+            assert.equal(sent.length,2);
+            // A tap on one of the two and a second one right after it are one try, and it says how it went.
+            dispatch(mirror.button,"click");dispatch(button,"click");
+            assert(button.disabled&&mirror.button.disabled);assert.equal(button.textContent,WORDS.busy);
+            await flush(50);
+            assert.deepEqual(sent.at(-1),{about:"host",kind:"text",texts:[english],retry:true});
+            assert.equal(sent.length,3);assert(!button.disabled);
+            assert.equal(mirror.button.textContent,WORDS.refused);
+            // Nobody answered: the next tap goes out at once, whatever pause the server named.
+            dispatch(button,"click");result={texts:[null],status:["wait"],retryAfter:[900]};await flush(50);
+            assert.equal(button.textContent,WORDS.silent);
+            dispatch(button,"click");
+            result={texts:["Verified 35 files. Two remain."],status:["ok"]};await flush(50);
+            assert.equal(sent.length,5);assert.equal(sent.at(-1).retry,true);
+            await flush(900000);await flush(50);assert.equal(sent.length,5);
+            assert.equal(mirror.body.textContent,result.texts[0]);assert(!button.disabled);
+            dispatch(button,"click");assert.equal(body.textContent,english);
+            dispatch(mirror.button,"click");assert.equal(body.textContent,result.texts[0]);
+            const restricted=mount("chat/host/4","Read the next note.");
+            const capped=mount("chat/host/5","Wait for the report.");
+            const same=mount("chat/host/6","One title");
+            result={texts:[null,null,null],status:["excluded","limit","unchanged"]};await flush(50);
+            assert(restricted.button.hidden&&same.button.hidden);
+            assert(!capped.button.hidden);assert.equal(capped.button.textContent,WORDS.spent);
+            await flush(15000);await flush(50);
+            assert.equal(sent.length,6);
+            console.log(JSON.stringify([sent.length,old.body.textContent]));
+        """)
+        self.assertEqual(out,[6,"Translated old report"])
+
+    def test_progress_controls_follow_requests_across_chat_switches(self):
+        out = self.run_js(["shown.js", "lang.js"], {
+            "ui.js": "export const esc=String;", "targets.js": "export const targets=[];",
+        }, r"""
+            import assert from "node:assert/strict";
+            import {dispatch,fakeTimers,installGlobals,settle} from "./dom.js";
+            const timers=fakeTimers(),doc=installGlobals({lang:"zh-CN",dataset:{shown:"zh"}});
+            let near,reply;
+            globalThis.IntersectionObserver=class{constructor(run){near=run;}observe(){}unobserve(){}};
+            const {whenShown,other}=await import("./shown.js");
+            const calls=[],item="chat/maps/13",text="Checking 35 items in total.";
+            const flush=async ms=>{timers.flush(t=>t.ms===ms);await settle();};
+            globalThis.fetch=async(_,options)=>{
+              calls.push(JSON.parse(options.body));
+              return {ok:true,json:async()=>reply};
+            };
+            const log=doc.createElement("div");
+            doc.body.append(log);
+            for(const tag of ["span","p"]){
+              const el=doc.createElement(tag);log.append(el);
+              whenShown(el,text,"maps",s=>{el.textContent=s;},{item});
+              el.insertAdjacentHTML("afterend",other(item));
+            }
+            const buttons=log.querySelectorAll("[data-turn]"),preview=log.querySelector("span");
+            const show=()=>near([{target:preview,isIntersecting:true}]);
+            show();
+            assert(buttons.every(b=>b.disabled),"a visible progress line should show its open request");
+            const busy=buttons[0].textContent;
+            reply={texts:[null],status:["kept"]};
+            await flush(50);
+            dispatch(buttons[0],"click");
+            assert(buttons.every(b=>b.disabled));
+            log.remove();
+            reply={texts:[null],status:["wait"],retryAfter:[15]};
+            await flush(50);await flush(15000);await flush(50);
+            assert.equal(calls.length,2,"nobody looks at this chat, so nobody asks");
+            doc.body.append(log);show();
+            assert(buttons.every(b=>b.disabled&&b.textContent===busy),"back in sight it is asked for again");
+            reply={texts:["Verified result"],status:["ok"]};
+            await flush(50);
+            assert.equal(preview.textContent,"Verified result");
+            assert.equal(log.querySelector("p").textContent,preview.textContent);
+            assert(calls.every(c=>c.texts.length===1&&c.texts[0]===text&&c.about==="maps"));
+            console.log(JSON.stringify(calls.map(c=>!!c.retry)));
+        """)
+        self.assertEqual(out, [False, True, False])
+
+    def test_translation_looks_again_for_a_while_and_a_tap_ends_in_a_sentence(self):
+        out = self.run_js(["shown.js", "lang.js"], {
+            "ui.js": "export const esc=String;", "targets.js": "export const targets=[];",
+        }, r"""
+            import assert from "node:assert/strict";
+            import {dispatch,fakeTimers,installGlobals,settle} from "./dom.js";
+            const WORDS={silent:"\u7ffb\u8bd1\u670d\u52a1\u672a\u5e94\u7b54\uff0c\u539f\u6587\u4fdd\u7559\u3002\u8bf7\u70b9\u6b64\u91cd\u8bd5\u3002",soon:"\u8fd8\u5728\u7ffb\u8bd1\uff0c\u597d\u4e86\u4f1a\u81ea\u52a8\u663e\u793a",noNet:"\u7f51\u7edc\u5df2\u65ad\u5f00\uff0c\u539f\u6587\u4fdd\u7559\u3002\u8bf7\u7b49\u5f85\u81ea\u52a8\u91cd\u8bd5\u3002",original:"\u539f\u6587"};
+            const timers=fakeTimers(),doc=installGlobals({lang:"zh-CN",dataset:{shown:"zh"}});
+            const heard={};globalThis.addEventListener=(type,fn)=>{heard[type]=fn;};
+            const {whenShown,other}=await import("./shown.js"),calls=[];
+            const flush=async ms=>{timers.flush(t=>t.ms===ms);await settle();};
+            const check=async()=>{await flush(3000);await flush(50);};
+            const pending={texts:[null],status:["pending"],retryAfter:[3]};
+            let reply=pending;
+            globalThis.fetch=async(_,options)=>{
+              calls.push(JSON.parse(options.body));
+              if(reply==="silent")return new Promise((_,no)=>options.signal.addEventListener("abort",()=>no(Error("abort"))));
+              if(!reply)throw Error("no network");
+              const all=list=>list&&calls.at(-1).texts.map(()=>list[0]);
+              return {ok:true,json:async()=>({texts:all(reply.texts),status:all(reply.status),retryAfter:all(reply.retryAfter)})};
+            };
+            const mount=id=>{
+              const el=doc.createElement("p"),item="chat/host/"+id;
+              doc.body.append(el);
+              whenShown(el,"A long original reply ".repeat(200)+id,"host",s=>{el.textContent=s;},{item,now:true});
+              el.insertAdjacentHTML("afterend",other(item));
+              return [el,doc.querySelectorAll("[data-turn]").at(-1)];
+            };
+            const [first,button]=mount(1);
+            await flush(50);assert(button.disabled);
+            reply={texts:["Completed translation"],status:["ok"]};
+            await check();assert.equal(first.textContent,"Completed translation");
+            reply={texts:[null],status:["kept"]};
+            const [second,next]=mount(2);
+            await flush(50);dispatch(next,"click");
+            reply=pending;await flush(50);
+            assert(!next.disabled);assert.equal(next.textContent,WORDS.soon);
+            for(let k=0;k<9;k++)await check();
+            assert.equal(calls.filter(c=>!c.quick).length,2+1+5,"a page looks again five times and then stops");
+            assert(second.textContent.startsWith("A long original"));assert.equal(next.textContent,WORDS.silent);
+            const [third]=mount(3);
+            await flush(50);third.remove();const sent=calls.length;await check();assert.equal(calls.length,sent);
+            // A tap that nobody answers ends after twenty seconds, and does not wait for the requests of the page.
+            reply="silent";
+            for(const id of [4,5,6])mount(id);
+            await flush(50);const before=calls.length;
+            dispatch(next,"click");await flush(50);assert.equal(calls.length,before+1);assert(next.disabled);
+            await flush(20000);assert(!next.disabled);assert.equal(next.textContent,WORDS.silent);
+            // Three requests that never end do not stop the translation of everything else.
+            await flush(45000);reply={texts:["Later"],status:["ok"]};
+            const [last]=mount(7);await flush(50);assert.equal(last.textContent,"Later");
+            // Without a network it says so, and goes on by itself when there is one.
+            Object.defineProperty(globalThis,"navigator",{value:{onLine:false},configurable:true});
+            reply=null;const [away,off]=mount(8);await flush(50);
+            assert.equal(off.textContent,WORDS.noNet);
+            navigator.onLine=true;reply={texts:["Back"],status:["ok"]};
+            heard.online();await flush(50);assert.equal(away.textContent,"Back");
+            // A part is there already. The rest comes without a tap.
+            reply={texts:["One part. The rest."],status:["partial"],retryAfter:[3]};
+            const [part,turn]=mount(9);await flush(50);
+            assert.equal(part.textContent,"One part. The rest.");assert.equal(turn.textContent,WORDS.original);
+            reply={texts:["All parts."],status:["ok"]};await check();assert.equal(part.textContent,"All parts.");
+            console.log(JSON.stringify("done"));
+        """)
+        self.assertEqual(out, "done")
+
+    def test_visible_progress_does_not_wait_for_long_replies(self):
+        out = self.run_js(["shown.js", "lang.js"], {
+            "ui.js": "export const esc=String;", "targets.js": "export const targets=[];",
+        }, r"""
+            import assert from "node:assert/strict";
+            import {fakeTimers,installGlobals,settle} from "./dom.js";
+            const timers=fakeTimers(),doc=installGlobals({lang:"zh-CN",dataset:{shown:"zh"}});
+            const {whenShown}=await import("./shown.js"),calls=[];
+            const short="Checking the next item.",long="Original long reply. ".repeat(200).trim();
+            let finish;
+            globalThis.fetch=async(_,options)=>{
+              const {texts,quick}=JSON.parse(options.body);calls.push(texts);
+              // The first look never waits. Neither of the two is there yet.
+              if(quick)return {ok:true,json:async()=>({texts:texts.map(()=>null),status:texts.map(()=>"pending")})};
+              if(texts.includes(long))await new Promise(done=>{finish=done;});
+              return {ok:true,json:async()=>({texts:texts.map(t=>t===short?"Quick result":"Long result")})};
+            };
+            const mount=text=>{
+              const el=doc.createElement("div");doc.body.append(el);
+              whenShown(el,text,"host",s=>{el.textContent=s;},{item:"chat/host/"+doc.body.children.length,now:true});
+              return el;
+            };
+            const answer=mount(long),progress=mount(short);
+            timers.flush(t=>t.ms===50);await settle();
+            timers.flush(t=>t.ms===50);await settle();
+            assert.equal(progress.textContent,"Quick result");
+            assert.equal(answer.textContent,long);
+            finish();await settle();
+            assert.equal(answer.textContent,"Long result");
+            console.log(JSON.stringify(calls.map(texts=>texts.length)));
+        """)
+        self.assertEqual(out, [2, 1, 1])
+
+    def test_partial_translation_retries_only_missing_parts(self):
+        out = self.run_js(["shown.js", "lang.js"], {
+            "ui.js": "export const esc=String;", "targets.js": "export const targets=[];",
+        }, r"""
+            import assert from "node:assert/strict";
+            import {dispatch,fakeTimers,installGlobals,settle} from "./dom.js";
+            const WORDS={original:"\u539f\u6587"};
+            const timers=fakeTimers(),doc=installGlobals({lang:"zh-CN",dataset:{shown:"zh"}});
+            const {toRead,other}=await import("./shown.js"),item="report/3",calls=[];
+            globalThis.fetch=async (url,options)=>{
+              const body=JSON.parse(options.body);calls.push(body);
+              const good=body.kind==="text"||body.retry;
+              return {ok:true,json:async()=>({texts:[good?"Translated "+body.kind:null],status:[good?"ok":calls.length>3?"kept":"wait"]})};
+            };
+            doc.body.innerHTML=toRead("Report title","host",{item})+toRead("Report body","host",{item,kind:"gist"})+other(item);
+            const flush=async()=>{timers.flush(t=>t.ms===50);await settle();};
+            await flush();const button=doc.querySelector("[data-turn]");
+            dispatch(button,"click");await flush();
+            assert.deepEqual(calls.at(-1),{about:"host",kind:"gist",texts:["Report body"],retry:true});
+            assert(doc.body.textContent.includes("Translated textTranslated gist"));
+            dispatch(button,"click");assert(doc.body.textContent.startsWith("Report title"));
+            dispatch(button,"click");await flush();
+            assert.equal(calls.length,3);
+            // A summary that was refused leaves no complaint beside the title, and switching to and fro costs nothing.
+            const next="report/4";
+            doc.body.innerHTML=toRead("Another title","host",{item:next})+toRead("Another body","host",{item:next,kind:"gist"})+other(next);
+            await flush();const turn=doc.querySelector("[data-turn]");
+            assert.equal(turn.textContent,WORDS.original);
+            for(let k=0;k<4;k++){dispatch(turn,"click");await flush();}
+            console.log(JSON.stringify(calls.length));
+        """)
+        self.assertEqual(out,5)
+
+    def test_translation_repaint_visits_each_live_item_once_per_pass(self):
+        out = self.run_js(["shown.js", "lang.js"], {
+            "ui.js": "export const esc=String;", "targets.js": "export const targets=[];",
+        }, """
+            import assert from "node:assert/strict";
+            import {dispatch, fakeTimers, installGlobals, settle} from "./dom.js";
+            const timers=fakeTimers(), doc=installGlobals({lang:"zh-CN",dataset:{shown:"zh"}});
+            let reads=0,rects=0;
+            const Native=WeakMap;
+            globalThis.WeakMap=class extends Native{get(key){reads++;return super.get(key);}};
+            const {whenShown,other,renew}=await import("./shown.js");
+            globalThis.WeakMap=Native;
+            const calls=[];
+            globalThis.fetch=async (path,options)=>{
+              assert.equal(path,"/controller/shown");
+              const texts=JSON.parse(options.body).texts;
+              calls.push(texts);
+              return {ok:true,json:async()=>({texts:texts.map(t=>"Translated "+t)})};
+            };
+            function add(i,local=true,top=0){
+              const item="chat/host/"+i,el=doc.createElement("p");
+              doc.body.append(el);
+              el.getBoundingClientRect=()=>{rects++;return {top,bottom:top+20,left:1,right:200,height:20};};
+              whenShown(el,"Original item "+i,"host",t=>{el.textContent=t;},{item,localized:local?"Local "+i:"",now:true});
+              el.insertAdjacentHTML("afterend",other(item));
+              return el;
+            }
+            const rows=Array.from({length:128},(_,i)=>add(i)),mirror=add(7);
+            const buttons=doc.querySelectorAll("[data-turn]");
+            reads=0;renew(doc.body);
+            // One pass for changed keys, one for currently visible groups, one for drawing.
+            assert(reads<=4*(rows.length+1),"translation controls rescanned the page "+reads+" times");
+            assert.equal(buttons.length,129);
+            dispatch(buttons.at(-1),"click");
+            assert.equal(rows[7].textContent,"Original item 7");
+            assert.equal(mirror.textContent,rows[7].textContent);
+            assert.equal(rows[8].textContent,"Local 8");
+            assert.equal(buttons[7].ariaPressed,"false");
+            assert.equal(buttons[8].ariaPressed,"true");
+            const flush=async()=>{timers.flush(t=>t.ms===50);await settle();};
+            rects=0;add(128,false);await flush();
+            assert.equal(rects,0,"a single request needs no priority sort");
+            rects=0;add(129,false,-100);add(130,false);add(131,false,-100);add(131,false);await flush();
+            assert(rects<=4,"only waiting texts should be measured");
+            console.log(JSON.stringify(calls));
+        """)
+        self.assertEqual(out,[["Original item 128"],["Original item 130","Original item 131","Original item 129"]])
+
     def test_translation_keeps_the_reading_place_including_new_buttons(self):
         out = self.run_js(["shown.js", "lang.js"], {
             "ui.js": "export const esc=String;", "targets.js": "export const targets=[];",
@@ -2476,6 +3029,8 @@ console.log(JSON.stringify({busy,done,moving,reset}));
               Object.defineProperty(log,"scrollTop",{get:()=>scroll,
                 set:y=>scroll=Math.max(0,Math.min(y,log.scrollHeight-log.clientHeight))});
               const rect=(y,h)=>({top:y+60-log.scrollTop,bottom:y+60-log.scrollTop+h,height:h});
+              above.getBoundingClientRect=()=>rect(0,height);
+              here.getBoundingClientRect=()=>rect(start(),pitch*2);
               function bind(el,draw){
                 const item=id+(el===above?" first":" second");
                 whenShown(el,item,"host",t=>draw(t.startsWith("Translated")),{item,now:true});
@@ -2508,6 +3063,21 @@ console.log(JSON.stringify({busy,done,moving,reset}));
         """)
         self.assertEqual(out, [[-37, 199], [-210, 50], [-150, 760], 0, 0, 0, [-20, 110]])
 
+    def test_what_lies_in_a_closed_fold_is_known_without_a_layout(self):
+        out = self.run_js(["shown.js", "lang.js"], {
+            "ui.js": "export const esc=String;", "targets.js": "export const targets=[];",
+        }, """
+            import {installGlobals} from "./dom.js";
+            const doc=installGlobals();
+            const {folded}=await import("./shown.js");
+            doc.body.innerHTML='<p></p><details><summary><b></b></summary><i></i><details><summary><s></s></summary><u></u></details></details>';
+            const [outer,inner]=doc.querySelectorAll("details"),look=()=>["p","b","i","s","u"].filter(tag=>folded(doc.body.querySelector(tag))).join("");
+            const states=[];
+            for(const [a,b] of [[false,false],[true,false],[false,true],[true,true]]){outer.open=a;inner.open=b;states.push(look());}
+            console.log(JSON.stringify(states));
+        """)
+        self.assertEqual(out, ["isu", "u", "isu", ""])
+
     def test_original_chinese_toggle_works_in_mini_chat_over_viewer(self):
         out = self.run_js(
             ["shown.js", "lang.js", "floating.js", "spring.js", "touch.js"],
@@ -2526,8 +3096,12 @@ console.log(JSON.stringify({busy,done,moving,reset}));
             import {dispatch, fakeTimers, installGlobals, settle} from "./dom.js";
             const timers = fakeTimers();
             const doc = installGlobals({lang: "zh-CN", dataset: {shown: "zh", hub: "test"}});
-            globalThis.fetch = async url => {
-              if (url === "/controller/shown") return {ok: true, json: async () => ({texts: ["translated reply"]})};
+            const sent=[];
+            globalThis.fetch = async (url,options) => {
+              if (url === "/controller/shown") {
+                sent.push(...JSON.parse(options.body).texts);
+                return {ok: true, json: async () => ({texts: ["translated reply"]})};
+              }
               return {ok: false};
             };
 
@@ -2573,11 +3147,33 @@ console.log(JSON.stringify({busy,done,moving,reset}));
             const afterSecond = body.textContent;
             const labelRestored = turn.textContent === labelBefore;
             const clicksAfterSecond = dialogClicks;
+            // A collapsed chat hides the dialogue. Its own observer never fires.
+            const feed=chatRoot.querySelector(".dialogue"),draft=chatRoot.querySelector("textarea");
+            const progress=doc.createElement("div");
+            progress.className="piece";progress.dataset.state="busy";
+            const preview=doc.createElement("span");
+            preview.className="piece-now";progress.append(preview);feed.append(progress);
+            const item="chat/host/m2";
+            whenShown(preview,"Checking the next 35 files.","host",s=>{preview.textContent=s;},{item});
+            preview.insertAdjacentHTML("afterend",other(item));
+            progress.querySelector("[data-turn]").cloneNode=()=>{
+              const copy=doc.createElement("button");copy.dataset.turn=item;return copy;
+            };
+            box.querySelector(".fl-last").after=el=>box.append(el);
+            draft.value="An unsent draft";
+            dispatch(box.querySelector("[data-act=line]"),"click");
+            timers.flush(t=>t.ms===50);await settle();
+            const sentWithDraft=sent.length;
+            draft.value="";
+            floating.page("tasks","host");
+            timers.flush(t=>t.ms===50);await settle();
+            floating.page("tasks","host");
+            const compact=box.querySelector(".fl-last").textContent;
             chatRoot.querySelector("#mic").setAttribute("aria-pressed","true");
             floating.talk("map");
             const recordingIn = box.dataset.space;
 
-            console.log(JSON.stringify({recordingIn, reparented, before, afterFirst, labelSwitched, clicksAfterFirst, afterSecond, labelRestored, clicksAfterSecond}));
+            console.log(JSON.stringify({sent,sentWithDraft,compact:compact.includes("translated reply"),recordingIn, reparented, before, afterFirst, labelSwitched, clicksAfterFirst, afterSecond, labelRestored, clicksAfterSecond}));
             """,
         )
         self.assertEqual(out, {
@@ -2589,6 +3185,8 @@ console.log(JSON.stringify({busy,done,moving,reset}));
             "afterSecond": "translated reply",
             "labelRestored": True,
             "clicksAfterSecond": 0,
+            "sentWithDraft": 1, "compact": True,
+            "sent": ["Hello world from agent", "Checking the next 35 files."],
         })
 
     def test_find_room_handles_fractional_viewport_bounds_with_empty_walls(self):

@@ -56,9 +56,9 @@ def manifest(cfg, space, ident):
         if not columns or not rows or any(not isinstance(c, dict) for c in columns) or not isinstance(cells, list):
             raise ValueError()
     except FileNotFoundError:
-        raise Problem(404, "This set of pictures is not ready yet.") from None
+        raise Problem(404, "Picture set not ready. Nothing shown. Open it later.") from None
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
-        raise Problem(503, "The list of this set cannot be read. Please ask the project’s controller to check.") from None
+        raise Problem(503, "Picture list unreadable. Nothing shown. Ask the controller to check the list.") from None
     return data, columns, rows, cells
 
 
@@ -87,7 +87,7 @@ def image(store, cfg, space, ident, row, column, small, tag=None):
     root = root_for(cfg, space)
     path = media.relative(item["path"], root) if item else None
     if not path or path.parts[0] != "artifacts":
-        raise Problem(404, "There is no such picture.")
+        raise Problem(404, "Picture missing. Nothing shown. Refresh the picture list.")
     if tag is not None and tag != line(item.get("sha256"), 12):
         raise Problem(409, "The picture does not match its list, so it is not shown. Please ask the project’s controller to check.")
     name = "picture/v1/"+str(item.get("sha256"))
@@ -98,7 +98,7 @@ def image(store, cfg, space, ident, row, column, small, tag=None):
     try:
         kind, data = media.local_file(root, path)
     except (OSError, ValueError):
-        raise Problem(404, "The picture cannot be opened. It may have been moved or be over 8 MB.") from None
+        raise Problem(404, "Picture moved or over 8 MB. No preview shown. Ask the controller to check the original.") from None
     if kind not in KINDS or hashlib.sha256(data).hexdigest() != item.get("sha256"):
         raise Problem(409, "The picture does not match its list, so it is not shown. Please ask the project’s controller to check.")
     if not small:
@@ -128,7 +128,7 @@ def summary(store, cfg, actor, space):
 def route(store, cfg, actor, method, path, body):
     match = re.fullmatch(r"/api/pictures/([a-z0-9-]{1,24})(?:/([a-z0-9-]{1,40}))?", path)
     if not match or match[1] not in SPACES:
-        raise Problem(404, "There is nothing at this address")
+        raise Problem(404, "Page not found. Nothing opened. Check the link on the home page.")
     space, ident = match.groups()
     if method == "GET":
         return review(cfg, space, ident) if ident else {"sets": sets(cfg, space)}

@@ -48,14 +48,18 @@ at the place that calls it now. "Tried" below means on Linux with `tests/like_wi
   which SQLite raises with every write. On Linux nobody may do that: closing the file would drop the locks of the process.
 - **Uploads.** `NUL.txt` gets a `_` in front, and `a:b.txt` becomes `a_b.txt`.
 - **Chinese page.** As the English prompts: a process of its own with UTF-8 and no window.
-- **Morning report.** Python on Windows has no list of time zones. Without the package `tzdata` the report follows the clock of the computer, and `zone` in the settings has no effect.
+- **Morning report.** Python on Windows has no list of time zones. Without the package `tzdata` the report and `usage reset` follow the clock of the computer, and `zone` in the settings has no effect.
 - **English prompts.** They work as on Linux: a process of its own with UTF-8 and no window, then Claude as the spare.
+- **Pictures of reports, questions and chats.** The database keeps them, as before the files of [picture-files.md](picture-files.md): no folder can be held
+  open there, and not every disk knows a second name for a file. Pictures that come from Linux with their files are still read.
+- **Which chat calls.** There is no `/proc`, so the seat gives its session the name of its chat and the number of its duty in `HUB_CHAT`. A call from a
+  terminal belongs to the project in whose folder it is made (`HUB_FROM`).
 - **AI programs.** Only an `.exe` counts, in the folders of the installers or on the PATH, and never one of the Store.
 
 ## Left out there
 
 tmux windows, systemd, the journal, temperatures and fans, `bin/heavy`, speech, small pictures (the page shows the large ones), and Landlock (C
-opens foreign databases read-only and copies one that is in use). Codex as a stand-in stays off: its proof that closed files cannot be read needs a
+opens foreign databases read-only and copies one that is in use). Codex as a controller stays off: its proof that closed files cannot be read needs a
 sandbox that refuses reading, which `unelevated` cannot. DeepSeek and Gemini as
 workers run in `bwrap` here and are not offered there. `LACKS` in `hub/machine.py` has one sentence for each of these. The page shows it in place of the
 empty numbers (hardware, storage, projects, sessions, accounts, the microphone) and all of them under Hardware and services.

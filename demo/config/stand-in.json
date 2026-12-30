@@ -1,5 +1,5 @@
 {
-  "weather": {"folders": [], "files": []},
-  "journal": {"folders": [], "files": []},
-  "pixel": {"folders": [], "files": []}
+  "weather": {"full": {"list": true}},
+  "journal": {"full": {"list": true}},
+  "pixel": {"full": {"list": true}}
 }

@@ -1,6 +1,7 @@
 """Fixed-route HTTP API shared by the UNIX and loopback transports."""
 import gzip
 import hashlib
+import io
 import json
 import os
 import re
@@ -18,9 +19,9 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
 from . import alignment, asks, client, collaboration, contexts, engines, files, health, look, machine, pictures, plugins, reports, rules, targets, usage, wallpapers
-from .config import either
+from .config import StartupError, either
 from .dashboard import Sampler, mark_boot, web_dashboard
-from .extras import coded
+from .extras import coded, owner_pages
 from .names import BRAND, HOSTNAME, ORIGIN, RUN, SETTINGS, SLUG
 from .store import Problem, require
 
@@ -32,10 +33,10 @@ for module in ("ui.js", "clock.js", "views.js", "plan.js", "chat.js", "lane.js",
 ASSETS["/ultra"] = ("ultra.html", "text/html")
 for module in ("boot.js", "putaway.js", "ultra.js", "ultra-host.js", "ultra-viewer.js", "look.js", "motion.js", "scenes.js", "backgrounds.js", "faces.js", "load.js", "repos.js", "files.js", "mcp.js", "ultra.css", "load.css", "repos.css", "files.css"):
     ASSETS["/"+module] = (module, "text/css" if module.endswith(".css") else "text/javascript")
-for module in ("reports.js", "asks.js", "drafts.js", "stop.js", "reports.css"):
+for module in ("reports.js", "places.js", "asks.js", "drafts.js", "stop.js", "chat-history.js", "reports.css"):
     ASSETS["/"+module] = (module, "text/css" if module.endswith(".css") else "text/javascript")
 ASSETS["/app.webmanifest"] = ("app.webmanifest", "application/manifest+json")
-for module in ("cloud.js", "floating.js", "helper.js", "spring.js", "film.js", "touch.js", "phone.js", "manner.js", "sparks.js", "ring.js", "desktop.js", "devices.js", "glass.js", "floating.css", "ring.css", "devices.css", "phone.css"):
+for module in ("settings.js", "cloud.js", "asked.js", "locks.js", "locks.css", "floating.js", "helper.js", "spring.js", "film.js", "touch.js", "phone.js", "manner.js", "sparks.js", "ring.js", "desktop.js", "devices.js", "glass.js", "floating.css", "ring.css", "devices.css", "phone.css"):
     ASSETS["/"+module] = (module, "text/css" if module.endswith(".css") else "text/javascript")
 for size in ("192", "512"):
     ASSETS[f"/app-{size}.png"] = (f"img/app-{size}.png", "image/png")
@@ -47,10 +48,12 @@ for module in ("lang.js", "chinese.js", "brief.js", "health.js", "switcher.js", 
     ASSETS["/"+module] = (module, "text/css" if module.endswith(".css") else "text/javascript")
 
 
-# The page of the tools that only some projects have. A copy without private/ never asks for it.
+# Optional modules of one installation. Without the folder private/ the page never asks for them.
 OWN = Path(__file__).resolve().parent.parent/"private"
 if targets.CODED:
     ASSETS["/ultra-studio.js"] = (OWN/"ultra-studio.js", "text/javascript")
+    ASSETS["/own-replies.js"] = (OWN/"own-replies.js", "text/javascript")
+    ASSETS["/own-staff.js"] = (OWN/"own-staff.js", "text/javascript")
     ASSETS["/own-chinese.js"] = (OWN/"chinese.js", "text/javascript")
 
 
@@ -148,9 +151,9 @@ def authorize(headers, method, owners):
     names = "|".join(map(re.escape, filter(None, ("localhost", HOSTNAME))))
     host_ok = len(hosts) == 1 and re.fullmatch(f"({names})(:[0-9]{{1,5}})?", hosts[0], re.IGNORECASE)
     if not host_ok or len(login) != 1 or login[0] not in owners:
-        raise Problem(403, "No access")
+        raise Problem(403, "Access denied. Request blocked. Check the signed-in account.")
     if method != "GET" and headers.get_all("X-Hub", []) != ["1"]:
-        raise Problem(403, "Not allowed to write")
+        raise Problem(403, "This page cannot save changes. Nothing saved. Reopen it from the Hub.")
     return login[0]
 
 
@@ -160,6 +163,16 @@ def references(cfg):
 
 
 def api(store, cfg, actor, method, path, body):
+    # Both are answered by an optional module.
+    if path == "/api/owner/staffing":
+        if method != "POST" or actor not in cfg.get("owners", ()) or not (pages := owner_pages()):
+            raise Problem(404, "Workspace link missing. Nothing opened. Open it from the workspace list.")
+        found = pages.staffing().configure(store, actor, body)
+        return {**found, "lead": engines.offer(store, found["space"])}
+    if path == "/api/owner/chat-export":
+        if method != "POST" or actor not in cfg.get("owners", ()) or not (pages := owner_pages()):
+            raise Problem(404, "Workspace link missing. Nothing opened. Open it from the workspace list.")
+        return pages.chat_export(store, body)
     if path == "/api/cloud":
         from . import cloud
         require(method == "POST" and cloud.installed(store) and actor in cfg["owners"])
@@ -174,11 +187,20 @@ def api(store, cfg, actor, method, path, body):
             return {"fault": "settings"}
     if path.startswith("/api/ultra/"):
         from . import ultra
-        return ultra.route(store, cfg, actor, method, path, body)
+        result = ultra.route(store, cfg, actor, method, path, body)
+        # Storage progress can change independently of the short dashboard's stamp.
+        if (method == "GET" and path == "/api/ultra/host/dashboard"
+                and (body.get("short"), body.get("storage")) in ((None, "1"), ("1", "progress"))
+                and actor in cfg.get("owners", ()) and (pages := owner_pages())):
+            result["archive"] = pages.archive(store)
+        return result
     if path == "/api/usage":
         if method == "GET":
             return usage.report(store, quarters=not body.get("short"))
         if method == "POST":
+            if "earlyReset" in body:
+                require(actor in cfg.get("owners", ()))
+                return usage.set_reset(store, body)
             if "useBy" in body:
                 return usage.use_by(store, body)
             if "share" in body:
@@ -188,6 +210,18 @@ def api(store, cfg, actor, method, path, body):
         require(method == "POST" and set(body) - {"seen"} == {"space", "model", "effort"} and
                 all(isinstance(v, str) for v in body.values()))
         return engines.save(store, actor, body["space"], body["model"], body["effort"], body.get("seen"))
+    if path == "/api/effort":
+        from . import efforts
+        require(method == "POST" and actor in cfg.get("owners", ()) and set(body) == {"space", "task", "effort"})
+        return efforts.save(store, cfg, actor, body["space"], body["task"], body["effort"])
+    if path == "/api/going":
+        from . import going
+        require(method == "POST" and actor in cfg.get("owners", ()))
+        if set(body) == {"typing"}:
+            require(isinstance(body["typing"], str))
+            return going.typing(store, targets.workspace(body["typing"]))
+        require(set(body) == {"space", "on"})
+        return going.switch(store, actor, body["space"], body["on"])
     if path == "/api/look":
         return look.route(store, actor, method, body)
     if path == "/api/plugins" and method == "GET":
@@ -197,12 +231,13 @@ def api(store, cfg, actor, method, path, body):
     if path.startswith("/api/reports"):
         return reports.route(store, method, path, body)
     if path == "/api/asks" and method == "GET":
-        return asks.overview(store, cfg)
+        require(not body.get("entry") or actor in cfg.get("owners", ()))
+        return asks.overview(store, cfg, body.get("entry"))
     if path.startswith("/api/alignment/"):
         return alignment.route(store, cfg, method, path)
     if path.startswith("/api/overview"):
         from . import overview
-        return overview.route(store, cfg, method, path, body.get("have"))
+        return overview.route(store, cfg, method, path, body.get("have"), body.get("day-start"), body.get("given"))
     if path == "/api/pet" and method == "GET":
         with store.db():
             return client.status(store)
@@ -219,9 +254,15 @@ def api(store, cfg, actor, method, path, body):
         if method == "POST":
             require(set(body) == {"space", "role", "provider", "size"})
             return contexts.save(store, actor, body["space"], body["role"], body["provider"], body["size"])
+    if path == "/api/project-rules":
+        require(actor in cfg.get("owners", ()))
+        if method == "POST":
+            return rules.project_save(store,actor,body)
     if path == "/api/rules":
         if method == "GET":
-            return {"items": rules.listing(store), "guide": rules.ROUTING, "review": rules.REVIEW_SOURCE, "profiles": rules.PROFILE, "studios": references(cfg)}
+            with store.db() as db:
+                owned = {space:rules.project_list(db,space) for space in rules.projects()} if actor in cfg.get("owners", ()) else {}
+            return {"projectRules":owned, "items": rules.listing(store), "guide": rules.ROUTING, "review": rules.REVIEW_SOURCE, "profiles": rules.PROFILE, "studios": references(cfg)}
         if method == "POST":
             return rules.save(store,actor,body)
     rule = re.fullmatch(r"/api/rules/([1-9][0-9]{0,17})",path)
@@ -237,7 +278,7 @@ def api(store, cfg, actor, method, path, body):
         return collaboration.detail(store, cfg, page[1], page[2], cursor=page[3])
     task = re.fullmatch(r"/api/collaboration/([a-z0-9-]{1,24})/([a-zA-Z0-9_-]{1,30})", path)
     if method == "GET" and task:
-        return collaboration.detail(store, cfg, task[1], task[2])
+        return collaboration.detail(store, cfg, task[1], task[2], owner=True)
     if method == "GET" and path == "/api/load":
         from .load import view
         return view(store)
@@ -283,7 +324,7 @@ def api(store, cfg, actor, method, path, body):
         if kind == "requests" and method == "PATCH":
             store.request_status(number, body.get("status"), body.get("seen"))
             return {}
-    raise Problem(404, "There is nothing at this address")
+    raise Problem(404, "Page not found. Nothing opened. Check the link on the home page.")
 
 
 def pet_index(folder):
@@ -349,10 +390,12 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def reply(self, status, content, mime="application/json"):
-        if mime == "application/json":
+    def reply(self, status, content, mime="application/json", *, attachment=None):
+        if mime == "application/json" and not isinstance(content, io.BufferedReader):
             content = json.dumps(content, ensure_ascii=True).encode()
         self.send_response(status)
+        if attachment:
+            self.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
         if isinstance(content, bytes) and (mime == "application/json" or mime.startswith("text/")):
             self.send_header("Vary", "Accept-Encoding")
             # Pictures are compressed already. Streams and parts of a file have their own way out.
@@ -369,7 +412,7 @@ class Handler(BaseHTTPRequestHandler):
             for block in blocks(content):
                 self.wfile.write(block)
 
-    def fail(self, exc, message="Something went wrong on the server and was logged. Please try again later."):
+    def fail(self, exc, message="Server error. Changes unconfirmed. Check the latest record."):
         """An unexpected fault still gets an answer. The log names its kind and place, never the content."""
         spot = traceback.extract_tb(exc.__traceback__)[-1]
         print("request failed:", type(exc).__name__, f"{Path(spot.filename).name}:{spot.lineno}", self.command,
@@ -414,21 +457,31 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(piece)
                 left -= len(piece)
 
-    def who(self):
-        """The login of whoever asks. Anybody but an owner is refused."""
+    def check_peer(self):
         if machine.SOCKETS and getattr(self.connection, "family", None) == socket.AF_UNIX:
             try:
                 uid = struct.unpack("i2I", self.connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
             except OSError:
                 uid = -1
             if uid not in (0, os.getuid()):
-                raise Problem(403, "No access")
+                raise Problem(403, "Access denied. Request blocked. Check the signed-in account.")
+
+    def who(self):
+        """Ordinary routes remain owner-only."""
+        self.check_peer()
         return authorize(self.headers, self.command, self.server.cfg["owners"])
+
+    def separate_page(self):
+        return False
 
     def parse_request(self):
         if not super().parse_request():
             return False
         try:
+            # A separate page consumes its entire request here. It never dispatches
+            # to a normal HTTP method or sets the actor for owner routes.
+            if self.separate_page():
+                return False
             self.actor = self.who()
         except Problem as exc:
             path = urlsplit(self.path).path
@@ -448,6 +501,11 @@ class Handler(BaseHTTPRequestHandler):
         self.cacheable = False
         try:
             path = urlsplit(self.path).path
+            if self.command == "GET" and path.startswith("/owner/"):
+                if self.actor not in self.server.cfg.get("owners", ()) or not (pages := owner_pages()):
+                    raise Problem(404, "Workspace link missing. Nothing opened. Open it from the workspace list.")
+                self.policy = SEALED
+                return pages.serve(self, path)
             if self.command == "GET" and path in MOVED:
                 self.send_response(302)
                 self.send_header("Location", "/ultra")
@@ -518,9 +576,19 @@ class Handler(BaseHTTPRequestHandler):
                 self.cacheable = True
                 self.reply(200, data, mime)
                 return
-            linked = re.fullmatch(r"/reports/([1-9][0-9]{0,17})/link/([0-9])", path)
+            linked = re.fullmatch(r"/reports/([1-9][0-9]{0,17})/link/([0-9])(/download)?", path)
             if self.command == "GET" and linked:
-                mime, data = reports.opened(self.server.store, self.server.cfg, int(linked[1]), int(linked[2]))
+                number, position = int(linked[1]), int(linked[2])
+                mime, data = reports.opened(self.server.store, self.server.cfg, number, position, markdown=bool(linked[3]))
+                if linked[3]:
+                    self.reply(200, data, "text/markdown", attachment=f"report-{number}-file-{position+1}.md")
+                else:
+                    self.reply(200, data, mime)
+                return
+            result = re.fullmatch(r"/tasks/([a-z0-9-]{1,24})/([A-Za-z0-9_-]{1,30})/link/0", path)
+            if self.command == "GET" and result:
+                from . import asked
+                mime, data = asked.file(self.server.store, self.server.cfg, *result.groups())
                 self.reply(200, data, mime)
                 return
             shown = re.fullmatch(r"/(report|ask)s/([1-9][0-9]{0,17})/([0-9])(/small)?", path)
@@ -548,7 +616,7 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     file, mime = client.download(self.server.store, path)
                 except OSError:
-                    raise Problem(404, "The installer is not here yet.") from None
+                    raise Problem(404, "Installer unavailable. No download started. Check again later.") from None
                 self.stream(file, mime)
                 return
             if self.command == "GET" and path == "/api/health/sessions":
@@ -556,24 +624,24 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, health.route(self.server.store, query))
                 return
             # What a page that asks every minute can do without, see hub/ultra.py.
-            body = {name: value for name in ("short", "have") if (value := self.headers.get("X-"+name))}
+            body = {name: value for name in ("short", "have", "storage", "entry", "day-start", "given") if (value := self.headers.get("X-"+name))}
             if self.command != "GET":
                 lengths = self.headers.get_all("Content-Length", [])
                 require(len(lengths) == 1 and re.fullmatch(r"[0-9]{1,7}", lengths[0])
                         and not self.headers.get("Transfer-Encoding"))
                 length = int(lengths[0])
                 if length > 700000:
-                    raise Problem(413, "Too long")
-                require(self.headers.get_content_type() == "application/json", "The request must be JSON")
+                    raise Problem(413, "Content too long. Nothing submitted. Shorten the text.")
+                require(self.headers.get_content_type() == "application/json", "Request format not recognized. Nothing processed. Reopen the page.")
                 body = json.loads(self.rfile.read(length))
                 require(isinstance(body, dict))
             self.reply(200, api(self.server.store, self.server.cfg, self.actor, self.command, path, body))
         except Problem as exc:
             self.reply(exc.status, {"error": str(exc)})
         except (ValueError, UnicodeError, RecursionError):
-            self.reply(400, {"error": "Invalid input"})
+            self.reply(400, {"error": "Invalid input. Nothing submitted. Check the form entries."})
         except sqlite3.Error:
-            self.reply(503, {"error": "The database is not available right now"})
+            self.reply(503, {"error": "Database unavailable. Changes unconfirmed. Check the records later."})
         except (ConnectionError, TimeoutError):
             raise
         except Exception as exc:
@@ -609,9 +677,9 @@ def serve(store, cfg, tcp=None, directory=None, unix_handler=Handler, local=None
 
     if tcp:
         if not re.fullmatch(r"127\.0\.0\.1:[0-9]{1,5}", tcp) or not 0 < int(tcp.split(":")[1]) <= 65535:
-            raise ValueError("--tcp takes only 127.0.0.1 and a valid port")
+            raise StartupError("Invalid address. Nothing started. Use 127.0.0.1 with a valid port for --tcp.")
         if not local:
-            raise ValueError('--tcp goes only with "sign_in": "device" in config/hub.json. With tailscale the Hub listens on its UNIX socket alone.')
+            raise StartupError('With Tailscale the Hub uses a UNIX socket. Nothing started. Leave out --tcp.')
         run(local(("127.0.0.1", int(tcp.split(":")[1]))))
         return
     if not machine.SOCKETS:
@@ -622,21 +690,21 @@ def serve(store, cfg, tcp=None, directory=None, unix_handler=Handler, local=None
     try:
         machine.hold(fd)
         if os.fstat(fd).st_uid != os.getuid():
-            raise ValueError("The folder of the socket belongs to somebody else")
+            raise StartupError("Socket folder has a different owner. Nothing started. Check the service account.")
         os.fchmod(fd, 0o700)
         path = directory/"hub.sock"
         if path.is_symlink():
-            raise ValueError("The path of the socket is a symbolic link")
+            raise StartupError("Socket path points to a link. Nothing started. Check the socket folder.")
         if path.exists():
             if not stat.S_ISSOCK(path.stat().st_mode):
-                raise ValueError("Something else lies at the path of the socket")
+                raise StartupError("Socket path occupied. File unchanged. Check the socket folder.")
             with socket.socket(socket.AF_UNIX) as client:
                 try:
                     client.connect(str(path))
                 except ConnectionRefusedError:
                     path.unlink()
                 else:
-                    raise ValueError("The socket is in use")
+                    raise StartupError("Socket in use. No second server started. Check the running Hub.")
         # Only the owner and root use this socket.
         mask = os.umask(0o177)
         try:

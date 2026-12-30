@@ -29,7 +29,10 @@ function look(){
 // The field with the buttons that belong to it, or at least the field.
 function show(){
   const field=document.activeElement;
-  if(!field?.matches("textarea,input")||!field.closest(".workspace,dialog"))return;
+  if(!field?.matches("textarea,input"))return;
+  const form=field.closest(".u-input")?.closest(".composer");
+  if(form)form.scrollTop=form.scrollHeight;  // Files and options come before the draft.
+  if(!field.closest(".workspace,dialog"))return;
   field.closest("[data-key]")?.querySelector(".dc-send")?.scrollIntoView({block:"nearest"});
   field.scrollIntoView({block:"nearest"});
 }

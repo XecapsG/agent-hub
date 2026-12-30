@@ -4,7 +4,7 @@ import re
 import time
 import uuid
 
-from hub import contexts, health, shifts
+from hub import contexts, health, notes, shifts
 from hub.store import require
 from hub.targets import HUB, TARGETS
 from . import hook, seat, setup
@@ -23,30 +23,33 @@ def quota_pending(db, target, sid, waiting, duty):
     began = 0 if session or not sid else read(db, target+"/"+sid).get("began", 0)
     return ((not session or session == sid) and duty["id"] == shift and duty["holder"] == "claude"
             and duty["state"] == "on" and duty["told"]
-            and db.execute("SELECT max(id) FROM seat_messages WHERE seat=?", (target,)).fetchone()[0] == last
+            # Codex forecasts are display-only. Any new chat input, reply or Stop still cancels.
+            and db.execute("SELECT max(id) FROM seat_messages WHERE seat=? AND NOT "
+                           "(role='agent' AND author IS 'hub' AND final=0 AND coalesce(ref,'') GLOB 'quota/codex/*/*')",
+                           (target,)).fetchone()[0] == last
             and db.execute("SELECT 1 FROM seat_messages WHERE seat=? AND id=? AND at>=? AND delivered IS NOT NULL "
                            "AND stopped IS NULL", (target, owner, began)).fetchone())
 
 
-def quiet(db, target, *, strict=False):
+def quiet(db, target, *, strict=False, codex=False):
     if strict:
         able = db.execute("SELECT value FROM cache WHERE name=?", (shifts.ABLE+target,)).fetchone()
         if able and json.loads(able[0]) == shifts.WINDOW:
-            raise SystemExit("This chat has a window of its own. Restart its service by hand when it rests.")
+            raise SystemExit("This chat has a window of its own. Session unchanged. Check the window when idle.")
     duty = shifts.current(db, target)
-    if duty["holder"] != "claude" or duty["state"] != "on":
+    if duty["holder"] != ("codex" if codex else "claude") or duty["state"] != "on":
         if strict:
-            raise SystemExit("A stand-in or change of duty blocks renewal.")
+            raise SystemExit("Renewal on hold. Session unchanged. Wait until its controller is on duty with no switch in progress.")
         return False
-    if shifts.SETTINGS["resume_after_quota"]:
+    if not codex and shifts.SETTINGS["resume_after_quota"]:
         row = db.execute("SELECT value FROM cache WHERE name=?", (hook.QUOTA+target,)).fetchone()
         if row and (waiting := json.loads(row[0])) and quota_pending(db, target, pinned(target), waiting, duty):
             return False
     live = db.execute("SELECT at,value FROM cache WHERE name=?", ("context/live/"+target,)).fetchone()
     return (live and -30 <= time.time()-live[0] < contexts.FRESH and json.loads(live[1]).get("busy") is False
             and not db.execute("SELECT 1 FROM helpers WHERE seat=? AND ended IS NULL", (target,)).fetchone()
-            and not db.execute("SELECT 1 FROM seat_messages WHERE seat=? AND role='owner' AND delivered IS NULL "
-                               "AND stopped IS NULL", (target,)).fetchone())
+            and not db.execute("SELECT 1 "+seat.PENDING+notes.UNDER_WAY+"AND (note_next IS NULL OR note_next<=?) LIMIT 1",
+                               (target, time.time()-notes.UNSURE, time.time())).fetchone())
 
 
 def read(db, target):
@@ -58,9 +61,29 @@ def save(db, target, state):
     db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", (KEY+target, time.time(), json.dumps(state)))
 
 
+def scope(db, target):
+    """Keep Claude's pin and its pending handover separate from each Codex shift."""
+    duty = shifts.current(db, target)
+    if duty["holder"] == "codex":
+        return f"codex/{target}/{duty['id']}"
+    return target
+
+
+def session(db, target):
+    chat = TARGETS.get(target) if isinstance(target, str) else None
+    require(chat and chat.ready and not chat.ai)
+    duty = shifts.current(db, target)
+    if duty["holder"] == "codex":
+        require(duty["thread"] and shifts.full(target, duty))
+        return duty["thread"]
+    return pinned(target)
+
+
 def current(db, target):
     duty = shifts.current(db, target)
-    return duty["id"] if duty["holder"] == "claude" and duty["state"] == "on" and duty["told"] else None
+    if duty["state"] == "on" and duty["told"]:
+        if duty["holder"] == "claude" or duty["thread"] and shifts.full(target, duty):
+            return duty["id"]
 
 
 def pinned(target):
@@ -80,17 +103,20 @@ def handover_exists(target, file):
         return False
 
 
-def ready(store, target, file):
+def ready(store, target, file, *, early=False):
     with store.db(True) as db:
-        sid = pinned(target)
-        state = read(db, target)
+        sid = session(db, target)
+        state = read(db, scope(db, target))
+        # An early offer still needs the owner's tap and the usual quiet period.
+        if early and state.get("asked") != sid and not state.get("next"):
+            state = dict(asked=sid, last=state.get("last", 0), began=state.get("began"))
         require(state.get("asked") == sid and current(db, target) is not None and not state.get("next"),
-                "Wait for the handover note in this chat.")
+                "Handover missing. Session unchanged. Wait for the handover note in this chat.")
         require(re.fullmatch(r"(?:[\w-]+/)*[\w-]+\.md", file), "Name a Markdown file relative to the project.")
-        require(handover_exists(target, file), "Write the handover file first.")
+        require(handover_exists(target, file), "No handover file. Session unchanged. Write the handover file first.")
         if state.get("file") != file or state.get("shift") != current(db, target):
             state.update(file=file, ticket=uuid.uuid4().hex, confirmed=None, shift=current(db, target))
-        save(db, target, state)
+        save(db, scope(db, target), state)
     return {"ready": True}
 
 
@@ -102,16 +128,19 @@ def offer(db, target, state):
 
 
 def request(db, target, ticket):
-    sid = pinned(target)
-    state = read(db, target)
+    sid = session(db, target)
+    state = read(db, scope(db, target))
     shift = current(db, target)
     require(ticket and ticket == offer(db, target, state) and state.get("asked") == sid)
     state.update(confirmed=state["ticket"], shift=shift)
-    save(db, target, state)
+    save(db, scope(db, target), state)
 
 
 def plan(db, target, sid, state):
     shift = current(db, target)
+    duty = shifts.current(db, target)
+    if duty["holder"] == "codex" and duty["thread"] != sid:
+        return
     if state.get("next") or shift is None:
         return
     if (state.get("asked") == sid and state.get("shift") == shift and state.get("file")
@@ -119,19 +148,22 @@ def plan(db, target, sid, state):
         if time.time()-state.get("last", 0) >= GAP:
             return "change"
     elif state.get("asked") != sid:
-        if db.execute("SELECT 1 FROM session_health WHERE ref=? AND chat=? AND compactions>=?",
-                      (health.reference("claude", sid), target, health.LIMITS["fresh"]["compactions"])).fetchone():
+        # The Codex history collector identifies a thread by reference, without a chat name.
+        if db.execute("SELECT 1 FROM session_health WHERE ref=? AND (chat=? OR provider='codex') AND compactions>=?",
+                      (health.reference(duty["holder"], sid), target, health.LIMITS["fresh"]["compactions"])).fetchone():
             return "ask"
 
 
 def check(desk):
     """Called between turns, before claiming a message. Check again under the writer lock."""
-    if not getattr(desk, "sid", None):
+    codex = desk.AUTHOR == "codex"
+    sid = desk.thread if codex else getattr(desk, "sid", None)
+    if not sid:
         return
-    store, target, sid = desk.store, desk.target, desk.sid
+    store, target = desk.store, desk.target
     with store.db() as db:
-        action = plan(db, target, sid, read(db, target))
-        if not action or not quiet(db, target):
+        action = plan(db, target, sid, read(db, scope(db, target)))
+        if not action or not quiet(db, target, codex=codex):
             desk.calm = 0
             return
     if action == "change":
@@ -144,8 +176,8 @@ def check(desk):
     if desk.WINDOW and not desk.free_box(hook.NOTE.format(0) if action == "ask" else None, note):
         return
     with store.db(True) as db:
-        state = read(db, target)
-        if plan(db, target, sid, state) != action or not quiet(db, target) or pinned(target) != sid:
+        state = read(db, scope(db, target))
+        if plan(db, target, sid, state) != action or not quiet(db, target, codex=codex) or session(db, target) != sid:
             desk.calm = 0
             return
         if action == "ask":
@@ -153,17 +185,55 @@ def check(desk):
             state = dict(asked=sid, last=state.get("last", 0), began=state.get("began"))
         else:
             state.update(old=sid, next=str(uuid.uuid4()), attempt=time.time())
-        save(db, target, state)
+        save(db, scope(db, target), state)
     if action == "change":
         raise Change
-    if desk.WINDOW:
+    if codex:
+        desk.say_to("[HUB] "+note, f"handover-{time.time_ns()}")
+    elif desk.WINDOW:
         if not desk.write(note, mark=hook.NOTE.format(0)):
             with store.db(True) as db:
                 state.pop("asked")
-                save(db, target, state)
+                save(db, scope(db, target), state)
     else:
         desk.write("[HUB] "+note)
     return True
+
+
+def codex_change(store, target, switching):
+    """Consume the tap once. A lost start leaves the old thread and a new ticket."""
+    with store.db(True) as db:
+        key = scope(db, target)
+        state = read(db, key)
+        if key == target or not state.get("next"):
+            return
+        exists = handover_exists(target, state["file"])
+        if (switching and exists and current(db, target) == state["shift"] and session(db, target) == state["old"]
+                and quiet(db, target, codex=True)):
+            return state  # Keep the button hidden while thread/start is in flight.
+        state.pop("next")
+        state.pop("confirmed", None)
+        if exists:
+            state["ticket"] = uuid.uuid4().hex
+        else:
+            state.pop("file")
+            state.pop("ticket", None)
+        save(db, key, state)
+
+
+def codex_started(store, target, state, thread, model, effort):
+    """Publish the new thread together with its opening file, after checking again for late messages."""
+    with store.db(True) as db:
+        key = scope(db, target)
+        if (current(db, target) != state["shift"] or read(db, key) != state or not quiet(db, target, codex=True)
+                or session(db, target) != state["old"] or not handover_exists(target, state["file"])):
+            raise shifts.Relieved
+        require(thread and thread != state["old"])
+        db.execute("UPDATE cache SET value=? WHERE name=?", (json.dumps({"busy": True, "size": None, "used": None}),
+                                                             "context/live/"+target))
+        db.execute("UPDATE shifts SET thread=?,model=?,effort=? WHERE id=?", (thread, model, effort, state["shift"]))
+        record = dict(last=time.time(), began=state["attempt"], previous=state["old"], active=thread, handover=state["file"])
+        save(db, key, record)
 
 
 def prepare(store, target, change):
@@ -175,7 +245,7 @@ def prepare(store, target, change):
         pin = seat.pin(target)
         old = state["old"]
         require(pinned(target) in (old, state["next"]))
-        if change and current(db, target) == state["shift"]:
+        if change and scope(db, target) == target and current(db, target) == state["shift"]:
             if not quiet(db, target):
                 # An owner message arrived during shutdown. Resume and wait for the next gap.
                 state.pop("next")

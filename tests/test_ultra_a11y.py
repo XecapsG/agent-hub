@@ -350,7 +350,7 @@ class UltraAccessibilityTests(unittest.TestCase):
         self.assertEqual(out["dismissTag"], "button")
         self.assertTrue(out["focusedDismiss"])
         self.assertTrue(out["hasOnClose"])
-        self.assertIn("The versions do not match, so there is no preview.", out["message"])
+        self.assertIn("Versions differ. No preview. Reload the page.", out["message"])
         self.assertTrue(out["closedAfterClick"])
         self.assertTrue(out["clearedAfterClose"])
 
@@ -385,9 +385,9 @@ class UltraAccessibilityTests(unittest.TestCase):
         for css, pattern in (
             (ultra_css, r"#thread #notice:empty\s*\{([^}]*)\}"),
             (ultra_css, r"\.chat-away:empty\s*\{([^}]*)\}"),
-            (ultra_css, r"#view \.chat-tip:not\(:has\(:not\(\[hidden\]\):not\(:empty\)\)\)\s*\{([^}]*)\}"),
+            (ultra_css, r"#view \.chat-tip:not\(:has\(>:not\(\[hidden\]\):not\(:empty\)\)\)\s*\{([^}]*)\}"),
             (ultra_css, r"\.c-under:not\(:has\(:not\(\[hidden\]\):not\(:empty\)\)\)\s*\{([^}]*)\}"),
-            (floating_css, r"#floating \.chat-tip:not\(:has\(:not\(\[hidden\]\):not\(:empty\)\)\)\s*\{([^}]*)\}"),
+            (floating_css, r"#floating \.chat-tip:not\(:has\(>:not\(\.live-effort\):not\(\[hidden\]\):not\(:empty\)\)\)\s*\{([^}]*)\}"),
             (app_css, r"\.decision-item \[role=status\]:empty\s*\{([^}]*)\}"),
         ):
             match = re.search(pattern, css)
@@ -459,6 +459,7 @@ class UltraAccessibilityTests(unittest.TestCase):
         let ticket = "t1", linkState = {{there: false, link: "offline"}}, later = null;
         const linkFor = () => linkState, away = () => ai && !linkFor(target).there;
         const knows = () => true, written = () => "draft", hint = () => {{}};
+        const images = {{list: () => []}}, sendWait = () => {{}};
         {presence_src}
         {forgo_src}
         {hold_src}
@@ -493,14 +494,14 @@ class UltraAccessibilityTests(unittest.TestCase):
         self.assertIn("offline", out["awayText"])
         self.assertFalse(out["awayHidden"])
         self.assertEqual(out["awayBack"], "")
-        self.assertIn("No network", out["waitText"])
+        self.assertIn("Offline. Message not sent.", out["waitText"])
         self.assertFalse(out["waitHidden"])
         self.assertEqual(out["waitCleared"], "")
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_rail_preserves_focus_across_toggles_polls_and_strip_shortcut(self):
         ultra_js = (STATIC/"ultra.js").read_text()
-        rail_src = slice_between(ultra_js, "let pushing=false;", "\nfunction settings(){")
+        rail_src = slice_between(ultra_js, "let pushing=false;", "\n// Finished chats leave the list")
         script = FAKE_DOM + f"""
         const document = makeDoc(
           '<main><div id="strip"></div><section id="rail">' +
@@ -532,7 +533,8 @@ class UltraAccessibilityTests(unittest.TestCase):
           }},
           p2: {{prefs: {{pins: [], hidden: {{}}, tools: []}}, rows: [], pictures: {{id: "pic2", title: "Two pic", at: 1, fresh: false, away: false}}, at: 1}}
         }};
-        const onDesk = s => store[s]?.pictures && !store[s].pictures.away;
+        const desks = Object.fromEntries(scopes.map(s => [s, {{pictures: store[s].pictures, tools: store[s].prefs.tools}}]));
+        const onDesk = s => desks[s]?.pictures && !desks[s].pictures.away;
         const onShelf = () => true, pagesOf = () => [];
         const all = () => scopes.flatMap(s => store[s]?.rows || []);
         const offline = {{}}, temps = new Map(), agents = new Map(), unfolded = new Set();
@@ -542,7 +544,7 @@ class UltraAccessibilityTests(unittest.TestCase):
         const crewLine = () => "", alsoCalled = () => "", label = t => t.state, seat = () => {{}}, when = () => "now";
         const titleOf = a => a.title, english = true, HUB = "hub", localStorage = {{setItem() {{}}}};
         let opened = 0;
-        const settings = () => opened++, showHelpers = () => {{}}, helping = () => 0;
+        const tidyDialog = () => opened++, showHelpers = () => {{}}, helping = () => 0, attached = () => false;
         const search = open => {{ $(".find").hidden = !open; if (!open && $("#find").value) {{ $("#find").value = ""; rail(); }} }};
         const switcher = {{show() {{}}, paint() {{}}}};
         let aideState = "working";
@@ -552,6 +554,7 @@ class UltraAccessibilityTests(unittest.TestCase):
           `<button type="button" class="aide" data-state="done" data-go="tasks/p1">Multi 1</button>` +
           `<button type="button" class="aide" data-state="done" data-go="tasks/p1">Multi 2</button></div>`
         ) : "";
+        const guarded = run => run, prefs = async (s, op, key) => {{ store[s].prefs.tools.push(key); rail(); }};
         const keep = shut => main.classList.toggle("noList", shut);
         let space = "p1", current = "chat/p1";
         {search_helper()}
@@ -581,7 +584,7 @@ class UltraAccessibilityTests(unittest.TestCase):
         // 4. Background poll keeps focus on #organize, active helper across state change, ended helper with same data-go, and duplicate multi-task helper.
         $("#organize").focus();
         $("#organize").onclick();
-        if(opened!==1)throw Error("settings");
+        if(opened!==1)throw Error("tidying");
         rail();
         const afterOrganize = document.activeElement.id;
         $("#hosted [data-aides='p1'] .aide").focus();
@@ -609,7 +612,15 @@ class UltraAccessibilityTests(unittest.TestCase):
         const stripUnfolded = unfolded.has("tasks");
         const stripClearedSearch = $(".find").hidden && $("#find").value === "";
 
-        // 6. Two putaway close buttons in #hosted are distinguished by ancestor [data-key].
+        // 6. The tools of a workspace open below its chats. A pin keeps the focus when the list is drawn again.
+        $("#list [data-fold='tools']").onclick();
+        const pin = () => $("#list [data-tool='plan']"), before = [pin().getAttribute("aria-label"), pin().getAttribute("aria-pressed")];
+        pin().focus();
+        await pin().onclick({{currentTarget: pin()}});
+        const afterPin = [...before, pin().getAttribute("aria-pressed"), document.activeElement === pin()];
+        $("#list [data-fold='tools']").onclick();
+
+        // 7. Two putaway close buttons in #hosted are distinguished by ancestor [data-key].
         space = "host";
         current = "chat/host";
         rail();
@@ -622,7 +633,7 @@ class UltraAccessibilityTests(unittest.TestCase):
         console.log(JSON.stringify({{
           afterTasks, tasksExpanded, afterMore, afterFinished, finishedExpanded,
           afterOrganize, afterAidePoll, afterEndedAide, afterSecondMulti,
-          afterStripPoll, afterStripActivate, stripUnfolded, stripClearedSearch, afterPutawayKey
+          afterStripPoll, afterStripActivate, stripUnfolded, stripClearedSearch, afterPin, afterPutawayKey
         }}));
         """
         out = run_node(script)
@@ -639,6 +650,7 @@ class UltraAccessibilityTests(unittest.TestCase):
         self.assertEqual(out["afterStripActivate"], "tasks")
         self.assertTrue(out["stripUnfolded"])
         self.assertTrue(out["stripClearedSearch"])
+        self.assertEqual(out["afterPin"], ["Pin tool: Plan", "false", "true", True])
         self.assertEqual(out["afterPutawayKey"], "p2")
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
@@ -660,6 +672,7 @@ class UltraAccessibilityTests(unittest.TestCase):
         const $ = s => document.querySelector(s), main = $("main");
         const narrow = {{matches: true, onchange: null}};
         let pinned = false, railCalls = 0;
+        const scopes = [], boards = () => {{}};
         const rail = () => {{ railCalls++; }};
         const fold = () => {{}};
         const usualFold = () => {{}};
@@ -827,33 +840,20 @@ class UltraAccessibilityTests(unittest.TestCase):
             self.assertIn(part, out["connectionsLabel"])
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
-    def test_settings_labels_controls_and_keeps_focus_and_scroll(self):
+    def test_tidying_the_list_keeps_focus_and_scroll(self):
         ultra_js = (STATIC/"ultra.js").read_text()
         guarded_src = slice_between(ultra_js, "function guarded(", "\nasync function post(")
-        settings_src = slice_between(ultra_js, "function settings(){", "\n// Both languages under their own names.")
+        tidy_src = slice_between(ultra_js, "function tidyDialog(){", "\n// The page loads again in another language")
         script = FAKE_DOM + f"""
         const document = makeDoc('<dialog id="sheet"><h2 id="heading"></h2><div id="panel"></div><div id="problem"></div></dialog>');
         const $ = s => document.querySelector(s), sheet = $("#sheet"), panel = $("#panel");
         const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}}[c]));
         const opt = (v, label, sel) => `<option value="${{esc(v)}}"${{sel ? " selected" : ""}}>${{esc(label)}}</option>`;
         const when = at => at ? "t=" + at : "none", icon = () => '<svg aria-hidden="true"></svg>';
-        const toolPath = (s, k) => k, jump = (p, text, cls) => `<button type="button" class="${{cls}}" data-go="${{p}}">${{text}}</button>`;
-        const projects = {{host: "Host"}}, tools = {{host: {{plan: "Plan", files: "Files"}}}};
-        const agents = new Map(), temps = new Map(), titleOf = a => a.title, avatar = () => "", agentFor = () => "Claude";
-        const store = {{host: {{prefs: {{tools: ["plan"], frequency: 24, last: 100, hidden: {{T1: "r1"}}, undo: {{T1: "r1"}}}}}}}};
-        const space = "host", REOPEN = "hub-settings";
-        let current = "task/host/T1";
-        let own = () => {{
-          const s = document.createElement("section");
-          const hidden = Object.hasOwn(store.host.prefs.hidden, "T1");
-          s.innerHTML = `<button type="button" class="option" id="move" data-op="${{hidden ? "restore" : "organize"}}">${{hidden ? "Back to recently finished" : "Move to archive"}}</button>`;
-          return s;
-        }};
-        const floating = {{settings: () => document.createElement("section")}};
-        const languagePanel = () => {{ const s = document.createElement("section"); s.id = "language"; return s; }};
-        const looksPanel = () => document.createElement("section");
-        const pluginsPanel = () => document.createElement("section");
-        const devicesRow = () => [], cloudRow = () => [], desktopRow = () => [], settle = async () => true, route = () => {{}};
+        const store = {{host: {{prefs: {{frequency: 24, last: 100, hidden: {{T1: "r1"}}, undo: {{T1: "r1"}}}}}}}};
+        const space = "host", temps = new Map();
+        let current = "task/host/T1", routed = 0;
+        const route = () => {{ routed++; }};
         const release = async t => {{ t.archived = t.closed = true; t.status = "Ended"; }};
         const report = err => {{ $("#problem").textContent = err.message; }};
         let modalCalls = 0, resumePrefs = null;
@@ -871,31 +871,16 @@ class UltraAccessibilityTests(unittest.TestCase):
             await wait;
           }}
           const p = store[s].prefs;
-          if (op === "tool") p.tools = p.tools.includes(val) ? p.tools.filter(k => k !== val) : [...p.tools, val];
-          else if (op === "frequency") p.frequency = val;
+          if (op === "frequency") p.frequency = val;
           else if (op === "undo") {{ for (const k of Object.keys(p.undo)) delete p.hidden[k]; p.undo = {{}}; p.last = 200; }}
           else if (op === "organize") {{ p.hidden.T1 = "r1"; p.undo = {{T1: "r1"}}; p.last = 300; }}
         }}
         {guarded_src}
-        {settings_src}
+        {tidy_src}
 
-        settings();
-        const root = $("#settings"), lang = $("#language");
-        const pinLabels = [...panel.querySelectorAll("[data-tool]")].map(b => [b.dataset.tool, b.getAttribute("aria-label")]);
+        tidyDialog();
         const freqLabel = $("#frequency").getAttribute("aria-label");
-
-        // Toggling a tool pin keeps dialog DOM, scroll position, and focus on the same button.
         panel.scrollTop = 420;
-        const filesPin = panel.querySelector("[data-tool='files']");
-        filesPin.focus();
-        await filesPin.onclick({{currentTarget: filesPin}});
-        const afterPin = {{
-          modalCalls,
-          sameRoot: $("#settings") === root && lang.isConnected,
-          scrollTop: panel.scrollTop,
-          pressed: filesPin.getAttribute("aria-pressed"),
-          focusedTool: document.activeElement.dataset.tool || null
-        }};
 
         // Changing #frequency keeps scroll and focus on #frequency.
         const freq = $("#frequency");
@@ -908,7 +893,7 @@ class UltraAccessibilityTests(unittest.TestCase):
           focusedId: document.activeElement.id
         }};
 
-        // Activating #restore updates prepended own() taskMenu, disables #restore, and moves focus to #tidyNow.
+        // Activating #restore disables #restore and moves focus to #tidyNow.
         const restore = $("#restore");
         restore.focus();
         await restore.onclick({{currentTarget: restore}});
@@ -916,11 +901,10 @@ class UltraAccessibilityTests(unittest.TestCase):
           modalCalls,
           restoreDisabled: restore.disabled,
           scrollTop: panel.scrollTop,
-          focusedId: document.activeElement.id,
-          moveAfterUndo: [$("#move").textContent, $("#move").dataset.op]
+          focusedId: document.activeElement.id
         }};
 
-        // Activating #tidyNow refreshes own() taskMenu, re-enables #restore, and keeps focus on #tidyNow.
+        // Activating #tidyNow re-enables #restore, and keeps focus on #tidyNow.
         const tidyNow = $("#tidyNow");
         tidyNow.focus();
         await tidyNow.onclick({{currentTarget: tidyNow}});
@@ -928,8 +912,7 @@ class UltraAccessibilityTests(unittest.TestCase):
           modalCalls,
           restoreDisabled: restore.disabled,
           scrollTop: panel.scrollTop,
-          focusedId: document.activeElement.id,
-          moveAfterTidy: [$("#move").textContent, $("#move").dataset.op]
+          focusedId: document.activeElement.id
         }};
 
         // Slow #restore does not yank focus away if the user moves focus while prefs() is in flight.
@@ -945,45 +928,31 @@ class UltraAccessibilityTests(unittest.TestCase):
           focusedId: document.activeElement.id
         }};
 
-        // On a consult page, #tidyNow releases the idle question and refreshes own() to show Put back into the list.
+        // On a consult page, #tidyNow releases the idle question and draws that page again.
         const q = {{id: "q1", space: "host", archived: false, closed: false, busy: false, uncertain: false, status: "Answered"}};
         temps.set("q1", q);
         current = "consult/host/q1";
-        own = () => {{
-          const s = document.createElement("section");
-          s.innerHTML = `<small>${{q.status}}</small><button type="button" class="option" id="archiveTemp">${{q.archived ? "Put back into the list" : "Archive and end"}}</button>`;
-          return s;
-        }};
-        settings();
-        const consultTidy = $("#tidyNow");
-        consultTidy.focus();
-        await consultTidy.onclick({{currentTarget: consultTidy}});
-        const afterConsultTidy = {{
-          archiveLabel: $("#archiveTemp").textContent,
-          archived: q.archived,
-          focusedId: document.activeElement.id
-        }};
+        await tidyNow.onclick({{currentTarget: tidyNow}});
+        const afterConsultTidy = {{archived: q.archived, routed}};
 
         console.log(JSON.stringify({{
-          pinLabels, freqLabel, afterPin, afterFreq, afterRestore, afterTidy, afterMovedDuringUndo, afterConsultTidy
+          freqLabel, afterFreq, afterRestore, afterTidy, afterMovedDuringUndo, afterConsultTidy
         }}));
         """
         out = run_node(script)
-        self.assertEqual(out["pinLabels"], [["plan", "Pin tool: Plan"], ["files", "Pin tool: Files"]])
         self.assertEqual(out["freqLabel"], "Tidy up finished chats")
-        self.assertEqual(out["afterPin"], {"modalCalls": 1, "sameRoot": True, "scrollTop": 420, "pressed": "true", "focusedTool": "files"})
         self.assertEqual(out["afterFreq"], {"modalCalls": 1, "scrollTop": 420, "focusedId": "frequency"})
-        self.assertEqual(out["afterRestore"], {"modalCalls": 1, "restoreDisabled": True, "scrollTop": 420, "focusedId": "tidyNow", "moveAfterUndo": ["Move to archive", "organize"]})
-        self.assertEqual(out["afterTidy"], {"modalCalls": 1, "restoreDisabled": False, "scrollTop": 420, "focusedId": "tidyNow", "moveAfterTidy": ["Back to recently finished", "restore"]})
+        self.assertEqual(out["afterRestore"], {"modalCalls": 1, "restoreDisabled": True, "scrollTop": 420, "focusedId": "tidyNow"})
+        self.assertEqual(out["afterTidy"], {"modalCalls": 1, "restoreDisabled": False, "scrollTop": 420, "focusedId": "tidyNow"})
         self.assertEqual(out["afterMovedDuringUndo"], {"restoreDisabled": True, "focusedId": "frequency"})
-        self.assertEqual(out["afterConsultTidy"], {"archiveLabel": "Put back into the list", "archived": True, "focusedId": "tidyNow"})
+        self.assertEqual(out["afterConsultTidy"], {"archived": True, "routed": 1})
 
     def test_unlayered_pressed_styles_override_button_reset(self):
         css = (STATIC/"ultra.css").read_text()
         self.assertIn('@import url("app.css") layer(host);', css)
         rules = dict(top_level_rules(css))
-        pin = rules.get("#settings [data-tool][aria-pressed=true]", "")
-        self.assertTrue(pin, "missing unlayered pressed rule for Settings pin buttons")
+        pin = rules.get(".tool-row [data-tool][aria-pressed=true]", "")
+        self.assertTrue(pin, "missing unlayered pressed rule for the pins of the tools")
         for prop in ("background:", "box-shadow:", "color:"):
             self.assertIn(prop, pin)
         picked = rules.get(".picked-image button[aria-pressed=true]", "")

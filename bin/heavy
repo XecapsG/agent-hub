@@ -7,6 +7,8 @@
 # Each job gets its own TMPDIR in memory, because many tests only wait for the disk. It is removed when the job ends.
 # HEAVY_TMP=disk keeps the usual folder: for big outputs and for tests of the disk itself. A TMPDIR of your own stays.
 set -u
+# Codex's own shell reaches neither the queue nor what many heavy jobs need.
+[ "${HUB_CALL-}" = relay ] && exec "$(dirname "$(readlink -f "$0")")/outside" "$(readlink -f "$0")" "$@"
 threads=$(nproc)
 settings=$(dirname "$(readlink -f "$0")")/../config/hub.json
 # Read the same JSON that setup writes, including settings spread over several lines.

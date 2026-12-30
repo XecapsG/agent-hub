@@ -142,10 +142,9 @@ def piece(home, path, info, offset, marker):
             row = answer(line)
             if row is False:
                 bad += 1
-            elif row and total(row) > total(rows.get(row["ref"])):
+            elif row and total(row):
                 marker[:] = [offset-len(line), row["ref"], total(row)]
-                first = rows.get(row["ref"])
-                rows[row["ref"]] = {**row, "at": first["at"]} if first else row
+                rows[row["ref"]] = merged(rows.get(row["ref"]), row)
     return list(rows.values()), bad, offset
 
 
@@ -153,14 +152,34 @@ def total(row):
     return row["fresh"]+row["cached"]+row["cache_write"]+row["output"] if row else 0
 
 
+def merged(old, row):
+    """Keep the first time, model and owner with the largest complete set of counts."""
+    if not old:
+        return row
+    first = row if row["at"] < old["at"] else old
+    counts = row if total(row) > total(old) else old
+    if first is counts:
+        return first
+    return {**first, **{k: counts[k] for k in ("fresh", "cached", "cache_write", "hour_write", "output")}}
+
+
 def book(db, file, row, project):
     """One answer into both tables. A later line with higher counts adds the difference only."""
     old = db.execute("SELECT * FROM claude_calls WHERE ref=?", (row["ref"],)).fetchone()
-    if total(old) >= total(row):
+    row = merged(old, dict(row, file=file, project=project))
+    if row is old:
         return
-    at, model, project = (old["at"], old["model"], old["project"]) if old else (row["at"], row["model"], project)
+    at, model, project = row["at"], row["model"], row["project"]
+    if old and at < old["at"]:
+        # A newer file may have been read first. Move just this answer, in the same transaction.
+        slot = (old["project"], old["at"]//SLOT*SLOT, old["model"])
+        db.execute("""UPDATE usage_slots SET fresh=fresh-?,cached=cached-?,cache_write=cache_write-?,
+                      output=output-?,calls=calls-1 WHERE provider='claude' AND project=? AND at=? AND model=?""",
+                   (old["fresh"], old["cached"], old["cache_write"], old["output"], *slot))
+        db.execute("DELETE FROM usage_slots WHERE provider='claude' AND project=? AND at=? AND model=? AND calls=0", slot)
+        old = None
     db.execute("INSERT OR REPLACE INTO claude_calls VALUES(?,?,?,?,?,?,?,?,?,?)",
-               (row["ref"], old["file"] if old else file, at, project, model, row["fresh"], row["cached"],
+               (row["ref"], row["file"], at, project, model, row["fresh"], row["cached"],
                 row["cache_write"], row["hour_write"], row["output"]))
     more = [row[k]-(old[k] if old else 0) for k in ("fresh", "cached", "cache_write", "output")]
     db.execute("""INSERT INTO usage_slots(provider,project,at,model,fresh,cached,cache_write,output,calls)
@@ -191,7 +210,7 @@ def collect(store, home, names=NAMES, pause=PAUSE, root=None):
         stamp, marker = json.loads(row["checkpoint"]) if same and row["checkpoint"] else (None, [])
         # Old stores have offsets but no checkpoints. Recheck the prefix on
         # the first change only. book() counts each answer once.
-        done = row["done"] if stamp is not None else 0
+        done = row["done"] if marker else 0
         if same and row["size"] == info.st_size:
             if stamp == info.st_mtime_ns or (stamp is None and last_pass and info.st_mtime <= last_pass):
                 continue
@@ -213,8 +232,8 @@ def collect(store, home, names=NAMES, pause=PAUSE, root=None):
                 # While the end of a file is still being written its size stays unknown, so the next pass looks again.
                 db.execute("""INSERT INTO claude_files(name,session,helper,inode,size,done,bad) VALUES(?,?,?,?,?,?,?)
                               ON CONFLICT(name) DO UPDATE SET inode=excluded.inode,size=excluded.size,done=excluded.done,
-                              bad=bad+excluded.bad""",
-                           (name, reference("claude", session), len(parts) > 2, info.st_ino, end if last else None, end, bad))
+                              bad=CASE WHEN ? THEN bad+excluded.bad ELSE excluded.bad END""",
+                           (name, reference("claude", session), len(parts) > 2, info.st_ino, end if last else None, end, bad, done))
                 db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)",
                            ("claude-offset/"+name, time.time(), json.dumps([info.st_mtime_ns, marker])))
                 file = db.execute("SELECT id FROM claude_files WHERE name=?", (name,)).fetchone()[0]
@@ -222,6 +241,8 @@ def collect(store, home, names=NAMES, pause=PAUSE, root=None):
                     book(db, file, item, project or place(item["cwd"], root, names))
             done = end
             if last:
+                if end < info.st_size:
+                    left += 1
                 break
             time.sleep(pause)
     with store.db() as db:

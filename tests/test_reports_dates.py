@@ -48,7 +48,7 @@ console.log(JSON.stringify({groups,after,legacy:moment("Mar 10, 02:30"),renew:mo
 STUBS = {
     "package.json": '{"type":"module"}',
     "targets.js": "export const targets=[];",
-    "ui.js": 'export const ago=()=>"",esc=s=>String(s),when=()=>"";export let api=async()=>({items:[],next:null,unread:{}});export const setApi=fn=>{api=fn;};',
+    "ui.js": 'export const ago=()=>"",esc=s=>String(s),when=()=>"",scrollStrip=()=>{};export let api=async()=>({items:[],next:null,unread:{}});export const setApi=fn=>{api=fn;};',
     "asks.js": "export const asksPage=()=>{};",
     "pictures.js": "export const gallery=()=>{};",
     "media.js": "export const preview=()=>{},richText=()=>{};",
@@ -68,7 +68,7 @@ class ReportDayTests(unittest.TestCase):
         spec = {"now": at(now), "items": [at(t) for t in items], "later": at(later) if later else None}
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            for name in ("lang.js", "reports.js"):
+            for name in ("lang.js", "reports.js", "places.js"):
                 shutil.copy(STATIC/name, root/name)
             for name, text in STUBS.items():
                 (root/name).write_text(text)

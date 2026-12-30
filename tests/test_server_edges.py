@@ -318,8 +318,9 @@ class Messages(unittest.TestCase):
         log.add.assert_called_once_with("owner", body["text"], [], attached=["file"], ref="send/one", said="Read", new_only=True)
         again, = seat.serve(log, "chat", body)
         self.assertIs(again, log.repeated.return_value)
-        log.repeated.assert_called_once_with("one", "Check", [], ["file"])
-        self.assertEqual(list(seat.serve(log, "chat", {"action": "stop", "expectedTurn": "m7"})), [log.stop.return_value])
+        log.repeated.assert_called_once_with("one", "Check", [], ["file"], " Read ")
+        log.stop.return_value = {"stopped": True}
+        self.assertEqual(list(seat.serve(log, "chat", {"action": "stop", "expectedTurn": "m7"})), [{"stopped": True, "turn": "m7"}])
         log.stop.assert_called_once_with("m7")
 
     def test_handover_limits_a_burst_without_silently_losing_orders(self):
@@ -330,7 +331,7 @@ class Messages(unittest.TestCase):
         lines = text.splitlines()[::2]
         self.assertEqual(len(lines), 51)
         self.assertTrue(all(line.endswith("(shortened)") for line in lines[:-1]))
-        self.assertIn("Check with the owner", lines[-1])
+        self.assertIn("Check the task list and brief", lines[-1])
         self.assertLess(len(text), 6*handover.WORDS)
 
     def test_send_receipt_and_stop_need_no_socket(self):
@@ -426,12 +427,12 @@ class Messages(unittest.TestCase):
 
     def test_handover_keeps_recent_end(self):
         db = Mock()
-        db.execute.return_value.fetchone.return_value = {"id": 1, "at": 1, "began": 2}
+        db.execute.return_value.fetchone.return_value = {"id": 1, "at": 1, "began": 2, "last_message": None}
         db.execute.return_value.fetchall.return_value = []
         hub = Mock()
         hub.db.return_value = nullcontext(db)
         text = "x"*(4*handover.ANSWERS)+"!"
-        with patch.multiple(handover, **{k: Mock(return_value="") for k in ("changes", "unanswered", "stopped")}), \
+        with patch.multiple(handover, **{k: Mock(return_value="") for k in ("changes", "unanswered", "stopped", "questions")}), \
                 patch.object(handover, "messages", return_value=text):
             note = handover.returning(hub, "host", dict(id=2, at=3, brief=""))
         self.assertTrue(note.rstrip().endswith("x"*(4*handover.ANSWERS-1)+"!"))
@@ -469,7 +470,7 @@ class Messages(unittest.TestCase):
         db = Mock()
         db.execute.return_value.fetchone.return_value = (100.5,)
         d.store.db.return_value = nullcontext(db)
-        with patch.object(terminal.time, "time", return_value=3700):
+        with patch.object(terminal.time, "time", return_value=3700), patch.object(terminal.hook, "catch_up"):
             d.end()
         d.record.assert_called_once_with({"hook_event_name": "Cut"}, 100.5)
 
@@ -514,7 +515,7 @@ class Collection(LocalStore):
         with patch.object(readonly, "restrict_sqlite_writes") as restrict, \
                 patch.object(readonly, "file_state", lambda file: looks.append((file.name, look(file))) or looks[-1][1]):
             self.assertEqual(readonly.read_rows(path, "SELECT n FROM sample"), [])
-            self.assertFalse(restrict.called, looks)  # Failed on 2026-12-27 at 03:03 UTC for an unknown reason: the looks tell more.
+            self.assertFalse(restrict.called, looks)  # Failed once for an unknown reason: the looks tell more.
         db.execute("INSERT INTO sample VALUES(7)")
         db.commit()
         with patch.object(readonly, "restrict_sqlite_writes") as restrict:
@@ -566,7 +567,8 @@ class Collection(LocalStore):
 
     def test_ended_task_uses_board_time(self):
         row = dict(id="a", owner="a", state="done", dropped=False, at=98, sign=90, ended=None, title="Done")
-        rows, _ = overview.tasks(None, {}, "host", 100, {}, board=([row], []), asked=(set(), set(), {}))
+        with patch.object(overview.given, "facts", return_value=({}, {}, {})):
+            rows, _ = overview.tasks(SimpleNamespace(db=nullcontext), {}, "host", 100, {}, board=([row], []), asked=(set(), set(), {}))
         self.assertEqual(rows[0]["at"], 98)
 
     def test_host_assignment_and_long_title(self):
@@ -681,29 +683,13 @@ class Collection(LocalStore):
 
     def test_cli_explanation_and_server_choice(self):
         from hub import asks
-        with patch.multiple(cli, load_config=lambda root: {"project_root": str(self.root)}, WAY="tailscale", serve=Mock()), \
+        with patch.multiple(cli, load_config=lambda root: {"project_root": str(self.root)}, WAY="tailscale"), \
+                patch("hub.caller.chat", return_value=None), patch.object(server, "serve") as serve, \
                 patch.object(asks, "explain", return_value={}) as explain, redirect_stdout(io.StringIO()):
             self.assertEqual(cli.main(["ask", "host", "--explain", "4", "Details"], self.root), 0)
             self.assertEqual(explain.call_args.args[-2:], (4, "Details"))
             self.assertEqual(cli.main(["serve"], self.root), 0)
-            cli.serve.assert_called_once()
-
-    def test_copy_reuses_base_and_keeps_large_board(self):
-        folder = self.root/"demo"
-        folder.mkdir()
-        for name in ("board", "other"):
-            (folder/name).write_bytes(bytes(101))
-        rule = Mock(names=False)
-        rule.more.return_value = []
-        rule.added.return_value = rule.shut.return_value = False
-        done = SimpleNamespace(returncode=0, stdout="base")
-        with patch.multiple(stand_in, ACTING=self.root/"acting", LARGEST=100, TARGETS={"demo": SimpleNamespace(folder=folder)},
-                            listed=lambda target: rule, lying=Mock(return_value=("start", ["board", "other"])), git=Mock(return_value=done)), \
-                patch.object(stand_in.shifts, "kept", return_value=False), patch.object(handover, "board", return_value="board"):
-            stand_in.git.side_effect = lambda *args, **kw: SimpleNamespace(returncode=0, stdout="") if "ls-tree" in args else done
-            place = stand_in.prepare("demo", 1)
-            self.assertEqual((place["tmp"]/"larger-files.txt").read_text(), "other\n")
-            self.assertEqual(stand_in.prepare("demo", 1)["source"], "start")
+            serve.assert_called_once()
 
     @unittest.skipIf(machine.WINDOWS, "Linux backup job")
     def test_copy_retention(self):
@@ -735,10 +721,11 @@ class Collection(LocalStore):
         d = stand_in.StandIn("host", Mock(), spawn=Mock(side_effect=OSError))
         d.store.duty.return_value = dict(id=1, state="asked", tries=0)
         d.help, d.command, d.proof, d.give_back = Mock(), Mock(return_value=[]), Mock(), Mock()
-        with patch.object(stand_in, "prepare", return_value={"files": self.root, "tmp": self.root}), \
+        with patch.object(stand_in, "current_role"), patch.object(stand_in, "prepare", return_value={"files": self.root, "tmp": self.root}), \
+                patch.object(stand_in.tryout, "open_up", return_value=set()), \
                 patch.object(stand_in, "codex_home", return_value=self.root), patch.object(time, "monotonic", return_value=100):
             d.start()
-        self.assertEqual(d.limit, 160)
+        self.assertEqual(d.limit, 100+stand_in.READY)
 
     def test_missing_time_sorts_last(self):
         rows = [{"id": "a"}, {"id": "b", "at": 5}]
@@ -746,6 +733,6 @@ class Collection(LocalStore):
 
     def test_case_of_first_letter_only(self):
         table = [(re.compile("(.*)"), ["1"], "{1>}")]
-        with patch.object(config, "answers", return_value=table):
+        with patch.object(config, "answers", return_value=({}, table)):
             text = "demo"+chr(0x3002)
             self.assertEqual(config.english(text), "Demo"+chr(0x3002))

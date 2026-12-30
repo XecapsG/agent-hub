@@ -42,7 +42,17 @@ function pattern(key){
   }
   return [new RegExp("^"+source+plain(key.slice(at))+"$"),places,answers[key]];
 }
-export function say(text){
+// With a fallback this is a failure notice. Never echo a transport diagnostic,
+// an untranslated reply or an unbounded file name in that space.
+export function say(text,fallback){
+  if(typeof fallback==="string"){
+    if(typeof text!=="string"||text.length>=140)return fallback;
+    const message=say(text);
+    if(message.length>=140||/[\r\n_]|\b(?:HTTP|Error|ERR)[: ]+\d{3}/.test(message))return fallback;
+    if(english ? /\p{Script=Han}/u.test(message)||!/[.!] [A-Z]/.test(message) :
+       /[a-z]/i.test(message)||!message.includes("\u8bf7"))return fallback;
+    return message;
+  }
   if(english||typeof text!=="string"||!/[a-z]/i.test(text))return text;
   if(Object.hasOwn(answers,text))return answers[text];
   const exactness=key=>key.replace(PLACE,"").length;

@@ -16,10 +16,38 @@ from datetime import date, timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from hub import dashboard, health
+from hub import cloud, dashboard, health  # cloud takes the home folder when it loads. In a test that could be a scratch one.
 from hub.store import Store
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class Drill(unittest.TestCase):
+    def test_five_recoveries_in_a_disposable_home(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        scratch = home/"scratch"
+        scratch.mkdir()
+        # An accidental import of the installation settings would fail on this checkout.
+        for name in ("hub", "ops", "tools", "config"):
+            (home/name).mkdir()
+        for path in (ROOT/"hub").glob("*.py"):
+            shutil.copyfile(path, home/"hub"/path.name)
+        for name in ("ops/second_copy.py", "ops/cloud_copy.py", "tools/restore_drill.py"):
+            shutil.copyfile(ROOT/name, home/name)
+        (home/"config/hub.json").write_text("invalid")
+        original = home/"data/hub.sqlite3"
+        original.parent.mkdir()
+        original.write_bytes(b"leave alone")
+        env = dict(HOME=str(home), TMPDIR=str(scratch), GIT_DIR=str(home/"elsewhere"), PATH="/usr/bin:/bin")
+        done = subprocess.run(["/usr/bin/python3", "-I", "-B", home/"tools/restore_drill.py"],
+                              cwd=home, env=env, text=True, capture_output=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([line for line in done.stdout.splitlines() if line.startswith("PASS")],
+                         ["PASS deleted", "PASS half written", "PASS database damaged",
+                          "PASS one folder missing", "PASS wrong version"])
+        self.assertEqual(original.read_bytes(), b"leave alone")
+        self.assertFalse((home/"elsewhere").exists())
+        self.assertEqual(list(scratch.iterdir()), [])
 
 
 class Warning(unittest.TestCase):
@@ -715,7 +743,6 @@ class Disk(unittest.TestCase):
         from shlex import split
         from controller import desk
         from demo.__main__ import arguments
-        from hub import cloud
         from ops import cloud_copy
 
         def unit(name):
@@ -760,7 +787,7 @@ class Disk(unittest.TestCase):
         with patch.object(desk, "missing", return_value=""), patch.object(desk, "work") as work, \
                 patch.dict(os.environ, {cloud.SLUG.upper()+"_SEAT": ""}), patch("sys.argv", [command[-2], "host"]):
             self.assertEqual(desk.main(), 0)
-            work.assert_called_once_with("host", desk.Desk)
+            work.assert_called_once_with("host", desk.Desk, desk.anew)
         demo, command = service("demo")
         self.assertEqual(demo["Restart"], "always")
         self.assertEqual(command[:2], [demo["WorkingDirectory"]+"/bin/hub", "demo"])

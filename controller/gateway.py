@@ -21,9 +21,9 @@ from . import media as attachments
 from .lanes import MARK, Lanes, Packed, packs
 from hub.names import HOST, ORIGIN
 from hub.server import Handler
-from hub import asks, collaboration, machine, plugins, prompting, shifts, thumbnails, wallpapers
-from hub.extras import extra
-from hub.store import DISK_FULL, Problem, disk_full, locked, require
+from hub import asked, asks, collaboration, going, locks, machine, plugins, prompting, shifts, thumbnails, wallpapers
+from hub.extras import extra, owner_pages
+from hub.store import DISK_FULL, Problem, disk_full, locked, require, string
 from hub.targets import BUILT_IN, TARGETS, agent, bridged
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -62,7 +62,7 @@ def worker(payload):
                 # Keep the HTTP stream alive during long stretches of tool work.
                 if not select.select([child.stdout], [], [], 20)[0]:
                     if not payload.get("action") and "text" not in payload:
-                        raise Problem(503, "Checking the controller’s connection took too long.")
+                        raise Problem(503, "Controller check timed out. Connection unknown. Check the original chat.")
                     yield {"waiting": True}
                     continue
                 chunk = os.read(child.stdout.fileno(), 65536)
@@ -92,7 +92,11 @@ def controller(payload):
     target = payload.get("target", "host")
     if bridged(target):
         return bridge.exchange(payload)
-    return seat.exchange(payload) if opus(target) else worker({k: v for k, v in payload.items() if k != "files"})
+    if opus(target):
+        return seat.exchange(payload)
+    # Search only the Hub inbox. Never forward a query to a legacy session.
+    require("read" not in payload)
+    return worker({k: v for k, v in payload.items() if k != "files"})
 
 
 # File keys and history cursors live only as long as this process.
@@ -121,7 +125,7 @@ class Gateway:
     def status(self, actor, renew=False):
         results = list(self.run({"renew":True} if renew else {}))
         if len(results) != 1:
-            raise Problem(503, f"The state of {self.whom} could not be confirmed.")
+            raise Problem(503, "Connection status unknown. Result unconfirmed. Check the original chat.")
         result = results[0]
         if "error" in result:
             raise Problem(503, result["error"])
@@ -193,21 +197,21 @@ class Gateway:
     def admit(self, actor, ticket):
         grant = self.grants.get(ticket)
         if not grant or grant[0] <= time.monotonic() or grant[1] != actor:
-            raise Problem(409, f"Please connect to {self.whom} again.")
+            raise Problem(409, "Connection lost. Result unconfirmed. Reconnect.")
         return grant
 
     def voice(self, actor, body, private=False, count=lambda *used: None, offered=True):
         """Words for the draft: of a recording, or the English of what the draft says. Neither reaches a controller or is kept."""
         if "sdp" in body:
             print("voice page needs a refresh", flush=True)
-            raise Problem(409, "The page has been updated. Please refresh before you use voice input.")
+            raise Problem(409, "Page updated. Recording not processed. Reload the page.")
         if "report" in body:
             require(set(body) == {"ticket", "report"})
             print("voice", speech.report(body["report"]), flush=True)
             return {}
         if "text" in body and "about" not in body:
             # Never guess: the words of a private project would go to another company.
-            raise Problem(400, "The page did not say which chat these words are for, so they were not put into English. Refresh the page and try again.")
+            raise Problem(400, "Chat missing. Nothing translated. Reopen the chat.")
         require(set(body) in ({"ticket", "audio"}, {"ticket", "text", "about"}, {"ticket", "text", "about", "spoken"}) and all(isinstance(v, str) for v in body.values()))
         with self.lock:
             ticket, now = body["ticket"], time.monotonic()
@@ -225,6 +229,9 @@ class Gateway:
 
     def stream(self, actor, action, body):
         fields = {"history":{"cursor"}, "watch":set(), "asset":{"key"}}[action]
+        reading = action == "history" and "cursor" not in body
+        if reading:
+            fields = {"around"} if "around" in body else {"find", "start", "end", "before"}
         if action=="watch":
             if "mode" in body:
                 require(body["mode"] in ("visible","background"))
@@ -236,23 +243,32 @@ class Gateway:
         with self.lock:
             grant = self.admit(actor, body["ticket"])
             payload = {"action": action, "thread": grant[2]}
+            if reading:
+                number = body.get("around", body.get("before"))
+                require(number == "" and "before" in body or re.fullmatch(r"[1-9][0-9]{0,17}", number))
+                if "find" in body:
+                    string(body["find"], 160)
+                    if body["start"] or body["end"]:
+                        require(all(re.fullmatch(r"-?[0-9]{1,15}", body[k]) for k in ("start", "end"))
+                                and 0 < int(body["end"])-int(body["start"]) <= 27*3600000)
+                payload["read"] = {k: body[k] for k in fields}
             if action=="asset":
                 ref = self.files.get(body["key"])
                 if not ref or ref[:2] != (actor,grant[2]):
-                    raise Problem(409,"This link to the attachment has expired. Please refresh the chat.")
+                    raise Problem(409,"Attachment link expired. File not opened. Reload the chat.")
                 payload["reference"] = ref[2:]
             if action=="watch":
                 if "mode" in body:
                     payload["mode"]=body["mode"]
                 if "since" in body:
                     payload["since"]=int(body["since"])
-            if action=="history" and body["cursor"]:
-                entry = self.pages.get(body["cursor"])
-                if not entry or entry[:2] != (actor, grant[2]):
-                    raise Problem(409, "This page of the history has expired. Please refresh.")
-                payload["cursor"] = entry[2]
-        if action=="history" and not body["cursor"]:
-            payload["cursor"]=None
+            if action=="history" and not reading:
+                payload["cursor"] = None
+                if body["cursor"]:
+                    entry = self.pages.get(body["cursor"])
+                    if not entry or entry[:2] != (actor, grant[2]):
+                        raise Problem(409, "History page expired. Records not loaded. Reload the page.")
+                    payload["cursor"] = entry[2]
         handles = set()
         try:
             for event in self.run(payload):
@@ -269,7 +285,7 @@ class Gateway:
                         scope = (actor,grant[2],tag) if tag else None
                         if scope and (self.quiet.get(scope,0)>now or
                                       any(a[4]==scope and a[3]>now and not a[2].closed for a in self.answers.values())):
-                            card.update(kind="blocked",title="Another connection has the same request, or it was just answered. Please check in the original chat.")
+                            card.update(kind="blocked",title="Request already submitted or active elsewhere. Nothing resubmitted. Check the original chat.")
                         else:
                             self.answers[key] = (actor,grant[2],pipe,now+300,scope)
                         handles.add(key)
@@ -298,7 +314,7 @@ class Gateway:
             entry = self.answers.get(body["key"])
             if (not entry or entry[:2] != (actor,self.thread) or entry[3] <= time.monotonic()
                     or entry[2].closed):
-                raise Problem(409,"The request is no longer valid. Please check in the original chat.")
+                raise Problem(409,"Request expired. Outcome unknown. Check the original session.")
             del self.answers[body["key"]]
             if entry[4]:
                 # Fail closed even when the pipe breaks after a partial write.
@@ -311,14 +327,23 @@ class Gateway:
                 entry[2].write(line)
                 entry[2].flush()
             except (OSError,ValueError):
-                raise Problem(409,"The connection was closed. Please check the request.") from None
+                raise Problem(409,"Connection closed. Result unconfirmed. Check the original request.") from None
         return {"submitted":True}
 
-    def upload(self, actor, ticket, store, target, name, size, source):
+    def upload(self, actor, ticket, store, target, name, size, source, pick=None, check=False):
         require(isinstance(ticket, str) and 0 < len(name) <= 1000)
         with self.lock:
             self.admit(actor, ticket)
-        return uploads.save(store, target, name, size, source)
+        if pick is not None:
+            require(re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", pick))
+        require(not check or (pick and size == 0))
+        item = uploads.save(store, target, name, size, source, pick=(actor, pick) if pick else None, check=check)
+        if not item:
+            return {"missing": True}
+        if seat.inline_files(store, target):
+            item["codex"] = ("text" if Path(item["name"]).suffix.lower() in uploads.INLINE_TEXT
+                             and item["size"] <= uploads.INLINE_BYTES else "stored")
+        return item
 
     def send(self, actor, body, attached=(), note=""):
         fields = {"ticket", "text", "model", "effort"}
@@ -334,14 +359,16 @@ class Gateway:
         with self.lock:
             grant = self.grants.pop(body["ticket"], None)
             if not grant or grant[0] <= time.monotonic() or grant[1] != actor:
-                raise Problem(409, "This send was already used or has expired. Check the chat, then try again.")
+                raise Problem(409, "Send request expired or already used. No repeat sent. Check the chat.")
             if self.sending:
-                raise Problem(409, f"{self.whom} is answering. Please send it a little later.")
+                raise Problem(409, "Controller replying. Message not sent. Send it when the reply ends.")
             self.sending = True
         try:
             payload = {k: v for k, v in body.items() if k != "ticket"}
             if attached:
-                payload.update(text=payload["text"].strip()+note, files=[row["id"] for row in attached])
+                # Only after accepting the owner's send. The translator never sees uploaded text.
+                trailer = note() if callable(note) else note
+                payload.update(text=payload["text"].strip()+trailer, files=[row["id"] for row in attached])
             for event in self.run({**payload, "thread": grant[2]}):
                 if event.get("locked"):
                     with self.lock:
@@ -360,11 +387,16 @@ class Gateway:
         with self.lock:
             grant = self.grants.pop(body["ticket"], None)
             if not grant or grant[0] <= time.monotonic() or grant[1] != actor:
-                raise Problem(409, "The page was not up to date, so nothing was stopped. Please press again.")
+                raise Problem(409, "Page out of date. Nothing stopped. Check the current chat.")
         said = [e for e in self.run({"action": "stop", "thread": grant[2], "expectedTurn": body["expectedTurn"]}) if "waiting" not in e]
         if not said or not said[-1].get("stopped"):
             raise Problem(409, said[-1].get("error", seat.NOT_STOPPED) if said else seat.NOT_STOPPED)
-        return {"stopped": True}
+        reply = {"stopped": True}
+        if said[-1].get("turn") == body["expectedTurn"]:
+            reply["turn"] = body["expectedTurn"]
+            if type(said[-1].get("waitingNote")) is int:
+                reply["waitingNote"] = said[-1]["waitingNote"]
+        return reply
 
 
 class OwnerHandler(Handler):
@@ -395,17 +427,20 @@ class OwnerHandler(Handler):
             require(h.get_all("Content-Type") == ["application/octet-stream"] and not h.get_all("Transfer-Encoding"))
             lengths, names, tickets = (h.get_all(k, []) for k in ("Content-Length", "X-Name", "X-Ticket"))
             require(len(lengths) == len(names) == len(tickets) == 1 and re.fullmatch(r"[0-9]{1,12}", lengths[0]))
+            checks = h.get_all("X-Check", [])
+            require(checks in ([], ["1"]) and len(h.get_all("X-Upload", [])) <= 1)
             target = h.get("X-Target", "host")
             gateway = self.entrance(target)
             self.connection.settimeout(60)
             self.reply(200, gateway.upload(self.actor, tickets[0], self.server.store, target,
-                                           unquote(names[0], errors="strict"), int(lengths[0]), self.rfile))
+                                           unquote(names[0], errors="strict"), int(lengths[0]), self.rfile,
+                                           h.get("X-Upload"), bool(checks)))
         except Problem as exc:
             self.reply(exc.status, {"error": str(exc)})
         except ValueError:
-            self.reply(400, {"error": "Invalid input"})
+            self.reply(400, {"error": "Invalid input. Nothing submitted. Check the form entries."})
         except (OSError, sqlite3.Error) as exc:
-            self.reply(503, {"error": DISK_FULL if disk_full(exc) else "The file was not saved. Please try again."})
+            self.reply(503, {"error": DISK_FULL if disk_full(exc) else "File save failed. Storage unconfirmed. Check the attachment list."})
 
     def wallpaper(self):
         """One picture for the gallery, made ready by the page. It is larger than any other request in JSON, so it has a limit of its own."""
@@ -416,35 +451,56 @@ class OwnerHandler(Handler):
             require(h.get_all("Content-Type") == ["application/json"] and not h.get_all("Transfer-Encoding") and len(lengths) == 1 and
                     re.fullmatch(r"[0-9]{1,12}", lengths[0]))
             if int(lengths[0]) > wallpapers.BODY:
-                raise Problem(413, "This picture is too large.")
+                raise Problem(413, "Image too large. Nothing processed. Choose a smaller image.")
             self.connection.settimeout(60)
             self.reply(200, wallpapers.add(self.server.store, json.loads(self.rfile.read(int(lengths[0])))))
         except Problem as exc:
             self.reply(exc.status, {"error": str(exc)})
         except (ValueError, RecursionError):
-            self.reply(400, {"error": "Invalid input"})
+            self.reply(400, {"error": "Invalid input. Nothing submitted. Check the form entries."})
         except (OSError, sqlite3.Error):
-            self.reply(503, {"error": "The file was not saved. Please try again."})
+            self.reply(503, {"error": "File save failed. Storage unconfirmed. Check the attachment list."})
+
+    def separate_page(self):
+        if (self.path not in ("/team", "/team/app.js", "/team/view.css", "/team/sky.webp", "/team/words.json", "/team/api")
+                or self.server.cfg.get("sign_in") != "tailscale" or not (pages := owner_pages())):
+            return False
+        if not machine.SOCKETS or getattr(self.connection, "family", None) != socket.AF_UNIX:
+            raise Problem(403, "Access denied. Request blocked. Check the signed-in account.")
+        self.check_peer()
+        if self.command == "POST":
+            self.trust()
+        pages.team_request(self)
+        return True
 
     def who(self):
         if not machine.SOCKETS or getattr(self.connection, "family", None) != socket.AF_UNIX:
-            raise Problem(403, "No access")
+            raise Problem(403, "Access denied. Request blocked. Check the signed-in account.")
         return super().who()
 
     def trust(self):
         if not machine.local_peer(self.connection) or not owner_origin(self.headers):
-            raise Problem(403, "Controllers can only be reached from the pages of the Hub.")
+            raise Problem(403, "Page not recognized. Controller not connected. Open the chat from the Hub.")
 
     def shift(self, body):
         """Who is on duty, and the owner's tap to change it. No ticket: it has to work when no controller answers."""
         target, op = body.get("target"), body.get("op")
-        require(isinstance(target, str) and set(body) == {"target", "op"}|({"number"} if op != "form" else set()))
+        require(isinstance(target, str) and set(body)-({"keys"} if op == "codex" else set()) == {"target", "op"}|({"number"} if op != "form" else set()))
         if op == "form":
-            require(shifts.offered(target), "Codex cannot stand in for this chat yet.")
+            require(shifts.offered(target) or shifts.can_enable(target), "This chat cannot switch controllers yet. Duty unchanged. Check controller status.")
             state, login = accounts.probe("codex", None)
             return {**shifts.form(self.server.store, target, seat.alive(target), state), "login": login}
-        skip = op == "finish"
-        return shifts.ask(self.server.store, self.actor, target, "claude" if skip else op, body["number"], skip_brief=skip)
+        require(target in TARGETS)
+        skip, online = op == "finish", seat.alive(target)
+        # Probe outside the writer lock. The tap still has to match the shift under that lock.
+        out = False
+        if (online and op in ("claude", "codex") and shifts.able(self.server.store, target)
+                and shifts.mark(self.server.store, target) == (body["number"], "on")):
+            out = accounts.probe(op, accounts.installed(op))[1] == accounts.OUT
+        absent = op in ("claude", "codex") and accounts.installed(op) is None
+        choice = shifts.ask(self.server.store, self.actor, target, "claude" if skip else op, body["number"], skip_brief=skip,
+                            keys=body.get("keys", []), signed_out=out, absent=absent)
+        return {**choice, "online": online}
 
     def stored(self, target, body):
         """The answer for a message that an earlier try with the same number has stored."""
@@ -456,7 +512,8 @@ class OwnerHandler(Handler):
             # The Codex seat keeps no numbers.
             del body["request"]
             return None
-        answer = seat.Log(self.server.store, target).repeated(request, body["text"], body.get("images", ()), body.get("files", ()))
+        answer = seat.Log(self.server.store, target).repeated(request, body["text"], body.get("images", ()),
+                                                                      body.get("files", ()), body.get("said", ""))
         return answer and json.dumps(answer, ensure_ascii=False).encode()+b"\n"
 
     def lines(self):
@@ -508,7 +565,7 @@ class OwnerHandler(Handler):
     def answer_post(self):
         if self.path not in ("/controller/consult", "/controller/task", "/controller/status", "/controller/send", "/controller/stop", "/controller/history",
                              "/controller/watch", "/controller/voice", "/controller/answer", "/controller/asset", "/controller/accounts",
-                             "/controller/new-session", "/controller/project", "/controller/decide", "/controller/shift", "/controller/lane", "/controller/shown", "/controller/plugins"):
+                             "/controller/new-session", "/controller/bridge-change", "/controller/project", "/controller/decide", "/controller/shift", "/controller/locks", "/controller/drop", "/controller/lane", "/controller/shown", "/controller/plugins"):
             return super().do_POST()
         started, end = False, None
         try:
@@ -529,12 +586,20 @@ class OwnerHandler(Handler):
                 body.pop("target", None)
                 return self.reply(200, asks.decide(self.server.store, self.server.cfg, self.actor, body))
             if self.path == "/controller/shown":
-                require(set(body) == {"about", "kind", "texts"})
-                return self.reply(200, {"texts": chinese.shown(self.server.store, **body)})
+                require(set(body)-{"reply", "retry", "quick"} == {"about", "kind", "texts"})
+                body.pop("reply", None)  # A page loaded before the Flash-only switch.
+                return self.reply(200, chinese.shown_response(self.server.store, **body))
             if self.path == "/controller/plugins":
                 return self.reply(200, plugins.save(self.server.store, self.actor, body))
+            if self.path == "/controller/locks":
+                return self.reply(200, locks.route(self.server.store, self.actor, body))
+            if self.path == "/controller/drop":
+                require({"target"} < set(body) <= {"target", "id", "message"} and isinstance(body["target"], str))
+                return self.reply(200, asked.drop(self.server.store, self.server.cfg, body["target"], body.get("id"), body.get("message")))
             if self.path == "/controller/shift":
                 return self.reply(200, self.shift(body))
+            if self.path == "/controller/bridge-change":
+                return self.reply(200, bridge.bridge_change.owner(self.server.store, self.actor, body))
             if self.path == "/controller/new-session":
                 from . import renewal
                 require(set(body) == {"target", "ready"} and isinstance(body["ready"], str))
@@ -551,7 +616,7 @@ class OwnerHandler(Handler):
             require(not agent(target) or self.path not in ("/controller/task", "/controller/consult"))
             if self.path == "/controller/consult":
                 if body == {"op": "ticket"}:
-                    require(not english.alone(target), "Only Claude may read this project, so quick questions are not available.")
+                    require(not english.alone(target), "Project access restricted. No quick question started. Use the project chat.")
                     return self.reply(200, gateway.consult_ticket(self.actor))
                 if body.get("op") == "ask":
                     ticket = body.pop("ticket", None)
@@ -559,7 +624,7 @@ class OwnerHandler(Handler):
                     with gateway.lock:
                         grant = gateway.consult_grants.pop(ticket, None) or gateway.grants.pop(ticket, None)
                         if not grant or grant[0] <= time.monotonic() or grant[1:] != (self.actor, gateway.thread):
-                            raise Problem(409, "This quick question was already used or its connection changed. Nothing was sent", uncertain=False, recorded=False)
+                            raise Problem(409, "Question already used or connection changed. Nothing sent. Check the original chat.", uncertain=False, recorded=False)
                 return self.reply(200, self.consultations.call(self.actor, target, body, self.server.store))
             if self.path == "/controller/task":
                 if body.get("action") == "lookup":
@@ -574,7 +639,7 @@ class OwnerHandler(Handler):
                     card = collaboration.detail(self.server.store, self.server.cfg, target, body["id"]) if data else {"history": ()}
                     if any(d["pin"] == body["pin"] and not d["conflict"] for d in card["history"]):
                         return self.reply(200, base64.b64decode(data, validate=True), "image/png")
-                    raise Problem(404, "No verified thumbnail")
+                    raise Problem(404, "Preview not verified. Image not shown. Check again later.")
                 if body.get("action") in ("preview", "model"):
                     if "archive" in body:
                         require(set(body) == {"action", "archive", "pin", "image"} and body["archive"] is True)
@@ -590,6 +655,7 @@ class OwnerHandler(Handler):
                 result = tasks.forward(self.server.store, self.server.cfg, gateway, self.actor, target, body)
                 return self.reply(200, result)
             if self.path == "/controller/voice":
+                going.typing(self.server.store, target)
                 return self.reply(200, gateway.voice(self.actor, body, english.alone(target), partial(prompting.add, self.server.store),
                                                      bool(plugins.language(self.server.store, "prompts"))))
             if self.path == "/controller/stop":
@@ -604,7 +670,7 @@ class OwnerHandler(Handler):
                     return self.reply(200, gateway.status(self.actor,bool(body)))
                 except Problem as exc:
                     # The owner can change who is on duty also when no controller answers.
-                    return self.reply(exc.status, {"error": str(exc), "duty": shifts.view(self.server.store, target)})
+                    return self.reply(exc.status, {"error": str(exc), "duty": {**shifts.view(self.server.store, target), "online": seat.alive(target)}})
             action = self.path.rsplit("/", 1)[1]
             # Only whether it should be small. Which file it is comes from the key, as for the large one.
             small = action == "asset" and "small" in body
@@ -613,7 +679,12 @@ class OwnerHandler(Handler):
                 # The page did not hear the first answer and asks again with the same number.
                 return self.reply(200, before, "application/x-ndjson")
             attached = uploads.pending(self.server.store, target, body.pop("files")) if action == "send" and "files" in body else []
-            stream = (gateway.send(self.actor, body, attached, uploads.note(self.server.store, attached)) if action == "send"
+            def file_note():
+                if seat.inline_files(self.server.store, target):
+                    return uploads.for_codex(self.server.store, attached)
+                return uploads.note(self.server.store, attached)
+
+            stream = (gateway.send(self.actor, body, attached, file_note) if action == "send"
                       else gateway.stream(self.actor, action, body))
             for event in stream:
                 if event.get("locked"):
@@ -623,13 +694,13 @@ class OwnerHandler(Handler):
                     if event.get("waiting"):
                         continue
                     if "content" not in event:
-                        return self.reply(404, {"error":event.get("error","The attachment cannot be opened.")})
+                        return self.reply(404, {"error":event.get("error","Attachment unavailable. Contents not shown. Reload the file list.")})
                     kind, data = event["mime"], base64.b64decode(event["content"], validate=True)
                     if small:
                         stream.close()
                         data = thumbnails.small(data) if kind in attachments.RASTER.values() else None
                         if not data:
-                            return self.reply(415, {"error": "This file has no small picture."})
+                            return self.reply(415, {"error": "No thumbnail for this file. Preview skipped. Open the original."})
                         kind = "image/png"
                     return self.reply(200, data, kind)
                 line = json.dumps(event,ensure_ascii=False,separators=(",",":")).encode("utf-8","replace")
@@ -643,7 +714,7 @@ class OwnerHandler(Handler):
             if started:
                 end()
             else:
-                self.reply(503, {"error": "It is unclear whether it was sent. Please check in the Codex app."})
+                self.reply(503, {"error": "Connection failed. Delivery unknown. Check the original app."})
         except Problem as exc:
             if not started:
                 self.reply(exc.status, {"error": str(exc), **exc.extra})
@@ -655,20 +726,20 @@ class OwnerHandler(Handler):
             elif step in ("decide", "send", "voice") and disk_full(exc):
                 self.reply(503, {"error": DISK_FULL})
             elif step == "decide":
-                self.reply(423 if waited else 503, {"error": f"{'The server is busy' if waited else 'The database is not available right now'}, so "
-                                                             "this step was not saved. Your text is still here. Please click again."})
+                self.reply(423 if waited else 503, {"error": f"{'The server is busy' if waited else 'The database is not available right now'}. Save "
+                                                             "failed. Content still here. Try again."})
             elif waited and step == "send":
                 self.reply(423, {"error": seat.BUSY})
             elif step == "consult":
-                self.reply(503, {"error": "The result cannot be confirmed right now. Please check in the chat.", "uncertain": False, "recorded": False})
+                self.reply(503, {"error": "No confirmation received. Outcome unknown. Check the chat.", "uncertain": False, "recorded": False})
             else:
-                self.reply(503, {"error": "The result cannot be confirmed right now. Please check in the chat."})
+                self.reply(503, {"error": "No confirmation received. Outcome unknown. Check the chat."})
         except (ValueError, RecursionError):
             if not started:
-                self.reply(400, {"error": "Invalid input"})
+                self.reply(400, {"error": "Invalid input. Nothing submitted. Check the form entries."})
         except OSError:
             if not started:
-                self.reply(503, {"error": "The connection to the controller dropped. Check in the app before you send it again."})
+                self.reply(503, {"error": "Controller disconnected. Delivery unknown. Check the original app."})
         except Exception as exc:
             if not started:
-                self.fail(exc, "Something went wrong on the server and was logged. If you were sending a message, check first whether it is in the chat.")
+                self.fail(exc, "Server error. Delivery unconfirmed. Check the chat for the message.")

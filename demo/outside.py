@@ -3,11 +3,12 @@
 The background collectors are not in this list, because the demo never starts them: hub/dashboard.py runs them, stage.py
 takes their place and writes what they would have stored. guard.py refuses whatever is forgotten here.
 """
+from datetime import timezone
 from pathlib import Path
 import time
 
 from controller import accounts, english, gateway, seat, session, setup, speech, temporary
-from hub import asks, crew, files, mcp, repos, rules, signs, thumbnails
+from hub import asks, crew, files, mcp, repos, rules, signs, thumbnails, usage
 from hub.store import Problem
 from hub.targets import BUILT_IN
 from . import words
@@ -30,7 +31,7 @@ def preview(data):
 
 
 def spoken(audio):
-    raise Problem(409, "The demo does not recognize speech. Please type instead.")
+    raise Problem(409, "Demo lacks speech support. Nothing recorded. Type the message.")
 
 
 def catalog(verify=False, store=None):
@@ -44,7 +45,7 @@ class NoConsultations(temporary.Consultations):
         return []
 
     def start(self, room, target):
-        raise Problem(409, "Quick questions are not part of the demo.")
+        raise Problem(409, "Quick questions unavailable in demo. Nothing sent. Use the demo chat.")
 
 
 def first():
@@ -78,7 +79,7 @@ def file_content(cfg, key, ident):
     row = files.project(cfg, key)
     path = file_names(row)["files"].get(ident)
     if not path:
-        raise Problem(404, "This file is not on the current list. Please read it again.")
+        raise Problem(404, "File no longer listed. Nothing opened. Reload the file list.")
     drawn = path.endswith(".md")
     return {"path": path, "size": len(FILES[path]), "at": time.time()-3000, "cut": False, "covered": 0, "kind": "markdown" if drawn else "text",
             **({"html": files.render(FILES[path])} if drawn else {"text": FILES[path]})}
@@ -91,6 +92,8 @@ def servers(cfg):
 
 def replace(store):
     """Called once, before the server starts."""
+    # The story uses UTC for invented quotas and needs no system zone files.
+    usage.quota_zone = lambda: timezone.utc
     # Seats: their marks lie in the Hub's folder of this run, and stage.py answers for them.
     seat.ROOT = BUILT_IN["host"].folder
     seat.INBOX = seat.ROOT/".work/inbox"
@@ -99,7 +102,7 @@ def replace(store):
         named(ident)
     seat.hub_store = lambda: store
     session.OPUS_SEAT = seat.PINS["host"]
-    gateway.worker = lambda payload: iter([{"error": "The demo has no such connection.", "attempted": False}])
+    gateway.worker = lambda payload: iter([{"error": "Connection unavailable in demo. Not connected. Choose a demo chat.", "attempted": False}])
     gateway.OwnerHandler.consultations = NoConsultations()
     # Programs, services and accounts.
     signs.workers.run = nothing

@@ -3,22 +3,29 @@ import json
 import re
 import time
 
-from . import collaboration as tasks, deliveries, groups, pictures
-from .extras import extra
+from . import collaboration as tasks, deliveries, pictures
+from .extras import ORDINARY, extra
 from .names import room
 from .store import Problem, dump, require
 from .system import project_time
-from .targets import workspaces
+from .targets import TARGETS, title_name, workspaces
 from .work import PRIVATE, handle, plain
 
-PAGE = 1000  # Every part costs the whole reading again, so nearly always there is one.
+# The page waits for every part before showing this list. Each part rebuilds the
+# entire board, so keep up to the existing 5,000-card organize limit together.
+PAGE = 5000
 # The pages of the host. The tools of a project come from hub/extras.py.
 HOST = ("plan", "server", "projects", "storage", "requests", "usage", "contexts", "accounts", "rules", "git", "files", "mcp")
 
 
+def layout(actor, space):
+    """Where the owner's arrangement of one workspace is kept."""
+    return "layout/"+space+"/"+deliveries.fingerprint(actor)
+
+
 def profile(store, actor, space, cards, now, action=None, lock=False):
     """Moves affect only the owner's list, and bind to the observed revision."""
-    key = "layout/"+space+"/"+deliveries.fingerprint(actor)
+    key = layout(actor, space)
     by_id = {item["id"]: item for item in cards}
     # Most page polls change nothing, so look first and take the write lock only for a real change.
     lock = lock or action is not None
@@ -33,11 +40,31 @@ def profile(store, actor, space, cards, now, action=None, lock=False):
         if action is not None:
             require(set(action) == {"version", "op", "value"})
             if type(action["version"]) is not int or prefs["version"] != action["version"]:
-                raise Problem(409, "The tidy-up settings have changed. Please refresh")
+                raise Problem(409, "Tidy-up settings changed. Edits not applied. Refresh settings.")
             op, value = action["op"], action["value"]
             if op == "frequency":
                 require(type(value) is int and value in (0, 12, 24))
                 prefs.update(frequency=value, kept={})
+            elif op in ("chat-name", "chat-archive"):
+                # Owner display preferences only. The source project owns the session and its lifecycle.
+                require(isinstance(value, dict) and set(value) == {"id", "choice"} and isinstance(value["id"], str))
+                target = TARGETS.get(value["id"])
+                require(target and target.ready and target.kind == "agent" and target.parent == space)
+                choice = value["choice"]
+                if op == "chat-name":
+                    require(choice == "" or title_name(choice), "Name not saved. Use one line of at most 16 characters without quotes or special symbols.")
+                    field = "name"
+                else:
+                    require(type(choice) is bool)
+                    field = "archived"
+                chats = prefs.setdefault("chats", {})
+                item = chats.setdefault(target.id, {})
+                if choice:
+                    item[field] = choice
+                else:
+                    item.pop(field, None)
+                if not item:
+                    chats.pop(target.id)
             elif op in ("pin", "tool"):
                 values = prefs["pins" if op == "pin" else "tools"]
                 require(isinstance(value, str) and value in (by_id if op == "pin" else HOST if space == "host" else extra(space).tools))
@@ -72,7 +99,7 @@ def profile(store, actor, space, cards, now, action=None, lock=False):
                and uid not in prefs["kept"] and now-by_id[uid]["at"] >= freq*3600]
         if op == "organize" or due:
             chosen = value if op == "organize" and value else due or eligible
-            require(all(uid in eligible for uid in chosen), "Only finished tasks that are not pinned, paused or waiting for a signature can be tidied up")
+            require(all(uid in eligible for uid in chosen), "Task unfinished, pinned, paused or awaiting sign-off. Nothing moved. Check the task status.")
             moved = {uid: eligible[uid] for uid in chosen if uid not in prefs["hidden"]}
             if moved:
                 prefs["undo"] = moved
@@ -88,30 +115,54 @@ def profile(store, actor, space, cards, now, action=None, lock=False):
 
 def receipt_states(data, now):
     received, started = {}, {}
-    owners = {row["id"]: tasks.person(data, row.get("owner")) for row in data["tasks"]
+    owners = {row["id"]: tasks.person(data if data.get("hub") else row, row.get("owner")) for row in data["tasks"]
               if isinstance(row, dict) and handle(row.get("id"))}
     for event in data.get("events", ()):
         if not isinstance(event, dict):
+            continue
+        # Progress logs can dominate a board. Only receipt and reset events
+        # below can update either state, so skip other kinds before parsing.
+        kind = event.get("kind")
+        if kind not in ("assign", "handoff", "pause", "reopen", "resume", "accept", "ack", "start"):
             continue
         at = project_time(event.get("at"))
         uid = handle(event.get("taskId"))
         if not uid or not at or at > now+30:
             continue
-        if event.get("kind") in ("assign", "handoff", "pause", "reopen", "resume"):
+        if kind in ("assign", "handoff", "pause", "reopen", "resume"):
             received.pop(uid, None)
             started.pop(uid, None)
+            continue
         if not owners.get(uid) or owners[uid] != event.get("by"):
             continue
-        if event.get("kind") in ("accept", "ack", "start"):
-            received[uid] = max(received.get(uid, 0), at)
-        if event.get("kind") == "start":
+        received[uid] = max(received.get(uid, 0), at)
+        if kind == "start":
             started[uid] = max(started.get(uid, 0), at)
     return received, started
 
 
-def index(store, cfg, actor, space, offset=0, stamp=None, action=None, now=None, have=None):
-    """`have`: the stamp of the rows that the page holds already. The same ones are not sent again."""
-    now = now or time.time()
+def host_inputs(store):
+    """Every host task change appends a log row, and every plan edit appends an audit row.
+    Task links can be replaced in place. Read them on the same snapshot as the counters."""
+    with store.db() as db:
+        if not db.in_transaction:
+            db.execute("BEGIN")
+        counts = tuple(db.execute("""SELECT (SELECT max(id) FROM todo_log), (SELECT max(rowid) FROM audit),
+                                     (SELECT max(id) FROM todos), (SELECT max(id) FROM plans)""").fetchone())
+        return counts, store.task_links("host")
+
+
+def index_rows(store, cfg, actor, space, now, have):
+    # Only the ordinary host has no external reviews, task files or permissions to check.
+    # Keep the last display rows in this Store. Actions and details always do a fresh read.
+    host = space == "host" and extra(space) is ORDINARY
+    if host:
+        inputs = host_inputs(store)
+        cached = getattr(store, "_host_index", None)
+        if cached:
+            reader, checked, previous, result = cached
+            if reader == actor and have == result[0] and now >= checked and inputs == previous:
+                return result
     data, pairs, pending = tasks.linked(store, cfg, space, now)
     received, started = receipt_states(data, now)
     cards = []
@@ -133,14 +184,28 @@ def index(store, cfg, actor, space, offset=0, stamp=None, action=None, now=None,
         if row.get("role") == "management" or row.get("id") == extra(space).manager:
             management.append({"id": handle(row.get("id")), "at": project_time(row.get("updatedAt")),
                                **{k: plain(row.get(k), 320) for k in ("title", "summary", "next")}})
+    result = deliveries.fingerprint(cards), cards, pending, management
+    # A second writer may have changed a source between the reads. A future task or
+    # receipt may become visible without any writes when the clock catches up.
+    if host and inputs == host_inputs(store) and all(
+            (project_time(row.get(field)) or 0) <= now+30
+            for rows, field in ((data["tasks"], "updatedAt"), (data.get("events", ()), "at"))
+            for row in rows if isinstance(row, dict)):
+        store._host_index = actor, now, inputs, result
+    return result
+
+
+def index(store, cfg, actor, space, offset=0, stamp=None, action=None, now=None, have=None):
+    """`have`: the stamp of the rows that the page holds already. The same ones are not sent again."""
+    now = now or time.time()
+    revision, cards, pending, management = index_rows(store, cfg, actor, space, now, have if not offset and action is None else None)
     prefs = profile(store, actor, space, cards, now, action)
-    # Over everything that the page shows of them, because it keeps its rows while this stays the same.
-    revision = deliveries.fingerprint(cards)
     if offset and (revision != stamp or offset >= len(cards) or offset % PAGE):
-        raise Problem(409, "The project’s tasks have changed. Please load them again")
+        raise Problem(409, "Tasks changed. Edits not applied. Reload the tasks.")
     result = {"space": space, "stamp": revision, "rows": cards[offset:offset+PAGE],
               "total": len(cards), "next": offset+PAGE if offset+PAGE < len(cards) else None}
     if not offset:
+        from . import groups
         if group := groups.view(store, space):
             result["group"] = group
         if have == revision:
@@ -169,15 +234,38 @@ def public_history(data, uid, space, now, cursor=None):
             **tasks.history_page(space, uid, "messages", messages, cursor)}
 
 
+def desk(store, cfg, actor, space):
+    """What the list shows of a workspace that is not open: its newest pictures, the names of its chats and its pinned tools.
+    The page reads the whole board for the open one alone. What cannot be read is left out, and the page keeps what it has."""
+    with store.db() as db:
+        record = db.execute("SELECT value FROM cache WHERE name=?", (layout(actor, space),)).fetchone()
+    prefs = json.loads(record[0]) if record else {}
+    found = {"chats": prefs.get("chats", {}), "tools": prefs.get("tools", [])}
+    try:
+        found["pictures"] = pictures.summary(store, cfg, actor, space)
+    except (Problem, ValueError, TypeError, KeyError, AttributeError, OSError):
+        pass
+    return found
+
+
 def rooms(store, open_asks, unread):
     """What the switcher in the top bar says about each workspace: numbers and the time of the last answer, no text."""
     with store.db() as db:
-        last = {space: db.execute("SELECT at FROM seat_messages WHERE seat=? AND role='agent' AND final=1 ORDER BY id DESC LIMIT 1",
+        last = {space: db.execute("SELECT at FROM seat_messages INDEXED BY seat_final WHERE seat=? AND role='agent' AND final=1 ORDER BY id DESC LIMIT 1",
                                   (space,)).fetchone() for space in workspaces()}
     return {space: {"asks": open_asks[space], "reports": unread.get(space, 0), "answered": row["at"] if row else None} for space, row in last.items()}
 
 
 def route(store, cfg, actor, method, path, body):
+    if method == "POST" and path == "/api/ultra/search":
+        from .search import search
+        require(actor in cfg.get("owners", ()))
+        return search(store, body)
+    line = re.fullmatch(r"/api/ultra/message/([a-z0-9-]{1,24})/([1-9][0-9]{0,17})", path)
+    if method == "GET" and line:
+        from .search import message
+        require(actor in cfg.get("owners", ()))
+        return message(store, line[1], int(line[2]))
     if method == "GET" and path == "/api/ultra/host/dashboard":
         from .dashboard import web_dashboard
         from . import asks, reports
@@ -186,6 +274,8 @@ def route(store, cfg, actor, method, path, body):
         result = {**web_dashboard(store, cfg, actor, short=short), "reports": sum(unread.values()), "asks": sum(open_asks.values()),
                   "spaces": rooms(store, open_asks, unread)}
         if short:
+            with store.db():
+                result["desks"] = {space: desk(store, cfg, actor, space) for space in result["spaces"]}
             mark = deliveries.fingerprint(result)
             return {"stamp": mark, "same": True} if body.get("have") == mark else {**result, "stamp": mark}
         for row in result["projects"]:
@@ -209,5 +299,5 @@ def route(store, cfg, actor, method, path, body):
         if match and method == "GET" and match[2] in extra(match[1]).tools:
             return extra(match[1]).read(cfg, match[2])
     except (ValueError, TypeError, KeyError, AttributeError, OSError, RecursionError, OverflowError):
-        raise Problem(503, "The project’s records are missing or cannot be read. Please check what the project published") from None
-    raise Problem(404, "Unknown page of this workspace")
+        raise Problem(503, "Project records missing or unreadable. Nothing moved. Check the published records.") from None
+    raise Problem(404, "Workspace link missing. Nothing opened. Open it from the workspace list.")
