@@ -178,8 +178,8 @@ loaded = {"hub.overview", "http.client", "urllib.request"} & sys.modules.keys()
 assert not loaded, sorted(loaded)
 """
         root = Path(__file__).resolve().parents[1]
-        result = subprocess.run([sys.executable, "-B", "-c", code, "plan", "list"], cwd=self.root,
-                                env=ground.surroundings(self.root, PYTHONPATH=str(root)), capture_output=True, text=True)
+        result = subprocess.run([sys.executable, "-X", "utf8", "-B", "-c", code, "plan", "list"], cwd=self.root,
+                                env=ground.surroundings(self.root, PYTHONPATH=str(root)), capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(result.stdout.startswith("[]\n# Handover brief"))
 
