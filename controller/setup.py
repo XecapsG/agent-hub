@@ -877,7 +877,7 @@ def main(argv=None):
             check()
             return 0
         if not sys.stdin.isatty():
-            raise Stop("Setup needs a terminal. Nothing started. Run bin/hub setup in a terminal.")
+            raise Stop("Setup needs a terminal. Nothing started. Run bin/hub setup in one. To see only what is missing: bin/hub setup --check")
         if args.provider:
             if given().get("page") in ("en", "zh"):
                 config.spoken = given()["page"]

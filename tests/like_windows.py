@@ -1,8 +1,8 @@
 """Run a Python program on Linux without what Windows does not have:
 
-    python3 -X utf8 tests/like_windows.py -m MODULE ARGUMENTS
+    env -u HOME USERPROFILE="$HOME" python3 -X utf8 tests/like_windows.py -m MODULE ARGUMENTS
 
-It takes away the modules, functions and constants that Python has only on UNIX, and says to be Windows. A file that is open cannot be
+A program that finds only HOME has no home folder, and Python that is started from here by its own name runs under this file too. It takes away the modules, functions and constants that Python has only on UNIX, and says to be Windows. A file that is open cannot be
 replaced or deleted, and a folder in which the program stands stays. Paths, line ends and the calls of Windows itself are not
 imitated: .github/workflows/windows.yml tries those on a real one. Programs that the tests start by ground.PYTHON run like this too.
 """
@@ -176,7 +176,25 @@ def written(real):
     return call
 
 
+def person(path):
+    """The home folder as Windows knows it. HOME is a name that only other systems have."""
+    given = os.fspath(path)
+    home = os.environ.get("USERPROFILE") or "HOMEPATH" in os.environ and os.environ.get("HOMEDRIVE", "")+os.environ["HOMEPATH"]
+    return home+given[1:] if home and isinstance(given, str) and (given == "~" or given.startswith("~/")) else given
+
+
+def again(start):
+    """What a test starts as sys.executable is Python on the same Windows. Without this it would be a program of Linux."""
+    def call(self, args, *more, **options):
+        if isinstance(args, (list, tuple)) and args and args[0] == sys.executable and os.path.abspath(__file__) not in map(str, args):
+            args = [sys.executable, "-X", "utf8", os.path.abspath(__file__), *args[1:]]
+        return start(self, args, *more, **options)
+    return call
+
+
 def become():
+    os.path.expanduser = person
+    subprocess.Popen.__init__ = again(subprocess.Popen.__init__)
     zoneinfo.reset_tzpath(())  # No list of time zones, unless somebody has the package tzdata.
     time.strftime = written(time.strftime)
     ctypes.WinDLL = library
@@ -218,20 +236,25 @@ def become():
 
 
 if __name__ == "__main__":
-    while sys.argv[1:2] and sys.argv[1] in ("-s", "-E", "-B"):
-        del sys.argv[1]  # Where a test puts them for Python itself.
-    if len(sys.argv) < 3 or sys.argv[1] not in ("-m", "-c"):
+    while sys.argv[1:2] and sys.argv[1] in ("-s", "-E", "-B", "-X"):
+        sys.dont_write_bytecode |= sys.argv[1] == "-B"
+        del sys.argv[1:3 if sys.argv[1] == "-X" else 2]  # Where a test puts them for Python itself.
+    if sys.argv[1:2] and sys.argv[1].endswith(".py"):
+        sys.argv.insert(1, "-f")
+    if len(sys.argv) < 3 or sys.argv[1] not in ("-m", "-c", "-f"):
         raise SystemExit(__doc__)
     become()
-    sys.path[0] = os.getcwd()
+    sys.path[0] = os.path.dirname(os.path.abspath(sys.argv[2])) if sys.argv[1] == "-f" else os.getcwd()
     try:
         from hub import machine
         machine.PYTHON = (sys.executable, "-X", "utf8", "-B", os.path.abspath(__file__))  # What the Hub starts from here is no Linux either.
     except ImportError:
         pass  # Not the folder of a Hub.
     _, kind, what, *rest = sys.argv
-    sys.argv = [what if kind == "-m" else "-c", *rest]
-    if kind == "-m":
+    sys.argv = [what if kind != "-c" else "-c", *rest]
+    if kind == "-f":
+        runpy.run_path(what, run_name="__main__")
+    elif kind == "-m":
         runpy.run_module(what, run_name="__main__", alter_sys=True)
     else:
         exec(compile(what, "<string>", "exec"), {"__name__": "__main__"})

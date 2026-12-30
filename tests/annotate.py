@@ -50,6 +50,8 @@ def late():
 
 def main(names):
     sys.path[:0] = [str(HERE.parent), str(HERE)]
+    if sys.platform == "win32" and os.name != "nt" and "HOME" in os.environ:  # Under like_windows.py. There a terminal has only this one.
+        os.environ["USERPROFILE"] = os.environ.pop("HOME")
     os.chdir(HERE.parent)
     watch = threading.Timer(MINUTES*60, late)
     watch.daemon = True

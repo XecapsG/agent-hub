@@ -228,8 +228,8 @@ class Life(unittest.TestCase):
             del self.env["HOME"]
             self.env |= dict(zip(("HOMEDRIVE", "HOMEPATH"), os.path.splitdrive(self.home)))
         else:
-            # bin/hub goes the way that it goes in Git Bash. These two stand for what Windows has.
-            self.env |= {"OS": "Windows_NT", "COMSPEC": str(self.home/".local/bin/cmd")}
+            # bin/hub goes the way that it goes in Git Bash. These stand for what Windows has.
+            self.env |= {"OS": "Windows_NT", "USERPROFILE": str(self.home), "COMSPEC": str(self.home/".local/bin/cmd")}
             code = f"import runpy; runpy.run_path({str(self.hub/'bin/start.py')!r}, run_name='__main__')"
             for path, line in ((self.hub/"bin/hub.cmd", f'exec {shlex.join([*PYTHON, "-c", code])} "$@"'), (self.home/".local/bin/cygpath", "printf %s \"$2\""),
                                (self.home/".local/bin/cmd", 'test "$1 $2 $3" = "//d //c bin\\hub.cmd" && shift 3 && exec bin/hub.cmd "$@"')):

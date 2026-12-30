@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import ground
 from controller import bridge, chinese, seat
 from hub import alignment, asks, briefs, client, morning, readonly, reports, todos
 from hub import __main__ as cli
@@ -163,6 +164,8 @@ class HubRepairTests(unittest.TestCase):
         (folder/"hub.json").write_text('{"owners":["sample"],"sign_in":"tailscale"}')
         code = """
 import sys
+for name in ("http.client", "urllib.request"):  # like_windows.py has loaded them itself.
+    sys.modules.pop(name, None)
 from pathlib import Path
 from hub import config
 config.FOLDER = Path.cwd()/"config"
@@ -176,7 +179,7 @@ assert not loaded, sorted(loaded)
 """
         root = Path(__file__).resolve().parents[1]
         result = subprocess.run([sys.executable, "-B", "-c", code, "plan", "list"], cwd=self.root,
-                                env={"HOME": str(self.root), "PYTHONPATH": str(root)}, capture_output=True, text=True)
+                                env=ground.surroundings(self.root, PYTHONPATH=str(root)), capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(result.stdout.startswith("[]\n# Handover brief"))
 

@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import ground
 from hub.__main__ import main
 from hub.store import Problem, Store
 
@@ -41,9 +42,10 @@ for args in (["todo","list"], ["usage"], ["engine","host"]):
 print(sorted(set(sys.modules) & {"hub.server","hub.dashboard","hub.metering","hub.cloud",
                                   "hub.rules","hub.asks","hub.reports","hub.thumbnails","controller.seat"}))
 """
-        result = subprocess.run([sys.executable, "-B", "-c", program, str(self.root)], check=True,
-                                env={"HOME": str(self.root), "TMPDIR": str(self.root)}, text=True, capture_output=True,
+        result = subprocess.run([sys.executable, "-B", "-c", program, str(self.root)],
+                                env=ground.surroundings(self.root), text=True, capture_output=True,
                                 cwd=Path(__file__).resolve().parents[1])
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines()[-1], "[]")
 
     def test_ready_database_needs_no_ddl_but_upgrades_still_run(self):

@@ -30,6 +30,7 @@ MODULES = {"fcntl", "pwd", "grp", "resource", "termios", "pty", "tty", "msvcrt",
 OWN = {f"world_{name}.py" for name in ("host", "runtime", "v2", "window")}
 IMITATE = str(ROOT/"tests/like_windows.py")
 IMITATION = [sys.executable, "-B", "-X", "utf8", IMITATE]
+PERSON = {name: value for name, value in os.environ.items() if name != "HOME"} | {"USERPROFILE": str(Path.home())}  # What a terminal of Windows has.
 
 
 class Groups(unittest.TestCase):
@@ -84,7 +85,7 @@ class Boundary(unittest.TestCase):
                    and not (path.parent.name == "demo" and path.stem == "export")]
         self.assertGreater(len(modules), 60)
         code = "import importlib, sys\nfor name in sys.argv[1:]: importlib.import_module(name)\nprint('all')"
-        done = subprocess.run([*IMITATION, "-c", code, *modules], capture_output=True, text=True, cwd=ROOT, timeout=60)
+        done = subprocess.run([*IMITATION, "-c", code, *modules], capture_output=True, text=True, cwd=ROOT, timeout=60, env=PERSON)
         self.assertEqual((done.stdout, done.stderr), ("all\n", ""))
 
 
@@ -360,13 +361,13 @@ class DemoLikeWindows(unittest.TestCase):
         self.assertEqual([p.name for p in folder.iterdir()], ["errors"])
 
     def test_without_utf8_it_does_not_start(self):
-        done = subprocess.run([sys.executable, "-B", "-X", "utf8=0", IMITATE, "-m", "demo", "--port", "0"], capture_output=True, text=True, cwd=ROOT, timeout=30)
+        done = subprocess.run([sys.executable, "-B", "-X", "utf8=0", IMITATE, "-m", "demo", "--port", "0"], capture_output=True, text=True, cwd=ROOT, timeout=30, env=PERSON)
         self.assertEqual((done.returncode, done.stdout), (1, ""))
         self.assertIn("bin\\hub.cmd", done.stderr)
 
     def test_a_header_names_nobody_there(self):
         code = "from hub import server\ntry:\n    server.serve(None, {'owners': ['me']})\nexcept ValueError as exc:\n    print(exc)"
-        done = subprocess.run([*IMITATION, "-c", code], capture_output=True, text=True, cwd=ROOT, timeout=30, env={**os.environ, "LC_ALL": "C.UTF-8"})
+        done = subprocess.run([*IMITATION, "-c", code], capture_output=True, text=True, cwd=ROOT, timeout=30, env={**PERSON, "LC_ALL": "C.UTF-8"})
         self.assertIn('Write "sign_in": "device"', done.stdout, done.stderr)
 
 
@@ -412,7 +413,7 @@ class Start(unittest.TestCase):
         run = lambda *args, **more: subprocess.run([str(self.hub/"bin/hub.cmd"), *args], capture_output=True, text=True, encoding="utf-8", timeout=60, **more)
         setup = run("setup", input="")
         self.assertEqual((setup.returncode, setup.stderr), (1, ""))
-        self.assertIn("so it needs a terminal. To see only what is missing: bin\\hub.cmd setup --check", setup.stdout)
+        self.assertIn("To see only what is missing: bin\\hub.cmd setup --check", setup.stdout)
         system = os.path.join(os.environ["SYSTEMROOT"], "System32")
         nothing = run("demo", env={**machine.needed(), "PATH": system})
         self.assertEqual((nothing.returncode, nothing.stdout), (1, ""))

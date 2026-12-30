@@ -750,6 +750,11 @@ class FirstDay(unittest.TestCase):
                 continue
             self.assertEqual(shlex.split(line.replace("~/", "/srv/home/")), [str(path), "auth", "login"])
 
+    def test_without_a_terminal_it_says_how_to_look(self):
+        with patch("sys.stdin", io.StringIO()), redirect_stdout(io.StringIO()) as out, patch.object(setup, "linux"):
+            self.assertEqual(setup.main([]), 1)
+        self.assertRegex(out.getvalue(), r"terminal\. Nothing started\..* bin.hub(\.cmd)? setup --check\n$")
+
     def test_local_login_outside_terminal_path(self):
         with (patch.object(Path, "home", return_value=Path("/srv/home")),
               patch.dict(os.environ, {"PATH": "/srv/bin"}), patch.object(setup, "yes", return_value=False),
