@@ -885,6 +885,62 @@ class PageTests(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
             return json.loads(done.stdout)
 
+    def test_owner_controls(self):
+        out = self.run_js(["timeline.js", "chatlist.js", "lang.js"], {
+            "ui.js": "export const answer=r=>r,patience=()=>null,ago=String,explainTerms=()=>null;",
+            "pieces.js": "export const pieces=()=>({arrange(){},note(){}});",
+            "media.js": "export const words=String,richText=(el,text)=>{el.textContent=text;};",
+            "targets.js": 'export const targets=[{id:"first",kind:"controller",title:"First"}];',
+            "shown.js": "export const toRead=String,other=String,ownFirst=String,ownRest=String,whenShown=()=>{};",
+        }, """
+            import {El,installGlobals,fakeTimers,settle} from "./dom.js";
+            const doc=installGlobals(),log=doc.createElement("div"),calls=[];
+            fakeTimers();
+            El.prototype.after=function(el){this.parentNode.append(el);};
+            globalThis.CustomEvent=class extends Event{constructor(name,options){super(name);this.detail=options.detail;}};
+            globalThis.fetch=async(path,{body})=>{calls.push([path,JSON.parse(body)]);return {};};
+            doc.body.append(log);log.innerHTML='<div class="welcome"></div>';log.insertBefore=node=>log.append(node);
+            const {timeline}=await import("./timeline.js"),{askRemoval,bringBack}=await import("./chatlist.js");
+            const feed=timeline(log,doc.createElement("button"),null,"Writer",null,"first");
+            const owner={role:"owner",at:Date.now(),text:"sent to controller"};
+            feed.page({turns:[{id:"m2",messages:[
+                {...owner,id:"2",passed:{to:[{space:"host",title:"Hub",state:"there"}]}},
+                {...owner,id:"3",takenBack:true,said:"Short receipt"}
+            ]}]});
+            await log.querySelector(".passed-on button").onclick();
+            const box=doc.createElement("div"),remove=askRemoval(box,{name:"Reader",id:"reader",space:"first"});
+            await settle();await box.querySelector("[data-leave]").onclick();
+            if(await remove)await bringBack("reader");
+            console.log(JSON.stringify([calls,!!log.querySelector(".passed-on button"),log.textContent.includes("Short receipt")]));
+        """)
+        self.assertEqual(out, [[["/controller/back", {"target":"first", "message":2, "to":"host"}],
+                                *[["/controller/chats", {"target":"reader", "op":op}] for op in ("look", "remove", "back")]], False, True])
+
+    def test_wallpaper_group_returns_with_its_only_picture(self):
+        out = self.run_js(["backgrounds.js", "lang.js", "look.js"], {
+            "ui.js": "export const esc=String,fold=(_,make)=>{globalThis.parts.push(make);return document.createElement('div');},api=async()=>({});",
+            "motion.js": "export const moving=()=>{},allowed=()=>true;",
+            "glass.js": "export const through=()=>({});",
+            "phone.js": "export const askFilms=()=>{},onSun=()=>{},small=false,sunny=()=>false,wantsFilms=()=>true;",
+        }, """
+            import {installGlobals} from "./dom.js";
+            installGlobals();
+            globalThis.parts=[];
+            const {index,save}=await import("./look.js");
+            const picture=(id,who)=>({id,who,title:id,l:{v:1,x:50,y:50,ratio:1.5}});
+            Object.assign(index,{pictures:[picture("sea",[]),picture("star",["Grok"])],defaults:{host:"sea"}});
+            const {backgroundPanel}=await import("./backgrounds.js");
+            const panel=backgroundPanel("host","Hub"),gallery=parts[0](),tabs=gallery.firstElementChild;
+            const visible=()=>gallery.querySelector("[data-id]").dataset.id;
+            tabs.onclick({target:tabs.querySelector('[data-group="Grok"]')});
+            const picked=visible();
+            save({gone:{star:true}});panel.sync();
+            const fallback=visible();
+            save({gone:{star:null}});panel.sync();
+            console.log(JSON.stringify([picked,fallback,visible()]));
+        """)
+        self.assertEqual(out, ["star", "sea", "star"])
+
     def test_wallpaper_refresh_uses_new_drawing_and_ignores_old_fade(self):
         out = self.run_js(["backgrounds.js", "lang.js", "look.js"], {
             "ui.js": "export const esc=String,fold=()=>{},api=async()=>({choice:{}});",

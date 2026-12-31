@@ -573,8 +573,12 @@ class Log:
         if row["author"] == seal.AUTHOR and row["role"] == "owner":
             # The page shows the owner's words. The Hub's lines around them are for the controller.
             message["text"] = row["said"]
+            with self.store.db() as db:
+                message["seal"] = seal.shown(db, row)
         elif row["said"]:
             message["said"] = row["said"]
+            if row["role"] == "owner" and (row["ref"] or "").startswith(seal.BACK):
+                message["takenBack"] = True
         if row["role"] == "owner" and row["author"]:
             message["by"] = row["author"]
         if row["role"] == "agent" and not bridged(self.target):
@@ -649,11 +653,14 @@ class Log:
             # attachment lists. Queries fetch their rows before formatting.
             rows = self.rows("m.id>? AND m.id<?", (start["id"] if start else 0, before), "DESC", most+1)
             turns = [self.view(row) for row in reversed(rows[:most])]
-            refs = alignment.references(db, self.target, [r["id"] for r in rows[:most] if r["role"] == "owner" and r["author"] != "hub"])
+            own = [r["id"] for r in rows[:most] if r["role"] == "owner" and r["author"] != "hub"]
+            refs, passed = alignment.references(db, self.target, own), seal.marks(db, self.target, own)
             for turn in turns:
                 message = turn["messages"][0]
                 if tasks := refs.get(int(message["id"])):
                     message["tasks"] = tasks
+                if mark := passed.get(int(message["id"])):
+                    message["passed"] = mark
             if before == 1 << 62:  # What is in sight when the chat opens.
                 self.in_chinese(db, [turn["messages"][0] for turn in turns])
         return {"turns": turns, "cursor": str(rows[:most][-1]["id"]) if start or len(rows) > most else None,
@@ -934,6 +941,8 @@ def follow(log, seat, poll=1, lifetime=600, mode="", since=None):
             status = {**log.state(), "answerId": last["id"] if last else 0}
             if owners:
                 status["taskLinks"] = {n: links.get(n, []) for n in owners}
+                if passed := seal.marks(db, log.target, owners):
+                    status["passed"] = passed
             return status, shifts.mark(log.store, log.target)
 
     def changed(ids):
@@ -1002,34 +1011,39 @@ def follow(log, seat, poll=1, lifetime=600, mode="", since=None):
         before, stamp = stamp, log.store.stamp()
         if stamp == before and time.monotonic() < beat:
             continue
-        if mode == "background":
-            turns, fresh = [], []
-        else:
-            # Read the marks before the rows, so that a change between the two is still seen as one next time.
-            moved = []
-            if not all(settled(mark) for mark in known.values()):
-                marks = log.reached()
-                # A long stream of notes can push a pending owner row out of the latest 80.
-                older = [n for n, mark in known.items() if n not in marks and "step" in mark and not settled(mark)]
-                if older:
-                    with log.store.db() as db:
-                        rows = db.execute("SELECT id,role,final,handed,delivered,steered,stopped,note_tries FROM seat_messages "
-                                          f"WHERE seat=? AND id IN ({','.join('?'*len(older))})", (log.target, *older))
-                        marks.update((row["id"], progress(row)) for row in rows)
-                moved, known = [n for n in marks if n <= seen and marks[n] != known.get(n)], marks
-            turns = changed(moved)
-            fresh = log.since(seen)
-            if fresh:
-                seen = fresh[-1][0]
-                remember(turn for _, turn in fresh)
-                if len(fresh) == WATCH_BATCH:
-                    stamp = None  # The next page may already be waiting.
-            for turn in turns+[turn for _, turn in fresh]:
-                yield {"turn": turn["id"], "message": turn["messages"][0]}
-        latest = look()
-        if turns or fresh or latest != state or time.monotonic() >= beat:
-            state, beat = latest, time.monotonic()+10
-            yield {**state[0], **log.more(), "syncedAt": int(time.time()*1000)}
+        # Read one update together. Release the connection before the first yield.
+        with log.store.db():
+            if mode == "background" or stamp == before:
+                turns, fresh = [], []
+            else:
+                # Read the marks before the rows, so that a change between the two is still seen as one next time.
+                moved = []
+                if not all(settled(mark) for mark in known.values()):
+                    marks = log.reached()
+                    # A long stream of notes can push a pending owner row out of the latest 80.
+                    older = [n for n, mark in known.items() if n not in marks and "step" in mark and not settled(mark)]
+                    if older:
+                        with log.store.db() as db:
+                            rows = db.execute("SELECT id,role,final,handed,delivered,steered,stopped,note_tries FROM seat_messages "
+                                              f"WHERE seat=? AND id IN ({','.join('?'*len(older))})", (log.target, *older))
+                            marks.update((row["id"], progress(row)) for row in rows)
+                    moved, known = [n for n in marks if n <= seen and marks[n] != known.get(n)], marks
+                turns = changed(moved)
+                fresh = log.since(seen)
+                if fresh:
+                    seen = fresh[-1][0]
+                    remember(turn for _, turn in fresh)
+                    if len(fresh) == WATCH_BATCH:
+                        stamp = None  # The next page may already be waiting.
+            latest = look()
+            update = None
+            if turns or fresh or latest != state or time.monotonic() >= beat:
+                state, beat = latest, time.monotonic()+10
+                update = {**state[0], **log.more(), "syncedAt": int(time.time()*1000)}
+        for turn in turns+[turn for _, turn in fresh]:
+            yield {"turn": turn["id"], "message": turn["messages"][0]}
+        if update:
+            yield update
 
 
 def linked(target, row):
@@ -1106,7 +1120,8 @@ def serve(log, seat, payload, about=None):
             return
         yield {"accepted": True, "turn": "m"+str(number), "steered": bool(payload.get("expectedTurn"))}
     else:
-        status = {**log.state(), **log.more(), "thread": seat}
+        with log.store.db():
+            status = {**log.state(), **log.more(), "thread": seat}
         if about is None:
             about = {"models": choices(status)}
         yield {**status, **about, "canFind": True}

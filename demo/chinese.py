@@ -7,6 +7,11 @@ The key is the text in outside.py, content.py, stage.py or web.py. In an f-strin
 MARK = ["演示", "这里的项目、对话和数字都是编的，没有连接任何 AI 或账号。", "点一下，故事从头开始。", "重新开始…"]
 
 WORDS = {
+    "Try a blue cape for the hero of the Pixel Game.": "请给像素小游戏的主角试试蓝色披风。",
+    "I passed your words on to the Pixel Game.": "已把原话转给像素小游戏。",
+    "[OWNER] Your words from {0}:\n> {1}": "[OWNER] 来自 {0} 的原话：\n> {1}",
+    "I kept the red cape. I have yet to draw the blue one.": "我先保留红色披风，蓝色的还没画。",
+    "Taken back. The red cape stays. I will skip the blue one.": "已收回。红色披风还在，蓝色的不画了。",
     "People and work": "人员与分工",
     "Each project’s controller chooses who does the work": "谁来做由各项目的总控选",
     "Pick a suitable AI for the difficulty and the quota left. The one who builds is never the one who checks, and a checker never changes what it checks.": "按任务的难度和额度挑合适的 AI。做的人和检查的人分开，检查的人不改自己检查的东西。",

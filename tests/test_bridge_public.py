@@ -65,6 +65,20 @@ class BridgeTests(unittest.TestCase):
         texts = [turn["messages"][0]["text"] for turn in bridge.Log(self.store, "critic").page()["turns"]]
         self.assertEqual(texts, ["Look at this", "Looks good."])
 
+    def test_a_chat_that_the_owner_removed_answers_with_exit_code_4(self):
+        again = ("open", "alpha", "critic", "--title", "Critic", "--ai", "gemini")
+        self.assertEqual(self.cli(*again)[0], 0)
+        seat.Log(self.store, "critic").add("owner", "Look at this")
+        bridge.owner(self.store, {"target": "critic", "op": "remove"})
+        for args in (again, ("next", "critic"), ("state", "critic", "idle")):
+            code, out, err = self.cli(*args)
+            self.assertEqual((code, out, err.count("\n")), (4, "", 1))
+            self.assertIn("The owner removed this chat.", err)
+        self.assertNotIn("critic", TARGETS)
+        bridge.owner(self.store, {"target": "critic", "op": "back"})
+        code, out, _ = self.cli("next", "critic")
+        self.assertEqual((code, json.loads(out)["text"]), (0, "Look at this"))
+
     def test_old_wait_and_reply_stop_at_reopen(self):
         def reopen(*args):
             bridge.close(self.store, "critic")

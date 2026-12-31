@@ -174,6 +174,19 @@ def owned(unit):
     return space, tickets.pop()+("R" if re.search("review|read", unit) else "") if len(tickets) == 1 else None
 
 
+def started(space, run=command):
+    """Services that somebody started by hand for this workspace and that still run, by name: long work goes on when its controller changes, and a new one
+    could start it twice. Installed services are none of these. None: systemd gave no answer."""
+    if not machine.SYSTEMD and run is command:
+        return []  # What a controller starts on Windows ends with it, see machine.gather().
+    out = run(["systemctl", "--user", "show", "--no-pager", "-p", "Id,Transient,ActiveState,SubState,WorkingDirectory", "*.service"], timeout=TIMEOUT)
+    if out is None:
+        return None
+    units = (dict(line.split("=", 1) for line in block.splitlines() if "=" in line) for block in out.split("\n\n"))
+    return sorted(u["Id"] for u in units if u.get("Transient") == "yes" and u.get("ActiveState") in ("active", "activating") and u.get("SubState") != "exited"
+                  and u.get("Id", "").isprintable() and (owned(u["Id"])[0] or health.place(u.get("WorkingDirectory", ""))) == space)
+
+
 def about(folder, notes, name):
     """Ticket and title of one run, from the line that its controller has left beside it."""
     pattern = Path(notes)/name/"ABOUT"

@@ -45,6 +45,16 @@ def open_chats(db, now):
     return found
 
 
+def removed_chats(db, now):
+    """The chats that the owner took out of the left list, the last one first, by project. `runs`: its program gave a sign in the last ten minutes
+    and did not say goodbye."""
+    found = {}
+    for row in db.execute("SELECT * FROM bridges WHERE closed IS NOT NULL AND closed_by='owner' ORDER BY closed DESC,id"):
+        found.setdefault(row["parent"], []).append({"id": row["id"], "name": row["title"], "ai": row["ai"], "at": row["closed"],
+                                                    "runs": row["state"] != "offline" and row["sign"] is not None and -30 <= now-row["sign"] < 600})
+    return found
+
+
 def write(db, row, data, *, new=False):
     if new:
         data["revision"] = uuid.uuid4().hex

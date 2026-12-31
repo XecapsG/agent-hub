@@ -13,8 +13,8 @@ the choice stays in that browser (`SLUG-language`, with the `slug` of the settin
 - `bin/hub demo --lang zh` tells the story of the demo in Chinese, with the words in `demo/chinese.py`, `demo/config/zh` and `demo/pictures/zh`.
 - The terminal speaks English.
 
-**The plugin "Chinese and English"** is for people who write and read Chinese while their AIs work in English. It is off until you switch it on: in Settings of the Hub's own chat,
-under Plugins, or with `bin/hub plugin language on` (and `off`) in a terminal. `bin/hub setup` asks for it once if you choose Chinese. It has two parts, each with a switch of its own. The switch on the page works at
+**The plugin "Chinese and English"** is for people who write and read Chinese while their AIs work in English. Turn it on in **Settings → Language → More**
+or run `bin/hub plugin language on` (and `off`) in a terminal. `bin/hub setup` asks for it once if you choose Chinese. It has two parts, each with a switch of its own. The switch on the page works at
 once. After the command load open pages again. `"prompts": "en"` and `"shown": "zh"` in `config/hub.json` are the same two parts for a Hub in which nobody has used the switch. After that the switch counts.
 
 **Translate only.** Before enabling the plugin, set `"translation_flash_only": true` in `config/hub.json`, run `bin/hub setup translate` and restart the Hub and chats.

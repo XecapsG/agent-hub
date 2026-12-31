@@ -62,6 +62,35 @@ for(const [language,docs] of Object.entries(ends)){
   await call("/login/devices");
   for(const target of story.targets)for(const [action,more] of [["status",{}],["history",{cursor:""}],["watch",{mode:"visible"}]])await call("/controller/"+action,{target:target.id,ticket:"alone",...more});
   await call("/controller/status",{});  // The form for a new project names no chat.
+  const history=async target=>(await call("/controller/history",{target})).turns.flatMap(t=>t.messages);
+  const original=(await history("host")).find(m=>m.passed?.to);
+  const number=Number(original.id),to=original.passed.to[0].space;
+  const taken=await call("/controller/back",{target:"host",message:number,to});
+  if(!taken.read||taken.back!==number||!(await history(to)).some(m=>m.seal?.number===number&&m.passed?.back)||
+     !(await history("host")).some(m=>m.id===original.id&&m.passed?.to[0].state==="back"))out.different.push("take back did not reach both chats");
+  const chat=op=>call("/controller/chats",{target:"taste",op}),listed=()=>ALONE.targets.some(t=>t.id==="taste");
+  const gone=async()=>!!(await call("/api/overview")).spaces.find(s=>s.space==="pixel").removed?.length;
+  if((await chat("look")).id!=="taste"||!listed())out.different.push("looking removed a chat");
+  await call("/controller/send",{target:"taste",ticket:"alone",text:"Keep this draft",request:"1"});
+  const old=JSON.stringify(await history("taste"));
+  if((await chat("look")).waiting!==1)out.different.push("unanswered message missing from confirmation");
+  await chat("remove");
+  if(listed()||!await gone())out.different.push("chat still listed");
+  const reload=await page(language,"/a/",world);
+  if(reload.ALONE.targets.some(t=>t.id==="taste"))out.different.push("removed chat returned after reload");
+  await chat("back");
+  if(!listed()||await gone()||JSON.stringify(await history("taste"))!==old)out.different.push("chat did not return intact");
+  if((await chat("look")).link!=="offline"||(await chat("remove")).removed[0].runs)out.different.push("offline chat shown as running");
+  await chat("back");
+  // Replay after all recorded replies would have arrived. A stopped guest cannot claim either message.
+  await call("/controller/send",{target:"taste",text:"Still waiting",ticket:"alone",request:"2"});
+  if((await call("/controller/status",{target:"taste"})).state!=="idle")out.different.push("offline guest shown as busy");
+  const key=world.document.documentElement.dataset.hub+"-story",saved=JSON.parse(world.sessionStorage.getItem(key));
+  world.sessionStorage.setItem(key,JSON.stringify({...saved,began:saved.began-20000}));
+  const later=await page(language,"/a/",world);
+  const reply=await later.fetch("/controller/chats",{method:"POST",body:JSON.stringify({target:"taste",op:"look"})});
+  const info=await reply.json();
+  if(info.link!=="offline"||info.waiting!==2)out.different.push(language+" offline guest has "+info.waiting+" waiting instead of two");
   await call("/controller/accounts",{verify:true});
   for(const op of ["index","models"])await call("/controller/consult",{target:"host",op});
   for(const op of ["form","progress"])await call("/controller/project",{op});
@@ -74,6 +103,8 @@ for(const [language,docs] of Object.entries(ends)){
     if(!said.accepted||!story.docs["chat/"+target.id].turns.some(t=>t.id===said.turn&&t.messages[0].text==="line one <b>\"x\"\\\n\nline two"))out.unanswered.push(`${language} ${target.id}: the message is not in the chat`);
   }
   await call("/api/look",{shine:50,picks:{host:{id:"star-sea",day:1}}});
+  await call("/api/look",{gone:{"salt-mirror":true}});
+  if((await call("/api/look",{gone:{"salt-mirror":null}})).choice.gone["salt-mirror"])out.different.push("wallpaper stayed hidden");
   if((await call("/api/look",{picks:{host:null}})).choice.shine!==50)out.unanswered.push("the look is not kept");
   world.localStorage.setItem("probe","kept");
   const other=await page(language,"/b(1/index.html",world);

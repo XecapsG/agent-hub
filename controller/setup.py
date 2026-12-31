@@ -869,7 +869,8 @@ def check():
 def main(argv=None):
     parser = Parser(prog="hub setup", description="Set up the Hub step by step. Run it again at any time: it does only what is missing.")
     parser.add_argument("provider", nargs="?", choices=[row.id for row in providers.PROVIDERS]+["gemini", "translate"], help="Connect only this AI")
-    parser.add_argument("--check", action="store_true", help="Show what is there and what is missing, change nothing")
+    parser.add_argument("--check", action="store_true", help="Check settings and ask installed AI programs for account status. "
+                        "Starts no services. Check the Claude line before your first chat even if this command succeeds.")
     args = parser.parse_args(argv)
     try:
         linux()

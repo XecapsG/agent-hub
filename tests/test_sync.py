@@ -138,7 +138,7 @@ class ModelTests(unittest.TestCase):
           const source=fs.readFileSync(process.argv[1],"utf8").replace("%FILES%","[]").replace("%WORDS%","{}");
           const data={
             docs:{
-              targets:[],
+              targets:[{id:"journal"},{id:"guest"}],
               "chat/journal":{about:{models:{"claude-opus":{label:"Opus",levels:["high"]}}},turns:[]},
               "chat/guest":{about:{models:{}},turns:[]}
             },

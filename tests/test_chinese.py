@@ -153,6 +153,9 @@ class ChineseTests(unittest.TestCase):
         console.log(JSON.stringify({one:left(1),many:left("1,200"),kept:tr`Nobody wrote this ${3}`,upper:upper("codex"),word:say("Confirmed"),name:say("A line of the owner"),
           server:say("3 days ago"),frame:say("Weather Site is not running"),reply:say("Controller replying. Message not sent. Send it when the reply ends."),start:starter("The workspace is new and has no tasks yet"),
           then:starter("The controller reads the project, then agrees on the first step with you"),
+          removed:say("[HUB] The owner removed the chat taste from the left list. `~/agent-hub/bin/hub session` now answers exit code 4 for it. Let its running work reach a safe point, then stop its program. The Hub stops nothing. Do not open it under another id."),
+          restored:say("[HUB] The owner brought the chat taste back to the left list. Start its program again if it no longer runs. Messages without an answer come again with `session next`."),
+          receipt:say("I take back what I said in Agent Hub (number 7). What is done stays."),
           count:large(1234567,Math.round),date:formats.exact.format(new Date(2026,11,22,9,5)),missing:[...missing]}));
         """
         out = {}
@@ -169,6 +172,10 @@ class ChineseTests(unittest.TestCase):
         self.assertEqual((english["count"], english["date"], english["missing"]), ("1M", "Dec 22, 2026, 09:05", []))
         self.assertEqual((chinese["one"], chinese["word"], chinese["server"], chinese["count"]), ("任务 1 项", "已确认", "3 天前", "123 万"))
         self.assertEqual(chinese["reply"], "总控正在回复，消息未发出。请等回复结束后再发。")
+        self.assertIn("移走对话 taste", chinese["removed"])
+        self.assertIn("退出码 4", chinese["removed"])
+        self.assertIn("对话 taste 放回左边", chinese["restored"])
+        self.assertIn("我收回了在 Agent Hub", chinese["receipt"])
         self.assertEqual((chinese["frame"], chinese["start"], chinese["then"]), ("Weather Site 未运行", "工作区刚建好，还没有任务", "总控读完项目后和你确认第一步"))
         # What has no Chinese shows as it is, and is counted.
         self.assertEqual((chinese["kept"], chinese["name"]), ("Nobody wrote this 3", "A line of the owner"))

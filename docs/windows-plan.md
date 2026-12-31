@@ -96,6 +96,11 @@ its own counter, read by opening the file for a moment: on Windows that ends nob
 started; a file of a project was opened folder by folder; a folder counted for its project only when it was the project itself; the token counter was started
 through `nice` and `ionice`, so it never counted; the Chinese page and `demo --export` started Python without UTF-8. The next run covers `test_files` and `test_mcp` too.
 
+On 2026-12-31 everything up to 7414e2f of `second` came in: words that the owner takes back, chats that they put away, the short brief and a lighter server. Repaired
+for Windows on the way, tried on Linux and under the imitation only: the server knows a file of the page again by its number, which Windows leaves out in a list of
+names, so no browser would have kept one; the short brief sent its reader to `systemctl`. The imitation now leaves that number out too. The next run shows in
+`test_machine` whether a file has the same numbers when it is found by its name and when it is open.
+
 ## Risks
 
 - A GitHub runner is an administrator, is Windows Server, and has no virus scanner like a private computer. Rights and slow file access show only at a real person.

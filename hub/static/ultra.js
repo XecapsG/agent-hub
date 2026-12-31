@@ -5,11 +5,12 @@ import {agentFor,controllerStatus,linkFor,newSession,sessionNote} from "./rules.
 import {providers,targets} from "./targets.js";
 import {richText} from "./media.js";
 import {arrived,attachmentsBlock,chat,noteOf,panelOf,startChats,warm} from "./chat.js";
-import {agoText,attached,crewLine,helpersBox,helping,showHelpers,startOverview,taskThread,tasksPage,who} from "./overview.js";
+import {agoText,attached,crewLine,helpersBox,helping,removed,showHelpers,startOverview,taskThread,tasksPage,who} from "./overview.js";
 import {decisionCounts} from "./attention.js";
 import {awayLine,shiftDialog} from "./shift.js";
 import {follow as followTask,standing} from "./asked.js";
 import {pushable} from "./putaway.js";
+import {askRemoval,bringBack,removedRows,removedTitle} from "./chatlist.js";
 import {gate,promptSwitch,tongue,tongueOf} from "./prompts.js";
 import {all as written,forget,kept,read,ready as gathered,write} from "./drafts.js";
 import {background,startBackgrounds} from "./backgrounds.js";
@@ -479,8 +480,10 @@ function chatOptions(a){
     <label>${tr`Chat name`}<input maxlength="16" required value="${esc(saved?.name||a.title)}" autocomplete="off"></label>
     <div class="row">${saved?.name?`<button type="button" class="soft" data-reset-name>${tr`Use original name`}</button>`:""}
       <button class="primary push" type="submit">${tr`Rename`}</button></div>
-    <button type="button" class="option" data-archive-chat>${icon("archive")}${archived?tr`Restore to chat list`:tr`Archive chat`}</button>
-    <small>${tr`Only the display changes. Archiving keeps all messages and lets work continue.`}</small>
+    ${a.ai&&!archived?"":`<button type="button" class="option" data-archive-chat>${icon("archive")}${archived?tr`Restore to chat list`:tr`Archive chat`}</button>
+    <small>${tr`Only the display changes. Archiving keeps all messages and lets work continue.`}</small>`}
+    ${a.ai?`<button type="button" class="option" data-remove-chat>${icon("archive")}${tr`Remove from the left`}</button>
+    <small>${tr`The project has one agent less. The conversation is kept, and you can put it back at any time.`}</small>`:""}
   </form>`);
   const form=$("#chatOptions"),input=form.querySelector("input");
   const save=async(op,choice)=>{
@@ -503,7 +506,14 @@ function chatOptions(a){
   };
   const reset=form.querySelector("[data-reset-name]");
   if(reset)reset.onclick=()=>{input.value=a.title;form.requestSubmit();};
-  form.querySelector("[data-archive-chat]").onclick=guarded(()=>save("chat-archive",!archived));
+  const archive=form.querySelector("[data-archive-chat]"),leave=form.querySelector("[data-remove-chat]");
+  if(archive)archive.onclick=guarded(()=>save("chat-archive",!archived));
+  // A chat that the project runs itself counts as one of its agents. So it is not only hidden.
+  if(leave)leave.onclick=guarded(()=>askRemoval(form,{id:a.id,name:esc(name),space:a.parent}).then(gone=>{
+    if(!form.isConnected)return;
+    sheet.close();
+    if(gone)toast(tr`Removed from the left. The conversation is kept.`,()=>bringBack(a.id).catch(report),tr`Put back`);
+  }));
 }
 const unsentAsked=(s,id)=>{const old=read("consult/"+s+"/"+id);return old?{draft:old.text,tongue:old.tongue}:{};};
 async function restoreConsultations(s){
@@ -665,7 +675,8 @@ function rail(){
   }).find(Boolean);
   const down=[...hosted.querySelectorAll("[data-aides]")].map(e=>[e.dataset.aides,e.scrollTop]);
   const chats=agentsOf(space),visible=chats.filter(a=>!chatPrefs(a)?.archived),stored=chats.filter(a=>chatPrefs(a)?.archived);
-  const expanded=unfolded.has("chat/"+space);
+  // The page may know sooner than the summary that a chat is back.
+  const expanded=unfolded.has("chat/"+space),out=removed(space).filter(c=>!agents.has(c.id));
   const chatRow=a=>`<div class="agent-entry">
     <button class="room picture-room" data-agent-chat="${a.id}" aria-current="${current===chatPath(a.id)}" data-go="${chatPath(a.id)}">${agentFace(a)}
       <span class="fill"><b class="fade">${a.alias?esc(a.alias):toRead(a.title,a.id)}</b><small class="fade" data-live="${liveMark(a.id)}">${esc(agentText(a.id))}</small></span></button>
@@ -675,6 +686,8 @@ function rail(){
     visible.map(chatRow).join("")+
     (stored.length?`<button class="side-action folder" id="archivedChats" aria-expanded="${expanded}">${icon("archive")}${tr`Archived chats`}<span class="push">${stored.length}</span>${icon(expanded?"down":"right")}</button>`+
       (expanded?stored.map(chatRow).join(""):""):"")+
+    (out.length?`<button class="side-action folder" id="removedChats" aria-expanded="${unfolded.has("out/"+space)}">${icon("archive")}${removedTitle(out.length)}${icon(unfolded.has("out/"+space)?"down":"right")}</button>`+
+      (unfolded.has("out/"+space)?`<div class="chats-out">${removedRows(out,space)}</div>`:""):"")+
     (space==="host"?scopes.slice(1):[space]).map(s=>{
       const latest=desks[s]?.pictures;
       if(space==="host"?!onDesk(s):!onShelf(s)||!latest&&!pages[s].gallery)return "";
@@ -686,8 +699,8 @@ function rail(){
     }).join("")+
     pagesOf(space).map(l=>`<a class="room picture-room" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer"><span class="portrait">${icon("layers")}</span>
       <span class="fill"><b class="fade">${esc(l.name)}</b><small class="fade">${tr`Opens in a new tab`}</small></span></a>`).join(""));
-  if($("#archivedChats"))$("#archivedChats").onclick=()=>{
-    if(expanded)unfolded.delete("chat/"+space);else unfolded.add("chat/"+space);
+  for(const [id,key] of [["#archivedChats","chat/"+space],["#removedChats","out/"+space]])if($(id))$(id).onclick=()=>{
+    if(!unfolded.delete(key))unfolded.add(key);
     rail();
   };
   // An update keeps the place in a long list of helpers, and the focus.
@@ -1519,8 +1532,25 @@ function tellOwn(s,pairs){
 }
 // The table of workspaces changes while the page is open. What is new in it joins in place. True when nothing else is different.
 const bare=t=>JSON.stringify({...t,name:"",alias:""});
+function parted(id){
+  const at=targets.findIndex(t=>t.id===id);
+  if(at<0)return;
+  const [{parent}]=targets.splice(at,1),here=current===chatPath(id);
+  agents.delete(id);talks.splice(talks.indexOf(id),1);
+  if(previous===chatPath(id))previous=chatPath(parent);
+  document.dispatchEvent(new CustomEvent("left",{detail:id}));
+  if(here)go(chatPath(parent));else if(parent===space)rail();
+}
+// The owner took a chat out of the left list or put it back, there or in the window for the agents of a project.
+document.addEventListener("chats",({detail:{id,op}})=>{if(op==="remove")parted(id);else grow().catch(report);});
+document.addEventListener("click",e=>{
+  const back=e.target.closest("[data-chat-back]");
+  if(back)guarded(()=>bringBack(back.dataset.chatBack))({currentTarget:back});
+});
 async function grow(){
   const now=await import("./targets.js?"+Date.now());
+  // One that was taken out on another device. Whoever has it open keeps it until the page loads itself again.
+  for(const t of [...targets])if(t.ai&&!now.targets.some(n=>n.id===t.id)&&current!==chatPath(t.id))parted(t.id);
   for(const t of now.targets){
     if(t.page||targets.some(o=>o.id===t.id)||t.kind==="agent"&&!scopes.includes(t.parent))continue;
     seatName(t);targets.push(t);colour();
@@ -1823,11 +1853,34 @@ $("#hosted").addEventListener("click",event=>{
   const button=event.target.closest("[data-chat-options]");
   if(button)chatOptions(agents.get(button.dataset.chatOptions));
 });
-for(const box of [$("#hosted"),$("#strip")])box.addEventListener("contextmenu",event=>{
-  const button=event.target.closest("[data-go],[data-chat-options]");
-  const a=agents.get(button?.dataset.chatOptions||button?.dataset.go?.match(/^chat\/(.+)$/)?.[1]);
-  if(a){event.preventDefault();chatOptions(a);}
-});
+for(const box of [$("#hosted"),$("#strip")]){
+  let held,from;
+  const chatAt=event=>{
+    const button=event.target.closest("[data-go],[data-chat-options]");
+    return agents.get(button?.dataset.chatOptions||button?.dataset.go?.match(/^chat\/(.+)$/)?.[1]);
+  };
+  box.addEventListener("contextmenu",event=>{
+    const a=chatAt(event);
+    clearTimeout(held);
+    if(a){event.preventDefault();if(!sheet.open)chatOptions(a);}
+  });
+  // A finger that stays opens the same menu. An iPhone does not report it as a right click. The tap that ends it opens nothing.
+  box.addEventListener("pointerdown",event=>{
+    clearTimeout(held);
+    const a=event.pointerType==="touch"&&event.isPrimary&&chatAt(event);
+    if(!a)return;
+    from=[event.clientX,event.clientY];
+    held=setTimeout(()=>{
+      const swallow=click=>{click.stopPropagation();click.preventDefault();},ends=["pointerup","pointercancel"];
+      const over=()=>{for(const kind of ends)removeEventListener(kind,over,true);setTimeout(()=>removeEventListener("click",swallow,true),60);};
+      addEventListener("click",swallow,true);
+      for(const kind of ends)addEventListener(kind,over,true);
+      chatOptions(a);
+    },550);
+  });
+  box.addEventListener("pointermove",event=>{if(from&&Math.hypot(event.clientX-from[0],event.clientY-from[1])>10)clearTimeout(held);});
+  for(const kind of ["pointerup","pointercancel"])box.addEventListener(kind,()=>clearTimeout(held));
+}
 // A swipe moves the row itself. Restore it even if the server refuses the change.
 pushable($("#hosted"),{row:".putaway",busy:on=>{pushing=on;if(on)drawn.delete($("#hosted"));},done:(s,id)=>putAway(s,true,id)});
 $("#menu").onclick=()=>narrow.matches?sidebar(true):keep(!main.classList.contains("noList"));

@@ -39,6 +39,7 @@ const delays={
 const names=Object.fromEntries(targets.map(t=>[t.id,t.name]));
 // A workspace that was opened while the page is on screen, see grow() in ultra.js. The other modules with a table of their own do the same.
 document.addEventListener("joined",({detail:t})=>{names[t.id]=t.name;start(t);});
+document.addEventListener("left",({detail:id})=>{chats.get(id)?.leave();chats.delete(id);});
 const chats=new Map(), bar=document.querySelector("#recording");
 // Also the same value written again makes the browser style the page anew, for every letter and every sign of life of every chat.
 const put=(el,values)=>{for(const key in values)if(el[key]!==values[key])el[key]=values[key];};
@@ -545,6 +546,8 @@ async function watch(){
       }
       if("canStop" in data)canStop=data.canStop;
       if(data.state)state(data.state,data.activeTurn);
+      // The switcher reads the latest note of busy controllers.
+      if(background && !agent && data.state==="active" && !globalThis.navigator?.connection?.saveData)loadLatest();
       if(data.notice)hint(say(data.notice));
       if(data.turns || data.background){
         if(data.turns)showLatest(data);
@@ -558,6 +561,7 @@ async function watch(){
       }
       current(data);
       if(data.taskLinks)feed.tasks(data.taskLinks);
+      if(data.passed)feed.passed(data.passed);
       if(data.turn){
         if(data.message)track(data.turn,data.message);
         feed.live(data);
@@ -610,6 +614,14 @@ function replaced(){
   resetFeed();
   document.dispatchEvent(new CustomEvent("replaced",{detail:target}));
   return tr`Connection changed. Saved drafts kept. Press Retry to reload.`;
+}
+// The owner took this chat out of the list. Its draft stays stored for the day it comes back.
+function leave(){
+  forgo();
+  stale=true;
+  ticket="";
+  disconnect();
+  voice.stop(true);
 }
 // A new ticket for the same conversation. While a message is on its way or the page is hidden, check() waits and only the ticket is asked for.
 async function renew(){
@@ -704,6 +716,11 @@ async function read(fields,signal){
 }
 async function loadLatest(){
   if(!background || !ticket || stale || fetching || hydrated)return;
+  // The first visible watch carries the page. Keep the finite request for a separate connection.
+  if(panel.isConnected && visible() && !sending && observer && lane.shared?.()){
+    const old=observer;observer=null;old.abort();
+    return watch();
+  }
   const active=fetching=new AbortController(),limit=setTimeout(()=>active.abort(),HISTORY_WAIT);
   try{
     const res=await post("history",{ticket,cursor:""},active.signal);
@@ -1029,7 +1046,7 @@ function warn(reason){
 }
 unsent=chatDraft("chat/"+target,text,{images,warn,number:{get:()=>number,set:value=>{number=value;restored=!!value;}}});
 const blocksReload=allowSaved=>images.has()&&(!allowSaved||!images.canReload()||!unsent.filesKept());
-return {panel,check,read,blocksReload,arrived,warm:loadLatest,scroll:()=>{feed.scroll();loadLatest();}};
+return {panel,check,read,leave,blocksReload,arrived,warm:loadLatest,scroll:()=>{feed.scroll();loadLatest();}};
 }
 
 function start(target){

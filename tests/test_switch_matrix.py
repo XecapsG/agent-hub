@@ -10,6 +10,8 @@ from empty_db import fresh_store
 from hub import closed, machine, shifts, targets
 from test_stand_in import FakeChild
 
+BRIEF = handover.brief  # The tests here have another one in its place.
+
 
 @unittest.skipUnless(machine.STANDS_IN, "Codex cannot be a controller there")
 class Switches(unittest.TestCase):
@@ -285,16 +287,24 @@ class Switches(unittest.TestCase):
                 self.assertEqual(workspaces.find(self.store, result["id"])["purpose"], body)
                 self.assertEqual(log.rows("m.id=?", (number,), "ASC", 1)[0]["text"], text)
 
-    def test_open_question_survives_return_without_a_brief(self):
+    def test_open_question_survives_with_the_brief_and_without(self):
         from hub import asks
         actor = self.codex()
         cfg = {"project_root": str(self.root), "exclude": [], "projects": {}}
         card = asks.add(self.store, cfg, "fixture", self.target, "Which sample should we use?")
         place = stand_in.prepare(self.target, actor.store.number)
-        note = handover.opening(self.store, self.target, actor.store.duty(), place)
-        self.assertIn("Keep open question #"+str(card["id"]), note)
+        self.enterContext(patch.multiple(handover, brief=BRIEF, load_config=lambda: cfg))
+        self.enterContext(patch.object(handover.briefs, "running", return_value=["example.service"]))
+        broken = patch.object(handover.briefs, "short", side_effect=KeyError("example"))
+        there, alone = f"do not ask again and assume no yes: #{card['id']} Which sample should we use?", f"Keep open question #{card['id']} pending."
+
+        def both(text):
+            self.assertIn(there, text())
+            with broken:
+                self.assertIn(alone, text())
+        both(lambda: handover.opening(self.store, self.target, actor.store.duty(), place))
         with self.assertRaises(shifts.Relieved):
             actor.give_back()
-        back = handover.returning(self.store, self.target, actor.store.take())
+        row = actor.store.take()
+        both(lambda: handover.returning(self.store, self.target, row))
         self.assertEqual([q["id"] for q in asks.listing(self.store, self.target)["waiting"]], [card["id"]])
-        self.assertIn("Keep open question #"+str(card["id"]), back)

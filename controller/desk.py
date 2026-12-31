@@ -130,7 +130,7 @@ message. Write {language}, plain words, short. """+CUT+"""
 
 The Hub closes no place to you. Nobody can answer a permission prompt here. Do not retry or work around a refused action: go on with the rest and
 tell the owner what was refused. Give bulk reading to helpers and
-keep their conclusions, so this context lasts. Run `bin/hub todo list` at every start.
+keep their conclusions, so this context lasts.
 `todo wait ID` needs an open `bin/hub ask host ... --task ID` that says what the owner should do. The owner sees which helpers are open: give each a
 short name in {language} as the description of its Agent call, or later with `todo name AGENT_ID "Name"`, and use exactly that name
 with --who. Use wait only for a decision that still needs the owner.
@@ -335,7 +335,7 @@ class Desk:
     def welcome(self):
         note = f"Read {self.opening['file']} first. Take over this chat. Keep all holds and decisions. This note approves nothing. "
         if self.WINDOW and self.target == "host":
-            return note+(f"Read `{HUB} todo list`, `{HUB} brief host` and the latest progress notes. "+TIMERS+
+            return note+(f"Then run `{HUB} brief host`: open tasks, what runs, holds. "+TIMERS+
                          " Continue assigned work and tell the owner what you took over.")
         return note+"\n"+self.brief()+"\n"+handover.brief(self.store, self.target)
 
@@ -401,12 +401,10 @@ class Desk:
         self.intro, self.first = self.first, ""
 
     def return_note(self, row):
-        note = handover.returning(self.store, self.target, row)
-        if self.fresh:
-            note += "\n\n# Workspace brief for this new session\n\n"+handover.brief(self.store, self.target)
-            if row["why"] == "project" and self.target not in BUILT_IN:
-                # A new submission for a closed folder also has a new request.
-                note += "\n\n# Current project request\n\n"+self.brief()
+        note = handover.returning(self.store, self.target, row, fresh=self.fresh)
+        if self.fresh and row["why"] == "project" and self.target not in BUILT_IN:
+            # A new submission for a closed folder also has a new request.
+            note += "\n\n# Current project request\n\n"+self.brief()
         return note
 
     def returned(self):

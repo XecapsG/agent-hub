@@ -4,6 +4,14 @@
 
 最新的在最上面，日期按 UTC。更新前请按[安装指南](docs/setup.md#update-or-remove-the-hub)备份并停止所有对话和页面。用 Git 和用户服务时，在 Hub 的文件夹里运行 `git pull --ff-only`，再用 `systemctl --user restart agents-hub` 重启页面。再逐个重启刚才停止的对话，比如 `systemctl --user restart agents-seat@host`（`agents` 是设置里的 `slug`）。在 Windows 上，先运行 `bin\hub.cmd stop`，再 `git pull --ff-only`，最后 `bin\hub.cmd start`。对话、问题、图片和设置都会留着：Git 不碰 `data/` 和 `config/hub.json`。
 
+## 2026 年 12 月 31 日：收回原话，移走对话，服务器更轻
+
+- 点“你的原话”回到原消息，选中对应项目旁的“收回”。还没读到的副本不再送达，已经收到的总控会收到停止通知。做完的工作保留。
+- 对于[项目自己开的对话](docs/session-bridge.md)，点“••• → 从左边移走”。点“已移走的 → 放回左边”就能恢复对话。仍在运行的程序由项目总控停止。
+- 即使删掉了某组最后一张壁纸，点“放回来”时这个组也会一起回来。
+- 在演示或导出的静态页面里，打开“像素小游戏”，试试蓝色披风的消息和“审美 · Gemini”对话。没有安装 Codex 也能导出。
+- 同时打开多台设备、多个对话时，服务器更省力：读过的内容共用，没有变化的不再重读。
+
 ## 2026 年 12 月 30 日：Codex 也能当总控，任务更清楚，锁可以自己开
 
 **更新前请注意：** 对话和汇报里的新图片现在单独存成文件，放在 `data/objects`，旧版本读不了。请先备份整个 `data/` 目录，再停止页面和所有对话，更新后一起启动。见[图片文件说明](docs/picture-files.md)。

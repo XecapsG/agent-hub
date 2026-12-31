@@ -159,6 +159,45 @@ def hidden(real, event=""):
     return call
 
 
+class Entry:
+    """One name of a folder. Windows gives its size and times along with it, but the numbers that say which file it is are all zero."""
+    def __init__(self, entry):
+        self.entry = entry
+
+    def __getattr__(self, name):
+        return getattr(self.entry, name)
+
+    def __fspath__(self):
+        return self.entry.path
+
+    def stat(self, *, follow_symlinks=True):
+        make, (known, more) = self.entry.stat(follow_symlinks=follow_symlinks).__reduce__()
+        return make((known[0], 0, 0, 0, *known[4:]), more)
+
+
+class Entries:
+    def __init__(self, found):
+        self.found, self.close = found, found.close
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return Entry(next(self.found))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+
+def nameless(real):
+    def call(*args):
+        return Entries(real(*args))
+    return call
+
+
 def sockets_only(real):
     def call(*lists):
         if any(not isinstance(item, (socket.socket, int)) for some in lists[:3] for item in some):
@@ -230,7 +269,7 @@ def become():
     os.unlink, os.remove, os.rmdir = stubborn(os.unlink, 0), stubborn(os.remove, 0), standing(os.rmdir)
     socket.socketpair = two_ends
     os.open, select.select = without_folder(hidden(os.open, "open")), sockets_only(select.select)
-    os.stat, os.listdir, os.scandir = hidden(os.stat), hidden(os.listdir, "os.listdir"), hidden(os.scandir, "os.scandir")
+    os.stat, os.listdir, os.scandir = hidden(os.stat), hidden(os.listdir, "os.listdir"), nameless(hidden(os.scandir, "os.scandir"))
     io.open = builtins.open = hidden(open, "open")
     sys.platform = "win32"
 

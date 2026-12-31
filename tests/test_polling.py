@@ -196,6 +196,39 @@ class WatchTests(unittest.TestCase):
             self.assertIsNone(getattr(self.store.reading, "db", None))
             self.assertLessEqual(opened.call_count, 2)
 
+    def test_quiet_chat_checks_the_clock_without_reading_history(self):
+        with (patch.object(seat, "pin", return_value=self.root/"absent"),
+              patch.object(self.log, "holds", return_value=True),
+              patch.object(seat.time, "sleep"),
+              patch.object(seat.time, "monotonic", side_effect=range(0, 500, 11)),
+              patch.object(self.log, "since", wraps=self.log.since) as history,
+              patch.object(sqlite3, "connect", wraps=sqlite3.connect) as opened):
+            watch = seat.follow(self.log, "seat", mode="visible")
+            next(watch)
+            opened.reset_mock()
+            self.assertIn("deliveryWait", next(watch))
+            self.assertEqual((opened.call_count, history.call_count), (1, 0))
+            number = self.log.add("owner", "A new question")
+            self.assertEqual(next(watch)["message"]["id"], str(number))
+            self.assertIsNone(getattr(self.store.reading, "db", None))
+            self.assertIn("syncedAt", next(watch))
+            self.assertIsNone(getattr(self.store.reading, "db", None))
+            opened.reset_mock()
+            status = next(seat.serve(self.log, "seat", {}, {}))
+            self.assertIn("state", status)
+            self.assertEqual(opened.call_count, 1)
+
+    @unittest.skipUnless(NODE, "needs node")
+    def test_a_switch_reads_the_page_over_the_shared_stream(self):
+        # The switcher needs the current note of a busy controller.
+        out = self.chat_watch(busy=True)
+        self.assertEqual((out["beforeHistory"], out["historyCalls"]), (0, 1))
+        self.assertEqual(out["watches"][1], {"mode": "visible", "since": "11"})
+        opened = self.chat_watch(shared=True)
+        self.assertEqual(opened["historyCalls"], 0)
+        self.assertEqual(opened["watches"][1], {"mode": "visible", "since": None})
+        self.assertEqual(opened["watches"][2], {"mode": "visible", "since": "11"})
+
     def test_silent_watch_reports_wait_within_fifty_seconds(self):
         clock = [0]
         def sleep(seconds):
@@ -304,8 +337,7 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(pages, 1)
         self.assertIn("turns", events[0])
 
-    @unittest.skipUnless(NODE, "needs node")
-    def test_chat_js_uses_background_mode_tracks_since_and_clears_on_reset(self):
+    def chat_watch(self, busy=False, shared=False):
         stubs = {
             "chat.js": STATIC/"chat.js",
             "lang.js": 'export const english=true, say=x=>String(x??""), tr=(s,...v)=>s.reduce((a,b,i)=>a+(v[i-1]??"")+b);',
@@ -325,6 +357,8 @@ class WatchTests(unittest.TestCase):
             "shift.js": 'export const dutyLine=()=>Object.assign(()=>{},{offered:()=>false}), writer=()=>"Claude";',
             "lane.js": """
               export const watches=[];
+              export const shared=()=>globalThis.shared;
+              export let wake;
               export let nextWatch=()=>[];
               export function setWatch(fn){nextWatch=fn;}
               export async function stream(route,options){
@@ -333,6 +367,7 @@ class WatchTests(unittest.TestCase):
                 const lines=nextWatch(body);
                 return new Response(new ReadableStream({
                   start(c){
+                    wake=()=>c.enqueue(new TextEncoder().encode(JSON.stringify({state:"active"})+"\\n"));
                     for(const line of lines)c.enqueue(new TextEncoder().encode(JSON.stringify(line)+"\\n"));
                     options.signal?.addEventListener("abort",()=>{try{c.error(new DOMException("aborted","AbortError"));}catch{}});
                   }
@@ -378,7 +413,9 @@ class WatchTests(unittest.TestCase):
           const wait=async(ok)=>{for(let i=0;i<200&&!ok();i++)await new Promise(r=>setImmediate(r));if(!ok())throw new Error("timed out");};
           setWatch(body=>{
             if(body.mode==="background")return [{background:true,state:"idle",standing:true,model:"claude-opus-5-6",effort:"xhigh",waitingForOwner:false}];
-            if(watches.length===2)return [{state:"idle",syncedAt:3000},
+            if(watches.length===2)return [{state:"idle",syncedAt:3000,...(globalThis.shared?{turns:[
+              {id:"m11",messages:[{id:"11",role:"agent",text:"yo",at:2000,final:true}]}
+            ],cursor:null}:{})},
               {turn:"m12",message:{id:"12",role:"owner",text:"next",at:3000,step:"sent"}},
               {turn:"m13",message:{id:"13",role:"agent",text:"working",at:3100,final:false}}];
             if(watches.length===3)return [{state:"idle",syncedAt:4000},
@@ -391,6 +428,11 @@ class WatchTests(unittest.TestCase):
           startChats();
           await wait(()=>watches.length===1);
           const beforeHistory=historyCalls;
+          if(busy){
+            // No click. The controller starts work on its background watch.
+            (await import("./lane.js")).wake();
+            await wait(()=>watches.length===2);
+          }
           panel.isConnected=true;
           chat("weather");
           await wait(()=>watches.length===2&&stats.live===2);
@@ -410,7 +452,11 @@ class WatchTests(unittest.TestCase):
           console.log(JSON.stringify({released,batch:stats.batch,busyOffline:stats.busy,beforeHistory,historyCalls,clears:stats.clears,watches:watches.map(({mode,since})=>({mode,since:since??null}))}));
           process.exit(0);
         """
-        out = run_node(stubs, entry)
+        return run_node(stubs, "const busy="+json.dumps(busy)+";globalThis.shared="+json.dumps(shared)+";\n"+entry)
+
+    @unittest.skipUnless(NODE, "needs node")
+    def test_chat_js_uses_background_mode_tracks_since_and_clears_on_reset(self):
+        out = self.chat_watch()
         self.assertTrue(out["released"])
         self.assertEqual(out["batch"], ["a","b"])
         self.assertFalse(out["busyOffline"])
@@ -1227,7 +1273,7 @@ class IdleAndTimerJsTests(unittest.TestCase):
             "targets.js": 'export const providers=[{id:"claude",maker:"claude",name:"Claude",bar:"Claude"},{id:"codex",maker:"codex",name:"Codex",bar:"Codex"}], targets=[{id:"host",kind:"controller",title:"Host",name:"Host controller"}];',
             "media.js": "export const richText=()=>{};",
             "chat.js": 'export const attachmentsBlock=()=>false, chat=()=>null, noteOf=()=>"", panelOf=()=>null, startChats=()=>{}, arrived=()=>Promise.resolve(), warm=()=>{};',
-            "overview.js": 'export const agoText=()=>"", crewLine=()=>"", helpersBox=()=>"", helping=()=>0, showHelpers=()=>{}, startOverview=()=>{}, taskThread=()=>{}, tasksPage=()=>null, who=()=>"", attached=()=>false;',
+            "overview.js": 'export const agoText=()=>"", crewLine=()=>"", helpersBox=()=>"", helping=()=>0, removed=()=>[], showHelpers=()=>{}, startOverview=()=>{}, taskThread=()=>{}, tasksPage=()=>null, who=()=>"", attached=()=>false;',
             "attention.js": "export const decisionCounts=()=>({});",
             "ultra-host.js": "export const hostView=async()=>({});",
             "ultra-viewer.js": "export const dispose=()=>{}, thumbnails=()=>{}, viewer=()=>{};",
@@ -1236,6 +1282,7 @@ class IdleAndTimerJsTests(unittest.TestCase):
             "pictures.js": "export const picturesPage=async()=>null;",
             "asks.js": "",
             "putaway.js": "export const pushable=()=>{};",
+            "chatlist.js": "export const askRemoval=()=>{},bringBack=()=>{},removedRows=()=>'',removedTitle=()=>'';",
             "prompts.js": "export const gate=()=>({}), promptSwitch=()=>[], tongue=()=>({}), tongueOf=()=>({});",
             "drafts.js": "export const all=()=>[], forget=()=>{}, kept=()=>true, read=()=>null, ready=Promise.resolve(), write=()=>{};",
             "backgrounds.js": "export const background=()=>{}, startBackgrounds=()=>{};",
@@ -1947,7 +1994,7 @@ class IdleAndTimerJsTests(unittest.TestCase):
             "targets.js": 'export const providers=[{id:"claude",maker:"claude",name:"Claude",bar:"Claude"}], targets=[{id:"host",kind:"controller",title:"Host",name:"Host controller"}];',
             "media.js": "export const richText=()=>{};",
             "chat.js": 'export const attachmentsBlock=()=>false, chat=()=>null, noteOf=()=>"", panelOf=()=>null, startChats=()=>{}, arrived=()=>Promise.resolve(), warm=()=>{};',
-            "overview.js": 'export const agoText=()=>"", crewLine=()=>"", helpersBox=()=>"", helping=()=>0, showHelpers=()=>{}, startOverview=()=>{}, taskThread=()=>{}, tasksPage=()=>null, who=()=>"", attached=()=>false;',
+            "overview.js": 'export const agoText=()=>"", crewLine=()=>"", helpersBox=()=>"", helping=()=>0, removed=()=>[], showHelpers=()=>{}, startOverview=()=>{}, taskThread=()=>{}, tasksPage=()=>null, who=()=>"", attached=()=>false;',
             "attention.js": "export const decisionCounts=()=>({});",
             "ultra-host.js": "export const hostView=async()=>({});",
             "ultra-viewer.js": "export const dispose=()=>{}, thumbnails=()=>{}, viewer=()=>{};",
@@ -1956,6 +2003,7 @@ class IdleAndTimerJsTests(unittest.TestCase):
             "pictures.js": "export const picturesPage=async()=>null;",
             "asks.js": "",
             "putaway.js": "export const pushable=()=>{};",
+            "chatlist.js": "export const askRemoval=()=>{},bringBack=()=>{},removedRows=()=>'',removedTitle=()=>'';",
             "prompts.js": "export const gate=()=>({}), promptSwitch=()=>[], tongue=()=>({}), tongueOf=()=>({});",
             "drafts.js": "export const all=()=>[], forget=()=>{}, kept=()=>true, read=()=>null, ready=Promise.resolve(), write=()=>{};",
             "backgrounds.js": "export const background=()=>{}, startBackgrounds=()=>{};",
@@ -2101,12 +2149,113 @@ class OverviewAndDashboardTests(unittest.TestCase):
         return int(head.split()[1]), json.loads(body)
 
     def add_project(self, ident, title, board):
-        folder = self.root/ident/"agents"
-        folder.mkdir(parents=True)
-        (folder/"board.json").write_text(json.dumps(board))
+        path = self.root/ident/overview.extra(ident).board
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(board))
         with self.store.db(True) as db:
             db.execute("INSERT INTO projects(id,title,folder,fresh,purpose,model,effort,colour,state,at,actor,opened,changed) "
                        "VALUES(?,?,?,1,'','','',0,'open',?,?,?,?)", (ident, title, ident, NOW, self.login, NOW, NOW))
+
+    def test_board_reads_share_connections_and_expire_without_a_write(self):
+        for name in ("red", "green", "blue"):
+            self.add_project(name, name.title(), {"tasks": [], "events": []})
+        with patch("time.time", return_value=NOW):
+            todos.add(self.store, self.login, ["Check"])
+            todos.change(self.store, self.login, "done", ["T1"])
+        with (targets.TARGETS.attached(self.store, self.root),
+              patch.object(overview, "workspaces", return_value=("host", "red", "green", "blue")),
+              patch.object(crew.workers, "current", return_value=()),
+              patch.object(overview.workers, "current", return_value={}),
+              patch.object(helpers, "folder", return_value=None),
+              patch.object(sqlite3, "connect", wraps=sqlite3.connect) as opened):
+            first = overview.summary(self.store, self.cfg, NOW)
+            self.assertEqual({r["space"]:r["problem"] for r in first["spaces"] if "problem" in r}, {})
+            with self.subTest("card batch"):
+                self.assertLessEqual(opened.call_count, 6)
+            with patch.object(todos, "board", wraps=todos.board) as read:
+                self.assertEqual(len(overview.read(self.store, self.cfg, "host", NOW+1)[0]), 1)
+                with self.subTest("same file"):
+                    read.assert_not_called()
+            self.assertFalse(overview.read(self.store, self.cfg, "host", NOW+overview.RECENT+1)[0])
+            self.assertTrue(overview.read(self.store, self.cfg, "host", NOW+overview.RECENT+1,
+                                          [{"space": "host", "task": "T1"}])[0])
+            todos.add(self.store, self.login, ["Another"])
+            self.assertEqual(len(overview.read(self.store, self.cfg, "host", NOW)[0]), 2)
+            opened.reset_mock()
+            code, result = self.http("/api/ultra/host/index")
+            self.assertEqual((code, result["total"]), (200, 2))
+            self.assertLessEqual(opened.call_count, 3)  # Includes creating preferences.
+            self.assertIsNone(getattr(self.store.reading, "db", None))
+            # Another device of the same reader needs the rows, with fresh preferences.
+            with patch.object(overview.collaboration, "linked", wraps=overview.collaboration.linked) as linked:
+                again = self.http("/api/ultra/host/index")[1]
+                self.assertEqual(again["rows"], result["rows"])
+                self.assertEqual(linked.call_count, 0)
+                todos.add(self.store, self.login, ["Updated"])
+                self.assertEqual(self.http("/api/ultra/host/index")[1]["total"], 3)
+                self.assertEqual(linked.call_count, 1)
+
+    def test_asset_batch_checks_only_the_requested_file_and_rejects_replacements(self):
+        def read(path):
+            request = f"GET {path} HTTP/1.1\r\nHost: localhost\r\nTailscale-User-Login: {self.login}\r\n\r\n"
+            sock = MemorySocket(request.encode())
+            server.Handler(sock, ("local", 0), SimpleNamespace(cfg=self.cfg, store=self.store))
+            return bytes(sock.response).split(b"\r\n\r\n", 1)
+        with patch.multiple(server, STATIC=self.root, OWN=self.root/"private"):
+            script = self.root/"ultra.js"
+            script.write_text("one")
+            path = "/v/"+server.build()+"/ultra.js"
+            with patch.object(server, "code", wraps=server.code) as scans:
+                self.assertIn(b"immutable", read(path)[0])
+                replacement = self.root/"new"
+                replacement.write_text("two")
+                replacement.replace(script)
+                header, body = read(path)
+                self.assertEqual(body, b"two")
+                self.assertIn(b"no-store", header)
+                scans.assert_not_called()
+
+    def test_a_new_page_never_gets_rows_from_a_rolled_back_change(self):
+        from hub import ultra
+        with patch("time.time", return_value=NOW):
+            todos.add(self.store, self.login, ["First"])
+        with self.store.db(True) as db:
+            db.execute("UPDATE todos SET title='Draft' WHERE id=1")
+            db.execute("INSERT INTO todo_log(todo,state,who,note,at,actor) VALUES(1,'','','Rename',?,'test')", (NOW,))
+            rows = ultra.index_rows(self.store, self.cfg, self.login, "host", NOW, None)[1]
+            self.assertEqual(rows[0]["title"], "Draft")
+            db.rollback()
+        # A real edit reuses the aborted log id.
+        todos.change(self.store, self.login, "note", ["T1"], title="Saved")
+        code, page = self.http("/api/ultra/host/index")
+        self.assertEqual(code, 200)
+        self.assertEqual(page["rows"][0]["title"], "Saved")
+
+    def test_short_brief_matches_the_card_without_reading_detail(self):
+        from hub import briefs
+        with (targets.TARGETS.attached(self.store, self.root),
+              patch.object(crew.workers, "current", return_value=()),
+              patch.object(overview.workers, "current", return_value={}),
+              patch.object(helpers, "folder", return_value=None),
+              patch("time.time", return_value=NOW)):
+            todos.add(self.store, self.login, ["First task"])
+            for written in (False, True):
+                if written:
+                    with self.store.db(True) as db:
+                        db.execute("""INSERT INTO briefs VALUES(NULL,'host','Sample','["Here"]','["Next"]',
+                                    '[]','[]','[]',?,?,?,'key')""", (NOW-900, NOW-800, self.login))
+                path = "/api/brief/host"
+                code, full = self.http(path)
+                self.assertEqual(code, 200)
+                with (patch.object(briefs, "versions", wraps=briefs.versions) as versions,
+                      patch.object(briefs, "work", wraps=briefs.work) as work):
+                    code, card = self.http(path, ["X-Short: 1"])
+                    self.assertEqual(code, 200)
+                    for key in ("space", "lines", "behind", "running", "questions"):
+                        self.assertEqual(card[key], full[key])
+                    self.assertEqual(bool(card["brief"]), written)
+                    self.assertEqual((versions.call_count, work.call_count), (0, int(not written)))
+                    self.assertNotIn("work", card)
 
     def test_overview_summary_stamp_skips_redundant_scans_and_tracks_time_transitions(self):
         self.add_project("zproj1", "ZProj 1", {"tasks": [{"id": "Z1", "state": "active", "title": "Task one", "owner": "codex:dev", "updatedAt": NOW}], "events": []})

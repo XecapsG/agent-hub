@@ -203,6 +203,7 @@ UPGRADE_INDEXES = (
     "CREATE UNIQUE INDEX IF NOT EXISTS seat_refs ON seat_messages(seat,ref) WHERE ref IS NOT NULL",
     "CREATE INDEX IF NOT EXISTS seat_history ON seat_messages(seat,id,role,final,at,stopped)",
     "CREATE INDEX IF NOT EXISTS seat_steered ON seat_messages(seat,delivered) WHERE role='owner' AND steered=1",
+    "CREATE INDEX IF NOT EXISTS seat_passed ON seat_messages(ref) WHERE author='owner'",
     f"CREATE INDEX IF NOT EXISTS seat_voice_at ON seat_messages(seat,at,id) WHERE role='owner' AND {OWNED}",
     "CREATE INDEX IF NOT EXISTS seat_by_time ON seat_messages(role,at)",
 )
@@ -352,6 +353,7 @@ class Store:
             add_columns("shifts", given="TEXT NOT NULL DEFAULT '[]'")  # Names of the sign-in files the owner handed to Codex for this duty.
             add_columns("shifts", last_message="INTEGER", started_up="REAL")
             add_columns("locks_opened", message="INTEGER", ask="INTEGER", ended="REAL")  # The owner's message or decision behind it. `ended`: closed by itself after its task.
+            add_columns("bridges", closed_by="TEXT NOT NULL DEFAULT ''")  # `owner`: only the owner brings it back. Anything else, also in older rows: its project.
             add_columns("reports", links="TEXT NOT NULL DEFAULT '[]'")
             add_columns("asks", machine="TEXT NOT NULL DEFAULT ''", runs="TEXT NOT NULL DEFAULT '[]'",
                         said="TEXT NOT NULL DEFAULT ''", kind="TEXT NOT NULL DEFAULT ''")

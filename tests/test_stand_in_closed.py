@@ -223,7 +223,7 @@ class GateAndShiftTests(Case):
         back = handover.returning(self.store, "alpha", row)
         self.assertIn("Prepared draft fix.", back)
         self.assertIn("draft fix", back)
-        self.assertIn("deploy/run.sh", back)
+        self.assertRegex(back, r"1 commit since it began, others' included[.] `git -C \S+ log --stat HEAD` shows them with their files:")
 
 
 class PrepareTests(Case):

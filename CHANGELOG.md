@@ -6,6 +6,14 @@ The newest comes first, dates in UTC. Before updating, follow [the setup guide](
 `systemctl --user restart agents-hub` and restart each chat you stopped, for example `systemctl --user restart agents-seat@host`
 ("agents" is `slug` in your settings). On Windows run `bin\hub.cmd stop` before `git pull --ff-only` and `bin\hub.cmd start` after it. Your chats, questions, pictures and settings stay: Git does not touch `data/` and `config/hub.json`.
 
+## 31 December 2026: take your words back, put a chat away, a lighter server
+
+- Follow **Your own words** back to the original message. Choose **Take back** for one project. An unread copy stays undelivered. If the controller already received it, the Hub tells it to stop. Completed work stays.
+- Open **••• → Remove from the left** for a [chat run by a project](docs/session-bridge.md). **Removed → Put back** restores the conversation. Removing the chat leaves the program for the project controller to stop.
+- **Restore picture** brings back the wallpaper group even if you deleted its last picture.
+- Try the blue cape message and **Critic · Gemini** in Pixel Game, in the demo or its static export. Export works without Codex installed.
+- Several open devices and chats cost the server less: it shares what it has read and skips what has not changed.
+
 ## 30 December 2026: Codex can lead, clearer tasks, locks you can open
 
 **Before you update:** new pictures in chats and reports are now files under `data/objects`, and older versions cannot read them. Back up the whole `data/` folder first. Then stop the page and all chats, update, and start them again together. See [picture files](docs/picture-files.md).

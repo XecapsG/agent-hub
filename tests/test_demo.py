@@ -190,6 +190,46 @@ class DemoTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.folder = Path(self.temporary.name).resolve()
 
+    def test_demo_private_address_needs_named_owners(self):
+        import contextlib
+        import io
+        from demo import __main__ as demo
+        settings = self.folder/"config/hub.json"
+        settings.parent.mkdir()
+        args = ["--address", "box.example.test:8445"]
+        with patch.object(demo, "__file__", str(self.folder/"demo/__main__.py")):
+            for data in ("{", "{}", "null", '{"owners":[]}', '{"owners":"Ada"}', '{"owners":[" "]}'):
+                settings.write_text(data)
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as stopped:
+                    demo.arguments(args)
+                self.assertEqual(stopped.exception.code, 2)
+                self.assertIn("owners", err.getvalue())
+                self.assertNotIn("Traceback", err.getvalue())
+                self.assertEqual(demo.arguments([]).owners, [])
+            settings.write_text('{"owners":["Ada"]}')
+            self.assertEqual(demo.arguments(args).owners, ["Ada"])
+
+    def test_restored_guest_waits_for_its_program(self):
+        from types import SimpleNamespace
+        from controller import bridge
+        from demo.stage import Stage
+        from empty_db import fresh_store
+        from hub.targets import TARGETS
+        store = fresh_store(self.folder/"guest.sqlite")
+        with TARGETS.attached(store, self.folder):
+            life = Stage(SimpleNamespace(store=store, cfg={}, seed=1))
+            bridge.open_session(store, "owner", "host", "critic", "Critic", "gemini")
+            bridge.tell(store, "critic", "idle")
+            life.log("critic").add("owner", "Still waiting")
+            for op in ("remove", "back"):
+                bridge.owner(store, {"target": "critic", "op": op})
+            life.listen()
+            self.assertFalse(life.busy.get("critic"))
+            bridge.tell(store, "critic", "idle")
+            life.listen()
+            self.assertTrue(life.busy["critic"])
+
     def run_demo(self, *args, speaks="zh_CN.UTF-8"):
         demo = Demo(self.folder, *args, speaks=speaks)
 
@@ -221,7 +261,7 @@ class DemoTests(unittest.TestCase):
         # The demo has none of the optional modules.
         self.assertEqual(demo.ask("/own-replies.js", raw=True)[0], 404)
         self.assertEqual(demo.ask("/own-staff.js", raw=True)[0], 404)
-        for path in set(ASSETS)-{"/ultra-studio.js", "/own-english.js", "/own-replies.js", "/own-staff.js"}:  # Optional modules.
+        for path in [path for path in ASSETS if not path.startswith(("/own-", "/ultra-studio."))]:  # Optional modules.
             code, _ = demo.ask(path, raw=True)
             self.assertIn(code, (200, 302), path)
         index = json.loads(answers["/img/bg/index.json"])

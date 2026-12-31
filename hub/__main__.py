@@ -167,11 +167,15 @@ def run(argv, root):
     message.add_argument("words", nargs="?", help="Up to 2000 characters, at most 20 notes per sender per hour")
     message.add_argument("--local-zh", nargs=2, metavar=("NOTE","BODY_SHA256"),
                          help="Attach a local Chinese reading of a known unattributed controller note. Sends no message.")
-    way = subs.add_parser("pass", help="Hand one message of the owner on to another controller, copied by the Hub with its mark [OWNER]")
+    way = subs.add_parser("pass", help="Hand one message of the owner on to another controller, copied by the Hub with its mark [OWNER]",
+                          description="Only the controller on duty in the original chat can pass the owner's words. "
+                                      "The owner can choose Take back beside the destination on the original message.")
     way.add_argument("message", type=int, metavar="MESSAGE", help="Its number in your own chat, from todo list")
     way.add_argument("target", metavar="WORKSPACE")
     way.add_argument("--remark", default="", metavar="TEXT", help="Your own words about it, up to 500 characters, shown as yours")
-    check = subs.add_parser("owner", help="Check the mark [OWNER]: what the owner said in this message, where, when, and to whom it was passed")
+    check = subs.add_parser("owner", help="Check the mark [OWNER]: what the owner said in this message, where, when, and to whom it was passed",
+                            description="Check the original message number and delivery status. On the page, follow the mark "
+                                        "to the original and choose Take back. Completed work stays.")
     check.add_argument("message", type=int, metavar="MESSAGE")
     chat = subs.add_parser("todo", help="Your chat's owner messages and the tasks that came from them")
     todo = chat.add_subparsers(dest="verb", required=True)
@@ -206,7 +210,8 @@ def run(argv, root):
     named = todo.add_parser("name", help=f"Give a helper of yours the name in {LANGUAGE} that the owner sees. Tasks with this --who are its tasks")
     named.add_argument("agent", metavar="AGENT", help="Its id, or the first characters of it")
     named.add_argument("name", metavar="NAME")
-    todo.add_parser("read", help="Show the owner's words again").add_argument("messages", nargs="+", metavar="MESSAGE")
+    todo.add_parser("read", help="Show the owner's words again. Without a number: their last ten messages and the last three answers").add_argument(
+        "messages", nargs="*", metavar="MESSAGE")
     todo.add_parser("list", help="Messages not sorted yet, and every open task").add_argument("--all", action="store_true", help="Include closed tasks, task update times and both helper labels")
     for one, default in ((chat, None), *((verb, argparse.SUPPRESS) for verb in todo.choices.values())):
         one.add_argument("--chat", default=default, metavar="CHAT", help="Whose list. By default that of the calling controller, or of the project in whose folder you are")
@@ -255,8 +260,11 @@ def run(argv, root):
     ready.add_argument("target")
     ready.add_argument("file")
     ready.add_argument("--early", action="store_true", help="Offer a handover before the automatic reminder. The owner still starts it in the chat.")
-    verbs = {verb: session.add_parser(verb, help=about) for verb, about in (
-        ("open", "Show it, or change its title and words"), ("next", "Wait for the owner's next message and print it as JSON. Exit code 3: none came"),
+    verbs = {verb: session.add_parser(verb, help=about, description=about,
+              epilog="Exit code 4 means the owner removed this chat. Only the owner can restore it with Removed → Put back. "
+                     "See docs/session-bridge.md.") for verb, about in (
+        ("open", "Show it, or change its title and words. Exit code 4 of any command: the owner removed the chat"),
+        ("next", "Wait for the owner's next message and print it as JSON. Exit code 3: none came"),
         ("say", "Show an answer or a progress note"), ("state", "After ten minutes of silence idle and busy become unknown. Offline stays offline"),
         ("close", "Take it out of the list. Its messages are kept"))}
     verbs["open"].add_argument("parent", metavar="WORKSPACE")
@@ -273,7 +281,9 @@ def run(argv, root):
     verbs["say"].add_argument("--key", default="", metavar="TEXT", help="One line of at most 100 characters. The same key with the same text is stored once")
     verbs["say"].add_argument("--note", action="store_true", help="Work goes on. The answer follows")
     verbs["state"].add_argument("state", choices=("idle", "busy", "offline"))
-    subs.add_parser("wallpapers", help="The wallpapers that the owner deleted from the gallery")
+    subs.add_parser("wallpapers", help="The wallpapers that the owner deleted from the gallery",
+                    description="List deleted wallpapers. To restore one, open Settings → Appearance → Wallpaper → "
+                                "Choose a picture, open the deleted count and choose Restore picture.")
     usage_command = subs.add_parser("usage")
     usage_command.add_argument("change", nargs="*", metavar="WORD",
                                help="reset ACCOUNT TIME, e.g. reset codex tomorrow at 4 pm (Los Angeles), a date with Z or offset, or clear")
@@ -300,6 +310,7 @@ def run(argv, root):
         note.add_argument("--"+{"holds": "hold", "onward": "continue"}.get(name, name), dest=name, action="append", metavar="LINE",
                           help=text+". Repeat for more lines, '' clears the section")
     note.add_argument("--versions", action="store_true", help="List the kept versions")
+    note.add_argument("--all", action="store_true", help="The whole brief: every line that the short one only counts, with reports, quota and versions")
     plans = subs.add_parser("plan").add_subparsers(dest="verb", required=True)
     add = plans.add_parser("add")
     add.add_argument("title")
@@ -576,9 +587,11 @@ def run(argv, root):
             given = {name: getattr(args, name) for name in briefs.NAMES if getattr(args, name) is not None}
             briefs.require(args.space or not given and not args.versions, f'Name the workspace first, such as hub brief {EXAMPLE} --next "...".')
             briefs.require(not given or not args.versions, "Version history is read-only. Brief not saved. Leave out --versions to edit.")
+            briefs.require(args.space or not args.all, f"Name the workspace first, such as hub brief {EXAMPLE} --all.")
             if not given and not args.versions:
-                # The same file that a successor gets.
-                print(briefs.export(store, cfg, args.space)["text"] if args.space else brief(store, cfg, args.since_cursor))
+                # Without --all the same text that a successor gets.
+                print(brief(store, cfg, args.since_cursor) if not args.space else briefs.export(store, cfg, args.space, every=True)["text"] if args.all
+                      else briefs.short(store, cfg, args.space))
                 return 0
             result = briefs.write(store, actor, args.space, given) if given else briefs.versions(store, args.space)
         elif args.cmd == "plan" and args.verb == "add":
@@ -613,7 +626,7 @@ def run(argv, root):
         if closed(exc):
             raise
         print(failure(exc, args.cmd), file=sys.stderr)
-        return 1
+        return exc.extra.get("exit", 1) if isinstance(exc, Problem) else 1
     finally:
         if bound is not None:
             bound.check_write = None

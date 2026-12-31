@@ -16,7 +16,7 @@ import shutil
 import time
 
 from controller import bridge
-from hub import collaboration, contexts, crew, engines, health, helpers, shifts, todos, usage
+from hub import collaboration, contexts, crew, engines, health, helpers, seal, shifts, todos, usage
 from hub.config import DEFAULTS
 from hub.targets import BUILT_IN, HOST_LEDGER, TARGETS
 from . import build, words
@@ -331,6 +331,14 @@ class Story:
                 number = build.message(self.store, seat, role, text, now-before, who != "note", None if role == "owner" else who if who in ("codex", "hub") else "claude")
                 if who == "hub":
                     build.moved(self.store, "seat_messages", number, ref="shift/1/began")
+        # A delivered copy. The visitor can follow its seal and take it back from the original chat.
+        said = "Try a blue cape for the hero of the Pixel Game."
+        original = build.message(self.store, "host", "owner", said, now-8*MINUTE)
+        build.message(self.store, "host", "agent", "I passed your words on to the Pixel Game.", now-7*MINUTE, author="claude")
+        whole = f"[OWNER] Your words from {TARGETS['host'].title}:\n> {said}"
+        copy = build.message(self.store, "pixel", "owner", whole, now-7*MINUTE, author=seal.AUTHOR)
+        build.moved(self.store, "seat_messages", copy, ref=seal.REF+str(original), said=said)
+        build.message(self.store, "pixel", "agent", "I kept the red cape. I have yet to draw the blue one.", now-6*MINUTE, author="claude")
 
     def list(self, now):
         """What the host controller keeps with `bin/hub todo`, and who helps where."""

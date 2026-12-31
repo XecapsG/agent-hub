@@ -879,7 +879,8 @@ header .tools #pendingButton.active #decisionCount {font-weight:650;color:inheri
 .agent-entry .chat-options {position:absolute;right:3px;width:36px;height:36px;padding:0;letter-spacing:1px;color:var(--soft);font-size:13px;background:transparent}
 .agent-entry .chat-options:is(:hover,:focus-visible) {background:var(--drop);color:var(--ink)}
 #archivedChats {width:100%;color:var(--soft)}
-#chatOptions [data-archive-chat] {border-top:1px solid var(--edge);border-radius:0;padding:14px 0 0}
+.agent-entry .room {-webkit-touch-callout:none;user-select:none}
+#chatOptions :is([data-archive-chat],[data-remove-chat]) {border-top:1px solid var(--edge);border-radius:0;padding:14px 0 0}
 #chatOptions small {color:var(--soft);line-height:1.5}
 #sheet:has(.history-export) {width:min(550px,94vw)}
 .history-export {display:grid;grid-template-columns:minmax(0,1fr);gap:14px;line-height:1.5;overflow-wrap:anywhere}
@@ -1127,6 +1128,20 @@ details.u-card {margin-bottom:7px}
 .c-under {position:relative;display:flex;align-items:center;gap:10px;margin-top:7px;padding-inline:9px}
 .c-under:not(:has(:not([hidden]):not(:empty))) {height:0;margin:0;padding:0;overflow:hidden;pointer-events:none}
 .c-under button {min-height:32px;font-size:var(--t-2)}
+/* The owner's own words in another chat, and below the words themselves who has them. The seal is one drop of gold with a notched edge. */
+.passed-on {display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:4px 10px;max-width:100%;margin-top:6px;font-size:var(--t-2);color:#dcdfe6}
+.passed-on>:is(span,button) {width:fit-content;min-height:32px;padding:4px 10px;border-radius:var(--r-1);background:var(--ground);box-shadow:var(--feather)}
+.passed-on>span {display:inline-flex;align-items:center}
+.passed-on>.soft {padding-inline:14px;box-shadow:var(--rim)}
+.passed-on>.own-seal {display:inline-flex;align-items:center;gap:8px;border:0;font-weight:600;text-align:left;color:var(--gold)}
+.own-seal:before {content:"";flex:none;width:18px;height:18px;background:radial-gradient(circle at 35% 30%,#fff2c9,var(--gold) 45%,#a87524);
+  clip-path:polygon(50% 0,61% 10%,75% 7%,80% 20%,93% 25%,90% 39%,100% 50%,90% 61%,93% 75%,80% 80%,75% 93%,61% 90%,50% 100%,39% 90%,25% 93%,20% 80%,7% 75%,10% 61%,0 50%,10% 39%,7% 25%,20% 20%,25% 7%,39% 10%)}
+#view .passed-on>.as-said,.passed-on>.as-said {flex-basis:100%;margin:0;padding:0;border:0;background:none;box-shadow:none;backdrop-filter:none;text-align:right}
+.passed-on>.as-said>summary {display:inline-flex;align-items:center;gap:9px;padding:4px 10px;border-radius:var(--r-1);background:var(--ground);box-shadow:var(--feather);color:#dcdfe6}
+.passed-on>.as-said>summary::after {content:"";width:6px;height:6px;margin-top:-3px;border:solid currentColor;border-width:0 1.7px 1.7px 0;rotate:45deg}
+.passed-on>.as-said[open]>summary::after {margin-top:4px;rotate:225deg}
+@media(max-width:730px) {.passed-on>.own-seal,.passed-on>.as-said>summary {min-height:44px}}
+.passed-on>.as-said>p {max-height:40vh;overflow:auto;padding:10px 14px;border-radius:var(--r-2);background:var(--ground);box-shadow:var(--feather);text-align:left}
 .as-said {display:block;margin-top:6px}
 .as-said>summary {cursor:pointer;color:var(--soft);font-size:var(--t-1)}
 .as-said>p {margin:4px 0 0;color:var(--soft);white-space:pre-wrap;overflow-wrap:anywhere}

@@ -392,7 +392,7 @@ console.log(JSON.stringify({total:many.includes("Top 12 of 16"),shown:many.split
         const projects={{host:"Agent Hub",pixel:"Pixel Game",weather:"Weather Site"}},scopes=["host","pixel","weather"],pages={{host:{{}},pixel:{{}},weather:{{}}}},tools={{host:{{}},pixel:{{}},weather:{{}}}};
         const fill=(el,html)=>{{el.innerHTML=html;}},hubText=()=>"Claude · Connected",toRead=t=>String(t??""),icon=()=>"",face=()=>"",ago=()=>"",when=()=>"",alsoCalled=t=>t==="Blue-green Müller"?"\u6d77\u6d0b":"";
         const chatPath=s=>"chat/"+s,taskPath=t=>"task/"+t.space+"/"+t.id,toolPath=()=>"",jump=()=>"",label=t=>t.state,titleOf=a=>a.title;
-        const agentFor=()=>"Claude",newSession=()=>"",statusText=()=>"Connected",liveMark=()=>"",crewLine=()=>"",helpersBox=()=>"",agentsOf=()=>[],agentFace=()=>"",agentText=()=>"",chatFace=()=>"",helping=()=>0,attached=()=>false,onDesk=()=>false,onShelf=()=>true,pagesOf=()=>[];
+        const agentFor=()=>"Claude",newSession=()=>"",statusText=()=>"Connected",liveMark=()=>"",crewLine=()=>"",helpersBox=()=>"",agentsOf=()=>[],removed=()=>[],agentFace=()=>"",agentText=()=>"",chatFace=()=>"",helping=()=>0,attached=()=>false,onDesk=()=>false,onShelf=()=>true,pagesOf=()=>[];
         const all=()=>scopes.flatMap(s=>store[s]?.rows||[]),seat=()=>{{}},tidyDialog=()=>{{}},keep=()=>{{}},search=()=>{{}},showHelpers=()=>{{}},switcher={{show(){{}}}};
         globalThis.document={{activeElement:null,body:{{dataset:{{}}}},documentElement:{{lang:"en"}}}};
         const {{tr}}=await import("./lang.js");

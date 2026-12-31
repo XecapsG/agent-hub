@@ -41,9 +41,15 @@ def arguments(argv):
         parser.error("--address looks like box.example.ts.net:8445")
     # The only thing of this installation that the demo knows, and only then: who may open it.
     settings = Path(__file__).resolve().parent.parent/"config/hub.json"
-    if args.address and not settings.is_file():
-        parser.error("--address needs config/hub.json with the owners who may open it")
-    args.owners = json.loads(settings.read_text())["owners"] if args.address else []
+    args.owners = []
+    if args.address:
+        try:
+            args.owners = json.loads(settings.read_text())["owners"]
+        except (OSError, ValueError, KeyError, TypeError):
+            parser.error("--address needs config/hub.json with the owners who may open it")
+        if (not isinstance(args.owners, list) or not args.owners or
+                not all(isinstance(name, str) and name.strip() for name in args.owners)):
+            parser.error("--address needs a nonempty list of owners in config/hub.json")
     return args
 
 

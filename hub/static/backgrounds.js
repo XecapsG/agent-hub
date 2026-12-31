@@ -307,11 +307,12 @@ export function backgroundPanel(s,name){
       <button type="button" class="art-open" data-open="${esc(p.id)}" aria-label="${tr`See full size: ${esc(say(p.title))}`}" title="${tr`See full size`}"><svg class="i" viewBox="0 0 24 24"><path d="M4.5 9.5v-3a2 2 0 0 1 2-2h3m5 0h3a2 2 0 0 1 2 2v3m0 5v3a2 2 0 0 1-2 2h-3m-5 0h-3a2 2 0 0 1-2-2v-3"/></svg></button></div>`;
     paint=()=>{
       const here=left(),some=groups.filter(g=>here.some(p=>group(p)===g)),gone=all.filter(p=>look.gone[p.id]);
-      if(!some.includes(shown))shown=some[0];
-      const rows=sorted(here.filter(p=>group(p)===shown)),key=[shown,some,rows.map(p=>p.id),gone.map(p=>p.id)].join("/");
+      // A group can lose its last picture and get it back. The tab the owner chose waits for it.
+      const tab=some.includes(shown)?shown:some[0];
+      const rows=sorted(here.filter(p=>group(p)===tab)),key=[tab,some,rows.map(p=>p.id),gone.map(p=>p.id)].join("/");
       if(key!==drawn){
         drawn=key;
-        tabs.innerHTML=some.map(g=>`<button type="button" data-group="${g}" aria-pressed="${g===shown}">${g}</button>`).join("");
+        tabs.innerHTML=some.map(g=>`<button type="button" data-group="${g}" aria-pressed="${g===tab}">${g}</button>`).join("");
         grid.innerHTML=rows.map(tile).join("");
         for(const b of grid.querySelectorAll("[data-id]")){
           const p=find(b.dataset.id),{x,y,ratio}=p[shape(p)],part=tall?3/5:3/2;
@@ -319,7 +320,7 @@ export function backgroundPanel(s,name){
         }
         bin.hidden=!gone.length;
         bin.firstElementChild.textContent=tr`${gone.length} deleted`;
-        bin.lastElementChild.innerHTML=gone.map(p=>`<div class="art-tile"><img loading="lazy" alt="" src="${file(p,shape(p),"-small")}"><span>${esc(say(p.title))}</span><button type="button" class="soft" data-back="${esc(p.id)}" aria-label="${tr`Put back: ${esc(say(p.title))}`}">${tr`Put back`}</button></div>`).join("");
+        bin.lastElementChild.innerHTML=gone.map(p=>`<div class="art-tile"><img loading="lazy" alt="" src="${file(p,shape(p),"-small")}"><span>${esc(say(p.title))}</span><button type="button" class="soft" data-back="${esc(p.id)}" aria-label="${tr`Restore picture: ${esc(say(p.title))}`}">${tr`Restore picture`}</button></div>`).join("");
       }
       const now=shownNow();
       for(const b of grid.querySelectorAll("[data-id]"))b.setAttribute("aria-pressed",b.dataset.id===now);

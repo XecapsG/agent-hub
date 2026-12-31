@@ -65,15 +65,23 @@ def digest(data, space):
 
 def read(store, cfg, space, now=None, workers=()):
     if space == "host":
-        # Only what the controller has taken on. The plan pages in the same table are the owner's ideas.
-        # Read a fresh snapshot even on a hit. A change to a note or event counts too.
+        # An unchanged file can still lose old tasks at the seven-day boundary.
         needed = [int(m[1]) for p in workers if p["space"] == space
                   if (m := re.match(r"T([0-9]{1,19})", p.get("task") or ""))]
-        board = todos.board(store, since=now-RECENT if now is not None else None, workers=needed)
+        since = now-RECENT if now is not None else None
         seen = getattr(store, "_host_board", None)
-        if not seen or seen[0] != board:
-            seen = store._host_board = board, digest({"hub": True, "tasks": board[0], "events": board[1]}, space)
-        return seen[1]
+        with store.db() as db:
+            # An outer transaction may see older rows or uncommitted changes.
+            key = (store.stamp(), needed) if since is not None and not db.in_transaction else None
+            if key and seen and key == seen[2] and seen[3] <= since < seen[4]:
+                return seen[1]
+            board = todos.board(store, since=since, workers=needed)
+        result = seen[1] if seen and seen[0] == board else digest({"hub": True, "tasks": board[0], "events": board[1]}, space)
+        if key and key[0] == store.stamp():
+            times = [t["updatedAt"] for t in board[0]] + [e["at"] for e in board[1] if e["kind"] == "done"]
+            expires = min((at for at in times if at > since), default=math.inf)
+            store._host_board = board, result, key, since, expires
+        return result
     path = collaboration.root_for(cfg, space)/extra(space).board
     state, seen = file_state(path), known.get(path)
     if not seen or seen[0] != state:
@@ -416,39 +424,43 @@ def summary(store, cfg, now=None, stamp=None, *, for_report=False, day_start=Non
         pages = owner_pages()
         slots = pages.staffing().overview(db, order, now) if pages else {}
         previous, quota = people.latest(db, now), people.quota_waits(db, now)
-        fixed = bridge_engine.open_chats(db, now) if all_given else {}
+        fixed, removed = bridge_engine.open_chats(db, now) if all_given else {}, bridge_engine.removed_chats(db, now)
     batch = snapshot(store, now)
     help = team(store, None, now, batch)
-    worn, due = health.everyone(store, now) if all_given else (None, None)
-    spaces = []
-    for space in order:
-        if space not in help:  # Closed between the two lists.
-            continue
-        views = [help[t.id] for t in shown() if (t.parent or t.id) == space and t.id in help]
-        near = [h for view in views for h in view["rows"]]
-        found = guarded(card, store, cfg, space, now, signals(store, space, help[space], now, batch), near, batch=batch,
-                        asked=(handled, later, named.get(space, {})), for_report=for_report, day_start=start, all_given=all_given, numbers=numbers, worn=worn)
-        if "problem" in found and all_given:  # The words of the owner are known without a board.
-            found["given"] = given.view(store, space, (), now, start)
-        if "problem" in found:  # Without its board the workers are still known.
-            found["crew"] = crew.join(space, batch, (), (), near, now, worn)
-        if space in slots:
-            found["staffing"] = slots[space]
-        if space in fixed:
-            found["fixed"] = fixed[space]
-        found["going"] = going.view(store, space)
-        found["crew"]["omitted"] = sum(view["running"] for view in views)-sum(h["ended"] is None for h in near)
-        p = found["people"] = people.count(found["crew"], slots.get(space), sum(view["total"]-view["running"] for view in views))
-        for seat in (t.id for t in shown() if (t.parent or t.id) == space and t.id in help):
-            # Those of its open helpers that are seen at work, with the same names as in the list of the project.
-            help[seat]["working"] = len({r["key"] for r in found["crew"].get("rows") or () if "helper" in r and not r.keys() & people.IDLE and r.get("seat", space) == seat})
-        questions = found.get("board_questions", {}) if for_report else found.pop("board_questions", {})
-        total = waiting[space]+len(questions.keys()-handled-later.keys())
-        if not p["working"] and not p["partial"] and "counts" in found:
-            since = previous.get(space, {}).get("idle", {}).get("since")
-            p["idle"] = {"reason": people.reason(found["counts"], p, total, space in quota),
-                         "since": since or (now if numbers else None)}
-        spaces.append({"space": space, "questions": waiting[space], "waiting": total, **found})
+    # The helper files have been read. Share one connection for all cards, without a long transaction.
+    with store.db():
+        worn, due = health.everyone(store, now) if all_given else (None, None)
+        spaces = []
+        for space in order:
+            if space not in help:  # Closed between the two lists.
+                continue
+            views = [help[t.id] for t in shown() if (t.parent or t.id) == space and t.id in help]
+            near = [h for view in views for h in view["rows"]]
+            found = guarded(card, store, cfg, space, now, signals(store, space, help[space], now, batch), near, batch=batch,
+                            asked=(handled, later, named.get(space, {})), for_report=for_report, day_start=start, all_given=all_given, numbers=numbers, worn=worn)
+            if "problem" in found and all_given:  # The words of the owner are known without a board.
+                found["given"] = given.view(store, space, (), now, start)
+            if "problem" in found:  # Without its board the workers are still known.
+                found["crew"] = crew.join(space, batch, (), (), near, now, worn)
+            if space in slots:
+                found["staffing"] = slots[space]
+            if space in fixed:
+                found["fixed"] = fixed[space]
+            if space in removed:
+                found["removed"] = removed[space]
+            found["going"] = going.view(store, space)
+            found["crew"]["omitted"] = sum(view["running"] for view in views)-sum(h["ended"] is None for h in near)
+            p = found["people"] = people.count(found["crew"], slots.get(space), sum(view["total"]-view["running"] for view in views))
+            for seat in (t.id for t in shown() if (t.parent or t.id) == space and t.id in help):
+                # Those of its open helpers that are seen at work, with the same names as in the list of the project.
+                help[seat]["working"] = len({r["key"] for r in found["crew"].get("rows") or () if "helper" in r and not r.keys() & people.IDLE and r.get("seat", space) == seat})
+            questions = found.get("board_questions", {}) if for_report else found.pop("board_questions", {})
+            total = waiting[space]+len(questions.keys()-handled-later.keys())
+            if not p["working"] and not p["partial"] and "counts" in found:
+                since = previous.get(space, {}).get("idle", {}).get("since")
+                p["idle"] = {"reason": people.reason(found["counts"], p, total, space in quota),
+                             "since": since or (now if numbers else None)}
+            spaces.append({"space": space, "questions": waiting[space], "waiting": total, **found})
     if numbers:
         if slots:
             pages.staffing().observe(store, spaces, now)
@@ -467,10 +479,11 @@ def listed(store, cfg, space, stamp=None, now=None):
     def rows():
         batch = snapshot(store, now)
         help = team(store, space, now, batch)
-        board = read(store, cfg, space, now, batch)
-        seen = helped(store, cfg, space, signals(store, space, help[space], now, batch), [h for view in help.values() for h in view["rows"]], now, board[0])
-        found = tasks(store, cfg, space, now, seen, board=board)[0]
-        return {"tasks": found, "said": given.heard(store, space, found), **({"items": hub(store, now)} if space == "host" else {})}
+        with store.db():
+            board = read(store, cfg, space, now, batch)
+            seen = helped(store, cfg, space, signals(store, space, help[space], now, batch), [h for view in help.values() for h in view["rows"]], now, board[0])
+            found = tasks(store, cfg, space, now, seen, board=board)[0]
+            return {"tasks": found, "said": given.heard(store, space, found), **({"items": hub(store, now)} if space == "host" else {})}
     result = {"space": space, **guarded(rows)}
     mark = deliveries.fingerprint(result)
     # An open page asks again and again. An unchanged list is not sent again.

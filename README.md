@@ -51,6 +51,8 @@ language switch in the settings changes only the page around it.
    controller makes and changes the tasks, so there is no "new task" button. What you write in a chat may become a task, also when it was a question.
 3. **Open Tasks** at the top to see who is working on what. Click a task for its history.
 4. **Open the settings** at the bottom left, on a phone behind the menu button: language, wallpapers, AI accounts.
+5. **Try taking a message back.** In Pixel Game, find the blue cape request. Follow **Your own words** to the original in Agent Hub and choose **Take back** beside Pixel Game.
+   You can also remove **Critic · Gemini** from the left and put it back. Both actions work in the static demo too.
 
 `bin/hub demo --export FOLDER` writes plain files in both languages with simple figures. Choose a new or empty folder for `index.html` and its files. Any place for web pages can hand them out, such as GitHub
 Pages. Open the site over HTTPS or localhost. This static demo needs no running Hub and does not accept file uploads.
@@ -115,7 +117,12 @@ it has started are listed under it. Click the face beside the message box to cha
 What you typed stays until the server has it, also when the page reloads. A running answer can be stopped with one click.
 
 Claude Code or Codex can lead an eligible chat. A project can also show sessions it runs itself, such as a reviewer on Gemini or Grok.
-[docs/session-bridge.md](docs/session-bridge.md).
+For one of these [project sessions](docs/session-bridge.md), open **••• → Remove from the left** and confirm.
+The conversation stays. The Hub tells the project controller, which handles any running program. Choose **Removed → Put back** to see the chat again.
+
+When a controller passes your words to another project, the Hub marks the copy. Follow **Your own words** to the original.
+Choose **Take back** for one destination. An unread copy stays undelivered. If the controller already got it, it gets a notice to stop.
+Work already done stays in place.
 
 ### Who is doing what
 
@@ -225,6 +232,9 @@ draws each one anew first, so where a photo was taken does not come along. Every
 the page is up to you. The pictures were made with AI for this project, some of them after the characters of other authors. They have [a licence of their own](LICENSE-PICTURES.md),
 which does not allow commercial use. The page is in English, and one click in the settings switches it to Chinese.
 
+Under **Settings → Appearance → Wallpaper → Choose a picture**, open the deleted count and choose **Restore picture**.
+If that was the last picture in a group, the group comes back with it. `bin/hub wallpapers` lists deleted pictures.
+
 ![The appearance settings: wallpapers for one chat, a project or the whole Hub](docs/pictures/wallpapers.webp)
 
 ### On the phone
@@ -281,7 +291,8 @@ sees a password, a code or a token of these programs. Only the DeepSeek key is t
   See `demo/config/stand-in.json`. Added projects get the same role when enabled. Set `"list": true` to close sign-in files
   and honor `ops/closed-paths.txt`. Use `closed` for extra sealed paths. An entry without `full` blocks a switch.
   Even in an existing folder, Codex can edit files directly, run programs and deploy by default. See [access settings](docs/providers.md).
-  Keep `ops/closed-paths.txt` current. Sign-in files and keys stay closed by default. Claude-only projects stay with Claude.
+  To supply the optional list, create `ops/closed-paths.txt` in the project folder with one name or relative path per line.
+  Sign-in files and keys stay closed by default. Claude-only projects stay with Claude.
 
 `language` in `config/hub.json` is the language in which the AIs write to you. It is separate from the language of the page.
 
