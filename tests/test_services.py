@@ -243,7 +243,10 @@ class Life(unittest.TestCase):
         done = self.run_hub("-m", "controller.services", "remove")
         for number in self.processes():
             if lives(number):
-                os.kill(number, signal.SIGTERM)
+                try:
+                    os.kill(number, signal.SIGTERM)
+                except OSError:  # It ended by itself in between. Windows says "the parameter is incorrect" then.
+                    self.until(lambda: not lives(number), "the end of a process", 5)
         self.assertEqual(done.returncode, 0, done.stdout+done.stderr)
 
     def run_hub(self, *args, **more):
