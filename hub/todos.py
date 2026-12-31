@@ -387,6 +387,9 @@ def read(store, messages, space="host"):
     from controller.seat import Log
     from . import alignment, efforts
     log = Log(store, space)
+    if not messages:
+        from controller import handover
+        return handover.talk(log)
     found = []
     with store.db() as db:
         set_ = efforts.chosen(db, space)

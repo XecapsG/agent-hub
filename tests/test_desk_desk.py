@@ -61,12 +61,12 @@ class DeskTests(unittest.TestCase):
 
     def test_only_a_new_session_needs_the_workspace_brief_on_return(self):
         d = desk.Desk("host", self.store)
-        with patch.object(desk.handover, "returning", return_value="Work done"), patch.object(desk.handover, "brief", return_value="Open work"):
-            self.assertEqual(d.return_note(shifts.FIRST), "Work done")
+        with patch.object(desk.handover, "brief", return_value="Open work"):
+            self.assertEqual(d.return_note(shifts.FIRST), "You are on duty in this chat.")
             d.counted(str(uuid.uuid4()), False)
-            self.assertIn("Open work", d.return_note(shifts.FIRST))
+            self.assertEqual(d.return_note(shifts.FIRST), "You are on duty in this chat.\n\nOpen work")
             d.counted(str(uuid.uuid4()), True)
-            self.assertEqual(d.return_note(shifts.FIRST), "Work done")
+            self.assertEqual(d.return_note(shifts.FIRST), "You are on duty in this chat.")
 
     def test_quiet_seat_resumes_after_first_delivery(self):
         d = desk.Desk("host", self.store)

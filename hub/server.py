@@ -35,7 +35,7 @@ for module in ("ui.js", "clock.js", "views.js", "plan.js", "chat.js", "lane.js",
 ASSETS["/ultra"] = ("ultra.html", "text/html")
 for module in ("boot.js", "putaway.js", "ultra.js", "ultra-host.js", "ultra-viewer.js", "look.js", "motion.js", "scenes.js", "backgrounds.js", "faces.js", "load.js", "repos.js", "files.js", "mcp.js", "ultra.css", "load.css", "repos.css", "files.css"):
     ASSETS["/"+module] = (module, "text/css" if module.endswith(".css") else "text/javascript")
-for module in ("reports.js", "places.js", "asks.js", "drafts.js", "stop.js", "chat-history.js", "reports.css"):
+for module in ("reports.js", "places.js", "asks.js", "drafts.js", "stop.js", "chatlist.js", "chat-history.js", "reports.css"):
     ASSETS["/"+module] = (module, "text/css" if module.endswith(".css") else "text/javascript")
 ASSETS["/app.webmanifest"] = ("app.webmanifest", "application/manifest+json")
 for module in ("settings.js", "cloud.js", "asked.js", "locks.js", "locks.css", "floating.js", "helper.js", "spring.js", "film.js", "touch.js", "phone.js", "manner.js", "sparks.js", "ring.js", "desktop.js", "devices.js", "glass.js", "floating.css", "ring.css", "devices.css", "phone.css"):
@@ -56,6 +56,7 @@ if targets.CODED:
     ASSETS["/ultra-studio.js"] = (OWN/"ultra-studio.js", "text/javascript")
     ASSETS["/own-replies.js"] = (OWN/"own-replies.js", "text/javascript")
     ASSETS["/own-staff.js"] = (OWN/"own-staff.js", "text/javascript")
+    ASSETS["/own-brief.js"] = (OWN/"own-brief.js", "text/javascript")
     ASSETS["/own-chinese.js"] = (OWN/"chinese.js", "text/javascript")
 
 
@@ -94,9 +95,17 @@ def named(content, store):
     return content.replace(b"%HUB%", whole.encode()).replace(b"%BRAND%", BRAND.encode()).replace(b"%SLUG%", SLUG.encode())
 
 
+assets = None, {}  # Last page scan. Publish the mark and file identities together.
+
+
+def identity(info):
+    return info.st_dev, info.st_ino, info.st_ctime_ns, info.st_mtime_ns, info.st_size
+
+
 def code():
     """Changes whenever a file of the page changes."""
-    rows = []
+    global assets
+    rows, sources = [], {}
     for folder, suffix in ((STATIC, ""), (OWN, ".js")):
         try:
             with os.scandir(folder) as entries:
@@ -104,15 +113,17 @@ def code():
         except FileNotFoundError:
             continue  # The private folder is optional.
         for entry in sorted(files, key=lambda e: e.name):
-            info = entry.stat()
-            rows.append((entry.name, info.st_mtime_ns, info.st_size))
-    return hashlib.sha256(repr(rows).encode()).hexdigest()[:12]
+            sources[entry.path] = identity(entry.stat())
+            rows.append((entry.name, sources[entry.path]))
+    mark = hashlib.sha256(repr(rows).encode()).hexdigest()[:12]
+    assets = mark, sources
+    return mark
 
 
-def build(mark=None):
+def build(mark=None, script=None):
     """Changes with the files and with the table of workspaces, so an open page knows that it is outdated. It takes a new workspace
     in by itself, and tells by code() that nothing else is new."""
-    return hashlib.sha256(((mark or code())+targets.script()).encode()).hexdigest()[:12]
+    return hashlib.sha256(((mark or code())+(targets.script() if script is None else script)).encode()).hexdigest()[:12]
 
 
 @lru_cache(4)
@@ -248,7 +259,7 @@ def api(store, cfg, actor, method, path, body):
     if path.startswith("/api/brief/"):
         from . import briefs
         with store.db():
-            return briefs.route(store, cfg, method, path)
+            return briefs.route(store, cfg, method, path, short=body.get("short") == "1")
     if path == "/api/contexts":
         if method == "GET":
             with store.db():
@@ -519,14 +530,23 @@ class Handler(BaseHTTPRequestHandler):
                 path = kept[2]
             if self.command == "GET" and ((asset := entry(path, self.server.cfg)) or path == "/targets.js"):
                 filename, mime = asset or ("targets.js", "text/javascript")
-                content = (STATIC/filename).read_bytes() if asset else targets.script().encode()
+                mark, sources = assets
+                if asset:
+                    source = STATIC/filename
+                    with source.open("rb") as file:
+                        content = file.read()
+                        # Never keep replacement bytes under the address of an earlier page.
+                        if kept and sources.get(str(source)) == identity(os.fstat(file.fileno())) and kept[1] == build(mark):
+                            self.cacheable = "version"
+                else:
+                    script = targets.script()
+                    content = script.encode()
+                    if kept and kept[1] == build(mark, script):
+                        self.cacheable = "version"
                 if filename in NAMED:
                     content = named(content, self.server.store)
                 if filename == "ultra.html":
                     content = versioned(content)
-                # Asked after reading: an old page that meets new files must not keep them under the old version.
-                if kept and kept[1] == build():
-                    self.cacheable = "version"
                 self.reply(200, content, mime)
                 return
             # Whoever asks with a mark of the content may keep the answer: another picture has another mark.

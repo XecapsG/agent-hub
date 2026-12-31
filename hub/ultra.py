@@ -14,6 +14,7 @@ from .work import PRIVATE, handle, plain
 # The page waits for every part before showing this list. Each part rebuilds the
 # entire board, so keep up to the existing 5,000-card organize limit together.
 PAGE = 5000
+NEW_PAGE = object()  # A browser GET without a stamp needs the same rows sent in full.
 # The pages of the host. The tools of a project come from hub/extras.py.
 HOST = ("plan", "server", "projects", "storage", "requests", "usage", "contexts", "accounts", "rules", "git", "files", "mcp")
 
@@ -144,9 +145,8 @@ def receipt_states(data, now):
 def host_inputs(store):
     """Every host task change appends a log row, and every plan edit appends an audit row.
     Task links can be replaced in place. Read them on the same snapshot as the counters."""
-    with store.db() as db:
-        if not db.in_transaction:
-            db.execute("BEGIN")
+    from . import todos
+    with todos.snapshot(store) as db:
         counts = tuple(db.execute("""SELECT (SELECT max(id) FROM todo_log), (SELECT max(rowid) FROM audit),
                                      (SELECT max(id) FROM todos), (SELECT max(id) FROM plans)""").fetchone())
         return counts, store.task_links("host")
@@ -157,11 +157,13 @@ def index_rows(store, cfg, actor, space, now, have):
     # Keep the last display rows in this Store. Actions and details always do a fresh read.
     host = space == "host" and extra(space) is ORDINARY
     if host:
-        inputs = host_inputs(store)
+        # A transaction can see private changes whose log ids will be reused on rollback.
+        with store.db() as db:
+            inputs = None if db.in_transaction else host_inputs(store)
         cached = getattr(store, "_host_index", None)
         if cached:
             reader, checked, previous, result = cached
-            if reader == actor and have == result[0] and now >= checked and inputs == previous:
+            if reader == actor and (have is NEW_PAGE or have == result[0]) and now >= checked and inputs == previous:
                 return result
     data, pairs, pending = tasks.linked(store, cfg, space, now)
     received, started = receipt_states(data, now)
@@ -187,7 +189,7 @@ def index_rows(store, cfg, actor, space, now, have):
     result = deliveries.fingerprint(cards), cards, pending, management
     # A second writer may have changed a source between the reads. A future task or
     # receipt may become visible without any writes when the clock catches up.
-    if host and inputs == host_inputs(store) and all(
+    if host and inputs is not None and inputs == host_inputs(store) and all(
             (project_time(row.get(field)) or 0) <= now+30
             for rows, field in ((data["tasks"], "updatedAt"), (data.get("events", ()), "at"))
             for row in rows if isinstance(row, dict)):
@@ -287,8 +289,10 @@ def route(store, cfg, actor, method, path, body):
     match = re.fullmatch(r"/api/ultra/([a-z0-9-]{1,24})/index(?:/([1-9][0-9]{0,6})/([a-f0-9]{64}))?", path)
     try:
         if match and (method == "GET" or method == "POST" and not match[2]):
-            return index(store, cfg, actor, match[1], int(match[2] or 0), match[3],
-                         body if method == "POST" else None, have=body.get("have") if method == "GET" else None)
+            if method == "POST":
+                return index(store, cfg, actor, match[1], action=body)
+            with store.db():
+                return index(store, cfg, actor, match[1], int(match[2] or 0), match[3], have=body.get("have", NEW_PAGE))
         match = re.fullmatch(r"/api/ultra/([a-z0-9-]{1,24})/([A-Za-z0-9_-]{1,30})/messages(?:/([1-9][0-9]{0,7}-[a-f0-9]{64}))?", path)
         if match and method == "GET":
             now = time.time()

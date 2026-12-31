@@ -4,6 +4,9 @@ The Hub starts nothing for them. It reads reply files and pictures they name. Th
 answers with `bin/hub session`, and the page shows the chat like that of any other agent. docs/session-bridge.md tells a
 project how to use it.
 
+A project may close its chat and open it again. A chat that the owner took out of the left list stays out until the owner puts it back:
+`closed_by` tells the two apart. The Hub stops no program, it only says that one still runs.
+
 An owner message counts as arrived once `say --to` has named it. Until then `next` gives the same one again, so a crash
 of the project's loop loses nothing.
 """
@@ -12,16 +15,19 @@ from pathlib import Path
 import sqlite3
 import sys
 import time
+import uuid
 
 from hub import bridge_engine, contexts, reports
 from hub.deliveries import fingerprint
 from hub.store import Problem, require, string
-from hub.targets import ABOUT, AIS, IDENT, RESERVED, TARGETS, bridged, plain_name, title_name, workspace
+from hub.targets import ABOUT, AIS, HUB, IDENT, RESERVED, TARGETS, bridged, plain_name, title_name, workspace
 from . import bridge_change, media, seat, uploads
 
 STATES = ("idle", "busy", "offline")
 SILENT, BEAT, PATIENCE, LENGTH = 600, 30, 3600, 20000
 NOTHING = 3  # Exit code when no message came.
+REMOVED = 4  # Exit code when the owner took the chat out of the list. Only the owner brings it back.
+REFUSED = "The owner removed this chat. Nothing was done. Only the owner can bring it back. Stop its program and open no other chat for it."
 BUSY = "Server busy. Nothing saved. Try again later."
 
 
@@ -138,11 +144,13 @@ def open_session(store, actor, parent, ident, title, ai, about=""):
                 "Another chat already uses this id. Nothing registered. Choose another id.")
         if old and old["closed"] is None and old["ai"] != ai:
             bridge_change.allow_change(db, old)
+        if old and old["closed"] is not None and old["closed_by"] == "owner":
+            raise Problem(410, REFUSED)
         # Opening a closed one again starts it anew, with its old messages. An open one goes on.
         db.execute("""INSERT INTO bridges(id,parent,title,about,ai,state,opened,changed,actor) VALUES(?,?,?,?,?,'offline',?,?,?)
                       ON CONFLICT(id) DO UPDATE SET title=excluded.title,about=excluded.about,ai=excluded.ai,changed=excluded.changed,
                       actor=excluded.actor,opened=CASE WHEN closed IS NULL THEN opened ELSE excluded.opened END,
-                      state=CASE WHEN closed IS NULL THEN state ELSE 'offline' END,closed=NULL""",
+                      state=CASE WHEN closed IS NULL THEN state ELSE 'offline' END,closed=NULL,closed_by=''""",
                    (ident, parent, title, about, ai, now, now, actor))
     return {"id": ident, "chat": "chat/"+ident, **link(find(store, ident))}
 
@@ -151,8 +159,76 @@ def close(store, ident):
     find(store, ident)
     with store.db(True) as db:
         bridge_change.allow_change(db, find(store, ident))
-        db.execute("UPDATE bridges SET closed=?,changed=?,state='offline' WHERE id=?", (time.time(), time.time(), ident))
+        db.execute("UPDATE bridges SET closed=?,closed_by='project',changed=?,state='offline' WHERE id=?", (time.time(), time.time(), ident))
     return {"id": ident, "closed": True}
+
+
+def refused(store, args):
+    """Whether the owner took this chat out of the list. Its program asked just now, so it still runs, until it says goodbye."""
+    def out(db):
+        return db.execute("SELECT parent,state FROM bridges WHERE id=? AND closed IS NOT NULL AND closed_by='owner'", (args.id,)).fetchone()
+
+    with store.db() as db:
+        row = out(db)
+    if not row or args.verb == "open" and args.parent != row["parent"]:
+        return False
+    if args.verb in ("open", "next", "say", "state", "close"):
+        with store.db(True) as db:
+            if row := out(db):
+                state = args.state if args.verb == "state" else "offline" if args.verb == "close" else "idle" if row["state"] == "offline" else row["state"]
+                db.execute("UPDATE bridges SET sign=?,state=? WHERE id=?", (time.time(), state, args.id))
+    return True
+
+
+# ---- the owner takes a chat out of the left list, or puts it back
+
+def left_open(db, ident):
+    """What the owner should know before: how many own messages have no answer yet, and how many questions of this chat are open."""
+    waiting = db.execute("""SELECT count(*) FROM seat_messages m WHERE seat=? AND role='owner' AND author IS NOT 'hub' AND stopped IS NULL
+                            AND NOT EXISTS (SELECT 1 FROM seat_messages a WHERE a.seat=m.seat AND a.ref='answered/'||m.id)
+                            AND (delivered IS NULL OR id>coalesce((SELECT max(id) FROM seat_messages WHERE seat=? AND role='agent' AND final=1),0))""",
+                         (ident, ident)).fetchone()[0]
+    return {"waiting": waiting, "asks": db.execute("SELECT count(*) FROM asks WHERE seat=? AND board IS NULL AND decided IS NULL AND withdrawn IS NULL",
+                                                    (ident,)).fetchone()[0]}
+
+
+def inform(db, row, text):
+    """A note to the controller of the project. The newer one takes the place of one that nobody has read yet."""
+    now, ref = time.time(), f"note/chat/{row['id']}/"
+    db.execute("""UPDATE seat_messages SET stopped=? WHERE seat=? AND role='owner' AND author='hub' AND substr(ref,1,length(?))=?
+                  AND delivered IS NULL AND handed IS NULL AND stopped IS NULL""", (now, row["parent"], ref, ref))
+    db.execute("INSERT INTO seat_messages(seat,role,author,final,text,at,ref) VALUES(?,'owner','hub',0,?,?,?)",
+               (row["parent"], "[HUB] "+text, now, ref+uuid.uuid4().hex))
+
+
+def owner(store, body):
+    """Only the page asks this. Twice the same, also from two devices, is once. The row keeps its state and its last sign, which tell whether the
+    program still runs. `opened` stays as well, so the chat goes on where it was: its messages, its model and an open page."""
+    require(set(body) == {"target", "op"} and isinstance(body["target"], str) and body["op"] in ("look", "remove", "back"))
+    ident, op, now = body["target"], body["op"], time.time()
+    with store.db(op != "look") as db:
+        row = db.execute("SELECT * FROM bridges WHERE id=?", (ident,)).fetchone()
+        if not row:
+            raise Problem(404, "Chat missing. Nothing changed. Reload the page.")
+        workspace(row["parent"])
+        if op == "look":
+            here = link(row, now)["link"]
+            return {"id": ident, "link": here, **left_open(db, ident)}
+        out = row["closed"] is not None and row["closed_by"] == "owner"
+        if op == "remove" and not out:
+            if row["closed"] is None:
+                bridge_change.leave(db, row)
+            db.execute("UPDATE bridges SET closed=?,closed_by='owner',changed=? WHERE id=?", (now, now, ident))
+            inform(db, row, f"The owner removed the chat {ident} from the left list. `{HUB} session` now answers exit code {REMOVED} for it. "
+                            "Let its running work reach a safe point, then stop its program. The Hub stops nothing. Do not open it under another id.")
+        elif op == "back" and row["closed"] is not None:
+            require(out, "The project closed this chat itself. Nothing changed. Ask its controller to open it.")
+            # Nobody knows whether its program is still there. Its next sign says so.
+            db.execute("UPDATE bridges SET closed=NULL,closed_by='',state='offline',changed=? WHERE id=?", (now, ident))
+            inform(db, row, f"The owner brought the chat {ident} back to the left list. Start its program again if it no longer runs. "
+                            "Messages without an answer come again with `session next`.")
+        return {"id": ident, "parent": row["parent"], "fixed": bridge_engine.open_chats(db, now).get(row["parent"], []),
+                "removed": bridge_engine.removed_chats(db, now).get(row["parent"], [])}
 
 
 def tell(store, ident, state):
@@ -251,16 +327,25 @@ def written(store, cfg, ident, name):
 
 def run(store, cfg, actor, args):
     try:
-        if args.verb == "settings":
-            return bridge_engine.settings(store,args.id,args.offer,args.model,args.effort,args.applied)
-        if args.verb == "handover":
-            return bridge_change.project(store,cfg,args.id,args.phase,args.request,args.summary,args.file)
-        if args.verb == "open":
-            return open_session(store, actor, args.parent, args.id, args.title, args.ai, args.about)
-        if args.verb == "next":
-            return take(store, args.id, args.wait)
-        if args.verb == "say":
-            return say(store, cfg, args.id, written(store, cfg, args.id, args.file), args.picture, not args.note, args.to, args.key)
-        return tell(store, args.id, args.state) if args.verb == "state" else close(store, args.id)
+        return act(store, cfg, actor, args)
+    except Problem:
+        # The chat may have been open until just now, for example while `next` waited.
+        if refused(store, args):
+            raise Problem(410, REFUSED, exit=REMOVED) from None
+        raise
     except sqlite3.Error:
         raise Problem(503, BUSY) from None
+
+
+def act(store, cfg, actor, args):
+    if args.verb == "settings":
+        return bridge_engine.settings(store,args.id,args.offer,args.model,args.effort,args.applied)
+    if args.verb == "handover":
+        return bridge_change.project(store,cfg,args.id,args.phase,args.request,args.summary,args.file)
+    if args.verb == "open":
+        return open_session(store, actor, args.parent, args.id, args.title, args.ai, args.about)
+    if args.verb == "next":
+        return take(store, args.id, args.wait)
+    if args.verb == "say":
+        return say(store, cfg, args.id, written(store, cfg, args.id, args.file), args.picture, not args.note, args.to, args.key)
+    return tell(store, args.id, args.state) if args.verb == "state" else close(store, args.id)

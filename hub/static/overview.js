@@ -315,7 +315,9 @@ async function list(space){
   if(n<answered[space])return;
   answered[space]=n;lists[space]=next;
 }
-const side=()=>JSON.stringify(fresh()?[summary.helpers,summary.spaces.map(s=>s.crew&&[s.space,tally(s),s.people?.accounts,atWork(s).map(r=>[r.key,r.name,r.tasks.map(t=>t.task||t.about)])])]:null);
+// The chats that the owner took out of the left list. Its fold there and in the window of the project says how many.
+export const removed=space=>summary?.spaces.find(s=>s.space===space)?.removed||[];
+const side=()=>JSON.stringify(fresh()?[summary.helpers,summary.spaces.map(s=>s.removed),summary.spaces.map(s=>s.crew&&[s.space,tally(s),s.people?.accounts,atWork(s).map(r=>[r.key,r.name,r.tasks.map(t=>t.task||t.about)])])]:null);
 let sided="null";  // What the left list shows.
 function redraw(){
   updateThread?.();
@@ -356,6 +358,7 @@ export function startOverview(go,window){
   setInterval(()=>{if(!document.hidden&&sided!=="null"&&!fresh())redraw();},1000);
   setInterval(()=>{if(!document.hidden)refresh();},PERIOD);
   document.addEventListener("visibilitychange",refresh);
+  document.addEventListener("chats",()=>refresh());
   document.querySelector("#hosted").addEventListener("click",e=>{
     if(e.target.closest("[data-crew]"))lead();
     const edit=e.target.closest("[data-staff]"),box=e.target.closest("[data-helpers],[data-older]");

@@ -151,7 +151,17 @@
   const waits=(play,step)=>(step.take||[]).some(chat=>story.lanes.has(chat)&&story.lanes.get(chat)!==play);
   function step(play){
     const now=story.now,step=mine(play.recording.steps[play.next++],play.own);
-    for(const [name,doc] of Object.entries(step.new||{}))story.docs[name]=settle(doc,now);
+    // A send stores the message first. A removed or offline guest cannot take it later.
+    for(const target of step.take||[]){
+      const link=story.docs["chat/"+target]?.about.link;
+      if(link==="offline"||link&&!story.docs.targets.some(t=>t.id===target))return stop(play);
+    }
+    for(const [name,doc] of Object.entries(step.new||{})){
+      const fresh=settle(doc,now);
+      // A restored chat has the same inbox, including what the visitor wrote before removing it.
+      if(name.startsWith("chat/")&&story.docs[name])fresh.turns=story.docs[name].turns;
+      story.docs[name]=fresh;
+    }
     for(const [name,change] of Object.entries(step.d||{}))if(name in story.docs)story.docs[name]=apply(story.docs[name],settle(change,now));
     Object.assign(story.assets,step.files);
     for(const chat of step.take||[])if(!story.lanes.has(chat))story.lanes.set(chat,play);
@@ -190,6 +200,7 @@
 
   function chat(name){
     const {about,turns,...more}=read("chat/"+name);
+    if(about.link==="offline")return {about:{...about,state:"idle",activeTurn:null,turnStartedAt:null},turns,more};
     const last=[...turns].reverse().map(turn=>[turn,turn.messages.at(-1)]).find(([,m])=>m.role==="owner"||m.final);
     // Several messages can wait in one chat, so this is counted and not taken from the recording.
     if(last&&last[1].role==="owner")Object.assign(about,{state:"active",activeTurn:last[0].id,turnStartedAt:last[1].at/1000});
@@ -211,7 +222,8 @@
       }
       if(!changed)continue;
       watcher.state=state;watcher.at=story.now;
-      watcher.out.enqueue(line({...about,syncedAt:Date.now()}));
+      const passed=Object.fromEntries(turns.flatMap(t=>t.messages.filter(m=>m.passed).map(m=>[m.id,m.passed])));
+      watcher.out.enqueue(line({...about,passed,syncedAt:Date.now()}));
     }
   }
   function watch(name,signal){
@@ -440,6 +452,23 @@
   // Everything that changes something. What is done here is kept for a reload of this tab.
   function act(method,path,body){
     let m;
+    if(path==="/controller/back"){
+      const row=story.docs["chat/"+body.target]?.turns.find(t=>t.id==="m"+body.message)?.messages[0];
+      if(!row?.passed?.to?.some(t=>t.space===body.to&&t.state!=="back"))refuse(409,"newer");
+      return offered(`back/${body.target}/${body.message}/${body.to}`)||cannot();
+    }
+    if(path==="/controller/chats"){
+      const {target,op}=body,listed=story.docs.targets.some(t=>t.id===target&&t.ai);
+      if(!["remove","back"].includes(op)||listed!==(op==="remove"))refuse(409,"newer");
+      const result=offered(`chats/${target}/${op}`)||cannot();
+      // On a second removal the restored session may still be offline.
+      if(op==="remove"){
+        const space=story.docs.overview.spaces.find(s=>s.space===result.parent);
+        const runs=["idle","busy"].includes(chat(target).about.link);
+        for(const row of [...result.removed,...space.removed])if(row.id===target)row.runs=runs;
+      }
+      return result;
+    }
     if(path==="/controller/send")return send(body.target,body.text||"");
     if(path==="/controller/decide")return decide(body);
     if(path==="/controller/project")return project(body);
@@ -524,7 +553,8 @@
     // As on the server: who names no chat means the one of the host.
     if(path.startsWith("/controller/"))body.target??="host";
     const name=body.target;
-    if(path.startsWith("/controller/")&&name&&["status","history","watch","send","asset"].includes(path.slice(12))&&!story.docs["chat/"+name])
+    if(path.startsWith("/controller/")&&name&&["status","history","watch","send","asset"].includes(path.slice(12))&&
+        (!story.docs["chat/"+name]||!story.docs.targets.some(t=>t.id===name)))
       return reply({error:told("starting")},503);
     switch(path){
       case "/controller/status":{const about=chat(name).about;return reply({...about,renewed:!!body.renew&&!Object.keys(about.models||{}).length,ticket:"alone",binding:"alone-"+name,boot:"alone",canSteer:true,media:true,lazy:true});}
@@ -539,6 +569,16 @@
     }
     if(body.images?.length||body.files?.length)refuse(409,"files");
     await more();
+    if(path==="/controller/chats"&&body.op==="look"){
+      if(!story.docs.targets.some(t=>t.id===name&&t.ai))refuse(404,"missing");
+      const answer=story.more.actions[`chats/${name}/look`]?.answer||cannot(),{about,turns}=chat(name);
+      let waiting=0;
+      for(const turn of turns)for(const message of turn.messages){
+        if(message.role==="agent"&&message.final)waiting=0;
+        if(message.role==="owner"&&!message.stopped)waiting++;
+      }
+      return reply({...answer,link:about.link,waiting});
+    }
     const done=act(method,path,body);
     if(path!=="/controller/task"||body.action!=="lookup"){
       const {ticket,request,...plain}=body;
@@ -629,12 +669,11 @@
     keep();
     advance(wall());
     setInterval(()=>{advance(wall());tell();},200);
-    // A project that was made here belongs to the bar after a reload, as on the server.
-    globalThis.ALONE.targets=read("targets");
   }
   function again(){
     try{sessionStorage.removeItem(PLACE);}catch{/* Nothing was kept. */}
     location.reload();
   }
-  globalThis.ALONE={open(){return ready=open();},more,again,told,language,missing:story.missing,story,parts:{begin,step,shown,mine},targets:[],table:[{},{},{}],words:%WORDS%};
+  // Each import of targets.js gets a fresh list, also after removing or restoring a chat.
+  globalThis.ALONE={open(){return ready=open();},more,again,told,language,missing:story.missing,story,parts:{begin,step,shown,mine},get targets(){return read("targets");},table:[{},{},{}],words:%WORDS%};
 })();

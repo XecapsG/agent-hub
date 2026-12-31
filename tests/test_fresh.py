@@ -75,13 +75,12 @@ class Package(unittest.TestCase):
         from controller.door import OPEN, MARK
         from hub.server import ASSETS
         routes = {**OPEN, **ASSETS}
-        self.assertNotIn("/own-staff.js", routes)
-        self.assertNotIn("/own-replies.js", routes)  # An optional module.
+        self.assertEqual([path for path in routes if path.startswith("/own-")], [])  # Optional modules.
         for path, (name, _) in routes.items():
             self.assertTrue((STATIC/name).is_file(), name)
             if name.endswith(".js"):
                 for module in re.findall(r"""(?:from\s*|import\s*\(?\s*)["']\./([\w-]+\.js)""", (STATIC/name).read_text()):
-                    if module not in ("own-chinese.js", "ultra-studio.js", "own-replies.js", "own-staff.js", "targets.js"):
+                    if not module.startswith("own-") and module not in ("ultra-studio.js", "targets.js"):  # Optional modules, and one that the server makes.
                         self.assertIn("/"+module, OPEN if path in OPEN else routes, name)
         for name in ("ultra.html", "login.html", "403.html"):
             html = (STATIC/name).read_text() + (MARK.decode() if name == "ultra.html" else "")
@@ -143,6 +142,20 @@ class PublicGuides(unittest.TestCase):
         demo = english.split("--port 8191")[1].split("--export")[0]
         for limit in ("wallpaper uploads", "translation", "device sign-in"):
             self.assertIn(limit, demo)
+
+    def test_restore_controls_in_both_guides_and_change_lists(self):
+        table = STATIC/("english.js" if self.public != ROOT else "chinese.js")
+        pairs = re.findall(r'^"([^"]+)":"([^"]+)"', table.read_text(), re.M)
+        translations = {b: a for a, b in pairs} if self.public != ROOT else dict(pairs)
+        for name in ("README", "CHANGELOG"):
+            english, chinese = self.pair(name)
+            for label in ("Take back", "Remove from the left", "Put back", "Restore picture"):
+                self.assertIn(label, english)
+                self.assertIn(translations[label], chinese)
+            for text in (english, chinese):
+                self.assertIn("(docs/session-bridge.md)", text)
+        language = ROOT/("tools/public/files/docs/language.md" if self.public != ROOT else "docs/language.md")
+        self.assertIn("Settings → Language → More", language.read_text())
 
     def test_codex_access(self):
         for text in self.pair("README"):
@@ -280,6 +293,16 @@ class FreshTests(unittest.TestCase):
     def test_session_help(self):
         for args, words in (((), "Offline stays offline"), (("say",), "100 characters")):
             result = self.run_hub("-m", "hub", "session", *args, "--help")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(words, " ".join(result.stdout.split()))
+
+    def test_help_for_the_original_message_removed_chats_and_wallpapers(self):
+        for args, words in ((("pass",), "Take back"), (("owner",), "Take back"),
+                            (("session", "next"), "Exit code 4"), (("session", "open"), "Removed → Put back"),
+                            (("wallpapers",), "Restore picture"), (("setup",), "Claude")):
+            # bin/hub starts the setup wizard in a separate module.
+            command = ("controller.setup",) if args == ("setup",) else ("hub", *args)
+            result = self.run_hub("-m", *command, "--help")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(words, " ".join(result.stdout.split()))
 

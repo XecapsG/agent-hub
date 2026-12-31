@@ -22,7 +22,7 @@ from . import media as attachments
 from .lanes import MARK, Lanes, Packed, packs
 from hub.names import HOST, ORIGIN
 from hub.server import Handler
-from hub import asked, asks, collaboration, going, locks, plugins, prompting, shifts, thumbnails, wallpapers
+from hub import asked, asks, collaboration, going, locks, plugins, prompting, seal, shifts, thumbnails, wallpapers
 from hub.extras import extra, owner_pages
 from hub.store import DISK_FULL, Problem, disk_full, locked, require, string
 from hub.targets import BUILT_IN, TARGETS, agent, bridged
@@ -567,7 +567,7 @@ class OwnerHandler(Handler):
     def answer_post(self):
         if self.path not in ("/controller/consult", "/controller/task", "/controller/status", "/controller/send", "/controller/stop", "/controller/history",
                              "/controller/watch", "/controller/voice", "/controller/answer", "/controller/asset", "/controller/accounts",
-                             "/controller/new-session", "/controller/bridge-change", "/controller/project", "/controller/decide", "/controller/shift", "/controller/locks", "/controller/drop", "/controller/lane", "/controller/shown", "/controller/plugins"):
+                             "/controller/new-session", "/controller/bridge-change", "/controller/chats", "/controller/project", "/controller/decide", "/controller/shift", "/controller/locks", "/controller/drop", "/controller/back", "/controller/lane", "/controller/shown", "/controller/plugins"):
             return super().do_POST()
         started, end = False, None
         try:
@@ -598,8 +598,13 @@ class OwnerHandler(Handler):
             if self.path == "/controller/drop":
                 require({"target"} < set(body) <= {"target", "id", "message"} and isinstance(body["target"], str))
                 return self.reply(200, asked.drop(self.server.store, self.server.cfg, body["target"], body.get("id"), body.get("message")))
+            if self.path == "/controller/back":
+                require(set(body) == {"target", "message", "to"} and isinstance(body["target"], str))
+                return self.reply(200, seal.take_back(self.server.store, body["target"], body["message"], body["to"]))
             if self.path == "/controller/shift":
                 return self.reply(200, self.shift(body))
+            if self.path == "/controller/chats":
+                return self.reply(200, bridge.owner(self.server.store, body))
             if self.path == "/controller/bridge-change":
                 return self.reply(200, bridge.bridge_change.owner(self.server.store, self.actor, body))
             if self.path == "/controller/new-session":

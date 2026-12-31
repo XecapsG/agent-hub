@@ -142,7 +142,8 @@ export function pieces(log,about){
   function mark(turn,{during,passed,answer,named,open,far,after,over}){
     const {step}=turn.message,age=serverNow()-turn.at,to=answer||open||after;
     let text="";
-    if(step==="stopped")text=tr`Stopped by you.`;
+    if(turn.message.passed?.back)text="";  // The seal beside it says so.
+    else if(step==="stopped")text=tr`Stopped by you.`;
     else if(answer)text=named?tr`See the answer ↓`:"";
     else if(open)text=far?tr`See the answer ↓`:"";
     else if(over)text="";
@@ -281,7 +282,7 @@ export function pieces(log,about){
         }
         close(turn);
         if(waiting.every(q=>q.after))next={turn,unsure,since:since?.since,includesStart:settled?.includesStart,open:waiting.map(q=>({...q}))};
-      }else if(turn.message.step==="stopped")mark(turn,{});
+      }else if(turn.message.step==="stopped"||turn.message.passed?.back)mark(turn,{});
       else waiting.push({turn,during:turn.message.during||piece.length>1});
       above=turn;
     }

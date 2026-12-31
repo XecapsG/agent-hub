@@ -132,6 +132,9 @@ export function prepare(){
   return lane.leave;
 }
 
+// Replacing a watch can use this connection while another chat keeps it open.
+export const shared=()=>current?.open.size>1;
+
 // Like fetch(route,options) for an answer that stays open. `near` in the options tells whether its chat is on the screen.
 export async function stream(route,options){
   const {signal}=options;

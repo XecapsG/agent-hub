@@ -39,8 +39,8 @@ function written(b,space){
     fold(tr`For a successor`,count(b.onward),list(b.onward.map(line=>/\s--[a-z]/i.test(line)?esc(line):own(line)),"ul",tr`Not written.`));
   return other(item)+body;
 }
-// Each value comes with its own age. One that cannot be read says so.
-function seen(d){
+// Each value comes with its own age. One that cannot be read says so. `more`: folds that only one installation has.
+function seen(d,more=""){
   const item="brief/seen/"+d.space,own=text=>toRead(text,d.space,{item});
   // Only an option came from the AI. An older server gives the two parts together.
   const reply=i=>i.words===undefined?esc(i.answer):[i.choice&&toRead(i.choice,i.seat||d.space,{item}),esc(!english&&i.said||i.words||"")].filter(Boolean).join(". ");
@@ -63,7 +63,7 @@ function seen(d){
   })+add(tr`Version`,d.git,g=>[g.dirty==null?esc(say(g.state)||tr`unknown`):g.dirty?tr`${g.dirty} uncommitted`:tr`All committed`,
     list([tr`Folder ~/${esc(g.folder)}`,g.branch&&tr`Branch ${esc(g.branch)}`,g.commit?(g.subject?tr`Last commit ${told(g.commit)}: ${esc(g.subject)}`:tr`Last commit ${told(g.commit)}`):esc(say(g.state)||tr`Status unknown`),
       g.dirty!=null&&tr`${g.dirty} uncommitted ${many(g.dirty,"change","changes")}`,g.at?tr`read ${told(g.at)}`:tr`not read yet`].filter(Boolean))]
-  )+add(tr`Controller’s session`,d.session,s=>{
+  )+more+add(tr`Controller’s session`,d.session,s=>{
     if("began" in s)return [tr`Controller`+" · Codex",list([s.began?tr`Codex has been the controller since ${told(s.began)}`:tr`Codex selected. Waiting for startup.`])];
     const part=contextPercent(s),known=part!=null;
     return [`${esc(s.model)} · ${known?tr`${roundPercent(part)}% of context used`:tr`context unknown`}`,
@@ -77,7 +77,7 @@ const worn=(h,key,name,text)=>name()+(h?.[key]==null?tr`: unknown`:(h.since?(eng
 
 // The panel at the upper right: the same three lines, and the way to the page.
 export async function briefCard(space){
-  const d=await api("brief/"+space);
+  const d=await api("brief/"+space,"GET",null,{"X-Short":"1"});
   const item="brief/panel/"+space;
   return {data:d,html:()=>`<section class="bf-card" data-space="${space}">${lines(d,item)}${fresh(d,item)}<div class="bf-links">${go("brief/"+space,tr`Read the whole brief →`)}${go("briefing",tr`Reports`)}</div></section>`};
 }
@@ -87,12 +87,13 @@ export async function briefPage({space,projects,toast}){
   root.className="workspace bf-page";
   const item="brief/summary/"+space;
   const d=await api("brief/"+space);
+  const more=d.more?(await import("./own-brief.js")).folds(d.more,{fold,list,go}):"";
   root.innerHTML=`<div class="bf-tools"><div class="bf-filter ov-filter" role="group" aria-label="${tr`Choose a workspace`}">${Object.entries(projects).map(([s,name])=>
       `<button type="button" data-go="brief/${s}" data-space="${s}" aria-pressed="${s===space}"><span class="full">${esc(name)}</span><span class="short">${esc(short[s]||name)}</span></button>`).join("")}</div></div>
     <section class="bf-top panel" data-space="${space}">${lines(d,item)}${fresh(d,item)}</section>
     <div class="bf-cols" data-space="${space}"><section class="panel"><h2>${tr`From the controller`} <small>${d.brief?tr`written ${told(d.brief.at)}${d.brief.checked>d.brief.at?tr`, checked ${told(d.brief.checked)}`:""}`:tr`not written yet`}</small></h2>${d.brief?written(d.brief,space):("<p>"+tr`Once the controller writes it, the goal, progress, next steps, your decisions and the risks are all here.`+"</p>")}
       <div class="bf-links bf-hand"><span>${tr`Share the full brief for handover`}</span><button type="button" class="soft" data-act="copy">${tr`Copy`}</button><button type="button" class="soft" data-act="save">${tr`Save as file`}</button></div></section>
-      <section class="panel"><h2>${tr`Checked automatically`} <small>${tr`read ${told(d.at)}. Each entry also shows its own time`}</small></h2>${seen(d)}</section></div>
+      <section class="panel"><h2>${tr`Checked automatically`} <small>${tr`read ${told(d.at)}. Each entry also shows its own time`}</small></h2>${seen(d,more)}</section></div>
     ${d.versions.length>1?`<details class="bf-old"><summary>${tr`Earlier versions`} · ${d.versions.length-1}</summary><div class="bf-links">${d.versions.slice(1).map(v=>
       `<button type="button" class="soft" data-version="${v.id}">${esc(when(v.at))}</button>`).join("")}</div><div class="bf-cols"></div></details>`:""}`;
   scrollStrip(root.querySelector(".bf-filter"));

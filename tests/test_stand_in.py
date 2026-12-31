@@ -890,7 +890,7 @@ class StandInTests(unittest.TestCase):
         place = {"files": self.folder, "home": self.folder, "base": "-", "widened": False}
         with patch.object(handover, "brief", return_value="One question is open."):
             note = handover.opening(store, "host", {"id": 1, "at": 20}, place)
-        self.assertIn("1 helper still at work", note)
+        self.assertIn("1 helper still at work: Files. They stopped too", note)
         self.assertNotIn("Private", note)
         self.assertIn("One question is open.", note)
 

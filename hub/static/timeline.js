@@ -2,11 +2,12 @@
 // missed-item recovery all address the same (turn ID, item ID) pair.
 import {serverNow} from "./clock.js";
 import {english,formats,say,tr} from "./lang.js";
-import {explainTerms} from "./ui.js";
+import * as ui from "./ui.js";
 import {richText,words} from "./media.js";
 import {pieces} from "./pieces.js";
 import * as shown from "./shown.js";
-const {other,ownFirst,ownRest,whenShown}=shown;
+const {other,ownFirst,ownRest,whenShown}=shown,{explainTerms}=ui;
+const make=(tag,name,text="")=>{const el=document.createElement(tag);el.className=name;el.textContent=text;return el;};
 // The minute is enough. The day appears once it is over, and the second is in the tooltip.
 const today=()=>{const d=new Date(serverNow());return d.toDateString()+d.getTimezoneOffset();};
 function clock(date){
@@ -52,6 +53,7 @@ export function timeline(log, older, open, speaker, thumbs, about=""){
       if(body.title)body.title=stamp.title;
       if(stamp.textContent!==text)stamp.textContent=text;
     }
+    for(const {rows} of turns.values())for(const [id,row] of rows)if(row.words?.seal)sealed(row,id);
     if(since){const text=sessionLine();if(line.textContent!==text)line.textContent=text;}
   }
   calendars.add(refreshStamps);
@@ -135,14 +137,63 @@ export function timeline(log, older, open, speaker, thumbs, about=""){
     const updates=[];
     for(const [id,ids] of Object.entries(changes)){
       const row=turns.get("m"+id)?.rows.get(id);
-      if(row?.el.classList.contains("owner")&&!row.el.dataset.by&&(row.ids||"")!==ids.join(","))updates.push([row,ids,id]);
+      if(row?.el.classList.contains("owner")&&row.el.dataset.by!=="hub"&&(row.ids||"")!==ids.join(","))updates.push([row,ids,id]);
     }
     if(updates.length)steady(()=>updates.forEach(update=>links(...update)));
+  }
+  // The owner's own words in another chat. Where they arrived a seal says where and when they were said. Where they were said stands who has
+  // them, with a way to take them back. Both can change later, see marks() in hub/seal.py.
+  let passedOn={};
+  function sealed(row,id){
+    const {seal,passed,role}=row.words,signs=[];
+    row.passed?.remove();row.passed=null;
+    if(role!=="owner"||!seal&&!passed)return;
+    const group=row.passed=make("aside","passed-on");
+    if(seal){
+      const way=make("button","own-seal",tr`Your own words · said in ${seal.title} · ${clock(new Date(seal.at))}`),whole=make("details","as-said"),head=make("summary","",tr`All that the controller got`);
+      way.type="button";way.dataset.go="message/"+seal.from+"/"+seal.number;way.title=tr`Open the message itself`;
+      whole.append(head,make("p","",seal.whole));
+      signs.push(way,...(passed?.back?[make("span","",tr`You took it back. What is done stays`)]:[]),whole);
+    }
+    for(const to of passed?.to||[]){
+      const line=make("span","",(to.state!=="back"?tr`Passed on to ${to.title}`:tr`Taken back from ${to.title}`)+" · "+(to.state==="way"?tr`on its way`:to.state==="there"?tr`Delivered`:to.had?tr`what is done stays`:tr`it never arrived`));
+      signs.push(line);
+      if(to.state==="back")continue;
+      const button=make("button","soft",tr`Take back`);
+      button.type="button";button.setAttribute("aria-label",tr`Take back from ${to.title}`);
+      button.onclick=async()=>{
+        button.disabled=true;
+        try{
+          await ui.answer(fetch("/controller/back",{method:"POST",mode:"same-origin",redirect:"error",cache:"no-store",headers:{"X-Hub":"1","Content-Type":"application/json"},
+            body:JSON.stringify({target:about,message:Number(id),to:to.space})}),tr`Not taken back. Try again.`);
+          line.textContent=tr`Taken back from ${to.title}`;button.remove();
+        }catch(error){line.textContent=error.message;button.disabled=false;}
+      };
+      signs.push(button);
+    }
+    group.append(...signs);
+    row.body.after(group);
+  }
+  function passed(changes){
+    passedOn=changes;
+    const updates=[];
+    for(const [id,mark] of Object.entries(changes)){
+      const turn=turns.get("m"+id),row=turn?.rows.get(id);
+      if(row?.words&&JSON.stringify(row.words.passed)!==JSON.stringify(mark))updates.push([turn,row,id,mark]);
+    }
+    if(updates.length)steady(()=>{
+      for(const [turn,row,id,mark] of updates){
+        row.words.passed=mark;
+        if(turn.message)turn.message.passed=mark;
+        sealed(row,id);
+      }
+    });
   }
   function put(turn,message,incremental=false,complete=false){
     const controllerNote=message.controllerNote&&complete?shown.controllerNote(message,about):null;
     // The display copy may be localized. Keep the delivery message untouched.
-    message={...message,text:controllerNote?message.text:told(message)};
+    message=message.takenBack?{...message,text:say(message.said),said:null}:
+      {...message,text:controllerNote?message.text:told(message)};
     const {id,role,at}=message;
     let row=turn.rows.get(id);
     if(!row){
@@ -195,8 +246,13 @@ export function timeline(log, older, open, speaker, thumbs, about=""){
       if(!row.body.firstChild)row.body.append(words(""));
       row.body.firstChild.firstChild.appendData(message.text);
     }else if(complete){
+      if(role==="owner"&&(message.seal||message.passed||passedOn[id])){
+        row.words={role,seal:message.seal,passed:passedOn[id]||message.passed};
+        message.passed=row.words.passed;
+        sealed(row,id);
+      }else if(role==="owner")row.words={role};
       const assigned=message.tasks||taskLinks[id];
-      if(role==="owner"&&!message.by&&assigned&&(row.ids||"")!==assigned.join(","))links(row,assigned,id);
+      if(role==="owner"&&message.by!=="hub"&&assigned&&(row.ids||"")!==assigned.join(","))links(row,assigned,id);
       // The key of a file changes with the connection. Its place in the conversation does not.
       const files=(message.files||[]).map((f,i)=>({...f,id:id+"/"+i+"/"+(f.gone?"gone":f.revision||"")+"/"+f.name}));
       const keys=files.map(f=>f.key+(f.src||"")+":"+f.id).join(",");
@@ -359,5 +415,5 @@ export function timeline(log, older, open, speaker, thumbs, about=""){
       who.className=name===speaker()?"who usual":"who";
     }
   }
-  return {get crowded(){return crowded();},page,tasks,live,working,began,accepted,clear,scroll,nearEnd,rename};
+  return {get crowded(){return crowded();},page,tasks,passed,live,working,began,accepted,clear,scroll,nearEnd,rename};
 }

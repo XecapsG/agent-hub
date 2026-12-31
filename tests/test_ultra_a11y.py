@@ -538,7 +538,7 @@ class UltraAccessibilityTests(unittest.TestCase):
         const onShelf = () => true, pagesOf = () => [];
         const all = () => scopes.flatMap(s => store[s]?.rows || []);
         const offline = {{}}, temps = new Map(), agents = new Map(), unfolded = new Set();
-        const agentsOf = () => [], agentFace = () => "", agentText = () => "", chatFace = () => "";
+        const agentsOf = () => [], removed = () => [], agentFace = () => "", agentText = () => "", chatFace = () => "";
         const hubText = () => "Claude · Connected";
         const agentFor = () => "Claude", newSession = () => "", statusText = () => "Connected", liveMark = () => "";
         const crewLine = () => "", alsoCalled = () => "", label = t => t.state, seat = () => {{}}, when = () => "now";

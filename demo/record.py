@@ -381,7 +381,7 @@ class Recorder:
         return lambda: self.json("/controller/decide", {"target": "host", **body})
 
     def tries(self):
-        return [row for row in self.all() if row[0].startswith(self.only)]
+        return [row for row in self.all() if row[0].startswith(tuple(self.only.split(",")))]
 
     def all(self):
         """Everything a visitor can do that the story answers: name, what to do, what can be done right after it, what can be done at its end."""
@@ -389,6 +389,15 @@ class Recorder:
         from hub.targets import TARGETS
         from . import stage
         for target in TARGETS.values():
+            if target.ai:
+                change = lambda op, ident=target.id: lambda: self.json("/controller/chats", {"target": ident, "op": op})
+                yield f"chats/{target.id}/look", change("look"), {}, {}
+                yield f"chats/{target.id}/remove", change("remove"), {}, {f"chats/{target.id}/back": change("back")}
+            for turn in self.now["chat/"+target.id]["turns"]:
+                for message in turn["messages"]:
+                    for to in message.get("passed", {}).get("to", []):
+                        body = {"target": target.id, "message": int(message["id"]), "to": to["space"]}
+                        yield f"back/{target.id}/{message['id']}/{to['space']}", lambda b=body: self.json("/controller/back", b), {}, {}
             for number, (words, _) in enumerate(stage.KNOWN.get(target.id, ())):
                 yield f"send/{target.id}/{number}", lambda t=target.id, w=words: self.send(t, sent(w)), {}, {}
             if target.id not in stage.KNOWN or all(words for words, _ in stage.KNOWN[target.id]):

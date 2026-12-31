@@ -198,6 +198,14 @@ def project(store, cfg, ident, op, request=None, summary=None, file=None):
         return {**snapshot(db,row,s), "request":s.get("request"), "id":ident, "file":s.get("file")}
 
 
+def leave(db, row):
+    """The owner takes the chat out of the list. No handover goes on without it."""
+    s = read(db,row)
+    if s["phase"] in (*WAITING,"starting"):
+        stop_note(db,s)
+        save(db,row,s,"cancelled")
+
+
 def allow_change(db, row):
     """No close or provider change while a confirmed replacement owns the queue."""
     s = read(db,row)

@@ -177,7 +177,7 @@ assert not loaded, sorted(loaded)
         result = subprocess.run([sys.executable, "-B", "-c", code, "plan", "list"], cwd=self.root,
                                 env={"HOME": str(self.root), "PYTHONPATH": str(root)}, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(result.stdout.startswith("[]\n# Handover brief"))
+        self.assertTrue(result.stdout.startswith("[]\n# The workspace brief of"))
 
     def test_pipe_closed_on_flush(self):
         with contextlib.ExitStack() as stack:

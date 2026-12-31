@@ -35,7 +35,7 @@ def spoken(audio):
 
 
 def catalog(verify=False, store=None):
-    return {"providers": [accounts.card(row, Path.home()/".local/bin"/row.programs[-1], ("Set up · API" if row.id == "deepseek" else "Signed in", accounts.READY), accounts.READY)
+    return {"providers": [accounts.card(row, accounts.installed(row.id), ("Set up · API" if row.id == "deepseek" else "Signed in", accounts.READY), accounts.READY)
                           for row in accounts.PROVIDERS], "at": time.time(), "checked": verify, "start": [], "alone": False}
 
 
@@ -114,6 +114,8 @@ def replace(store):
     speech.transcribe = spoken
     english.WAYS = lambda private: ()  # Nothing leaves the demo.
     accounts.catalog, accounts.probe = catalog, lambda key, binary: ("Signed in", accounts.READY)
+    # Switching controllers checks for the same invented program as the account card.
+    accounts.installed = lambda key: Path.home()/".local/bin"/accounts.BY_ID[key].programs[-1]
     setup.managed = lambda *_: False
     # An answer can be taken back for this many seconds. In the real Hub it is twenty.
     asks.HOLD = 6

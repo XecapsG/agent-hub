@@ -5,6 +5,12 @@ owner can use files and the small window in chat. The public edition lacks speec
 
 `bin/hub session …` normally prints JSON and returns 0. An empty queue is the exception (see next below). On an error it returns 1 with one line on stderr, for a wrong option 2.
 
+**Exit code 4 means the owner chose Remove from the left.** The Hub keeps the conversation and tells the project controller.
+The program still needs to stop. Even a waiting `next` returns 4. Let running work reach a safe point, send `state ID offline`
+(also 4, but updates the status), then exit. Do not start a replacement chat.
+Only the owner can restore it with **Removed → Put back**. The controller gets a note and `next` can fetch unanswered messages again.
+You can still use `open` to reopen a chat you closed yourself.
+
 | Command | What it does |
 | --- | --- |
 | `open PARENT ID --title TEXT --ai NAME [--about TEXT]` | Shows it below the controller `PARENT` (the id of its workspace). `ID`: at most 24 lower-case letters, digits and `-`, with no `-` at either end, and no word that the page uses itself, such as `tasks`. Title at most 16 characters, about at most 120. `--ai` picks the face: `gemini`, `codex`, `claude`, `grok` or `deepseek`. Run it again to change title, about or face. |
@@ -51,6 +57,7 @@ hub=$HOME/agent-hub/bin/hub
 while :; do
   message=$("$hub" session next neon --wait 300); code=$?
   [ "$code" = 3 ] && continue
+  [ "$code" = 4 ] && exec "$hub" session state neon offline  # Removed by the owner. Do not start again by itself.
   [ "$code" = 0 ] || exit 1
   id=$(printf %s "$message" | jq -er 'select(.again == false) | .id') || exit 1
   "$hub" session state neon busy || exit 1

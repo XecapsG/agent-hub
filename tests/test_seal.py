@@ -6,13 +6,14 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from controller import english, handover, hook, seat, terminal, workspaces
 from hub import alignment, asked, asks, caller, going, locks, notes, seal, search, shifts, standing, todos
 from hub.__main__ import main
 from hub.store import Problem, Store
 from hub.targets import TARGETS
+import test_shifts
 
 WORDS = "\u5bf9\uff0cOrchard \u91cc\u53ef\u4ee5\u5220\u6389\u65e7\u7684\u82f9\u679c\u56fe\u3002"
 
@@ -190,16 +191,12 @@ class Counting(Case):
     def test_it_waits_and_travels_like_a_message_of_the_owner(self):
         number, new = self.passed()
         self.assertTrue(self.log.open())
-        with self.store.db() as db:
-            duty = {"number": 0, "state": "on", "suggest": None}
-            db.execute("SELECT 1")
         item = self.log.claim()
         self.assertEqual((item["id"], item["author"]), (new, "owner"))
         self.assertIsNone(self.log.note)
         self.log.arrived(new)
         self.assertEqual([row["id"] for row in seat.turn(self.log)], [new])
         self.assertIn("[OWNER]", handover.unanswered(self.log, float("inf")))
-        self.assertIsNotNone(duty)
 
     def test_tasks_and_messages(self):
         asked.begin(self.store)
@@ -302,6 +299,122 @@ class Orders(Case):
         number = self.order("Orchard may read Meadow.", at=time.time()-locks.AGE-60)
         with self.assertRaisesRegex(Problem, "older than a day"):
             self.open(number, "meadow")
+
+
+class TakingBack(Case):
+    def back(self, number, target="orchard", space="host"):
+        return seal.take_back(self.store, space, number, target)
+
+    def marks(self, number, space="host"):
+        with self.store.db() as db:
+            return seal.marks(db, space, [number]).get(number)
+
+    def test_words_that_nobody_has_read_never_arrive(self):
+        number = self.said()
+        new = self.cli("pass", number, "orchard")["number"]
+        self.assertEqual(self.marks(number)["to"][0]["state"], "way")
+        self.assertEqual(self.back(number), {"back": number, "read": False})
+        self.assertIsNone(seat.Log(self.store, "orchard").claim())
+        self.assertEqual(self.count_of("orchard"), 1)
+        self.assertEqual({key: self.marks(number)["to"][0][key] for key in ("state", "had", "title")}, {"state": "back", "had": False, "title": "Orchard"})
+        self.assertIn("back", self.marks(new, "orchard"))
+        with self.assertRaises(Problem):
+            self.back(number)
+        self.refused(number, "The owner took these words back from Orchard")
+
+    def test_a_controller_that_has_read_them_hears_it(self):
+        number = self.said("Orchard may read Meadow.")
+        new = self.cli("pass", number, "orchard")["number"]
+        log = seat.Log(self.store, "orchard")
+        log.claim()
+        log.arrived(new)
+        self.assertEqual(self.marks(number)["to"][0]["state"], "there")
+        with self.store.db(True) as db:
+            db.execute("INSERT INTO locks_opened(space,lock,at,actor,message) VALUES('orchard','project:meadow',1,'owner',?)", (new,))
+        asked.begin(self.store)
+        self.assertEqual(self.back(number), {"back": number, "read": True})
+        word = log.claim()
+        self.assertIsNone(word["author"])
+        receipt = next(m for t in log.page()["turns"] for m in t["messages"] if m["id"] == str(word["id"]))
+        self.assertTrue(receipt["takenBack"])
+        self.assertEqual(receipt["text"], word["text"])
+        self.assertIn(str(number), receipt["said"])
+        for part in (f"The owner took back their message {number}", f"as number {new}", "It no longer counts", "What is done stays done", "Start nothing more"):
+            self.assertIn(part, word["text"])
+        with self.store.db() as db:
+            self.assertIsNotNone(db.execute("SELECT closed FROM locks_opened").fetchone()["closed"])
+            self.assertEqual(asked.unsorted(db, "orchard"), [])
+        self.calls.return_value = "orchard"
+        self.assertEqual(self.cli("owner", number)["passed"][0]["state"], "taken back")
+        with self.assertRaisesRegex(Problem, "took this message back"), self.store.db(True) as db:
+            db.execute("INSERT INTO shifts(seat,holder,state,at,actor,why) VALUES('orchard','codex','on',1,'test','owner')")
+            db.commit()
+            locks.order(self.store, "orchard", "meadow", number)
+        # It answers no question that is open there.
+        ask = asks.add(self.store, {}, "test", "orchard", "How many?")["id"]
+        with self.assertRaises(Problem):
+            asks.answered(self.store, "orchard", ask, "None")
+
+    def test_only_where_the_owner_said_it(self):
+        number = self.said()
+        self.cli("pass", number, "orchard")
+        for space, target in (("meadow", "orchard"), ("orchard", "host"), ("host", "meadow")):
+            with self.subTest(space), self.assertRaises(Problem) as error:
+                self.back(number, target, space)
+            self.assertEqual(error.exception.status, 409)
+        self.assertEqual(self.marks(number)["to"][0]["state"], "way")
+
+    def test_the_page_gets_the_seal_and_who_has_the_words(self):
+        number = self.said()
+        new = self.cli("pass", number, "orchard")["number"]
+        here = seat.Log(self.store, "orchard").page()["turns"][0]["messages"][0]
+        self.assertEqual({key: here["seal"][key] for key in ("from", "title", "number")}, {"from": "host", "title": TARGETS["host"].title, "number": number})
+        self.assertEqual(here["seal"]["whole"], self.row(new)["text"])
+        there = self.host.page()["turns"][0]["messages"][0]
+        self.assertEqual(there["passed"]["to"], [{"space": "orchard", "title": "Orchard", "had": False, "state": "way"}])
+        self.assertNotIn("seal", there)
+        self.assertNotIn("passed", here)
+
+    def test_codex_gets_the_words_and_the_word_that_they_no_longer_count(self):
+        from controller.stand_in import StandIn
+        from test_stand_in import FakeChild
+        self.calls.return_value = "orchard"
+        number = self.said("The host may use the pears.", "orchard")
+        new = self.cli("pass", number, "host")["number"]
+        store = shifts.Seated(self.store.path, "host")
+        with store.db(True) as db:
+            shifts.begin(db, "host", "codex", "owner", "me", now=1000)
+        store.take()
+        store.note(state="on", began=1010)
+        desk = StandIn("host", store)
+        desk.child, desk.thread, desk.row, desk.engine, desk.begun = FakeChild(), "thr-1", store.duty(), ("codex", ""), False
+        with patch.object(desk, "call", return_value={"turn": {"id": "a"}}) as send:
+            desk.send(desk.log.claim())
+        def typed(call):
+            return "".join(part.get("text", "") for part in call.kwargs["input"])
+        self.assertTrue(typed(send.call_args).startswith("[OWNER] The owner's own words, said in the chat Orchard"))
+        self.assertIn("> The host may use the pears.", typed(send.call_args))
+        desk.handle({"method": "item/completed", "params": {"threadId": desk.thread, "turnId": "a", "item": {"type": "userMessage", "clientId": f"message-{new}"}}})
+        self.assertEqual(self.marks(number, "orchard")["to"][0]["state"], "there")
+        # It is at work with them, and hears it in the same turn.
+        self.back(number, "host", "orchard")
+        with patch.object(desk, "call", return_value={"turnId": "a"}) as send:
+            desk.send(desk.log.claim())
+        self.assertEqual(send.call_args.args[0], "turn/steer")
+        self.assertIn(f"The owner took back their message {number}", typed(send.call_args))
+
+
+class OwnerOnly(unittest.TestCase):
+    setUp, post = test_shifts.ShiftTests.setUp, test_shifts.ShiftTests.post
+
+    def test_the_tap_wants_the_owner(self):
+        good = {"target": "host", "message": 1, "to": "maps"}
+        for wrong in ({}, {"target": "host"}, {**good, "more": 1}, {**good, "message": "1"}, {**good, "message": True}, {**good, "to": 1}, {**good, "target": "nowhere"}):
+            with self.subTest(wrong):
+                self.assertGreaterEqual(self.post("/controller/back", wrong)[0], 400)
+        self.assertEqual(self.post("/controller/back", good)[0], 409)
+        with patch.object(test_shifts.LocalOwner, "trust", test_shifts.gateway.OwnerHandler.trust):
+            self.assertEqual(self.post("/controller/back", good)[0], 403)
 
 
 class Rules(unittest.TestCase):

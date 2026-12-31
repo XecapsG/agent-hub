@@ -15,7 +15,7 @@ import time
 import traceback
 
 from controller import hook, seat, stand_in, workspaces
-from hub import asks, collaboration, reports, shifts, todos
+from hub import asks, collaboration, reports, seal, shifts, todos
 from hub.store import Problem
 from hub.targets import BUILT_IN, TARGETS
 from . import clock, content, outside
@@ -188,11 +188,18 @@ class Stage:
         now = time.time()
         # With a frozen clock no time passes, so an answer goes out at the next look.
         asks.release(self.store, now+asks.HOLD if self.frozen() else now)
+        # Putting a chat back restores its inbox. Only a running guest can take a message.
+        with self.store.db() as db:
+            offline = {r[0] for r in db.execute("SELECT id FROM bridges WHERE state='offline' OR closed IS NOT NULL")}
         for target in list(TARGETS.values()):
-            if target.id in self.busy and self.busy[target.id]:
+            if target.id in offline or self.busy.get(target.id):
                 continue
             item = self.log(target.id).claim()
             if item:
+                if item["author"] == "hub" and (item["ref"] or "").startswith("note/chat/"):
+                    # A change of the chat list gives the project no task.
+                    self.log(target.id).arrived(item["id"])
+                    continue
                 self.busy[target.id] = True
                 self.later(.5, self.answer, target.id, item)
 
@@ -224,6 +231,8 @@ class Stage:
 
     def plan(self, target, item):
         text = item["text"].strip()
+        if (item["ref"] or "").startswith(seal.BACK):
+            return [(1, "Taken back. The red cape stays. I will skip the blue one.")], None
         if text.startswith("[DECISION]"):
             return self.decided(target, item)
         if text.startswith("[QUESTION BACK]"):

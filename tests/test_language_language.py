@@ -329,7 +329,7 @@ class LanguageTests(unittest.TestCase):
 
     def test_closed_chat_keeps_the_workspace_language(self):
         with self.store.db(True) as db:
-            db.execute("INSERT INTO bridges VALUES('retired','work','Past','','claude','closed',NULL,1,2,2,'test')")
+            db.execute("INSERT INTO bridges VALUES('retired','work','Past','','claude','closed',NULL,1,2,2,'test','')")
         with targets.TARGETS.attached(self.store, self.root), patch.dict(english.SETTINGS, as_is=["work"]), \
              patch.object(chinese, "by_claude", side_effect=fake_card_reply) as call:
             self.assertEqual(chinese.shown(self.store, "retired", "text", ["Words from yesterday"]), [None])

@@ -319,7 +319,7 @@ def answered(store, seat, number, words):
         if not db.execute(f"""SELECT 1 FROM seat_messages m WHERE id IN
                           (SELECT CASE WHEN author IS NULL THEN id ELSE CAST(substr(ref,{len(seal.REF)+1}) AS INTEGER) END
                            FROM seat_messages WHERE seat=? AND role='owner' AND {OWNED} AND stopped IS NULL AND {after})
-                          AND role='owner' AND author IS NULL AND stopped IS NULL AND {after} AND id NOT IN (SELECT message FROM asks
+                          AND role='owner' AND author IS NULL AND stopped IS NULL AND {after} AND coalesce(ref,'') NOT GLOB '{seal.BACK}*' AND id NOT IN (SELECT message FROM asks
                           WHERE message IS NOT NULL UNION SELECT message FROM ask_notes WHERE message IS NOT NULL)""",
                           (seat, value, value)).fetchone():
             raise Problem(409, "No owner message since the question. No answer recorded. Wait for the owner.")

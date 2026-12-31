@@ -600,7 +600,7 @@ Deadline 2022-06-02 14:30;Did the job finish at 2022-06-02 14:30?
 
     def test_task_questions_read_the_registry_once_under_the_write_lock(self):
         with self.store.db(True) as db:
-            db.execute("INSERT INTO bridges VALUES('guest','host','Maps','','claude','idle',1,1,NULL,1,'test')")
+            db.execute("INSERT INTO bridges VALUES('guest','host','Maps','','claude','idle',1,1,NULL,1,'test','')")
             db.executemany("INSERT INTO asks(seat,question,options,tasks,at,actor) VALUES('guest','When?','[]',?,1,'test')",
                            [(json.dumps([{"id": f"T{i}"}]),) for i in range(10)])
             with mock.patch.object(targets.TARGETS, "read", wraps=targets.TARGETS.read) as reads:

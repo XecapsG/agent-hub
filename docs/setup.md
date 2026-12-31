@@ -27,7 +27,9 @@ To change controllers later, sign in to Codex and check the access shown for the
 
 Setup asks before it writes the settings and starts services. Without systemd, run each command it prints in a separate terminal
 and keep those terminals open. Once the page is running, open the sign-in link. For a fresh link, run `bin/hub login`.
-Setup installs no packages. You can stop with Ctrl+C and run it again to continue. Run `bin/hub setup --check` for a read-only check.
+Setup installs no packages. You can stop with Ctrl+C and run it again to continue.
+`bin/hub setup --check` checks Hub settings and calls installed programs for account status. It starts no services.
+Even if the command succeeds and settings say “complete”, check that Claude says “ready” before setting up your first project.
 Use `bin/hub setup claude` to connect just Claude.
 
 On Windows, run it inside WSL 2. The check then also says when systemd is off there, and when the folder lies on a Windows drive.
@@ -114,6 +116,16 @@ On the page, **New project** lets you choose Claude or Codex to lead, subject to
 Enter a name and first sentence. Open **More** to pick an existing folder or change the suggested name.
 Watch **Submitted projects** for the result of the host review and the first reply.
 
+## Try the page controls
+
+- If the controller on duty passes a message with `bin/hub pass MESSAGE WORKSPACE`, the copy links back to your words.
+  Follow **Your own words** and choose **Take back** beside the destination. This blocks delivery or tells the recipient to stop.
+  Work already done stays. Use `bin/hub owner MESSAGE` with the original number to check the record.
+- For a [session run by a project](session-bridge.md), open **••• → Remove from the left**. Review any waiting messages and confirm.
+  The Hub keeps the conversation. Choose **Removed → Put back** to return it. Its program may need to reconnect.
+- Open **Settings → Appearance → Wallpaper → Choose a picture**. After deleting a picture, open the deleted count and choose
+  **Restore picture**. Even an empty group returns with its picture. `bin/hub wallpapers` lists the deleted pictures.
+
 ## The task board
 
 For a first task, ask in the project chat, “Add a task called Review the project notes. Leave it queued.”
@@ -141,6 +153,10 @@ Check both lists for the page and every chat, including the Hub chat, project ch
     systemctl --user list-unit-files 'agents-hub.service' 'agents-seat@*.service' 'agents-copy.timer' 'agents-copy.service'
 
 Use the actual names from those lists in place of the examples below. Include only this installation.
+Stop the chats and the page before copying the folder or pulling updates.
+
+    systemctl --user stop agents-seat@host.service agents-seat@first.service agents-hub.service
+
 Without systemd, press Ctrl+C in each chat terminal and the page terminal. Keep the start commands printed by setup.
 
 **Update.** Check `git status` and save any local edits first. Run `git pull --ff-only`. If Git stops, keep your changes and resolve the problem before restarting.

@@ -18,7 +18,7 @@ STATIC = ROOT/"hub/static"
 here = unittest.skipUnless((ROOT/"tools/public_copy.py").is_file(), "only where the pictures of this server are")
 # What the page asks for by name. alone.js answers these. A new one has to be taught there first, and to alone_check.mjs.
 API = {"alignment", "asks", "brief", "briefing", "client", "contexts", "effort", "engine", "files", "git", "going", "health", "load", "look", "mcp", "overview", "pictures", "plans", "plugins", "project-rules", "reports", "reports-without", "requests", "rules", "ultra", "usage"}
-CONTROLLER = {"accounts", "answer", "asset", "consult", "decide", "history", "plugins", "project", "send", "shift", "status", "task", "voice", "watch", "upload", ""}
+CONTROLLER = {"accounts", "answer", "asset", "back", "chats", "consult", "decide", "history", "plugins", "project", "send", "shift", "status", "task", "voice", "watch", "upload", ""}
 # No wallpaper upload, live translation or project-managed handover in the static demo.
 QUIET = {("backgrounds.js", "wallpaper"), ("shown.js", "shown"), ("health.js", "bridge-change"), ("locks.js", "locks"), ("asked.js", "drop")}
 
@@ -38,7 +38,8 @@ runpy.run_module("demo.record", run_name="__main__")
 """
         run = lambda *more: subprocess.Popen([sys.executable, "-s", "-E", "-B", "-c", direct, *more], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         # Independent stories and probes, each with its own frozen clock and database.
-        started = {language: [run(language, "--only", only, "--ends"), run(language, "--probe")] for language, only in (("en", "send/weather"), ("zh", "decide/2/1"))}
+        started = {language: [run(language, "--only", only+",back/,chats/taste/,send/taste/,shift/weather/", "--ends"), run(language, "--probe")]
+                   for language, only in (("en", "send/weather"), ("zh", "decide/2/1"))}
         for language, both in started.items():
             said = [program.communicate() for program in both]
             if any(program.returncode for program in both):
@@ -56,8 +57,28 @@ runpy.run_module("demo.record", run_name="__main__")
             self.assertEqual(later["refused"], [])
             self.assertEqual(len(now["samples"]), record.WAVES-1)
             self.assertTrue(now["actions"])
+            self.assertIn("shift/weather/claude", now["actions"]["shift/weather/codex"]["last"])
             for sample in now["samples"]:
                 self.assertEqual(sample.keys(), now["docs"].keys())
+
+    def test_a_copy_can_be_taken_back_and_a_guest_can_leave_and_return(self):
+        for now, _ in self.recordings.values():
+            actions = now["actions"]
+            rows = lambda chat: [m for turn in now["docs"]["chat/"+chat]["turns"] for m in turn["messages"]]
+            original, = [m for m in rows("host") if "passed" in m]
+            copy, = [m for m in rows("pixel") if "seal" in m]
+            number = int(original["id"])
+            self.assertEqual((copy["text"], copy["seal"]["number"]), (original["text"], number))
+            self.assertIn(original["text"], copy["seal"]["whole"])
+            self.assertEqual(actions[f"back/host/{number}/pixel"]["answer"], {"back": number, "read": True})
+            self.assertEqual(actions["chats/taste/look"]["answer"]["waiting"], 0)
+            remove = actions["chats/taste/remove"]
+            self.assertEqual(remove["answer"]["removed"][0]["id"], "taste")
+            back = remove["last"]["chats/taste/back"]
+            self.assertEqual(back["answer"]["fixed"][0]["id"], "taste")
+            for action in (remove, back):
+                for step in action["steps"]:
+                    self.assertNotIn("ultra/pixel/index", step.get("d", {}))
 
     def test_the_page_says_what_the_server_says(self):
         node = shutil.which("node")

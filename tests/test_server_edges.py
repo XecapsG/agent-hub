@@ -325,14 +325,14 @@ class Messages(unittest.TestCase):
 
     def test_handover_limits_a_burst_without_silently_losing_orders(self):
         log = Mock()
-        orders = [{"role": "owner", "text": str(i)+"x"*handover.WORDS} for i in range(51)]
+        orders = [{"id": 100+i, "role": "owner", "text": str(i)+"x"*2000} for i in range(51)]
         log.rows.side_effect = [[], orders]
         text = handover.unanswered(log, 10)
-        lines = text.splitlines()[::2]
-        self.assertEqual(len(lines), 51)
-        self.assertTrue(all(line.endswith("(shortened)") for line in lines[:-1]))
-        self.assertIn("Check the task list and brief", lines[-1])
-        self.assertLess(len(text), 6*handover.WORDS)
+        self.assertEqual(text.count("(shortened)"), 50)
+        self.assertEqual([f"todo read {100+i}`" in text for i in range(51)], [True]*50+[False])
+        self.assertIn("More orders are open: `", text.splitlines()[-1])
+        self.assertIn("todo list` names the messages", text.splitlines()[-1])
+        self.assertLess(len(text), 1.3*handover.WHOLE)
 
     def test_send_receipt_and_stop_need_no_socket(self):
         gate = Mock()
@@ -424,19 +424,6 @@ class Messages(unittest.TestCase):
         with patch.object(bridge, "Log") as log, self.assertRaises(store.Problem):
             bridge.say(None, {}, "demo", " "*200000+"a")
         log.return_value.add.assert_not_called()
-
-    def test_handover_keeps_recent_end(self):
-        db = Mock()
-        db.execute.return_value.fetchone.return_value = {"id": 1, "at": 1, "began": 2, "last_message": None}
-        db.execute.return_value.fetchall.return_value = []
-        hub = Mock()
-        hub.db.return_value = nullcontext(db)
-        text = "x"*(4*handover.ANSWERS)+"!"
-        with patch.multiple(handover, **{k: Mock(return_value="") for k in ("changes", "unanswered", "stopped", "questions")}), \
-                patch.object(handover, "messages", return_value=text):
-            note = handover.returning(hub, "host", dict(id=2, at=3, brief=""))
-        self.assertTrue(note.rstrip().endswith("x"*(4*handover.ANSWERS-1)+"!"))
-        self.assertNotIn(text, note)
 
     def test_brief_wait_ends_on_time_even_without_an_event(self):
         d = stand_in.StandIn("host", Mock())

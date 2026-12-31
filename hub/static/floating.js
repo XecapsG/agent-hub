@@ -63,6 +63,16 @@ export function startFloating({prepare,portrait,wears,quote,go,toast}){
     resized:()=>fit(),switched:()=>place(),taken:()=>stay(),dropped(){fit(true);helper.rest();}});
   document.body.append(helper.root,box);
   document.addEventListener("joined",({detail:t})=>{box.querySelector("select").insertAdjacentHTML("beforeend",opt(t.id,nameOf(t)));});
+  // The owner took a chat out of the list. Its window closes, and she no longer stands for it.
+  document.addEventListener("left",({detail:id})=>{
+    box.querySelector(`option[value="${id}"]`)?.remove();
+    fresh.delete(id);
+    if(showing===id)showing="";
+    if(turned===id)turned="";
+    if(spot.target===id){spot.target="";live.open=false;box.hidden=true;keep();}
+    if(held===id){held="";root=null;chat.replaceChildren();}
+    paint();place();
+  });
   document.addEventListener("translated",()=>{
     for(const one of box.querySelector("select").options)one.textContent=name(one.value);
     paint();

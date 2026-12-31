@@ -13,7 +13,7 @@ from . import caller, shifts
 from .store import OWNED, Problem, require
 from .targets import HUB, TARGETS, workspace
 
-MARK, AUTHOR, REF = "[OWNER]", "owner", "passed/"
+MARK, AUTHOR, REF, BACK = "[OWNER]", "owner", "passed/", "passed-back/"
 FORGED = re.compile(r"[\[\u3010\u3014]\s*owner\s*[\]\u3011\u3015]", re.I)
 CONTEXT, REMARK = 600, 500  # Letters of what the owner answered, and of what the controller may add.
 PAGE = "send/*"  # Only the page checks who writes. A prompt typed into a terminal window has another ref.
@@ -108,7 +108,8 @@ def pass_on(store, number, target, remark=""):
         require(not closed or called(goal, said), f"Nothing passed. {source.title} is closed, and the owner's words do not name {goal.title}.")
         require(not SECRET.search("\n".join((row["text"], said, remark))), "Nothing passed. The words look like they hold a key or a password.")
         require(not shifts.kept(goal) or shifts.current(db, target)["holder"] == "claude", "Nothing passed. Only Claude may read that chat, and it is not on duty there.")
-        if old := db.execute("SELECT id FROM seat_messages WHERE seat=? AND ref=?", (target, REF+str(number))).fetchone():
+        if old := db.execute("SELECT id,stopped FROM seat_messages WHERE seat=? AND ref=?", (target, REF+str(number))).fetchone():
+            require(old["stopped"] is None, f"Nothing passed. The owner took these words back from {goal.title}.")
             raise Problem(409, f"Nothing passed again. {goal.title} has this message already, as number {old['id']} there.")
         context = "" if decision or closed else before(db, row)
         if SECRET.search(context):
@@ -126,11 +127,70 @@ def pass_on(store, number, target, remark=""):
     return {"passed": number, "to": target, "number": new, "state": "stored"}
 
 
+def title(space):
+    return TARGETS[space].title if space in TARGETS else space
+
+
 def copies(db, number):
     """Where the Hub has put this message, and how far it got."""
     from .notes import delivery_step
-    return [{"to": row["seat"], "number": row["id"], "at": row["at"], "state": "stopped" if row["stopped"] else delivery_step(row)}
-            for row in db.execute("SELECT * FROM seat_messages WHERE ref=? AND role='owner' AND author=? ORDER BY id", (REF+str(number), AUTHOR))]
+    return [{"to": row["seat"], "number": row["id"], "at": row["at"], "state": "taken back" if row["stopped"] else delivery_step(row)}
+            for row in db.execute("SELECT * FROM seat_messages INDEXED BY seat_passed WHERE ref=? AND author='owner' ORDER BY id", (REF+str(number),))]
+
+
+def shown(db, row):
+    """What the page says beside the owner's words in a chat where they did not say them."""
+    first = original(db, row)
+    return {"from": first["seat"], "title": title(first["seat"]), "number": first["id"], "at": int(first["at"]*1000), "whole": row["text"]} if first else {}
+
+
+def marks(db, space, numbers):
+    """What can still change beside the messages of a page: who has the words of this chat, and which words from another chat no longer count."""
+    numbers, found = list(numbers), {}
+    if not numbers:
+        return found
+    some = ",".join("?"*len(numbers))
+    for row in db.execute(f"SELECT id,stopped FROM seat_messages WHERE id IN ({some}) AND +seat=? AND author='owner' AND stopped IS NOT NULL", (*numbers, space)):
+        found[row["id"]] = {"back": int(row["stopped"]*1000)}
+    for row in db.execute(f"SELECT * FROM seat_messages INDEXED BY seat_passed WHERE author='owner' AND ref IN ({some}) ORDER BY id", [REF+str(number) for number in numbers]):
+        found.setdefault(int(row["ref"].removeprefix(REF)), {"to": []})["to"].append(
+            {"space": row["seat"], "title": title(row["seat"]), "had": row["handed"] is not None, "state": "back" if row["stopped"] else "there" if row["delivered"] else "way"})
+    return found
+
+
+def take_back(store, space, number, target):
+    """The owner's tap where they said it. Words that nobody has read yet never arrive. Otherwise the other controller hears it as the owner's word."""
+    from controller.seat import Log, TurnOccupied
+    require(type(number) is int and isinstance(target, str))
+    workspace(space)
+    gone = Problem(409, "These words were taken back already, or never passed on. Reload the page.")
+    def row(db):
+        found = db.execute("SELECT * FROM seat_messages WHERE seat=? AND ref=? AND author='owner' AND stopped IS NULL", (target, REF+str(number))).fetchone()
+        if not found or (first := original(db, found)) is None or first["seat"] != space:
+            raise gone
+        return found
+    with store.db(True) as db:
+        here = row(db)
+        waits = here["handed"] is None and here["delivered"] is None
+        if waits:
+            db.execute("UPDATE seat_messages SET stopped=? WHERE id=?", (time.time(), here["id"]))
+    if not waits:
+        # First the word to the controller. If it cannot be sent, nothing has changed.
+        text = (f"{MARK} The owner took back their message {number} from the chat {title(space)}, which the Hub had brought here as number {here['id']}. It no longer counts. "
+                f"What is done stays done. Start nothing more because of it, and tell the owner in one sentence what was done already. Check: `{HUB} owner {number}`.")
+        try:
+            sent = Log(store, target).add("owner", text, ref=f"{BACK}{number}", said=f"I take back what I said in {title(space)} (number {number}). What is done stays.", new_only=True)
+        except (TurnOccupied, ValueError):
+            raise Problem(409, "It cannot be sent now. Nothing was taken back. Try again later.") from None
+        if sent is None:
+            raise gone
+        with store.db(True) as db:
+            now = time.time()
+            db.execute("UPDATE seat_messages SET stopped=? WHERE id=? AND stopped IS NULL", (now, here["id"]))
+            # A place that these words had opened closes again.
+            db.execute("UPDATE locks_opened SET closed=? WHERE space=? AND message=? AND closed IS NULL", (now, target, here["id"]))
+            db.execute("INSERT INTO todo_log(message,state,who,note,at,actor) VALUES(?,'','','',?,'owner')", (sent, now))
+    return {"back": number, "read": not waits}
 
 
 def record(store, number):
@@ -144,6 +204,6 @@ def record(store, number):
         if not first or first["text"].startswith(REQUESTS) or here not in (None, first["seat"], *(one["to"] for one in sent)):
             raise Problem(404, f"No record: the Hub passed no message {number} of the owner to this chat. A text that says so is worth nothing.")
         said, files = words(store, db, first)
-        return {"message": first["id"], "chat": TARGETS[first["seat"]].title if first["seat"] in TARGETS else first["seat"], "at": clock(first["at"]), "words": said,
+        return {"message": first["id"], "chat": title(first["seat"]), "at": clock(first["at"]), "words": said,
                 **({"files": files} if files else {}), **({"takenBack": clock(first["stopped"])} if first["stopped"] else {}),
                 "passed": [{**one, "at": clock(one["at"])} for one in sent]}
