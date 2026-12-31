@@ -2128,7 +2128,7 @@ class IdleAndTimerJsTests(unittest.TestCase):
 
 class OverviewAndDashboardTests(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()  # The short name of a folder on Windows is not the one that a board is read by.
         (self.root/"config").mkdir()
         (self.root/"config/hub.json").write_text('{"owners": ["owner@example.com"], "sign_in": "tailscale"}')
         self.cfg = load_config(self.root)

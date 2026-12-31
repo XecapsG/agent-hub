@@ -533,9 +533,10 @@ class Handler(BaseHTTPRequestHandler):
                     source = STATIC/filename
                     with source.open("rb") as file:
                         content = file.read()
-                        # Never keep replacement bytes under the address of an earlier page.
-                        if kept and sources.get(str(source)) == identity(os.fstat(file.fileno())) and kept[1] == build(mark):
-                            self.cacheable = "version"
+                    # Never keep replacement bytes under the address of an earlier page. Asked after reading and like the scan did:
+                    # on Windows an open file can answer with other numbers than its name.
+                    if kept and sources.get(str(source)) == identity(os.stat(source)) and kept[1] == build(mark):
+                        self.cacheable = "version"
                 else:
                     script = targets.script()
                     content = script.encode()

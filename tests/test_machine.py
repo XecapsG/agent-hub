@@ -298,8 +298,8 @@ class Files(unittest.TestCase):
 
     def test_a_file_of_the_page_is_known_again(self):
         """Only then a browser may keep it. In a list of names Windows does not say which file one is."""
-        code = ("import os\nfrom hub import server\nserver.code()\npath = server.STATIC/'ultra.js'\nwith path.open('rb') as file:\n"
-                "    print(server.assets[1][str(path)] == server.identity(os.fstat(file.fileno())))\n"
+        code = ("import os\nfrom hub import server\nserver.code()\npath = server.STATIC/'ultra.js'\n"
+                "print(server.assets[1][str(path)] == server.identity(os.stat(path)))\n"
                 "print({entry.stat().st_ino for entry in os.scandir(server.STATIC)})")
         done = subprocess.run([*(ground.PYTHON if machine.WINDOWS else IMITATION), "-c", code], capture_output=True, text=True, cwd=ROOT, timeout=60, env=PERSON)
         self.assertEqual((done.stdout, done.stderr), ("True\n{0}\n", ""))
