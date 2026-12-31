@@ -393,7 +393,9 @@ class Life(unittest.TestCase):
         self.assertNotIn("by force", self.said())
         for name in (self.slug+"-hub", self.slug+"-seat@host", self.slug+"-seat@star-game"):
             # The crash above says this, and so does a chat whose program hears of the end before the chat itself does.
-            wrong = [line for line in re.findall(r"^.*(?:Error|Exception|failed).*$", self.said(name), re.M) if line != "seat stopped: ConnectionError"]
+            # Windows has a plain OSError for a pipe whose other end is gone.
+            expected = {"seat stopped: ConnectionError", *(["seat stopped: OSError"] if os.name == "nt" else [])}
+            wrong = [line for line in re.findall(r"^.*(?:Error|Exception|failed).*$", self.said(name), re.M) if line not in expected]
             self.assertEqual(wrong, [], self.said(name)[-3000:])
         self.assertTrue(entry.exists())
 
